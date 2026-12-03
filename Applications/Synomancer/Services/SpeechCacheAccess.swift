@@ -7,8 +7,13 @@ import AppKit
 /// Model downloads upgrade the grant to read/write through the native picker.
 enum SpeechCacheAccess {
     static let homeKey = "HF_HOME"
+#if os(macOS)
     static let defaultPath = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".cache/huggingface/hub", isDirectory: true).path
+#else
+    static let defaultPath = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
+        .appendingPathComponent(".cache/huggingface/hub", isDirectory: true).path
+#endif
     static let bookmarkKey = "localSpeechCacheBookmark"
     // Retained for migration and to associate an existing bookmark with its path.
     static let pathKey = "localSpeechCachePath"

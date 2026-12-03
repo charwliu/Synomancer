@@ -2,6 +2,12 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>ReaderCloudEnvironment</key>
+	<string>$(READER_CLOUD_ENVIRONMENT)</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
 	<key>CFBundleDisplayName</key>
 	<string>Synomancer</string>
 	<key>NSAppTransportSecurity</key>
@@ -13,6 +19,20 @@
 	<string>Synomancer records your voice and transcribes it locally using Qwen3-ASR.</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Electronic Book</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+				<string>org.idpf.epub-container</string>
+				<string>xyz.vixal.kindle-azw3</string>
+			</array>
+		</dict>
 		<dict>
 			<key>CFBundleTypeIconSystemGenerated</key>
 			<integer>1</integer>
@@ -28,8 +48,43 @@
 			</array>
 		</dict>
 	</array>
+	<key>UTImportedTypeDeclarations</key>
+	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>xyz.vixal.kindle-azw3</string>
+			<key>UTTypeDescription</key>
+			<string>Kindle KF8 Book</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>azw3</string></array>
+				<key>public.mime-type</key>
+				<array><string>application/vnd.amazon.ebook</string></array>
+			</dict>
+		</dict>
+	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+			<key>UTTypeDescription</key>
+			<string>Synomancer Library Backup</string>
+			<key>UTTypeIdentifier</key>
+			<string>xyz.vixal.synomancer.library-backup</string>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<string>synomancerlibrary</string>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeConformsTo</key>
 			<array>

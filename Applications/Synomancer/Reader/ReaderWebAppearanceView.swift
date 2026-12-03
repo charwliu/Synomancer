@@ -1,0 +1,80 @@
+import SwiftUI
+
+struct ReaderWebAppearanceView: View {
+    @Binding var appearance: ReaderWebAppearance
+    let fixed: Bool
+
+    var body: some View {
+        Form {
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Picker("Page Turn Effect", selection: Binding(
+                    get: { appearance.pageTurnEffect ?? .curl },
+                    set: { appearance.pageTurnEffect = $0 }
+                )) {
+                    Text("Page Curl").tag(ReaderWebAppearance.PageTurnEffect.curl)
+                    Text("Instant").tag(ReaderWebAppearance.PageTurnEffect.instant)
+                }
+                .disabled(!fixed && appearance.flow == .scrolled)
+            }
+            #endif
+            if fixed {
+                Picker("Page Zoom", selection: $appearance.fixedZoom) {
+                    Text("Fit Page").tag(ReaderWebAppearance.FixedZoom.fitPage)
+                    Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)
+                    Text("Actual Size").tag(ReaderWebAppearance.FixedZoom.actualSize)
+                }
+            } else {
+                Picker("Theme", selection: $appearance.theme) {
+                    Text("Light").tag(ReaderWebAppearance.Theme.light)
+                    Text("Paper").tag(ReaderWebAppearance.Theme.paper)
+                    Text("Dark").tag(ReaderWebAppearance.Theme.dark)
+                }
+                Picker("Page Flow", selection: $appearance.flow) {
+                    Text("Page Turning").tag(ReaderWebAppearance.Flow.paginated)
+                    Text("Continuous Scroll").tag(ReaderWebAppearance.Flow.scrolled)
+                }
+                Picker("Columns", selection: $appearance.columns) {
+                    Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
+                    Text("One Column").tag(ReaderWebAppearance.Columns.single)
+                    Text("Two Columns").tag(ReaderWebAppearance.Columns.double)
+                }
+                .disabled(appearance.flow == .scrolled)
+                typography
+                Button("Restore Book Typography") { appearance.restorePublicationTypography() }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 320, minHeight: fixed ? 100 : 430)
+    }
+
+    @ViewBuilder
+    private var typography: some View {
+        Picker("Font", selection: $appearance.font) {
+            Text("Book Font").tag(ReaderWebAppearance.Font.publication)
+            Text("Serif").tag(ReaderWebAppearance.Font.serif)
+            Text("Sans Serif").tag(ReaderWebAppearance.Font.sansSerif)
+        }
+        Stepper(value: $appearance.textSize, in: ReaderWebAppearance.textSizes, step: 5) {
+            Text("Text Size \(Double(appearance.textSize) / 100, format: .percent)")
+        }
+        Picker("Line Spacing", selection: $appearance.lineSpacing) {
+            Text("Book Default").tag(ReaderWebAppearance.LineSpacing.publication)
+            Text("Compact").tag(ReaderWebAppearance.LineSpacing.compact)
+            Text("Regular").tag(ReaderWebAppearance.LineSpacing.regular)
+            Text("Relaxed").tag(ReaderWebAppearance.LineSpacing.relaxed)
+        }
+        Picker("Letter Spacing", selection: $appearance.letterSpacing) {
+            Text("Book Default").tag(ReaderWebAppearance.LetterSpacing.publication)
+            Text("Tight").tag(ReaderWebAppearance.LetterSpacing.tight)
+            Text("Regular").tag(ReaderWebAppearance.LetterSpacing.regular)
+            Text("Wide").tag(ReaderWebAppearance.LetterSpacing.wide)
+        }
+        Picker("Page Margins", selection: $appearance.margins) {
+            Text("Default").tag(ReaderWebAppearance.Margins.publication)
+            Text("Narrow").tag(ReaderWebAppearance.Margins.narrow)
+            Text("Regular").tag(ReaderWebAppearance.Margins.regular)
+            Text("Wide").tag(ReaderWebAppearance.Margins.wide)
+        }
+    }
+}

@@ -112,7 +112,7 @@ struct MessageListView: View {
 #if os(iOS)
             ReadingAloudView(isGenerating: speechSynthesizer.isGenerating, generationStatus: speechSynthesizer.generationStatus, onStopTap: stopReadingAloud)
                 .frame(maxWidth: 400)
-                .showIf(speechSynthesizer.isSpeaking)
+                .showIf(speechSynthesizer.isChatSpeaking)
                 .transition(.asymmetric(
                     insertion: AnyTransition.opacity.combined(with: .scale(scale: 0.7, anchor: .top)),
                     removal: AnyTransition.opacity.combined(with: .scale(scale: 0.7, anchor: .top)))

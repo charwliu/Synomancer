@@ -1,0 +1,285 @@
+import CryptoKit
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+struct ReaderBackupRecord: Codable, Sendable {
+    struct Key: Hashable, Sendable {
+        let kind: ReaderRecordKind
+        let id: String
+    }
+
+    let kind: ReaderRecordKind
+    let id: String
+    let payload: Data
+
+    var key: Key { .init(kind: kind, id: id) }
+}
+
+struct ReaderBackupCatalog: Sendable {
+    let records: [ReaderBackupRecord]
+    let books: [ReaderBook]
+    let revisions: [ReaderPDFRevision]
+    let files: [ReaderFileIdentity]
+    let labels: [String: String]
+
+    init(records: [ReaderBackupRecord]) throws {
+        let decoder = JSONDecoder()
+        var books: [ReaderBook] = []
+        var revisions: [ReaderPDFRevision] = []
+        var collections = Set<String>()
+        var membership: [ReaderCollectionEntry] = []
+        var relatedBooks = Set<String>()
+        var fileSizes: [String: Int64] = [:]
+        var labels: [String: String] = [:]
+        var keys = Set<ReaderBackupRecord.Key>()
+        for record in records {
+            try Task.checkCancellation()
+            guard keys.insert(record.key).inserted else { throw ReaderBackupError.invalidArchive }
+            do {
+                try ReaderCloudMerge.decode(.init(kind: record.kind, id: record.id,
+                                                  version: "backup", payload: record.payload))
+            } catch { throw ReaderBackupError.invalidArchive }
+            switch record.kind {
+            case .bookClosure:
+                throw ReaderBackupError.invalidArchive
+            case .book:
+                let book = try decoder.decode(ReaderBook.self, from: record.payload)
+                books.append(book)
+                fileSizes[book.id] = book.bytes
+                labels[book.id] = book.title
+            case .pdfRevision:
+                revisions.append(try decoder.decode(ReaderPDFRevision.self, from: record.payload))
+            case .collection:
+                collections.insert(record.id)
+            case .membership:
+                membership.append(try decoder.decode(ReaderCollectionEntry.self, from: record.payload))
+            case .bookmark:
+                relatedBooks.insert(try decoder.decode(ReaderBookmark.self, from: record.payload).bookID)
+            case .pdfMark:
+                relatedBooks.insert(try decoder.decode(ReaderPDFMark.self, from: record.payload).bookID)
+            case .textMark:
+                relatedBooks.insert(try decoder.decode(ReaderTextMark.self, from: record.payload).bookID)
+            }
+        }
+        let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
+        let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
+        guard relatedBooks.allSatisfy({ booksByID[$0] != nil }),
+              membership.allSatisfy({ booksByID[$0.bookID] != nil && collections.contains($0.collectionID) })
+        else { throw ReaderBackupError.invalidArchive }
+        var missing: [String] = []
+        for book in books {
+            if let id = book.pdfRevisionID, revisionsByID[id]?.bookID != book.id {
+                missing.append("\(book.title) — \(id)")
+            }
+        }
+        for revision in revisions {
+            guard let book = booksByID[revision.bookID], book.format == .pdf,
+                  fileSizes[revision.file.fingerprint].map({ $0 == revision.file.bytes }) ?? true
+            else { throw ReaderBackupError.invalidArchive }
+            if let parent = revision.parentID, revisionsByID[parent]?.bookID != book.id {
+                missing.append("\(book.title) — \(parent)")
+            }
+            fileSizes[revision.file.fingerprint] = revision.file.bytes
+            if labels[revision.file.fingerprint] == nil {
+                labels[revision.file.fingerprint] = "\(book.title) — \(revision.id)"
+            }
+        }
+        guard missing.isEmpty else { throw ReaderBackupError.unavailableFiles(missing) }
+        self.records = records
+        self.books = books
+        self.revisions = revisions
+        self.labels = labels
+        files = fileSizes.sorted(by: { $0.key < $1.key }).map { .init(fingerprint: $0.key, bytes: $0.value) }
+    }
+}
+
+enum ReaderBackupError: LocalizedError {
+    case invalidArchive
+    case unavailableFiles([String])
+    case libraryChanged
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidArchive:
+            String(localized: "The library backup is incomplete, damaged, or unsupported.")
+        case .unavailableFiles(let files):
+            String(localized: "The backup could not include these files:") + "\n" + files.joined(separator: "\n")
+        case .libraryChanged:
+            String(localized: "The library changed since this backup was reviewed. Review it again before restoring.")
+        }
+    }
+}
+
+final class ReaderBackupWorkspace: Sendable {
+    let directory: URL
+
+    init() throws {
+        directory = FileManager.default.temporaryDirectory
+            .appending(path: "Reader Backup \(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    deinit { try? FileManager.default.removeItem(at: directory) }
+
+    func file(_ identity: ReaderFileIdentity) -> URL { directory.appending(path: identity.fingerprint) }
+}
+
+struct ReaderBackupPackage: Sendable {
+    let workspace: ReaderBackupWorkspace
+    let url: URL
+}
+
+struct ReaderBackupSnapshot: Sendable {
+    let catalog: ReaderBackupCatalog
+    let workspace: ReaderBackupWorkspace
+    let localFiles: Set<String>
+    let libraryRoot: URL
+}
+
+struct ReaderBackupContents: Sendable {
+    let catalog: ReaderBackupCatalog
+    let workspace: ReaderBackupWorkspace
+}
+
+struct ReaderBackupPreview: Sendable {
+    let contents: ReaderBackupContents
+    let libraryRoot: URL
+    let existing: [ReaderBackupRecord.Key: Data]
+    let conflicts: [ReaderBackupRecord]
+
+    var newRecords: Int { contents.catalog.records.count - existing.count }
+}
+
+enum ReaderBackupArchive {
+    static let filename = "Synomancer Library.synomancerlibrary"
+    static let contentType = UTType(exportedAs: "xyz.vixal.synomancer.library-backup", conformingTo: .data)
+    private static let signature = Data("SYNOREADER1\n".utf8)
+    private static let manifestLimit = 64 * 1024 * 1024
+    private static let blockSize = 1024 * 1024
+
+    static func create(from snapshot: ReaderBackupSnapshot,
+                       download: (@Sendable (ReaderFileIdentity, URL) async throws -> Void)? = nil)
+        async throws -> ReaderBackupPackage {
+        let missing = snapshot.catalog.files.filter { !snapshot.localFiles.contains($0.fingerprint) }
+        defer {
+            for file in missing { try? FileManager.default.removeItem(at: snapshot.workspace.file(file)) }
+        }
+        var unavailable: [String] = []
+        for file in missing {
+            try Task.checkCancellation()
+            do {
+                guard let download else { throw ReaderFailure.missingBook }
+                try await download(file, snapshot.workspace.file(file))
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch ReaderFailure.cloudAccountChanged {
+                throw ReaderFailure.cloudAccountChanged
+            } catch {
+                unavailable.append(snapshot.catalog.labels[file.fingerprint] ?? file.fingerprint)
+            }
+        }
+        guard unavailable.isEmpty else { throw ReaderBackupError.unavailableFiles(unavailable) }
+        return try write(snapshot)
+    }
+
+    private static func write(_ snapshot: ReaderBackupSnapshot) throws -> ReaderBackupPackage {
+        let workspace = try ReaderBackupWorkspace()
+        let url = workspace.directory.appending(path: filename)
+        let data = try JSONEncoder().encode(snapshot.catalog.records)
+        guard data.count <= manifestLimit else { throw ReaderBackupError.invalidArchive }
+        let output = try createFile(at: url)
+        defer { try? output.close() }
+        try output.write(contentsOf: signature)
+        let length = withUnsafeBytes(of: UInt32(data.count).bigEndian) { Data($0) }
+        try output.write(contentsOf: length)
+        try output.write(contentsOf: Data(SHA256.hash(data: data)))
+        try output.write(contentsOf: data)
+        for file in snapshot.catalog.files {
+            let input = try FileHandle(forReadingFrom: snapshot.workspace.file(file))
+            defer { try? input.close() }
+            do {
+                try transfer(file, from: input, to: output)
+                guard (try input.read(upToCount: 1) ?? Data()).isEmpty else { throw ReaderBackupError.invalidArchive }
+            } catch ReaderBackupError.invalidArchive {
+                throw ReaderBackupError.unavailableFiles([snapshot.catalog.labels[file.fingerprint] ?? file.fingerprint])
+            }
+        }
+        try output.synchronize()
+        try output.close()
+        return ReaderBackupPackage(workspace: workspace, url: url)
+    }
+
+    static func read(_ url: URL) throws -> ReaderBackupContents {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let input = try FileHandle(forReadingFrom: url)
+        defer { try? input.close() }
+        guard try readExact(signature.count, from: input) == signature else { throw ReaderBackupError.invalidArchive }
+        let length = try readExact(4, from: input).reduce(0) { $0 * 256 + Int($1) }
+        guard (1...manifestLimit).contains(length) else { throw ReaderBackupError.invalidArchive }
+        let digest = try readExact(SHA256.byteCount, from: input)
+        let data = try readExact(length, from: input)
+        guard Data(SHA256.hash(data: data)) == digest,
+              let records = try? JSONDecoder().decode([ReaderBackupRecord].self, from: data)
+        else { throw ReaderBackupError.invalidArchive }
+        let catalog = try ReaderBackupCatalog(records: records)
+        let workspace = try ReaderBackupWorkspace()
+        for file in catalog.files {
+            let output = try createFile(at: workspace.file(file))
+            defer { try? output.close() }
+            try transfer(file, from: input, to: output)
+            try output.synchronize()
+            try output.close()
+        }
+        guard (try input.read(upToCount: 1) ?? Data()).isEmpty else { throw ReaderBackupError.invalidArchive }
+        return ReaderBackupContents(catalog: catalog, workspace: workspace)
+    }
+
+    static func publish(_ package: ReaderBackupPackage, to destination: URL) throws {
+        let scoped = destination.startAccessingSecurityScopedResource()
+        defer { if scoped { destination.stopAccessingSecurityScopedResource() } }
+        let manager = FileManager.default
+        let directory = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                        appropriateFor: destination, create: true)
+        defer { try? manager.removeItem(at: directory) }
+        let staged = directory.appending(path: filename)
+        try manager.copyItem(at: package.url, to: staged)
+        let file = try FileHandle(forWritingTo: staged)
+        defer { try? file.close() }
+        try file.synchronize()
+        try file.close()
+        try Task.checkCancellation()
+        if rename(staged.path, destination.path) != 0 {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private static func createFile(at url: URL) throws -> FileHandle {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil,
+                                             attributes: [.posixPermissions: 0o600])
+        else { throw ReaderFailure.storage(String(localized: "Could not create the backup file.")) }
+        return try FileHandle(forWritingTo: url)
+    }
+
+    private static func readExact(_ count: Int, from input: FileHandle) throws -> Data {
+        guard let value = try input.read(upToCount: count), value.count == count
+        else { throw ReaderBackupError.invalidArchive }
+        return value
+    }
+
+    private static func transfer(_ file: ReaderFileIdentity, from input: FileHandle, to output: FileHandle) throws {
+        var hash = SHA256()
+        var remaining = file.bytes
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let data = try readExact(min(blockSize, Int(remaining)), from: input)
+            try output.write(contentsOf: data)
+            hash.update(data: data)
+            remaining -= Int64(data.count)
+        }
+        guard hash.finalize().map({ String(format: "%02x", $0) }).joined() == file.fingerprint
+        else { throw ReaderBackupError.invalidArchive }
+    }
+}

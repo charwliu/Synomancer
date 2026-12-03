@@ -35,8 +35,8 @@ struct ApplicationEntry: View {
         .task {
             if conversationStore.automaticSpeech == nil {
                 conversationStore.automaticSpeech = AutomaticResponseSpeech(preferences: .standard,
-                    speak: { await SpeechSynthesizer.shared.speak(text: $0) },
-                    stop: { await SpeechSynthesizer.shared.stopSpeaking() })
+                    speak: { await SpeechSynthesizer.shared.speak(text: $0, automatically: true) },
+                    stop: { SpeechSynthesizer.shared.stopAutomaticSpeech() })
             }
             
             if let bundleIdentifier = Bundle.main.bundleIdentifier {
@@ -45,7 +45,6 @@ struct ApplicationEntry: View {
                 print("Bundle Identifier not found.")
             }
             
-            await LocalChatAPIServer.shared.restore()
             completionsStore.load()
             Task {
                 async let loadModels: () = languageModelStore.loadModels()

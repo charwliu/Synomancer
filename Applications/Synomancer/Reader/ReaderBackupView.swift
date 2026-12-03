@@ -1,0 +1,236 @@
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+struct ReaderBackupView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var cloud = ReaderCloudController.shared
+    @State private var importing = false
+    @State private var operation: Task<Void, Never>?
+    @State private var preview: ReaderBackupPreview?
+    @State private var replaceConflicts = false
+    @State private var message: String?
+    #if os(iOS)
+    @State private var package: Export?
+    #endif
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button("Create Full Backup", systemImage: "externaldrive.badge.plus", action: create)
+                    Button("Open Backup for Restore", systemImage: "arrow.clockwise.icloud") { importing = true }
+                }
+                .disabled(operation != nil)
+                if let preview {
+                    Section("Restore Preview") {
+                        LabeledContent("Books", value: preview.contents.catalog.books.count.formatted())
+                        LabeledContent("PDF Revisions", value: preview.contents.catalog.revisions.count.formatted())
+                        LabeledContent("New Records", value: preview.newRecords.formatted())
+                        LabeledContent("Conflicts", value: preview.conflicts.count.formatted())
+                        if !preview.conflicts.isEmpty {
+                            NavigationLink("Review Conflicts") { conflictList(preview) }
+                            Picker("Conflicting Records", selection: $replaceConflicts) {
+                                Text("Keep Current Records").tag(false)
+                                Text("Use Backup Records").tag(true)
+                            }
+                        }
+                        Button("Restore Library Records", action: restore)
+                    }
+                    .disabled(operation != nil)
+                }
+                if operation != nil {
+                    Section {
+                        ProgressView("Working on Library Backup…")
+                        Button("Cancel Operation", role: .cancel) { operation?.cancel() }
+                    }
+                }
+            }
+            .navigationTitle("Library Backup")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
+            .fileImporter(isPresented: $importing, allowedContentTypes: [ReaderBackupArchive.contentType]) { selection in
+                do { inspect(try selection.get()) }
+                catch { message = error.localizedDescription }
+            }
+            #if os(iOS)
+            .sheet(item: $package) { export in
+                ReaderBackupExporter(package: export.package) { saved in
+                    package = nil
+                    if saved { message = String(localized: "Library backup saved.") }
+                }
+            }
+            #endif
+            .alert("Library Backup", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+                Button("OK", role: .cancel) { message = nil }
+            } message: {
+                Text(message ?? "")
+            }
+            .onChange(of: cloud.libraryRevision) {
+                operation?.cancel()
+                preview = nil
+                #if os(iOS)
+                package = nil
+                #endif
+            }
+        }
+        .frame(minWidth: 360, minHeight: 320)
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func conflictList(_ preview: ReaderBackupPreview) -> some View {
+        List(preview.conflicts.indices, id: \.self) { index in
+            let record = preview.conflicts[index]
+            VStack(alignment: .leading) {
+                Text(record.kind.backupName).font(.caption).foregroundStyle(.secondary)
+                Text(conflictName(record, in: preview))
+            }
+        }
+        .navigationTitle("Conflicting Records")
+    }
+
+    private func conflictName(_ record: ReaderBackupRecord, in preview: ReaderBackupPreview) -> String {
+        let fields = (try? JSONSerialization.jsonObject(with: record.payload)) as? [String: Any]
+        let currentFields = preview.existing[record.key].flatMap {
+            (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any]
+        }
+        for key in ["title", "name", "note", "contents"] {
+            guard let incoming = fields?[key] as? String, !incoming.isEmpty else { continue }
+            if let current = currentFields?[key] as? String, current != incoming {
+                return "\(current) → \(incoming)"
+            }
+            return incoming
+        }
+        if let bookID = fields?["bookID"] as? String, let title = preview.contents.catalog.labels[bookID] {
+            return title
+        }
+        return record.id
+    }
+
+    private func create() {
+        run {
+            let revision = cloud.libraryRevision
+            let result = try await cloud.createLibraryBackup()
+            try Task.checkCancellation()
+            #if os(macOS)
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [ReaderBackupArchive.contentType]
+            panel.nameFieldStringValue = ReaderBackupArchive.filename
+            let response = await withCheckedContinuation { continuation in
+                panel.begin { result in continuation.resume(returning: result) }
+            }
+            guard response == .OK, let destination = panel.url else { return }
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await publish(result, to: destination)
+            message = String(localized: "Library backup saved.")
+            #else
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            package = Export(package: result)
+            #endif
+        }
+    }
+
+    private func inspect(_ url: URL) {
+        run {
+            preview = nil
+            let revision = cloud.libraryRevision
+            let contents = try await read(url)
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            let plan = try await ReaderLibrary.shared.previewRestore(contents)
+            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try Task.checkCancellation()
+            replaceConflicts = false
+            preview = plan
+        }
+    }
+
+    private func restore() {
+        guard let preview else { return }
+        let replace = replaceConflicts
+        run {
+            do {
+                try await ReaderLibrary.shared.restoreBackup(preview, replaceConflicts: replace)
+            } catch ReaderBackupError.libraryChanged {
+                self.preview = try await ReaderLibrary.shared.previewRestore(preview.contents)
+                throw ReaderBackupError.libraryChanged
+            }
+            self.preview = nil
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            cloud.requestSync()
+            message = String(localized: "Library backup restored.")
+        }
+    }
+
+    private func run(_ body: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        operation = Task {
+            defer { operation = nil }
+            do { try await body() }
+            catch is CancellationError {}
+            catch { message = error.localizedDescription }
+        }
+    }
+
+    private nonisolated func read(_ url: URL) async throws -> ReaderBackupContents {
+        try ReaderBackupArchive.read(url)
+    }
+
+    private nonisolated func publish(_ package: ReaderBackupPackage, to destination: URL) async throws {
+        try ReaderBackupArchive.publish(package, to: destination)
+    }
+
+    #if os(iOS)
+    private struct Export: Identifiable {
+        let id = UUID()
+        let package: ReaderBackupPackage
+    }
+    #endif
+}
+
+private extension ReaderRecordKind {
+    var backupName: String {
+        switch self {
+        case .bookClosure: String(localized: "Closed Book Generation")
+        case .book: String(localized: "Book")
+        case .collection: String(localized: "Collection")
+        case .membership: String(localized: "Collection Membership")
+        case .bookmark: String(localized: "Bookmark")
+        case .pdfMark: String(localized: "PDF Annotation")
+        case .textMark: String(localized: "Highlight or Note")
+        case .pdfRevision: String(localized: "PDF Revision")
+        }
+    }
+}
+
+#if os(iOS)
+private struct ReaderBackupExporter: UIViewControllerRepresentable {
+    let package: ReaderBackupPackage
+    let onFinish: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forExporting: [package.url], asCopy: true)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onFinish: (Bool) -> Void
+
+        init(onFinish: @escaping (Bool) -> Void) { self.onFinish = onFinish }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onFinish(!urls.isEmpty)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { onFinish(false) }
+    }
+}
+#endif

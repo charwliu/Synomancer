@@ -36,7 +36,7 @@ struct ToolbarView: View {
         .help("图像生成与编辑")
         .accessibilityLabel("图像生成与编辑")
         .sheet(isPresented: $showingImages) { ImageStudioView() }
-        if speechSynthesizer.isSpeaking {
+        if speechSynthesizer.isChatSpeaking {
             ReadingAloudToolbarView(
                 isGenerating: speechSynthesizer.isGenerating,
                 generationStatus: speechSynthesizer.generationStatus,

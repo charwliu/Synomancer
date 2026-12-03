@@ -5,19 +5,49 @@ import AudioCommon
 
 @MainActor
 private final class SpeechEventsDelegate: NSObject, AVSpeechSynthesizerDelegate {
-    var onFinished: ((ObjectIdentifier) -> Void)?
+    enum Kind: Sendable { case started, paused, finished, cancelled }
+
+    private struct Event: @unchecked Sendable {
+        let utterance: AVSpeechUtterance
+        let kind: Kind
+    }
+
+    var onEvent: ((ObjectIdentifier, Kind) -> Void)?
+
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        dispatch(Event(utterance: utterance, kind: .started))
+    }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didPause utterance: AVSpeechUtterance) {
+        dispatch(Event(utterance: utterance, kind: .paused))
+    }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        let identity = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in self?.onFinished?(identity) }
+        dispatch(Event(utterance: utterance, kind: .finished))
     }
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        let identity = ObjectIdentifier(utterance)
-        Task { @MainActor [weak self] in self?.onFinished?(identity) }
+        dispatch(Event(utterance: utterance, kind: .cancelled))
+    }
+
+    private nonisolated func dispatch(_ event: Event) {
+        Task { @MainActor [weak self] in self?.onEvent?(ObjectIdentifier(event.utterance), event.kind) }
     }
 }
 
 @MainActor
 final class SpeechSynthesizer: NSObject, ObservableObject {
+    struct ReadingSegment: Decodable {
+        let text: String
+        let language: String?
+    }
+
+    private enum PlaybackOwner: Equatable {
+        case chat, automaticResponse, reader(UUID)
+
+        var isReader: Bool {
+            if case .reader = self { return true }
+            return false
+        }
+    }
+
     static let shared = SpeechSynthesizer()
     private let preferences: UserDefaults
     private let playbackVolume: Float
@@ -46,7 +76,12 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var requestID: UUID?
     private var utteranceID: ObjectIdentifier?
     private var completion: (() -> Void)?
+    private var readingSegments: IndexingIterator<[ReadingSegment]>?
+    private var utteranceStarted = false
+    private var pauseRequested = false
 
+    @Published private var owner: PlaybackOwner?
+    @Published private(set) var isReaderPaused = false
     @Published private(set) var isSpeaking = false
     @Published private(set) var isGenerating = false
     @Published private(set) var generatedAudioChunks = 0
@@ -66,9 +101,22 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         self.playbackVolume = playbackVolume
         super.init()
         synthesizer.delegate = speechDelegate
-        speechDelegate.onFinished = { [weak self] identity in
+        speechDelegate.onEvent = { [weak self] identity, event in
             guard let self, self.utteranceID == identity else { return }
-            self.finish()
+            switch event {
+            case .started:
+                self.utteranceStarted = true
+                if self.pauseRequested { self.synthesizer.pauseSpeaking(at: .word) }
+            case .paused:
+                if self.owner?.isReader == true { self.isReaderPaused = true }
+            case .finished:
+                self.utteranceID = nil
+                self.utteranceStarted = false
+                if self.owner?.isReader == true { self.speakNextReadingSegment() }
+                else { self.finish() }
+            case .cancelled:
+                self.finish()
+            }
         }
         fetchVoices()
     }
@@ -78,10 +126,14 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         return voices.first(where: { $0.identifier == selected })?.identifier ?? voices.first?.identifier
     }
 
-    func speak(text: String, onFinished: @escaping () -> Void = {}) async {
-        await stopSpeaking()
+    var isChatSpeaking: Bool { isSpeaking && owner?.isReader != true }
+
+    func speak(text: String, automatically: Bool = false, onFinished: @escaping () -> Void = {}) async {
         guard !Task.isCancelled else { onFinished(); return }
+        guard !automatically || owner?.isReader != true else { onFinished(); return }
+        stopCurrentPlayback()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { onFinished(); return }
+        owner = automatically ? .automaticResponse : .chat
         let request = UUID()
         requestID = request
         completion = onFinished
@@ -179,6 +231,67 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     func stopSpeaking() async {
+        guard owner?.isReader != true else { return }
+        stopCurrentPlayback()
+    }
+
+    func stopAutomaticSpeech() {
+        if owner == .automaticResponse { stopCurrentPlayback() }
+    }
+
+    func isReading(for sessionID: UUID) -> Bool { owner == .reader(sessionID) }
+
+    func read(_ segments: [ReadingSegment], for sessionID: UUID) throws {
+        guard !segments.isEmpty else { return }
+        stopCurrentPlayback()
+        try activateAudioSession()
+        owner = .reader(sessionID)
+        isSpeaking = true
+        readingSegments = segments.makeIterator()
+        speakNextReadingSegment()
+    }
+
+    func pauseReading(for sessionID: UUID) {
+        guard isReading(for: sessionID), !pauseRequested, !isReaderPaused else { return }
+        pauseRequested = true
+        if utteranceID == nil { isReaderPaused = true }
+        else if utteranceStarted { synthesizer.pauseSpeaking(at: .word) }
+    }
+
+    func continueReading(for sessionID: UUID) {
+        guard isReading(for: sessionID), isReaderPaused else { return }
+        if utteranceID == nil {
+            pauseRequested = false
+            isReaderPaused = false
+            speakNextReadingSegment()
+        } else if synthesizer.continueSpeaking() {
+            pauseRequested = false
+            isReaderPaused = false
+        }
+    }
+
+    func stopReading(for sessionID: UUID) {
+        if isReading(for: sessionID) { stopCurrentPlayback() }
+    }
+
+    private func speakNextReadingSegment() {
+        if pauseRequested { isReaderPaused = true; return }
+        guard let segment = readingSegments?.next() else { finish(); return }
+        let utterance = AVSpeechUtterance(string: segment.text)
+        if let language = segment.language {
+            let requested = Locale.Language(identifier: language)
+            utterance.voice = AVSpeechSynthesisVoice(language: language) ?? voices.first {
+                let available = Locale.Language(identifier: $0.language)
+                return requested.languageCode == available.languageCode && requested.script == available.script
+            }
+        }
+        utterance.volume = playbackVolume
+        utteranceID = ObjectIdentifier(utterance)
+        synthesizer.speak(utterance)
+    }
+
+    private func stopCurrentPlayback() {
+        guard owner != nil else { return }
         generationTask?.cancel()
         utteranceID = nil
         synthesizer.stopSpeaking(at: .immediate)
@@ -285,9 +398,14 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         playedAudioChunks = 0
         requestID = nil
         utteranceID = nil
+        utteranceStarted = false
+        pauseRequested = false
+        readingSegments = nil
         generationTask = nil
         isSpeaking = false
         isGenerating = false
+        isReaderPaused = false
+        owner = nil
 #if os(iOS) || os(visionOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
 #endif

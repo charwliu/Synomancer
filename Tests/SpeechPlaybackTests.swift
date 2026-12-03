@@ -87,5 +87,39 @@ struct SpeechPlaybackTests {
         precondition(speaker.lastPlaybackMetrics?.underruns == 0, "Playback queue ran dry inside a multi-segment answer")
         print("BENCH: complete playback underruns=\(speaker.lastPlaybackMetrics!.underruns), max queued PCM=\(speaker.lastPlaybackMetrics!.maximumBufferedSeconds)s")
         print("PASS: complete multi-segment answer drains PCM playback continuously and finishes once")
+        try await checkReaderAudioFocus(speaker)
+    }
+
+    private static func checkReaderAudioFocus(_ speaker: SpeechSynthesizer) async throws {
+        let session = UUID()
+        let otherSession = UUID()
+        let passage = String(repeating: "This paragraph belongs to the current book. ", count: 3)
+        try speaker.read([.init(text: passage, language: "en-US"),
+                          .init(text: "This is the second paragraph.", language: "en-US")], for: session)
+        for _ in 0..<100 where !speaker.isReaderPaused {
+            speaker.pauseReading(for: session)
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        precondition(speaker.isReaderPaused && speaker.isReading(for: session), "The system voice must pause")
+
+        await speaker.speak(text: "Automatic chat response", automatically: true)
+        speaker.stopAutomaticSpeech()
+        speaker.stopReading(for: otherSession)
+        await speaker.stopSpeaking()
+        precondition(speaker.isReaderPaused && speaker.isReading(for: session) && !speaker.isChatSpeaking)
+
+        speaker.continueReading(for: session)
+        precondition(!speaker.isReaderPaused && speaker.isReading(for: session))
+        for _ in 0..<360 where speaker.isReading(for: session) {
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        precondition(!speaker.isSpeaking, "Both paragraphs must complete")
+
+        await speaker.speak(text: "Manual chat reading")
+        speaker.stopReading(for: session)
+        speaker.stopAutomaticSpeech()
+        precondition(speaker.isChatSpeaking)
+        await speaker.stopSpeaking()
+        print("PASS: muted system reading pauses and resumes without chat or another book taking its playback")
     }
 }

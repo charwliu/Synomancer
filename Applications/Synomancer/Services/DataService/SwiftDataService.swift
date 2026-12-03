@@ -41,7 +41,11 @@ extension ModelContainer {
         
         do {
             let schema = Schema(forTypes)
-            let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
+            let modelConfiguration = ModelConfiguration(
+                schema: schema,
+                isStoredInMemoryOnly: false,
+                cloudKitDatabase: .none
+            )
             return try ModelContainer(for: schema, configurations: [modelConfiguration])
         } catch {
             // Opening/migration failures must never erase the user's history.
@@ -67,7 +71,10 @@ final class SwiftDataService {
         let sharedModelContainer: ModelContainer = modelContainer ?? {
             let schema = Schema(.all)
             let modelConfiguration = ModelConfiguration(
-                schema: schema, isStoredInMemoryOnly: false)
+                schema: schema,
+                isStoredInMemoryOnly: false,
+                cloudKitDatabase: .none
+            )
 
             do {
                 return try ModelContainer(
