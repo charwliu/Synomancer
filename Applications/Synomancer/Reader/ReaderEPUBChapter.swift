@@ -163,13 +163,16 @@ struct ReaderEPUBChapterBuilder {
 
     let reference: ReaderEPUBReference
     private let resolveReference: (String) -> ReaderEPUBReference?
+    private let usesMobipocketAttributes: Bool
     private var text = ReaderEPUBTextBuilder()
     private var elements: [ReaderEPUBChapter.Element] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
     private var viewport: String?
 
-    init(reference: ReaderEPUBReference, resolveReference: ((String) -> ReaderEPUBReference?)? = nil) {
+    init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
+         resolveReference: ((String) -> ReaderEPUBReference?)? = nil) {
         self.reference = reference
+        self.usesMobipocketAttributes = usesMobipocketAttributes
         self.resolveReference = resolveReference ?? { ReaderEPUBReference(href: $0, from: reference.path) }
     }
 
@@ -296,7 +299,11 @@ struct ReaderEPUBChapterBuilder {
     }
 
     private func link(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBChapter.Link? {
-        guard node.name.lowercased() == "a", let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"],
+        guard node.name.lowercased() == "a" else { return nil }
+        if usesMobipocketAttributes, let filepos = node.attributes["filepos"] {
+            return resolveReference("filepos:\(filepos)").map(ReaderEPUBChapter.Link.book)
+        }
+        guard let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"],
               !href.isEmpty else { return nil }
         if let target = resolveReference(href) { return .book(target) }
         if let url = URL(string: href), ReaderExternalLink.isWebURL(url) { return .web(url) }
@@ -306,7 +313,10 @@ struct ReaderEPUBChapterBuilder {
     private func image(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBReference? {
         let target: String?
         switch node.name.lowercased() {
-        case "img": target = node.attributes["src"]
+        case "img":
+            if usesMobipocketAttributes, let index = node.attributes["recindex"] {
+                target = "recindex:\(index)"
+            } else { target = node.attributes["src"] }
         case "image": target = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"]
         default: return nil
         }

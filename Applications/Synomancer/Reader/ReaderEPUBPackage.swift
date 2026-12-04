@@ -6,10 +6,10 @@ struct ReaderEPUBReference: Equatable, Sendable {
     let fragment: String?
     let sourceByte: Int?
 
-    init(path: String, sourceByte: Int? = nil) {
+    init(path: String, fragment: String? = nil, sourceByte: Int? = nil) {
         self.path = path
+        self.fragment = fragment
         self.sourceByte = sourceByte
-        fragment = nil
     }
 
     init?(href: String, from source: String) {
@@ -77,6 +77,14 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let cfiSteps: [ReaderEPUBCFI.Step]
         let isLinear: Bool
         let properties: Set<String>
+
+        static func kindle(index: Int, id: String, mediaType: String, isLinear: Bool) -> SpineItem {
+            let resource = Resource(id: id, reference: ReaderEPUBReference(path: String(index)),
+                                    mediaType: mediaType, properties: [], fallbackID: nil)
+            // Old Kindle readers also used the section number in these virtual CFI steps.
+            let steps = [ReaderEPUBCFI.Step(index: 6, id: nil), ReaderEPUBCFI.Step(index: (index + 1) * 2, id: nil)]
+            return SpineItem(resource: resource, elementID: nil, cfiSteps: steps, isLinear: isLinear, properties: [])
+        }
     }
 
     struct NavigationItem: Equatable, Sendable {

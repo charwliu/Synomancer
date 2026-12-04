@@ -2689,6 +2689,21 @@ struct ReaderLibraryTests {
             document.querySelector('foliate-view').renderer.getContents()[0]?.doc.body.textContent
             """)
         precondition(resumed as? String == destination as? String)
+        let native = try ReaderMOBI6Publication(file: ReaderKindleFile(file: installed))
+        let first = try native.chapter(at: 0)
+        let second = try native.chapter(at: 1)
+        precondition(first.text.string.contains("Café.") && native.spine[1].resource.id == location.spineID)
+        guard case let .book(target)? = first.elements.first(where: { $0.link != nil })?.link,
+              let range = ReaderEPUBAnchor.resolve(location, in: second, revision: book.id),
+              let offset = second.offset(for: target) else {
+            preconditionFailure("A saved legacy MOBI6 bookmark or its filepos link did not migrate")
+        }
+        precondition(target.path == "1" && range.lowerBound == offset)
+        var large = ReaderWebAppearance(columns: .single)
+        large.textSize = 150
+        let layout = try ReaderEPUBLayout(package: native, chapter: second,
+            configuration: .init(viewport: .init(width: 410, height: 460), appearance: large))
+        precondition(layout.visibleText(onPage: layout.pageIndex(forLogicalOffset: offset)!) == destination as? String)
 
         for (name, offset, value) in [("Unsupported Encoding", 28, 42), ("Unsupported Compression", 0, 9),
                                       ("Unsupported Version", 36, 9), ("Protected Legacy", 12, 2)] {
@@ -2708,11 +2723,14 @@ struct ReaderLibraryTests {
         precondition(remaining.books.map(\.id) == [book.id])
         let files = try FileManager.default.contentsOfDirectory(atPath: original.deletingLastPathComponent().path)
         precondition(files == ["\(book.id).mobi"])
-        print("MOBI6 code page, byte-offset links, cloud replica and reflowed bookmark passed")
+        print("MOBI6 code page, byte-offset links, cloud replica and native restoration of a WebKit bookmark passed")
 
         try await checkNativeKindleRecords(in: folder, header: fixture.subdata(in: firstOffset..<(firstOffset + titleOffset + title.count)))
         if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
             try await checkConvertedMOBI(in: folder, converter: converter)
+        }
+        if let fixtures = ProcessInfo.processInfo.environment["SYNOMANCER_READER_MOBI6_FIXTURES"] {
+            try await checkArchivedMOBI6Samples(in: URL(fileURLWithPath: fixtures, isDirectory: true), to: folder)
         }
     }
 
@@ -2796,6 +2814,40 @@ struct ReaderLibraryTests {
         let snapshot = try await library.snapshot()
         precondition(snapshot.books.map(\.id) == [imported.id])
 
+        let markup = """
+        <html><head><guide><reference type="toc" filepos="XXXXXXXXXX" /></guide></head><body>
+        <p>船先到。<a FILEPOS=YYYYYYYYYY>Jump to part</a> <a filepos=ZZZZZZZZZZ>Broken link</a></p>
+        <!-- <mbp:pagebreak/> <a filepos=0000000000>Ignore this link</a> -->
+        <script>let dummy = '<pagebreak/>';</script>
+        <MBP:PAGEBREAK data-note=">"/>
+        <p id="chapter-main">乙节正文。A &amp;word.</p>
+        <pagebreak/>
+        <div id="toc"><p><a filepos="YYYYYYYYYY">Second part</a></p>
+        <blockquote><p><a href="filepos:WWWWWWWWWW">After entity</a></p></blockquote></div>
+        <mbp:pagebreak/><a></a>
+        </body></html>
+        """
+        let template = Data(markup.utf8)
+        let chapterTag = template.range(of: Data("<p id=\"chapter-main\">".utf8))!.lowerBound
+        let contentsTag = template.range(of: Data("<div id=\"toc\">".utf8))!.lowerBound
+        let brokenAddress = template.range(of: Data("船".utf8))!.lowerBound + 1
+        let entity = template.range(of: Data("&amp;".utf8))!
+        let text = [("XXXXXXXXXX", contentsTag), ("YYYYYYYYYY", chapterTag + 5),
+                    ("ZZZZZZZZZZ", brokenAddress), ("WWWWWWWWWW", entity.lowerBound + 3)]
+            .reduce(markup) { $0.replacingOccurrences(of: $1.0, with: String(format: "%010d", $1.1)) }
+        let mobipocket = Data(text.utf8)
+        let delimiter = mobipocket.range(of: Data("<MBP:PAGEBREAK".utf8))!.lowerBound
+        var plainHeader = header
+        write(1, width: 2, at: 0, to: &plainHeader)
+        write(mobipocket.count, at: 4, to: &plainHeader)
+        write(3, width: 2, at: 8, to: &plainHeader)
+        write(65001, at: 28, to: &plainHeader)
+        write(0, at: 240, to: &plainHeader)
+        let indexURL = folder.appending(path: "Cross Record Book.mobi")
+        try makeFile(header: plainHeader, records: [Data(mobipocket.prefix(brokenAddress)),
+            Data(mobipocket[brokenAddress..<(delimiter + 6)]), Data(mobipocket.suffix(from: delimiter + 6))]).write(to: indexURL)
+        try checkNativeMOBI6Navigation(indexURL, expectedChapterStart: delimiter)
+
         // The long code exercises the slow lookup table and decodes a recursive phrase.
         let prefixStart = 24
         let boundsStart = prefixStart + 4 * 256
@@ -2832,6 +2884,72 @@ struct ReaderLibraryTests {
         if let fixtures = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KINDLE_FIXTURES"] {
             try await checkKindleGenText(in: URL(fileURLWithPath: fixtures, isDirectory: true), library: library)
         }
+    }
+
+    private static func checkNativeMOBI6Navigation(_ file: URL, expectedChapterStart: Int) throws {
+        let publication = try ReaderMOBI6Publication(file: ReaderKindleFile(file: file))
+        precondition(publication.spine.count == 4 && publication.spine[1].resource.id == "mobi6:1:\(expectedChapterStart)")
+        precondition(publication.spine.map(\.isLinear) == [true, true, true, false])
+        let outline = try publication.navigation().contents
+        precondition(outline.map(\.title) == ["Second part"] && outline[0].children.map(\.title) == ["After entity"])
+        let first = try publication.chapter(at: 0)
+        let next = try publication.chapter(at: 1)
+        precondition(first.text.string.contains("船先到。") && first.text.string.contains("Broken link"))
+        precondition(first.elements.filter { $0.link != nil }.count == 1)
+        guard case let .book(link)? = first.elements.first(where: { $0.link != nil })?.link,
+              let entity = outline[0].children[0].target, let offset = next.offset(for: entity) else {
+            preconditionFailure("Missing native MOBI6 link")
+        }
+        precondition(outline[0].target == link && next.offset(for: link) == 0)
+        let text = next.text.string as NSString
+        precondition(text.substring(from: offset) == "word." && text.substring(to: offset).hasSuffix("&"))
+        print("MOBI6 record boundaries, nested guide TOC, invalid links and entity-safe filepos passed")
+    }
+
+    @MainActor
+    private static func checkArchivedMOBI6Samples(in source: URL, to scratch: URL) async throws {
+        let cp1252 = source.appending(path: "sample-cp1252.mobi")
+        let book = try ReaderKindleFile(file: cp1252)
+        precondition(!book.usesKF8 && book.encoding == .windows1252)
+        let sample = try ReaderMOBI6Publication(file: book)
+        let first = try sample.chapter(at: 0)
+        precondition(sample.spine.count == 3 && first.text.string.contains("This is a sample for testing libmobi project."))
+        var images = 0
+        for index in sample.spine.indices {
+            let chapter = try sample.chapter(at: index)
+            for image in chapter.elements.compactMap(\.image) {
+                if let data = try sample.data(for: image), CGImageSourceCreateWithData(data as CFData, nil) != nil {
+                    images += 1
+                }
+            }
+        }
+        precondition(images > 0)
+        var hybrid = try Data(contentsOf: source.appending(path: "sample-unicode-huffdic.mobi"))
+        func word(_ offset: Int) -> Int { hybrid[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) } }
+        let header = word(78)
+        let exth = header + 16 + word(header + 20)
+        let end = exth + word(exth + 4)
+        var boundary = exth + 12
+        while boundary + 12 <= end, word(boundary) != 121 {
+            let length = word(boundary + 4)
+            precondition(length >= 8)
+            boundary += length
+        }
+        precondition(boundary + 12 <= end && word(boundary) == 121)
+        // Exercise the same KindleGen MOBI6 records in a standalone test copy.
+        hybrid.replaceSubrange(boundary + 8..<boundary + 12, with: [0xFF, 0xFF, 0xFF, 0xFF])
+        let old = scratch.appending(path: "KindleGen Legacy HUFF.mobi")
+        try hybrid.write(to: old)
+        let original = try ReaderKindleFile(file: old)
+        precondition(!original.usesKF8)
+        var hash = SHA256()
+        try original.readTextRecords { _, record in hash.update(data: record) }
+        let digest = hash.finalize().map { String(format: "%02x", $0) }.joined()
+        precondition(digest == "5b71c8e745d6a9d0e7d2df6913722dee4d02b88eddc985122365598b0fb9c003")
+        let huff = try ReaderMOBI6Publication(file: original)
+        let opening = try huff.chapter(at: 0)
+        precondition(huff.spine.count == 3 && opening.text.string.contains("This is a sample for testing libmobi project."))
+        print("Published Mobipocket CP1252 illustrations and KindleGen legacy HUFF/CDIC markup passed")
     }
 
     @MainActor
@@ -2905,7 +3023,18 @@ struct ReaderLibraryTests {
             precondition(book.coverPreview.map(ReaderPublicationMetadata.isDisplayableCover) == true)
             validIDs.insert(book.id)
             let managed = try await library.file(for: book)
-            if variant != "old" {
+            if variant == "old" {
+                let native = try ReaderMOBI6Publication(file: ReaderKindleFile(file: managed))
+                let chapters = try native.spine.indices.map { try native.chapter(at: $0) }
+                let content = chapters.filter { $0.text.string.contains("中文与 English 排版样本。") }
+                precondition(content.count == 1)
+                guard let image = content[0].elements.compactMap(\.image).first, image.path.hasPrefix("recindex:"),
+                      let asset = try native.data(for: image) else { preconditionFailure("Missing native MOBI6 illustration") }
+                precondition(CGImageSourceCreateWithData(asset as CFData, nil) != nil)
+                let layout = try ReaderEPUBLayout(package: native, chapter: content[0],
+                    configuration: .init(viewport: .init(width: 430, height: 510), appearance: .init(columns: .single)))
+                precondition(layout.pages.indices.contains { layout.visibleText(onPage: $0).contains("中文与 English") })
+            } else {
                 let native = try ReaderKF8Publication(file: ReaderKindleFile(file: managed))
                 let reflow = try ReaderKF8ReflowPublication(file: managed)
                 var images: [String] = []

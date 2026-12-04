@@ -78,7 +78,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             return (try? ReaderEPUBPackage(file: file).requiresFixedMarkupLayout()) != true
         case .mobi, .azw3:
             guard let book = try? ReaderKindleFile(file: file) else { return false }
-            return book.usesKF8 && !book.isFixedLayout
+            return !book.isFixedLayout
         case .pdf:
             return false
         }
@@ -366,8 +366,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func section(for position: ReaderLocation) -> Int? {
         guard let package else { return nil }
-        if package is ReaderKF8ReflowPublication, let spineID = position.spineID, spineID.hasPrefix("kf8:"),
-           spineByID[spineID]?.count != 1 { return nil }
+        if package is ReaderKF8ReflowPublication || package is ReaderMOBI6Publication,
+           let spineID = position.spineID, spineID.hasPrefix("kf8:") || spineID.hasPrefix("mobi6:") {
+            guard let indices = spineByID[spineID] else { return nil }
+            if indices.count == 1 { return indices[0] }
+        }
         if position.publicationRevision == nil || position.publicationRevision == revision,
            let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
            let index = package.spine.firstIndex(where: {
@@ -716,7 +719,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let package: any ReaderReflowPublication
         switch format {
         case .epub: package = try ReaderEPUBPackage(file: file)
-        case .mobi, .azw3: package = try ReaderKF8ReflowPublication(file: file)
+        case .mobi, .azw3:
+            let book = try ReaderKindleFile(file: file)
+            if book.usesKF8 { package = try ReaderKF8ReflowPublication(file: book) }
+            else { package = try ReaderMOBI6Publication(file: book) }
         case .pdf: throw ReaderFailure.invalidFormat
         }
         let navigation = (try? package.navigation()) ?? .init(contents: [], pages: [])

@@ -222,7 +222,8 @@ struct ReaderKindleFile: Sendable {
             }
             _ = try publication.chapter(at: first).markup()
         } else {
-            try book.readTextRecords { _, _ in }
+            let publication = try ReaderMOBI6Publication(file: book)
+            _ = try publication.chapter(at: publication.spine.firstIndex(where: \.isLinear) ?? 0)
         }
         try Task.checkCancellation()
         return try book.metadata()

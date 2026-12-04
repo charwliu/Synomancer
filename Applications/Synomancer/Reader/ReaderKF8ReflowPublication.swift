@@ -8,20 +8,15 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
     var readingDirection: String? { book.readingDirection }
     var layout: String? { nil }
 
-    init(file: URL) throws {
-        let source = try ReaderKindleFile(file: file)
+    init(file: URL) throws { try self.init(file: ReaderKindleFile(file: file)) }
+
+    init(file source: ReaderKindleFile) throws {
         let book = try ReaderKF8Publication(file: source)
         self.book = book
         let hasLinearSections = book.sections.contains(where: \.isLinear)
         spine = book.sections.enumerated().map { index, section in
-            let reference = ReaderEPUBReference(path: String(index))
-            let id = "kf8:1:\(book.headerRecord):\(section.id)"
-            let resource = ReaderEPUBPackage.Resource(id: id, reference: reference, mediaType: "application/xhtml+xml",
-                                                      properties: [], fallbackID: nil)
-            // Legacy Kindle readers use these virtual package CFI steps for section numbers.
-            let steps = [ReaderEPUBCFI.Step(index: 6, id: nil), ReaderEPUBCFI.Step(index: (index + 1) * 2, id: nil)]
-            return ReaderEPUBPackage.SpineItem(resource: resource, elementID: nil, cfiSteps: steps,
-                                              isLinear: section.isLinear || !hasLinearSections, properties: [])
+            .kindle(index: index, id: "kf8:1:\(book.headerRecord):\(section.id)",
+                    mediaType: "application/xhtml+xml", isLinear: section.isLinear || !hasLinearSections)
         }
     }
 
