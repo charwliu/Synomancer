@@ -12,6 +12,7 @@ final class ReaderPublicationValidation: NSObject, WKNavigationDelegate, WKScrip
     static func read(file: URL, format: ReaderFormat, bytes: Int64) async throws -> ReaderPublicationMetadata {
         try Task.checkCancellation()
         if format == .epub { return try await ReaderEPUBImport.read(file: file) }
+        if let metadata = try await ReaderKindleFile.validateForImport(file: file, format: format) { return metadata }
         guard let configuration = ReaderWebResources.configuration(file: file, size: bytes) else {
             throw ReaderFailure.storage(String(localized: "The bundled book renderer is unavailable."))
         }

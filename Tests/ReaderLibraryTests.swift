@@ -2634,6 +2634,11 @@ struct ReaderLibraryTests {
         fixture.append(title)
         fixture.append(content)
         try fixture.write(to: legacy)
+        let decoded = try ReaderKindleFile(file: legacy)
+        try decoded.readTextRecords { range, data in
+            precondition(range == 0..<content.count && data == content)
+            precondition(decoded.encoding.decode(data).contains("Café."))
+        }
         let book = try await library.importBook(from: legacy)
         precondition(book.format == .mobi && book.title == "Legacy Edition")
         let original = try await library.file(for: book)
@@ -2703,9 +2708,155 @@ struct ReaderLibraryTests {
         precondition(files == ["\(book.id).mobi"])
         print("MOBI6 code page, byte-offset links, cloud replica and reflowed bookmark passed")
 
+        try await checkNativeKindleRecords(in: folder, header: fixture.subdata(in: firstOffset..<(firstOffset + titleOffset + title.count)))
         if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
             try await checkConvertedMOBI(in: folder, converter: converter)
         }
+    }
+
+    @MainActor
+    private static func checkNativeKindleRecords(in folder: URL, header: Data) async throws {
+        func write(_ value: Int, width: Int = 4, at index: Int, to bytes: inout Data) {
+            for offset in 0..<width {
+                bytes[index + offset] = UInt8(truncatingIfNeeded: value >> ((width - 1 - offset) * 8))
+            }
+        }
+        func makeFile(header: Data, records: [Data]) -> Data {
+            let count = records.count + 1
+            var bytes = Data(repeating: 0, count: 78 + count * 8 + 2)
+            bytes.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+            write(count, width: 2, at: 76, to: &bytes)
+            for (index, payload) in ([header] + records).enumerated() {
+                write(bytes.count, at: 78 + 8 * index, to: &bytes)
+                bytes.append(payload)
+            }
+            return bytes
+        }
+        var compressedHeader = header
+        let unicode = Array("船".utf8)
+        let before = Data("<html><body><p>AAAA a ".utf8)
+        let after = Data("已到港。</p></body></html>".utf8)
+        let close = Data("已到港。".utf8)
+        let expected = before + Data(unicode) + after
+        write(2, width: 2, at: 0, to: &compressedHeader)
+        write(expected.count, at: 4, to: &compressedHeader)
+        write(2, width: 2, at: 8, to: &compressedHeader)
+        write(65001, at: 28, to: &compressedHeader)
+        write(3, at: 240, to: &compressedHeader)
+
+        var first = Data("<html><body><p>A".utf8)
+        // Overlapping backreference, space-plus-letter, a literal chunk, then the overlap trailer.
+        first.append(contentsOf: [0x80, 0x08, 0xE1, 0x20, 1, unicode[0], unicode[1], unicode[2], 2])
+        first.append(Data(repeating: 0, count: 128))
+        first.append(contentsOf: [0x81, 0x02]) // A 130-byte trailer with a two-byte length.
+        var second = Data([2, unicode[1], unicode[2]])
+        for chunk in stride(from: 0, to: close.count, by: 8) {
+            let end = min(chunk + 8, close.count)
+            second.append(UInt8(end - chunk))
+            second.append(close[chunk..<end])
+        }
+        second.append(contentsOf: "</p></body></html>".utf8)
+        second.append(contentsOf: [0, 0x81])
+        let nativeURL = folder.appending(path: "Native PalmDOC.mobi")
+        let bytes = makeFile(header: compressedHeader, records: [first, second])
+        try bytes.write(to: nativeURL)
+        let native = try ReaderKindleFile(file: nativeURL)
+        var raw = Data()
+        var ranges: [Range<Int>] = []
+        try native.readTextRecords { range, bytes in
+            ranges.append(range)
+            raw.append(bytes)
+        }
+        let split = before.count + 1
+        precondition(ranges == [0..<split, split..<expected.count] && raw == expected)
+        precondition(native.encoding.decode(raw).contains("船已到港。"))
+
+        let library = ReaderLibrary(root: folder.appending(path: "Native Records"))
+        let imported = try await library.importBook(from: nativeURL)
+        precondition(imported.title == "Legacy Edition" && imported.format == .mobi)
+        let tableLimit = 78 + 3 * 8
+        var badTable = bytes
+        write(tableLimit - 1, at: 86, to: &badTable)
+        let malformed: [(String, Data)] = [
+            ("Unordered Palm records", badTable),
+            ("Invalid PalmDOC distance", makeFile(header: compressedHeader, records: [Data([0x80, 0, 0, 0x81]), second])),
+            ("Truncated trailing entries", makeFile(header: compressedHeader, records: [first, Data([0x83])])),
+            ("Truncated final text", makeFile(header: compressedHeader, records: [first, Data([0, 0x81])])),
+        ]
+        for (name, bytes) in malformed {
+            let url = folder.appending(path: "\(name).mobi")
+            try bytes.write(to: url)
+            do {
+                _ = try await library.importBook(from: url)
+                preconditionFailure("Invalid Kindle records were imported: \(name)")
+            } catch ReaderFailure.damagedKindleBook {}
+        }
+        let snapshot = try await library.snapshot()
+        precondition(snapshot.books.map(\.id) == [imported.id])
+
+        // The long code exercises the slow lookup table and decodes a recursive phrase.
+        let prefixStart = 24
+        let boundsStart = prefixStart + 4 * 256
+        var huff = Data(repeating: 0, count: boundsStart + 32 * 8)
+        huff.replaceSubrange(0..<4, with: "HUFF".utf8)
+        write(prefixStart, at: 4, to: &huff)
+        write(prefixStart, at: 8, to: &huff)
+        write(boundsStart, at: 12, to: &huff)
+        for prefix in 0..<256 { write((prefix << 8) | 0x88, at: prefixStart + 4 * prefix, to: &huff) }
+        write(8, at: prefixStart, to: &huff)
+        write(1, at: boundsStart + 7 * 8, to: &huff)
+        write(1, at: boundsStart + 8 * 8 + 4, to: &huff)
+        var cdic = Data(repeating: 0, count: 20)
+        cdic.replaceSubrange(0..<4, with: "CDIC".utf8)
+        write(16, at: 4, to: &cdic)
+        write(2, at: 8, to: &cdic)
+        write(1, at: 12, to: &cdic)
+        write(4, width: 2, at: 16, to: &cdic)
+        write(8, width: 2, at: 18, to: &cdic)
+        cdic.append(contentsOf: [0x80, 2, 0x4F, 0x4B, 0, 1, 1])
+        let decoder = try ReaderKindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
+        let unpacked = try decoder.decode(Data([0, 0, 1]))
+        precondition(unpacked == Data("OKOK".utf8))
+        cdic[22] = 0
+        cdic[23] = 0
+        cdic[20] = 0
+        let cycling = try ReaderKindleCompression(.huffman, dictionaryCount: 2) { [huff, cdic][$0] }
+        do {
+            _ = try cycling.decode(Data([1]))
+            preconditionFailure("Cyclic HUFF/CDIC dictionary was accepted")
+        } catch ReaderFailure.damagedKindleBook {}
+        print("Native UTF-8 across records, PalmDOC backreferences, trailers, malformed table and HUFF/CDIC recursion passed")
+
+        if let fixtures = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KINDLE_FIXTURES"] {
+            try await checkKindleGenText(in: URL(fileURLWithPath: fixtures, isDirectory: true), library: library)
+        }
+    }
+
+    @MainActor
+    private static func checkKindleGenText(in folder: URL, library: ReaderLibrary) async throws {
+        // The two KindleGen files use different KF8 markup. Hashes were produced
+        // independently using calibre's HuffReader and the uncompressed record payloads.
+        let fixtures = [
+            ("sample-unicode-huffdic.mobi", 108_331, "3da1a1c2e82fd0d257f4ca8208827564ed3e2fdbc9195963ce537483e777595d"),
+            ("sample-unicode-uncompressed.mobi", 108_333, "b3afb3edbd270ad024004792fc6c3c424c9fe545eb1f0638e303f990d0cf5e83"),
+        ]
+        for (name, size, expected) in fixtures {
+            let url = folder.appending(path: name)
+            let file = try ReaderKindleFile(file: url)
+            precondition(file.format == .mobi && file.usesKF8 && file.headerRecord > 0)
+            var hasher = SHA256()
+            var end = 0
+            try file.readTextRecords { range, bytes in
+                precondition(range.lowerBound == end && range.count == bytes.count)
+                end = range.upperBound
+                hasher.update(data: bytes)
+            }
+            let hash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+            precondition(end == size && hash == expected, "KindleGen record mismatch for \(name), \(end) bytes, \(hash)")
+            let imported = try await library.importBook(from: url)
+            precondition(imported.format == .mobi)
+        }
+        print("KindleGen KF8 HUFF/CDIC and uncompressed record SHA-256 matched independent extraction")
     }
 
     @MainActor
