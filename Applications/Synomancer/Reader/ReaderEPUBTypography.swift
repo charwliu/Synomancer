@@ -193,7 +193,6 @@ struct ReaderEPUBTypography {
         var style = attributed.length == 0 ? defaultAttributes
             : attributed.attributes(at: min(offset, attributed.length - 1), effectiveRange: nil)
         style.removeValue(forKey: Self.verticalDescenderLift)
-        style.removeValue(forKey: .init(kCTForegroundColorFromContextAttributeName as String))
         let vertical = (mode ?? writingMode) != .horizontal
         style[.init(kCTVerticalFormsAttributeName as String)] = vertical
         let text = NSMutableAttributedString(string: value, attributes: style)
@@ -334,7 +333,7 @@ struct ReaderEPUBTypography {
         let em = CTFontGetSize(font)
         let full = NSRange(location: 0, length: text.length)
         for key in [kCTKernAttributeName, kCTParagraphStyleAttributeName, kCTUnderlineStyleAttributeName,
-                    kCTUnderlineColorAttributeName, kCTForegroundColorFromContextAttributeName] {
+                    kCTUnderlineColorAttributeName] {
             text.removeAttribute(.init(key as String), range: full)
         }
         text.addAttribute(.init(kCTVerticalFormsAttributeName as String), value: false, range: full)
@@ -354,9 +353,6 @@ struct ReaderEPUBTypography {
         // runs sideways while leaving East Asian vertical variants and emoji upright.
         let key = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
         let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
-        let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
-        let contextColor = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
-        let underlineColor = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
         var lifts: [LatinGlyph: CGFloat] = [:]
         var start: Int?
         var offset = 0
@@ -379,10 +375,8 @@ struct ReaderEPUBTypography {
                 let glyph = LatinGlyph(font: ObjectIdentifier(font), scalar: UInt16(scalar))
                 let lift = lifts[glyph] ?? Self.descenderLift(glyph.scalar, font: font)
                 lifts[glyph] = lift
-                if lift > 0, let color = text.attribute(foreground, at: offset, effectiveRange: nil) {
-                    // The frame draws decorations while the glyph is drawn separately using the context color.
-                    text.addAttributes([verticalDescenderLift: lift, contextColor: true, underlineColor: color],
-                                       range: NSRange(location: offset, length: length))
+                if lift > 0 {
+                    text.addAttribute(verticalDescenderLift, value: lift, range: NSRange(location: offset, length: length))
                 }
             }
             offset += length
@@ -400,7 +394,7 @@ struct ReaderEPUBTypography {
         let descent = -bounds.minY
         // Ignore tiny optical overshoots on round letters and keep the optical lift subtle.
         guard descent.isFinite, descent > em * 0.04 else { return 0 }
-        return min(descent * 0.40, em * 0.08)
+        return min(descent * 0.50, em * 0.10)
     }
 
     private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {

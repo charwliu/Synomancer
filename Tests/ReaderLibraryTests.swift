@@ -2480,14 +2480,12 @@ struct ReaderLibraryTests {
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
-        precondition(descenderLift.map { (22 * 0.06...22 * 0.08).contains($0.doubleValue) } == true)
+        precondition(descenderLift.map { (22 * 0.075...22 * 0.10).contains($0.doubleValue) } == true)
         precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
         precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
         let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
         let standardWord = NSMutableAttributedString(attributedString: raisedWord)
         standardWord.removeAttribute(liftKey, range: NSRange(location: 0, length: standardWord.length))
-        standardWord.removeAttribute(.init(kCTForegroundColorFromContextAttributeName as String),
-                                     range: NSRange(location: 0, length: standardWord.length))
         let raisedLine = CTLineCreateWithAttributedString(raisedWord)
         let standardLine = CTLineCreateWithAttributedString(standardWord)
         precondition(abs(CTLineGetOffsetForStringIndex(raisedLine, 3, nil) - CTLineGetOffsetForStringIndex(standardLine, 3, nil)) < 0.01)
@@ -3869,7 +3867,8 @@ struct ReaderLibraryTests {
     private static func checkVerticalDescenderDrawing(in root: URL, writingMode: String, progression: CTFrameProgression) throws {
         let styles = "body { writing-mode: \(writingMode); font-size: 32px; }"
         let markup = """
-        <html><head><style>\(styles)</style></head><body><p>gl 甲 gl 乙 g\u{0308}l</p></body></html>
+        <html><head><style>\(styles)</style></head><body>
+        <p style="letter-spacing:0.12em">gl ql yl pl jl</p><p>甲 gl 乙 g\u{0308}l</p></body></html>
         """
         let url = try makeEPUB(in: root, name: "Vertical Descenders \(writingMode)", chapterMarkup: markup)
         let book = try ReaderEPUBPackage(file: url)
@@ -3879,12 +3878,9 @@ struct ReaderLibraryTests {
         let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
                                          configuration: .init(viewport: size, appearance: appearance))
         let original = try ReaderEPUBTypography(chapter: chapter, stylesheet: .init(sources: [styles], chapter: chapter), appearance: appearance)
-        let unshifted = NSMutableAttributedString(attributedString: original.attributed)
-        unshifted.removeAttribute(.init(kCTForegroundColorFromContextAttributeName as String),
-                                  range: NSRange(location: 0, length: unshifted.length))
         let bounds = layout.pages[0].columns[0].bounds
         let rect = CGRect(x: bounds.minX, y: size.height - bounds.maxY, width: bounds.width, height: bounds.height)
-        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(unshifted), CFRange(),
+        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(original.attributed), CFRange(),
                                              CGPath(rect: rect, transform: nil),
                                              [kCTFrameProgressionAttributeName: progression.rawValue] as CFDictionary)
         let scale = 4
@@ -3916,20 +3912,24 @@ struct ReaderLibraryTests {
             return points
         }
         let text = chapter.text.string as NSString
-        let pairs = [text.range(of: "gl"), text.range(of: "gl", options: .backwards), text.range(of: "g\u{0308}l")]
+        let pairs = ["gl", "ql", "yl", "pl", "jl", "g\u{0308}l"].map { text.range(of: $0) }
+            + [text.range(of: "gl", options: .backwards)]
         for pair in pairs {
-            let g = pair.location
+            let descender = pair.location
             let l = NSMaxRange(pair) - 1
-            let gRect = layout.selectionRects(for: g..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
+            let descenderRect = layout.selectionRects(for: descender..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let gArea = gRect.union(gRect.offsetBy(dx: 0, dy: -3))
-            let oldG = ink(in: before, rect: gArea)
-            let newG = ink(in: after, rect: gArea)
+            let area = descenderRect.union(descenderRect.offsetBy(dx: 0, dy: -4))
+            let oldInk = ink(in: before, rect: area)
+            let newInk = ink(in: after, rect: area)
             let oldL = ink(in: before, rect: lRect)
-            precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
-            let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
-            precondition((1.75...2.75).contains(displacement), "\(writingMode) g at offset \(g) moved \(displacement) pt toward the top")
-            precondition(oldG.map(\.x).min() == newG.map(\.x).min())
+            precondition(!oldInk.isEmpty && !newInk.isEmpty && !oldL.isEmpty)
+            let lift = original.attributed.attribute(ReaderEPUBTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
+            let top = (oldInk.map(\.y).min()! - newInk.map(\.y).min()!) / CGFloat(scale)
+            let bottom = (oldInk.map(\.y).max()! - newInk.map(\.y).max()!) / CGFloat(scale)
+            precondition(abs(top - lift) <= 0.5 && abs(bottom - lift) <= 0.5,
+                         "\(writingMode) \(text.substring(with: pair)) moved \(top), \(bottom) pt at its top and bottom, expected \(lift) pt")
+            precondition(oldInk.map(\.x).min() == newInk.map(\.x).min())
             precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
         }
     }

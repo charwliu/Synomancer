@@ -895,7 +895,6 @@ final class ReaderEPUBLayout {
         context.saveGState()
         context.clip(to: textBounds)
         context.textMatrix = .identity
-        if vertical { context.setFillColor(CGColor(gray: 0, alpha: 0)) }
         if let frame = column.frame {
             CTFrameDraw(frame, context)
         } else if let line = column.lines.first {
@@ -916,24 +915,31 @@ final class ReaderEPUBLayout {
     }
 
     private func drawLiftedDescenders(on line: Line, pageHeight: CGFloat, in context: CGContext) {
-        let foreground = kCTForegroundColorAttributeName as String
+        let colorKey = kCTUnderlineColorAttributeName as String
         let liftKey = ReaderEPUBTypography.verticalDescenderLift.rawValue
-        let runs = (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run -> (CTRun, CGFloat, CGColor)? in
+        let runs = (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run -> (CTRun, CTFont, CGFloat, CGColor)? in
             let attributes = CTRunGetAttributes(run) as! [String: Any]
-            guard let lift = attributes[liftKey] as? CGFloat, let color = attributes[foreground] else { return nil }
-            return (run, lift, color as! CGColor)
+            guard let lift = attributes[liftKey] as? CGFloat, let color = attributes[colorKey],
+                  let font = attributes[kCTFontAttributeName as String] else { return nil }
+            return (run, font as! CTFont, lift, color as! CGColor)
         }
         guard !runs.isEmpty else { return }
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
         context.rotate(by: -.pi / 2)
-        for (run, lift, color) in runs {
+        for (run, font, lift, color) in runs {
+            let count = CTRunGetGlyphCount(run)
+            guard count > 0 else { continue }
+            var glyphs = [CGGlyph](repeating: 0, count: count)
+            var positions = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, CFRange(), &glyphs)
+            CTRunGetPositions(run, CFRange(), &positions)
             context.setFillColor(color)
-            context.textMatrix = .identity
+            context.textMatrix = CTRunGetTextMatrix(run)
             // Negative inline displacement moves the rotated glyph toward the top of the page.
-            context.textPosition = CGPoint(x: -lift, y: 0)
-            CTRunDraw(run, context, CFRange())
+            for index in positions.indices { positions[index].x -= lift }
+            CTFontDrawGlyphs(font, &glyphs, &positions, count, context)
         }
     }
 
@@ -1982,6 +1988,16 @@ private struct ReaderEPUBLayoutText {
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
+        if mode != .horizontal {
+            let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
+            let underline = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
+            let clear = CGColor(gray: 0, alpha: 0)
+            output.enumerateAttributes(in: NSRange(location: 0, length: output.length)) { attributes, range, _ in
+                guard attributes[ReaderEPUBTypography.verticalDescenderLift] != nil, let color = attributes[foreground] else { return }
+                // Core Text draws decorations in place. Draw the shaped glyphs separately at their shifted positions.
+                output.addAttributes([foreground: clear, underline: color], range: range)
+            }
+        }
         var flowing: NSMutableAttributedString?
         var concealed: [Range<Int>] = []
         for index in floatingImages.indices {
@@ -2325,7 +2341,6 @@ private struct ReaderEPUBLayoutText {
         var style = attributes
         style[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
         style[.init(kCTVerticalFormsAttributeName as String)] = mode != .horizontal
-        style[.init(kCTForegroundColorFromContextAttributeName as String)] = false
         style.removeValue(forKey: ReaderEPUBTypography.verticalDescenderLift)
         style[.init(kCTRunDelegateAttributeName as String)] = AttachmentMetrics.delegate(ascent: ascent, descent: descent, advance: advance)
         return NSAttributedString(string: "\u{fffc}", attributes: style)
