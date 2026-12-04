@@ -186,33 +186,36 @@ struct ReaderEPUBChapter: Sendable {
         pattern: #"\s(id|name|aid)\s*=\s*(?:"([^"]*)"|'([^']*)')"#, options: .caseInsensitive)
 
     func sourceRange(for range: Range<Int>, spineID: String) -> ReaderKF8SourceRange? {
-        guard let kindle, kindle.spineID == spineID, let kindleText else { return nil }
-        func endpoint(_ offset: Int, affinity: ReaderEPUBAffinity) -> ReaderKF8SourcePoint? {
-            guard text.isScalarBoundary(offset), let point = text.sourcePoint(at: offset, affinity: affinity),
-                  let byte = kindleText.byte(at: point, affinity: affinity) else { return nil }
-            return kindle.source(at: byte, affinity: affinity)
-        }
-        guard let start = endpoint(range.lowerBound, affinity: .after) else { return nil }
-        let end = range.isEmpty ? nil : endpoint(range.upperBound, affinity: .before)
+        guard let start = kf8SourcePoint(at: range.lowerBound, affinity: .after, spineID: spineID) else { return nil }
+        let end = range.isEmpty ? nil : kf8SourcePoint(at: range.upperBound, affinity: .before, spineID: spineID)
         guard range.isEmpty || end != nil else { return nil }
-        let source = ReaderKF8SourceRange(start: start, end: end)
-        return logicalRange(for: source, spineID: spineID) == range ? source : nil
+        return ReaderKF8SourceRange(start: start, end: end)
     }
 
     func logicalRange(for source: ReaderKF8SourceRange, spineID: String?) -> Range<Int>? {
-        guard source.version == 1, let kindle, kindle.spineID == spineID, let kindleText else { return nil }
-        func offset(_ source: ReaderKF8SourcePoint, affinity: ReaderEPUBAffinity) -> Int? {
-            guard let byte = kindle.reconstructedByte(at: source, affinity: affinity),
-                  let point = kindleText.point(at: byte, affinity: affinity),
-                  let offset = text.logicalOffset(of: point, affinity: affinity), text.isScalarBoundary(offset),
-                  let boundary = text.sourcePoint(at: offset, affinity: affinity),
-                  kindleText.byte(at: boundary, affinity: affinity) == byte else { return nil }
-            return offset
-        }
-        guard let start = offset(source.start, affinity: .after) else { return nil }
+        guard source.version == 1, let start = logicalPoint(for: source.start, affinity: .after, spineID: spineID) else { return nil }
         guard let end = source.end else { return start..<start }
-        guard let finish = offset(end, affinity: .before), start < finish else { return nil }
+        guard let finish = logicalPoint(for: end, affinity: .before, spineID: spineID), start < finish else { return nil }
         return start..<finish
+    }
+
+    func kf8SourcePoint(at offset: Int, affinity: ReaderEPUBAffinity, spineID: String) -> ReaderKF8SourcePoint? {
+        guard let kindle, kindle.spineID == spineID, let kindleText,
+              text.isScalarBoundary(offset), let point = text.sourcePoint(at: offset, affinity: affinity),
+              let byte = kindleText.byte(at: point, affinity: affinity),
+              let source = kindle.source(at: byte, affinity: affinity),
+              logicalPoint(for: source, affinity: affinity, spineID: spineID) == offset else { return nil }
+        return source
+    }
+
+    func logicalPoint(for source: ReaderKF8SourcePoint, affinity: ReaderEPUBAffinity, spineID: String?) -> Int? {
+        guard let kindle, kindle.spineID == spineID, let kindleText,
+              let byte = kindle.reconstructedByte(at: source, affinity: affinity),
+              let point = kindleText.point(at: byte, affinity: affinity),
+              let offset = text.logicalOffset(of: point, affinity: affinity), text.isScalarBoundary(offset),
+              let boundary = text.sourcePoint(at: offset, affinity: affinity),
+              kindleText.byte(at: boundary, affinity: affinity) == byte else { return nil }
+        return offset
     }
 
     func selector(for range: Range<Int>) -> String? {

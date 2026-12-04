@@ -880,7 +880,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if layout.pages.indices.contains(next) {
             setPage(next, reading: false, preservingSelection: true)
             includePageBoundary(advance: advance)
-        } else if package is ReaderEPUBPackage, let section = neighbor(forward: advance) {
+        } else if let section = neighbor(forward: advance) {
             selectionTurning = true
             enqueue { session, token in
                 do {
@@ -921,11 +921,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if let layout { select(selection, on: layout) }
             return
         }
-        guard selectionTask == nil, let epub = package as? ReaderEPUBPackage else { return }
+        guard selectionTask == nil, let package else { return }
         selectionDrag?.finished = true
         selectionTask = Task { [weak self, revision, readingLease] in
             do {
-                let resolved = try await Self.buildSpineSelection(from: drag.anchor, to: drag.focus, in: epub,
+                let resolved = try await Self.buildSpineSelection(from: drag.anchor, to: drag.focus, in: package,
                                                                   revision: revision, lease: readingLease)
                 guard let self, self.selectionDrag?.id == drag.id, !Task.isCancelled else { return }
                 self.selectionTask = nil
@@ -1172,19 +1172,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func clearSearchNavigationError() { searchNavigationError = nil }
 
     private func resolveSpineSelection(_ location: ReaderLocation) async throws -> ReaderEPUBSpineSelection.Resolved? {
-        guard let epub = package as? ReaderEPUBPackage else { return nil }
-        return try await Self.readSpineSelection(location, in: epub, revision: revision, lease: readingLease)
+        guard let package else { return nil }
+        return try await Self.readSpineSelection(location, in: package, revision: revision, lease: readingLease)
     }
 
     @concurrent
     private static func buildSpineSelection(from start: ReaderEPUBSpineSelection.Point, to end: ReaderEPUBSpineSelection.Point,
-                                            in package: ReaderEPUBPackage, revision: String, lease: ReaderReadingLease?) async throws
+                                            in package: any ReaderReflowPublication, revision: String, lease: ReaderReadingLease?) async throws
         -> (location: ReaderLocation, content: ReaderEPUBSpineSelection.Resolved)? {
         try withExtendedLifetime(lease) { try ReaderEPUBSpineSelection.location(from: start, to: end, in: package, revision: revision) }
     }
 
     @concurrent
-    private static func readSpineSelection(_ location: ReaderLocation, in package: ReaderEPUBPackage, revision: String,
+    private static func readSpineSelection(_ location: ReaderLocation, in package: any ReaderReflowPublication, revision: String,
                                            lease: ReaderReadingLease?) async throws -> ReaderEPUBSpineSelection.Resolved? {
         try withExtendedLifetime(lease) { try ReaderEPUBSpineSelection.resolve(location, in: package, revision: revision) }
     }

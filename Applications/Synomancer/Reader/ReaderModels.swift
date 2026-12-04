@@ -89,6 +89,7 @@ struct ReaderEPUBRangeEnd: Codable, Equatable, Sendable {
     let resource: String
     let spineID: String
     let textDigest: String
+    var kf8Source: ReaderKF8SourcePoint? = nil
 }
 
 struct ReaderKF8SourcePoint: Codable, Equatable, Sendable {

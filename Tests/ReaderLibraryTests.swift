@@ -4459,6 +4459,24 @@ struct ReaderLibraryTests {
             configuration: .init(viewport: .init(width: 410, height: 460), appearance: large))
         precondition(layout.visibleText(onPage: layout.pageIndex(forLogicalOffset: offset)!) == destination as? String)
 
+        let start = ReaderEPUBSpineSelection.Point(section: 0, offset: 1)
+        let end = ReaderEPUBSpineSelection.Point(section: 1, offset: "The destination".utf16.count)
+        let crossChapter = try ReaderEPUBSpineSelection.location(from: end, to: start, in: native, revision: book.id)!
+        precondition(crossChapter.content.translationText == "afé.\nNext topic\nThe destination")
+        precondition(crossChapter.location.spineID == "mobi6:1:0" && crossChapter.location.epubRangeEnd?.spineID == location.spineID)
+        let mark = ReaderTextMark(bookID: book.id, location: crossChapter.location, color: .yellow, note: "Cross-chapter MOBI6")
+        try await library.saveTextMark(mark)
+        let pending = try await library.pendingCloudChanges()
+        let upload = pending.first { $0.kind == .textMark && $0.id == mark.id }!
+        _ = try await peer.applyCloudCatalogPage([.init(change: upload, systemFields: Data([2]))],
+                                                account: "mobi", checkpoint: Data([2]))
+        let replica = try await peer.textMarks(for: book.id)
+        precondition(replica == [mark])
+        let restored = try ReaderEPUBSpineSelection.resolve(replica[0].location, in: native, revision: book.id)!
+        precondition(restored.text == "afé.\nNext topic\n\nThe destination")
+        precondition(restored.bounds?[.start] == start && restored.bounds?[.end] == end)
+        precondition(!layout.selectionRects(for: restored.range(in: 1)!, onPage: 0).isEmpty)
+
         for (name, offset, value) in [("Unsupported Encoding", 28, 42), ("Unsupported Compression", 0, 9),
                                       ("Unsupported Version", 36, 9), ("Protected Legacy", 12, 2)] {
             var damaged = fixture
@@ -4762,6 +4780,42 @@ struct ReaderLibraryTests {
         try checkKF8Chapter(book, at: 80, hash: "ed03723d8cc83cca08f9b9126ddebc69f63cd4d8225454cfa5a8b2384e155d07")
         try checkKF8Chapter(book, at: 0, hash: "001e5dab09214311db308582fcb963f6762188df56e23b7fb0d42a4cb3bd22c6")
         print("30 MiB KF8 read both ends on demand with exact chapter bytes and all 80 outline entries")
+
+        let publication = try ReaderKF8ReflowPublication(file: url)
+        let first = try publication.chapter(at: 0)
+        let middle = try publication.chapter(at: 1)
+        let last = try publication.chapter(at: 2)
+        let opening = "Report 1.16."
+        let ending = "Report 3.1."
+        let firstMatch = (first.text.string as NSString).range(of: opening)
+        let lastMatch = (last.text.string as NSString).range(of: ending)
+        precondition(firstMatch.location != NSNotFound && lastMatch.location != NSNotFound, "The KF8 fixture text changed")
+        let start = ReaderEPUBSpineSelection.Point(section: first.spineIndex, offset: firstMatch.location)
+        let end = ReaderEPUBSpineSelection.Point(section: last.spineIndex, offset: NSMaxRange(lastMatch))
+        let selection = try ReaderEPUBSpineSelection.location(from: end, to: start, in: publication, revision: "kf8-edition")!
+        let forward = try ReaderEPUBSpineSelection.location(from: start, to: end, in: publication, revision: "kf8-edition")!
+        precondition(selection.location == forward.location)
+        let expected = (first.text.string as NSString).substring(from: start.offset) + "\n\n" + middle.text.string
+            + "\n\n" + (last.text.string as NSString).substring(to: end.offset)
+        precondition(selection.content.text == expected && selection.content.fragments.map(\.section) == [0, 1, 2])
+        precondition(selection.content.translationText.hasPrefix(opening) && selection.content.translationText.hasSuffix(ending))
+        let rawFirst = try book.chapter(at: start.section)
+        let rawLast = try book.chapter(at: end.section)
+        let rawStart = rawFirst.bytes.range(of: Data(opening.utf8))!.lowerBound
+        let rawEnd = rawLast.bytes.range(of: Data(ending.utf8))!.upperBound
+        let source = selection.location.kf8Source!
+        let endSource = selection.location.epubRangeEnd!.kf8Source!
+        precondition(source.start == rawFirst.source(at: rawStart, affinity: .after) && source.end == nil)
+        precondition(endSource == rawLast.source(at: rawEnd, affinity: .before))
+        let saved = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(selection.location))
+        let restored = try ReaderEPUBSpineSelection.resolve(saved, in: publication, revision: "kf8-edition")!
+        precondition(restored.text == expected && restored.bounds?[.start] == start && restored.bounds?[.end] == end)
+        var damaged = saved
+        damaged.epubRangeEnd?.kf8Source = .init(originalByte: endSource.originalByte + 1, fragmentID: endSource.fragmentID,
+                                               byteInPart: endSource.byteInPart + 1)
+        let mismatched = try ReaderEPUBSpineSelection.resolve(damaged, in: publication, revision: "kf8-edition")
+        precondition(mismatched == nil)
+        print("Native KF8 cross-chapter selection verified both original byte endpoints and the full excerpt")
     }
 
     @MainActor

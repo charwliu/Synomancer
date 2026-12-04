@@ -65,7 +65,7 @@ struct ReaderEPUBSpineSelection {
         return chapter.expandingFormulas(in: lower..<upper)
     }
 
-    static func location(from first: Point, to second: Point, in publication: ReaderEPUBPackage, revision: String)
+    static func location(from first: Point, to second: Point, in publication: any ReaderReflowPublication, revision: String)
         throws -> (location: ReaderLocation, content: Resolved)? {
         let start = min(first, second)
         let end = max(first, second)
@@ -85,6 +85,7 @@ struct ReaderEPUBSpineSelection {
             return (location, content)
         }
         let destination = try last.section == end.section ? lastChapter : publication.chapter(at: last.section)
+        let endID = publication.spine[last.section].resource.id
         guard let firstSelector = source.pointSelector(at: first.range.lowerBound, affinity: .after),
               let lastSelector = destination.pointSelector(at: last.range.upperBound, affinity: .before) else { return nil }
         let text = content.text
@@ -92,12 +93,17 @@ struct ReaderEPUBSpineSelection {
                                       spineID: startID, selectorVersion: 1,
                                       publicationRevision: revision)
         guard ReaderEPUBAnchor.setQuote(text, on: &location) else { return nil }
+        if let point = source.kf8SourcePoint(at: first.range.lowerBound, affinity: .after, spineID: startID) {
+            location.kf8Source = ReaderKF8SourceRange(start: point, end: nil)
+        }
         location.epubRangeEnd = ReaderEPUBRangeEnd(selector: lastSelector, resource: destination.reference.path,
-                                                 spineID: publication.spine[last.section].resource.id, textDigest: digest(text))
+                                                 spineID: endID, textDigest: digest(text),
+                                                 kf8Source: destination.kf8SourcePoint(at: last.range.upperBound,
+                                                                                      affinity: .before, spineID: endID))
         return (location, content)
     }
 
-    static func resolve(_ location: ReaderLocation, in publication: ReaderEPUBPackage, revision: String) throws -> Resolved? {
+    static func resolve(_ location: ReaderLocation, in publication: any ReaderReflowPublication, revision: String) throws -> Resolved? {
         guard location.publicationRevision == revision, location.selectorVersion == 1, let end = location.epubRangeEnd,
               let selector = location.selector, let startIndex = section(for: selector, in: publication),
               let endIndex = section(for: end.selector, in: publication), startIndex < endIndex,
@@ -109,12 +115,19 @@ struct ReaderEPUBSpineSelection {
               let lower = first.logicalPoint(for: selector, affinity: .after),
               let upper = last.logicalPoint(for: end.selector, affinity: .before),
               lower < first.text.length, upper > 0 else { return nil }
+        if let source = location.kf8Source {
+            guard source.version == 1, source.end == nil,
+                  first.logicalPoint(for: source.start, affinity: .after, spineID: location.spineID) == lower else { return nil }
+        }
+        if let source = end.kf8Source {
+            guard last.logicalPoint(for: source, affinity: .before, spineID: end.spineID) == upper else { return nil }
+        }
         let result = try collect(from: .init(section: startIndex, offset: lower), to: .init(section: endIndex, offset: upper),
                                  first: first, last: last, in: publication)
         return digest(result.text) == end.textDigest ? result : nil
     }
 
-    private static func section(for selector: String, in publication: ReaderEPUBPackage) -> Int? {
+    private static func section(for selector: String, in publication: any ReaderReflowPublication) -> Int? {
         guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil else { return nil }
         return publication.spine.firstIndex { item in
             item.cfiSteps.count == cfi.package.count && zip(cfi.package, item.cfiSteps).allSatisfy {
@@ -124,7 +137,7 @@ struct ReaderEPUBSpineSelection {
     }
 
     private static func collect(from start: Point, to end: Point, first: ReaderEPUBChapter,
-                                last: ReaderEPUBChapter, in publication: ReaderEPUBPackage) throws -> Resolved {
+                                last: ReaderEPUBChapter, in publication: any ReaderReflowPublication) throws -> Resolved {
         var fragments: [Resolved.Fragment] = []
         var size = 0
         for index in start.section...end.section {
