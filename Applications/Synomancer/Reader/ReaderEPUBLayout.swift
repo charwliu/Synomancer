@@ -54,6 +54,11 @@ final class ReaderEPUBLayout {
         var isRuby = false
     }
 
+    struct Highlight {
+        let range: Range<Int>
+        let color: ReaderTextMark.Color
+    }
+
     fileprivate struct ImagePlacement {
         let reference: ReaderEPUBReference
         let rect: CGRect
@@ -116,11 +121,16 @@ final class ReaderEPUBLayout {
     }
 
     func visibleText(onPage index: Int) -> String {
-        guard pages.indices.contains(index) else { return "" }
+        guard let range = logicalRange(onPage: index) else { return "" }
+        return (chapter.text.string as NSString).substring(with: NSRange(range))
+    }
+
+    func logicalRange(onPage index: Int) -> Range<Int>? {
+        guard pages.indices.contains(index) else { return nil }
         let layoutRange = pages[index].layoutRange
         let start = text.sourceOffset(forLayout: layoutRange.lowerBound)
         let end = text.sourceOffset(forLayout: layoutRange.upperBound)
-        return (chapter.text.string as NSString).substring(with: NSRange(start..<end))
+        return start..<end
     }
 
     func hit(at point: CGPoint, onPage index: Int) -> Hit? {
@@ -157,6 +167,13 @@ final class ReaderEPUBLayout {
         return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
+    func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize) -> CGPoint? {
+        guard pages.indices.contains(index), let rect = pages[index].image?.rect else { return nil }
+        let page = pages[index].size
+        return CGPoint(x: min(max(0, page.width - viewport.width), max(0, rect.minX + rect.width * point.x - viewport.width / 2)),
+                       y: min(max(0, page.height - viewport.height), max(0, rect.minY + rect.height * point.y - viewport.height / 2)))
+    }
+
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
@@ -185,7 +202,7 @@ final class ReaderEPUBLayout {
     }
 
     /// The caller provides a context whose origin is the top left and whose y axis points down.
-    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil) {
+    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = []) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
         context.saveGState()
@@ -194,6 +211,16 @@ final class ReaderEPUBLayout {
         context.clip(to: sheet)
         context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
         context.fill(sheet)
+        for highlight in highlights {
+            let color: (CGFloat, CGFloat, CGFloat) = switch highlight.color {
+            case .yellow: (0.95, 0.75, 0.13)
+            case .green: (0.20, 0.73, 0.38)
+            case .blue: (0.21, 0.61, 0.96)
+            case .pink: (0.94, 0.37, 0.62)
+            }
+            context.setFillColor(CGColor(red: color.0, green: color.1, blue: color.2, alpha: 0.40))
+            context.fill(selectionRects(for: highlight.range, onPage: index))
+        }
         if let selection {
             context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
             context.fill(selectionRects(for: selection, onPage: index))

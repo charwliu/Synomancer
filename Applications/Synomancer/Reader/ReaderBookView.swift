@@ -31,6 +31,7 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     @State private var readingLease: ReaderReadingLease?
+    @State private var nativeEPUB = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -45,17 +46,15 @@ struct ReaderBookView: View {
                     .id(book.generation)
                 } else {
                     let editionID = edition?.id
-                    ReaderWebBookView(
-                        file: file, book: book, jump: jump, library: library, edition: edition, onLocation: { location, end, read in
-                            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
-                            updateLocation(location, end, read)
-                        },
-                        bookmarkPanel: bookmarkPanel, readingLease: readingLease, resumeRequest: pendingResume?.request,
-                        onPositionRestored: {
-                            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
-                            confirmOpeningPosition()
-                        }, onResume: didResumePosition)
-                    .id(edition?.id ?? book.generation.key)
+                    Group {
+                        if nativeEPUB {
+                            reflow(file: file, book: book, editionID: editionID,
+                                   session: ReaderEPUBSession(library: library, readingLease: readingLease))
+                        } else {
+                            reflow(file: file, book: book, editionID: editionID,
+                                   session: ReaderWebSession(library: library, readingLease: readingLease))
+                        }
+                    }.id(editionID ?? book.generation.key)
                 }
             } else if let error {
                 ContentUnavailableView {
@@ -112,6 +111,17 @@ struct ReaderBookView: View {
                 }
             }
         }
+    }
+
+    private func reflow<Session: ReaderReflowSession>(file: URL, book: ReaderBook, editionID: String?, session: Session) -> some View {
+        ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
+                             initialPosition: initialLocation, onLocation: { location, end, read in
+            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
+            updateLocation(location, end, read)
+        }, bookmarkPanel: bookmarkPanel, resumeRequest: pendingResume?.request, onPositionRestored: {
+            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
+            confirmOpeningPosition()
+        }, onResume: didResumePosition)
     }
 
     private var bookToolbar: ReaderBookToolbar {
@@ -221,6 +231,13 @@ struct ReaderBookView: View {
                       state.book.epubRevisionID == target.epubRevisionID else { continue }
                 let (url, edition, lease) = try result.get()
                 if book?.generation != state.book.generation || self.edition?.id != edition?.id || file != url {
+                    if state.book.format == .epub || edition != nil {
+                        let native = await ReaderEPUBSession.canOpenNative(file: url)
+                        guard isCurrentLoad() else { return }
+                        nativeEPUB = native
+                    } else {
+                        nativeEPUB = false
+                    }
                     resetNavigation()
                     openingPosition = state.book.primaryPosition
                 }
@@ -247,6 +264,7 @@ struct ReaderBookView: View {
         edition = nil
         loadedRevision = nil
         readingLease = nil
+        nativeEPUB = false
         bookmarks = []
         switchingEdition = false
         editionError = nil

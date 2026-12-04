@@ -36,17 +36,17 @@ final class ReaderWebPageCurl: UIImageView {
         return try? await browser.takeSnapshot(configuration: options)
     }
 
-    init?(image: UIImage, covering browser: WKWebView) {
+    init?(image: UIImage, covering surface: UIView) {
         guard let pixels = image.cgImage else { return nil }
         source = CIImage(cgImage: pixels)
-        originalSize = browser.bounds.size
-        super.init(frame: browser.bounds)
+        originalSize = surface.bounds.size
+        super.init(frame: surface.bounds)
         self.image = image
         contentMode = .scaleToFill
         isUserInteractionEnabled = false
         accessibilityElementsHidden = true
         autoresizingMask = [.flexibleHeight, .flexibleWidth]
-        browser.addSubview(self)
+        surface.addSubview(self)
     }
 
     required init?(coder: NSCoder) { nil }

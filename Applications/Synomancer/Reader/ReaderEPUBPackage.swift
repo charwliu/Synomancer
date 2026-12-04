@@ -162,6 +162,20 @@ struct ReaderEPUBPackage: Sendable {
         spineContent[item.resource.id]
     }
 
+    func requiresFixedMarkupLayout() -> Bool {
+        let fixed = layout == "pre-paginated" || spine.contains { $0.properties.contains("rendition:layout-pre-paginated") }
+            || ["com.apple.ibooks.display-options.xml", "com.kobobooks.display-options.xml"].contains { name in
+                guard let options = try? Self.xml("META-INF/\(name)", in: archive) else { return false }
+                return options.firstDescendant { node in
+                    node.name == "option" && node.attributes["name"] == "fixed-layout" && node.label == "true"
+                } != nil
+            }
+        return fixed && spine.contains { item in
+            guard let mime = contentResource(for: item)?.mediaType else { return false }
+            return !mime.hasPrefix("image/") || mime == "image/svg+xml"
+        }
+    }
+
     struct Navigation: Sendable {
         var contents: [NavigationItem] = []
         var pages: [NavigationItem] = []

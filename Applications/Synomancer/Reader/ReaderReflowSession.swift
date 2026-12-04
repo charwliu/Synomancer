@@ -1,0 +1,89 @@
+import SwiftUI
+
+struct ReaderReflowOutlineItem: Identifiable {
+    let id: Int
+    let label: String
+    let href: String?
+    let progressID: Int?
+    let depth: Int
+}
+
+struct ReaderReflowSearchItem: Identifiable {
+    var id: String { cfi }
+    let cfi: String
+    let text: String
+}
+
+struct ReaderReflowProgress: Decodable {
+    let chapter: String?
+    let chapterID: Int?
+    let page: String?
+    let pageID: Int?
+    let sectionIndex: Int?
+    let sectionCount: Int?
+    let fraction: Double?
+    let rightToLeft: Bool?
+}
+
+@MainActor
+protocol ReaderReflowSession: AnyObject {
+    associatedtype ReadingSurface: View
+    var speechID: UUID { get }
+    var toggleReadingControls: (() -> Void)? { get set }
+    var acceptsPageArrows: Bool { get set }
+    var outline: [ReaderReflowOutlineItem] { get }
+    var pages: [ReaderReflowOutlineItem] { get }
+    var progress: ReaderReflowProgress? { get }
+    var fixed: Bool { get }
+    var ready: Bool { get }
+    var canGoBack: Bool { get }
+    var canGoForward: Bool { get }
+    var canGoToPreviousPage: Bool { get }
+    var canGoToNextPage: Bool { get }
+    var matches: [ReaderReflowSearchItem] { get }
+    var searching: Bool { get }
+    var textIndex: ReaderSearchSession { get }
+    var selectedLocation: ReaderLocation? { get }
+    var marks: [ReaderTextMark] { get }
+    var error: String? { get }
+    var appearanceError: String? { get }
+    var positionError: String? { get }
+    var speechError: String? { get }
+    var markError: String? { get }
+    var searchNavigationError: String? { get }
+
+    func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> ReadingSurface
+    func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
+              location: @escaping (ReaderLocation, Bool, Bool) -> Void, restored: (() -> Void)?,
+              external: @escaping (URL) -> Void) async
+    func deactivate()
+    func stop()
+    func turnFromEdge(_ right: Bool)
+    func navigate(_ direction: String, _ value: String)
+    @discardableResult func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation?
+    func loadAppearance(for bookID: String) async -> ReaderWebAppearance
+    func applyAppearance(_ settings: ReaderWebAppearance)
+    func resetMagnification()
+    func readAloud(selection: String?)
+    func stopReading()
+    func search(_ query: String)
+    func cancelSearch()
+    func openSearchHit(_ hit: ReaderSearchHit)
+    func reloadMarks() async
+    func addTextMark(color: ReaderTextMark.Color)
+    func saveTextMark(_ mark: ReaderTextMark, existing: Bool)
+    func removeTextMark(_ mark: ReaderTextMark)
+    func relocateTextMark(_ mark: ReaderTextMark)
+    func selectionText(_ selector: String) async -> String?
+    func exportNotes(title: String) async throws -> ReaderMarkdownNotes
+    func clearAppearanceError()
+    func clearPositionError()
+    func clearSpeechError()
+    func clearMarkError()
+    func clearSearchNavigationError()
+}
+
+extension ReaderReflowSession {
+    func navigate(_ direction: String) { navigate(direction, "") }
+    func readAloud() { readAloud(selection: nil) }
+}

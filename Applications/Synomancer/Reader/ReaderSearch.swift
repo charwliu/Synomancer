@@ -6,9 +6,10 @@ struct ReaderSearchDocument: Sendable {
     let fingerprint: String
     let format: ReaderFormat
     var generation = 0
+    var textVersion: Int?
 
     // Advance the affected formats when passage boundaries or normalization change.
-    var key: String { "\(format == .pdf ? 1 : 2):\(keySuffix)" }
+    var key: String { "\(textVersion ?? (format == .pdf ? 1 : 2)):\(keySuffix)" }
     var matchingVersions: String { "*:\(keySuffix)" }
 
     private var keySuffix: String {

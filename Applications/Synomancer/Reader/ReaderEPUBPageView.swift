@@ -1,3 +1,4 @@
+import NaturalLanguage
 import SwiftUI
 
 /// A native drawing surface for one page of a laid-out EPUB chapter.
@@ -5,8 +6,13 @@ struct ReaderEPUBPageView: View {
     let layout: ReaderEPUBLayout
     let index: Int
     var selection: Range<Int>?
+    var highlights: [ReaderEPUBLayout.Highlight] = []
     var onTextHit: ((ReaderEPUBLayout.Hit) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
+    var onBlankHit: (() -> Void)?
+    var onSelection: ((Range<Int>?) -> Void)?
+    var onSwipe: ((Bool) -> Void)?
+    var curlRight: Bool?
 
     var body: some View {
         if layout.pages.indices.contains(index) {
@@ -17,12 +23,36 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func draw(in context: CGContext) {
-        layout.draw(page: index, in: context, selection: selection)
+        layout.draw(page: index, in: context, selection: selection, highlights: highlights)
     }
 
     fileprivate func hit(_ point: CGPoint) {
-        if let hit = layout.hit(at: point, onPage: index) { onTextHit?(hit) }
+        if let hit = textHit(point) { onTextHit?(hit) }
         else if let point = layout.imagePoint(at: point, onPage: index) { onImageHit?(point) }
+        else { onBlankHit?() }
+    }
+
+    fileprivate func textHit(_ point: CGPoint) -> ReaderEPUBLayout.Hit? {
+        layout.hit(at: point, onPage: index)
+    }
+
+    fileprivate func word(at point: CGPoint) -> Range<Int>? {
+        guard let hit = textHit(point), !hit.isRuby else { return nil }
+        let text = layout.chapter.text.string as NSString
+        guard text.length > 0 else { return nil }
+        let position = min(hit.logicalOffset, text.length - 1)
+        let window = text.rangeOfComposedCharacterSequences(for: NSRange(max(0, position - 128)..<min(text.length, position + 128)))
+        let context = text.substring(with: window)
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = context
+        let index = String.Index(utf16Offset: position - window.location, in: context)
+        let range = NSRange(tokenizer.tokenRange(at: index), in: context)
+        if range.location != NSNotFound, range.length > 0 {
+            let word = (window.location + range.location)..<(window.location + NSMaxRange(range))
+            if word.contains(position) { return word }
+        }
+        let cluster = text.rangeOfComposedCharacterSequence(at: position)
+        return cluster.location..<NSMaxRange(cluster)
     }
 
     fileprivate var accessibilityText: String {
@@ -52,6 +82,9 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
 
     final class Surface: NSView {
         var page: ReaderEPUBPageView?
+        private var anchor: Int?
+        private var origin: CGPoint?
+        private var selecting = false
 
         override var isFlipped: Bool { true }
         override var isOpaque: Bool { true }
@@ -61,9 +94,27 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             page?.draw(in: context)
         }
 
+        override func mouseDown(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            origin = point
+            anchor = page?.textHit(point)?.logicalOffset
+            selecting = event.clickCount > 1
+            if selecting, let word = page?.word(at: point) { page?.onSelection?(word) }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            guard let origin, hypot(point.x - origin.x, point.y - origin.y) > 3,
+                  let anchor, let end = page?.textHit(point)?.logicalOffset, anchor != end else { return }
+            selecting = true
+            page?.onSelection?(min(anchor, end)..<max(anchor, end))
+        }
+
         override func mouseUp(with event: NSEvent) {
-            page?.hit(convert(event.locationInWindow, from: nil))
-            super.mouseUp(with: event)
+            if !selecting { page?.hit(convert(event.locationInWindow, from: nil)) }
+            selecting = false
+            anchor = nil
+            origin = nil
         }
     }
 }
@@ -78,18 +129,52 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         view.isOpaque = true
         view.isAccessibilityElement = true
         view.accessibilityTraits = .staticText
-        view.addGestureRecognizer(UITapGestureRecognizer(target: view, action: #selector(Surface.didTap(_:))))
+        let tap = UITapGestureRecognizer(target: view, action: #selector(Surface.didTap(_:)))
+        let select = UILongPressGestureRecognizer(target: view, action: #selector(Surface.didSelect(_:)))
+        tap.require(toFail: select)
+        view.addGestureRecognizer(tap)
+        view.addGestureRecognizer(select)
+        for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
+            let swipe = UISwipeGestureRecognizer(target: view, action: #selector(Surface.didSwipe(_:)))
+            swipe.direction = direction
+            swipe.require(toFail: select)
+            view.addGestureRecognizer(swipe)
+        }
         return view
     }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.page = page
+        view.configure(page)
         view.accessibilityLabel = page.accessibilityText
         view.setNeedsDisplay()
     }
 
     final class Surface: UIView {
-        var page: ReaderEPUBPageView?
+        private var page: ReaderEPUBPageView?
+        private var selectedWord: Range<Int>?
+        private weak var curl: ReaderWebPageCurl?
+
+        func configure(_ next: ReaderEPUBPageView) {
+            let previous = page
+            page = next
+            guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
+            curl?.finish()
+            guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
+                  previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
+            let renderer = UIGraphicsImageRenderer(size: .init(width: min(600, bounds.width),
+                                                               height: bounds.height * min(1, 600 / bounds.width)))
+            func snapshot(_ value: ReaderEPUBPageView) -> UIImage {
+                renderer.image { context in
+                    let scale = min(1, 600 / bounds.width)
+                    context.cgContext.scaleBy(x: scale, y: scale)
+                    value.draw(in: context.cgContext)
+                }
+            }
+            let overlay = ReaderWebPageCurl(image: snapshot(previous), covering: self)
+            curl = overlay
+            overlay?.reveal(snapshot(next), sweep: right ? .left : .right,
+                            paper: UIColor(cgColor: ReaderEPUBTypography.background(next.layout.configuration.appearance.theme)))
+        }
 
         override func draw(_ rect: CGRect) {
             guard let context = UIGraphicsGetCurrentContext() else { return }
@@ -98,6 +183,25 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
         @objc func didTap(_ gesture: UITapGestureRecognizer) {
             page?.hit(gesture.location(in: self))
+        }
+
+        @objc func didSwipe(_ gesture: UISwipeGestureRecognizer) {
+            page?.onSwipe?(gesture.direction == .left)
+        }
+
+        @objc func didSelect(_ gesture: UILongPressGestureRecognizer) {
+            let point = gesture.location(in: self)
+            switch gesture.state {
+            case .began:
+                selectedWord = page?.word(at: point)
+                if let selectedWord { page?.onSelection?(selectedWord) }
+            case .changed:
+                if let word = selectedWord, let hit = page?.textHit(point), !hit.isRuby {
+                    page?.onSelection?(min(word.lowerBound, hit.logicalOffset)..<max(word.upperBound, hit.logicalOffset))
+                }
+            case .ended, .cancelled, .failed: selectedWord = nil
+            default: break
+            }
         }
     }
 }

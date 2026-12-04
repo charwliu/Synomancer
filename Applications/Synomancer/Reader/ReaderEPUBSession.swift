@@ -1,0 +1,720 @@
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class ReaderEPUBSession: ReaderReflowSession {
+    private struct Address: Equatable {
+        var section: Int
+        var offset = 0
+        var point: ReaderPagePoint?
+    }
+
+    private struct Entry {
+        let item: ReaderReflowOutlineItem
+        let target: ReaderEPUBReference?
+    }
+
+    let speechID = UUID()
+    let textIndex = ReaderSearchSession()
+    var toggleReadingControls: (() -> Void)?
+    var acceptsPageArrows = true
+    private(set) var outline: [ReaderReflowOutlineItem] = []
+    private(set) var pages: [ReaderReflowOutlineItem] = []
+    private(set) var progress: ReaderReflowProgress?
+    private(set) var layout: ReaderEPUBLayout?
+    private(set) var pageIndex = 0
+    private(set) var fixed = false
+    private(set) var ready = false
+    private(set) var marks: [ReaderTextMark] = []
+    private(set) var highlights: [ReaderEPUBLayout.Highlight] = []
+    private(set) var selectedLocation: ReaderLocation?
+    private(set) var selection: Range<Int>?
+    private(set) var error: String?
+    private(set) var appearanceError: String?
+    private(set) var positionError: String?
+    private(set) var speechError: String?
+    private(set) var markError: String?
+    private(set) var searchNavigationError: String?
+    private(set) var presentation = UUID()
+    private(set) var pageTurnRight: Bool?
+    let matches: [ReaderReflowSearchItem] = []
+    let searching = false
+
+    private let library: ReaderLibrary
+    private let readingLease: ReaderReadingLease?
+    private var package: ReaderEPUBPackage?
+    private var book: ReaderBook?
+    private var revision = ""
+    private var chapter: ReaderEPUBChapter?
+    private var address: Address?
+    private var viewport = CGSize.zero
+    private var appearance = ReaderWebAppearance()
+    private var exactOpeningPosition = false
+    private var destinations: [String: ReaderEPUBReference] = [:]
+    private var spineByPath: [String: [Int]] = [:]
+    private var spineByID: [String: [Int]] = [:]
+    private var contentsEntries: [Entry] = []
+    private var pageEntries: [Entry] = []
+    private var back: [Address] = []
+    private var forward: [Address] = []
+    private var navigationID = UUID()
+    private var sessionID = UUID()
+    private var updateLocation: ((ReaderLocation, Bool, Bool) -> Void)?
+    private var didRestorePosition: (() -> Void)?
+    private var openExternal: ((URL) -> Void)?
+    @ObservationIgnored private var navigationTask: Task<Void, Never>?
+    @ObservationIgnored private var savingAppearance: Task<Void, Never>?
+
+    init(library: ReaderLibrary, readingLease: ReaderReadingLease?) {
+        self.library = library
+        self.readingLease = readingLease
+    }
+
+    @concurrent
+    static func canOpenNative(file: URL) async -> Bool {
+        // Fixed-position XHTML still needs its own viewport renderer.
+        (try? ReaderEPUBPackage(file: file).requiresFixedMarkupLayout()) != true
+    }
+
+    var canGoBack: Bool { !back.isEmpty }
+    var canGoForward: Bool { !forward.isEmpty }
+    var canGoToPreviousPage: Bool { pageIndex > 0 || neighbor(forward: false) != nil }
+    var canGoToNextPage: Bool { pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil }
+    var imagePoint: ReaderPagePoint? { address?.point }
+    var curlsPages: Bool { appearance.pageTurnEffect != .instant }
+    private func updateHighlights() {
+        guard let chapter else { highlights = []; return }
+        highlights = marks.compactMap { mark in
+            guard section(for: mark.location) == chapter.spineIndex,
+                  let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
+                  !range.isEmpty else { return nil }
+            return .init(range: range, color: mark.color)
+        }
+    }
+
+    func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> some View {
+        ReaderEPUBReadingSurface(session: self, acceptsArrows: acceptsArrows, pageMode: pageMode)
+    }
+
+    func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
+              location: @escaping (ReaderLocation, Bool, Bool) -> Void, restored: (() -> Void)?,
+              external: @escaping (URL) -> Void) async {
+        guard self.book == nil else { return }
+        self.book = book
+        let id = sessionID
+        revision = edition?.file.fingerprint ?? book.id
+        self.appearance = appearance
+        updateLocation = location
+        didRestorePosition = restored
+        openExternal = external
+        do {
+            let (package, navigation) = try await Self.readPackage(file)
+            try Task.checkCancellation()
+            guard id == sessionID else { return }
+            self.package = package
+            for index in package.spine.indices {
+                let item = package.spine[index]
+                spineByID[item.resource.id, default: []].append(index)
+                let paths = Set([item.resource.reference?.path, package.contentResource(for: item)?.reference?.path].compactMap { $0 })
+                for path in paths { spineByPath[path, default: []].append(index) }
+            }
+            installNavigation(navigation)
+            let position = initialPosition ?? book.location
+            let index = openingSection(position, package: package)
+            let chapter = try await Self.readChapter(index, package, lease: readingLease)
+            try Task.checkCancellation()
+            guard id == sessionID else { return }
+            if let position, let target = resolved(position, in: chapter) {
+                address = target
+                exactOpeningPosition = true
+            } else {
+                address = Address(section: index, offset: approximateOffset(position, in: chapter))
+            }
+            self.chapter = chapter
+            rebuild()
+            openIndex(package, book: book)
+            await reloadMarks()
+        } catch {
+            if !Task.isCancelled, id == sessionID { self.error = error.localizedDescription }
+        }
+    }
+
+    func setViewport(_ size: CGSize) {
+        let rounded = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
+        guard rounded.width >= 1, rounded.height >= 1, viewport != rounded else { return }
+        viewport = rounded
+        rebuild()
+    }
+
+    private func rebuild() {
+        guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
+        do {
+            let next = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let opens = !ready
+            install(next, at: address)
+            if opens {
+                ready = true
+                if exactOpeningPosition { didRestorePosition?() }
+                didRestorePosition = nil
+                Task { await reloadMarks() }
+            }
+            publish(reading: false)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func deactivate() {
+        cancelNavigation()
+        clearSelection()
+    }
+
+    func stop() {
+        stopReading()
+        cancelNavigation()
+        textIndex.stop()
+        sessionID = UUID()
+        savingAppearance = nil
+        package = nil
+        chapter = nil
+        book = nil
+        layout = nil
+        address = nil
+        ready = false
+        updateLocation = nil
+        didRestorePosition = nil
+        openExternal = nil
+        toggleReadingControls = nil
+        back.removeAll()
+        forward.removeAll()
+        spineByPath.removeAll()
+        spineByID.removeAll()
+        highlights.removeAll()
+        clearSelection()
+    }
+
+    private func install(_ layout: ReaderEPUBLayout, at address: Address, turnRight: Bool? = nil) {
+        let changedChapter = chapter?.spineIndex != layout.chapter.spineIndex
+        pageTurnRight = turnRight
+        self.layout = layout
+        self.address = address
+        chapter = layout.chapter
+        if changedChapter { updateHighlights() }
+        fixed = layout.chapter.imagePage != nil || package?.layout == "pre-paginated"
+        pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
+        presentation = UUID()
+        error = nil
+    }
+
+    func turnFromEdge(_ right: Bool) {
+        turn(forward: right != (progress?.rightToLeft == true), right: right)
+    }
+
+    func turnWithArrow(_ right: Bool) {
+        if selection == nil { turnFromEdge(right) }
+    }
+
+    private func turn(forward advance: Bool, right: Bool? = nil) {
+        guard ready, let layout else { return }
+        let next = pageIndex + (advance ? 1 : -1)
+        if layout.pages.indices.contains(next) {
+            cancelNavigation()
+            pageTurnRight = right
+            setPage(next, reading: true)
+        } else if let section = neighbor(forward: advance) {
+            enqueue { session, token in
+                try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max),
+                                       token: token, recordHistory: false, reading: true, right: right)
+            }
+        }
+    }
+
+    func pageScrolled(to index: Int) {
+        guard ready, index != pageIndex, layout?.pages.indices.contains(index) == true else { return }
+        cancelNavigation()
+        setPage(index, reading: true, programmatic: false)
+    }
+
+    private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true) {
+        guard let layout, layout.pages.indices.contains(index) else { return }
+        clearSelection()
+        pageIndex = index
+        let offset = layout.logicalRange(onPage: index)?.lowerBound ?? 0
+        address = Address(section: layout.chapter.spineIndex, offset: offset)
+        if programmatic { presentation = UUID() }
+        publish(reading: reading)
+    }
+
+    private func neighbor(forward advance: Bool) -> Int? {
+        guard let package, let index = address?.section else { return nil }
+        if advance { return package.spine.indices.dropFirst(index + 1).first { package.spine[$0].isLinear } }
+        return package.spine.indices.prefix(index).last { package.spine[$0].isLinear }
+    }
+
+    private func enqueue(_ operation: @escaping @MainActor (ReaderEPUBSession, UUID) async throws -> Void) {
+        cancelNavigation()
+        let id = navigationID
+        navigationTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await operation(self, id) }
+            catch is CancellationError {}
+            catch { if id == navigationID, !Task.isCancelled { positionError = error.localizedDescription } }
+        }
+    }
+
+    private func cancelNavigation() {
+        navigationTask?.cancel()
+        navigationTask = nil
+        navigationID = UUID()
+    }
+
+    @discardableResult
+    private func move(to destination: Address, chapter loaded: ReaderEPUBChapter? = nil, token: UUID, recordHistory: Bool, reading: Bool,
+                      right: Bool? = nil) async throws -> ReaderLocation? {
+        guard let package else { throw CancellationError() }
+        let chapter: ReaderEPUBChapter
+        if let loaded { chapter = loaded }
+        else { chapter = try await self.chapter(for: destination.section) }
+        try Task.checkCancellation()
+        guard navigationID == token else { throw CancellationError() }
+        var resolved = destination
+        resolved.offset = min(destination.offset, chapter.text.length)
+        let next: ReaderEPUBLayout
+        if let layout, layout.chapter.spineIndex == resolved.section { next = layout }
+        else {
+            next = try ReaderEPUBLayout(package: package, chapter: chapter,
+                                        configuration: .init(viewport: viewport, appearance: appearance))
+        }
+        if recordHistory, let previous = address, previous != resolved {
+            back.append(previous)
+            if back.count > 100 { back.removeFirst() }
+            forward.removeAll()
+        }
+        clearSelection()
+        install(next, at: resolved, turnRight: right)
+        return publish(reading: reading)
+    }
+
+    func navigate(_ direction: String, _ value: String) {
+        switch direction {
+        case "previous": turn(forward: false)
+        case "next": turn(forward: true)
+        case "back": moveInHistory(forward: false)
+        case "forward": moveInHistory(forward: true)
+        case "location":
+            if let target = destinations[value] { open(target) }
+        default: break
+        }
+    }
+
+    private func moveInHistory(forward advance: Bool) {
+        let target = advance ? forward.last : back.last
+        guard let target, let previous = address else { return }
+        enqueue { session, token in
+            try await session.move(to: target, token: token, recordHistory: false, reading: true)
+            if advance { session.forward.removeLast(); session.back.append(previous) }
+            else { session.back.removeLast(); session.forward.append(previous) }
+        }
+    }
+
+    private func open(_ target: ReaderEPUBReference) {
+        guard let index = section(forPath: target.path) else { showMissingPosition(); return }
+        enqueue { session, token in
+            let chapter = try await session.chapter(for: index)
+            let offset: Int
+            if let fragment = target.fragment {
+                if let element = chapter.element(withFragment: fragment) { offset = element.range.lowerBound }
+                else if let range = chapter.logicalRange(for: fragment) { offset = range.lowerBound }
+                else { session.showMissingPosition(); return }
+            } else { offset = 0 }
+            try await session.move(to: Address(section: index, offset: offset), chapter: chapter,
+                                   token: token, recordHistory: true, reading: true)
+        }
+    }
+
+    @discardableResult
+    func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation? {
+        guard ready, let index = section(for: location) else { showMissingPosition(); return nil }
+        cancelNavigation()
+        let token = navigationID
+        do {
+            let chapter = try await chapter(for: index)
+            try Task.checkCancellation()
+            guard token == navigationID else { return nil }
+            guard let anchor = resolved(location, in: chapter) else { showMissingPosition(); return nil }
+            let result = try await move(to: anchor, chapter: chapter, token: token, recordHistory: true, reading: recordsReading)
+            if let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision), !range.isEmpty {
+                selection = range
+            }
+            return result
+        } catch is CancellationError { return nil }
+        catch {
+            if token == navigationID, !Task.isCancelled { positionError = error.localizedDescription }
+            return nil
+        }
+    }
+
+    private func chapter(for index: Int) async throws -> ReaderEPUBChapter {
+        if let chapter, chapter.spineIndex == index { return chapter }
+        guard let package else { throw CancellationError() }
+        return try await Self.readChapter(index, package, lease: readingLease)
+    }
+
+    private func section(for position: ReaderLocation) -> Int? {
+        guard let package else { return nil }
+        if position.publicationRevision == nil || position.publicationRevision == revision,
+           let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
+           let index = package.spine.firstIndex(where: {
+               $0.cfiSteps.map(\.index) == cfi.package.map(\.index)
+                   && zip(cfi.package, $0.cfiSteps).allSatisfy { stored, actual in stored.id == nil || stored.id == actual.id }
+           }) { return index }
+        if let spineID = position.spineID, let indices = spineByID[spineID], indices.count == 1 {
+            return indices[0]
+        }
+        if let resource = position.resource {
+            if let index = section(forPath: resource, preferCurrent: false) { return index }
+            if let decoded = resource.removingPercentEncoding { return section(forPath: decoded, preferCurrent: false) }
+        }
+        return nil
+    }
+
+    private func section(forPath path: String, preferCurrent: Bool = true) -> Int? {
+        let key = path.precomposedStringWithCanonicalMapping
+        guard let indices = spineByPath[key] else { return nil }
+        if preferCurrent, let current = address?.section, indices.contains(current) { return current }
+        return preferCurrent || indices.count == 1 ? indices.first : nil
+    }
+
+    private func resolved(_ location: ReaderLocation, in chapter: ReaderEPUBChapter) -> Address? {
+        if chapter.imagePage != nil, location.publicationRevision == nil || location.publicationRevision == revision,
+           let point = location.pagePoint, (0...1).contains(point.x), (0...1).contains(point.y) {
+            return Address(section: chapter.spineIndex, point: point)
+        }
+        return ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision).map {
+            Address(section: chapter.spineIndex, offset: $0.lowerBound)
+        }
+    }
+
+    private func openingSection(_ position: ReaderLocation?, package: ReaderEPUBPackage) -> Int {
+        if let position {
+            if let index = section(for: position) { return index }
+            if let fraction = position.progression, (0...1).contains(fraction) {
+                return min(package.spine.count - 1, Int(fraction * Double(package.spine.count)))
+            }
+        }
+        return package.spine.firstIndex(where: \.isLinear) ?? 0
+    }
+
+    private func approximateOffset(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter) -> Int {
+        guard let position else { return 0 }
+        let fraction: Double
+        if let section = position.sectionProgression, (0...1).contains(section) { fraction = section }
+        else if let progress = position.progression, (0...1).contains(progress), let package {
+            fraction = min(1, max(0, progress * Double(package.spine.count) - Double(chapter.spineIndex)))
+        } else { fraction = 0 }
+        let offset = Int(fraction * Double(chapter.text.length))
+        return chapter.text.isScalarBoundary(offset) ? offset : max(0, offset - 1)
+    }
+
+    private func showMissingPosition() {
+        positionError = String(localized: "This saved position could not be located. Its original anchor was kept.")
+    }
+
+    @discardableResult
+    private func publish(reading: Bool) -> ReaderLocation? {
+        guard let address, let package, let chapter, let layout else { return nil }
+        let entry = navigationEntry(contentsEntries, in: chapter, offset: address.offset)
+        let page = navigationEntry(pageEntries, in: chapter, offset: address.offset)
+        let atEnd = address.section == package.spine.lastIndex(where: \.isLinear) && pageIndex == layout.pages.count - 1
+        let location: ReaderLocation?
+        if chapter.imagePage != nil {
+            let point = address.point ?? ReaderPagePoint(x: 0.5, y: 0.5)
+            let fraction = atEnd ? 1 : Double(address.section) / Double(package.spine.count)
+            location = ReaderLocation(resource: chapter.reference.path, spineID: package.spine[address.section].resource.id,
+                                      selectorVersion: 1, publicationRevision: revision, progression: fraction,
+                                      reachedPublicationEnd: atEnd, pagePoint: point)
+        } else {
+            location = ReaderEPUBAnchor.location(in: chapter, range: address.offset..<address.offset,
+                                                 revision: revision, spineID: package.spine[address.section].resource.id,
+                                                 sectionCount: package.spine.count, reachedEnd: atEnd)
+        }
+        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
+                                       pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
+                                       fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
+        if let location { updateLocation?(location, atEnd && reading, reading) }
+        return location
+    }
+
+    private func installNavigation(_ navigation: ReaderEPUBPackage.Navigation) {
+        var nextID = 0
+        destinations = [:]
+        func flatten(_ entries: [ReaderEPUBPackage.NavigationItem], depth: Int = 0, into result: inout [Entry]) {
+            for entry in entries {
+                let id = nextID
+                nextID += 1
+                let href = entry.target.map { target -> String in
+                    let value = "entry-\(id)"
+                    destinations[value] = target
+                    return value
+                }
+                result.append(Entry(item: .init(id: id, label: entry.title, href: href, progressID: id, depth: depth),
+                                    target: entry.target))
+                flatten(entry.children, depth: depth + 1, into: &result)
+            }
+        }
+        var contents: [Entry] = []
+        var printPages: [Entry] = []
+        flatten(navigation.contents, into: &contents)
+        flatten(navigation.pages, into: &printPages)
+        contentsEntries = contents
+        pageEntries = printPages
+        outline = contents.map(\.item)
+        pages = printPages.map(\.item)
+    }
+
+    private func navigationEntry(_ entries: [Entry], in chapter: ReaderEPUBChapter, offset: Int) -> ReaderReflowOutlineItem? {
+        var last: (section: Int, offset: Int, item: ReaderReflowOutlineItem)?
+        for entry in entries {
+            guard let target = entry.target, let index = section(forPath: target.path), index <= chapter.spineIndex else { continue }
+            let point: Int
+            if index == chapter.spineIndex, let fragment = target.fragment {
+                guard let element = chapter.element(withFragment: fragment), element.range.lowerBound <= offset else { continue }
+                point = element.range.lowerBound
+            } else { point = 0 }
+            if let last, (index, point) < (last.section, last.offset) { continue }
+            last = (index, point, entry.item)
+        }
+        return last?.item
+    }
+
+    func tap(_ hit: ReaderEPUBLayout.Hit) {
+        guard let chapter else { return }
+        if selection != nil { clearSelection(); return }
+        if let link = chapter.elements.last(where: { $0.link != nil && $0.range.contains(hit.logicalOffset) })?.link {
+            switch link {
+            case .book(let target): open(target)
+            case .web(let url): if ReaderExternalLink.isWebURL(url) { openExternal?(url) }
+            }
+            return
+        }
+        tapBlank()
+    }
+
+    func tapBlank() {
+        if selection != nil { clearSelection() }
+        else { toggleReadingControls?() }
+    }
+
+    func tapImage(at point: ReaderPagePoint) {
+        address?.point = point
+        publish(reading: false)
+        tapBlank()
+    }
+
+    func imagePanned(to center: CGPoint) {
+        guard let point = layout?.imagePoint(at: center, onPage: pageIndex) else { return }
+        address?.point = point
+        publish(reading: true)
+    }
+
+    func select(_ range: Range<Int>?) {
+        guard let chapter, let package, let range, !range.isEmpty else { clearSelection(); return }
+        selection = range
+        selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
+                                                      spineID: package.spine[chapter.spineIndex].resource.id,
+                                                      sectionCount: package.spine.count)
+    }
+
+    private func clearSelection() {
+        selection = nil
+        selectedLocation = nil
+    }
+
+    func loadAppearance(for bookID: String) async -> ReaderWebAppearance {
+        do { return try await library.webAppearance(for: bookID) }
+        catch {
+            if !Task.isCancelled { appearanceError = error.localizedDescription }
+            return .init()
+        }
+    }
+
+    func applyAppearance(_ settings: ReaderWebAppearance) {
+        guard let book, appearance != settings else { return }
+        appearance = settings
+        cancelNavigation()
+        rebuild()
+        savingAppearance?.cancel()
+        savingAppearance = Task { [weak self, library] in
+            do {
+                try await library.saveWebAppearance(settings, for: book.id, expectedGeneration: book.generation.number)
+            } catch {
+                if !Task.isCancelled { self?.appearanceError = error.localizedDescription }
+            }
+        }
+    }
+
+    func resetMagnification() {
+        if fixed { presentation = UUID() }
+    }
+
+    func readAloud(selection: String? = nil) {
+        guard let chapter, let address else { return }
+        speechError = nil
+        let range = selection.flatMap { chapter.logicalRange(for: $0) } ?? (address.offset..<chapter.text.length)
+        let text = chapter.text.string as NSString
+        let segments = chapter.text.paragraphs.compactMap { paragraph -> SpeechSynthesizer.ReadingSegment? in
+            let start = max(range.lowerBound, paragraph.lowerBound)
+            let end = min(range.upperBound, paragraph.upperBound)
+            guard start < end else { return nil }
+            let language = chapter.elements.last { $0.range.contains(start) }?.language ?? package?.language
+            return .init(text: text.substring(with: NSRange(start..<end)), language: language)
+        }
+        guard !segments.isEmpty else {
+            speechError = String(localized: "There is no readable text at this position.")
+            return
+        }
+        do { try SpeechSynthesizer.shared.read(segments, for: speechID) }
+        catch { speechError = error.localizedDescription }
+    }
+
+    func stopReading() { SpeechSynthesizer.shared.stopReading(for: speechID) }
+    func search(_ query: String) {
+        clearSelection()
+        textIndex.search(query.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    func cancelSearch() { textIndex.cancel() }
+
+    private func openIndex(_ package: ReaderEPUBPackage, book: ReaderBook) {
+        let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: .epub,
+                                            generation: book.generation.number, textVersion: 3)
+        textIndex.open(.init(document: document, unitCount: package.spine.count, library: library) { [readingLease] index in
+            let chapter = try await Self.readChapter(index, package, lease: readingLease)
+            let text = chapter.text.string as NSString
+            return chapter.text.paragraphs.map { text.substring(with: NSRange($0)) }
+        })
+    }
+
+    func openSearchHit(_ hit: ReaderSearchHit) {
+        enqueue { session, token in
+            let chapter = try await session.chapter(for: hit.unit)
+            guard chapter.text.paragraphs.indices.contains(hit.passage), hit.range.location >= 0, hit.range.length > 0 else {
+                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+                return
+            }
+            let base = chapter.text.paragraphs[hit.passage]
+            guard hit.range.location <= base.count, hit.range.length <= base.count - hit.range.location else {
+                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+                return
+            }
+            let start = base.lowerBound + hit.range.location
+            let range = start..<start + hit.range.length
+            guard (chapter.text.string as NSString).substring(with: NSRange(range)) == hit.match else {
+                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+                return
+            }
+            try await session.move(to: Address(section: hit.unit, offset: start), chapter: chapter,
+                                   token: token, recordHistory: true, reading: true)
+            session.selection = range
+        }
+    }
+
+    func reloadMarks() async {
+        guard ready, let book else { return }
+        let id = sessionID
+        do {
+            let updated = try await library.textMarks(for: book.id).sorted { $0.id < $1.id }
+            if id == sessionID, marks != updated {
+                marks = updated
+                updateHighlights()
+            }
+        } catch {
+            if id == sessionID { markError = error.localizedDescription }
+        }
+    }
+
+    func addTextMark(color: ReaderTextMark.Color) {
+        guard let book, let selectedLocation else { return }
+        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color), existing: false)
+    }
+
+    func saveTextMark(_ mark: ReaderTextMark, existing: Bool) {
+        guard let book, book.id == mark.bookID else { return }
+        var scoped = mark
+        scoped.libraryGeneration = book.libraryGeneration
+        updateMarks {
+            if existing { try await self.library.updateTextMark(mark.id, note: mark.note, color: mark.color) }
+            else { try await self.library.saveTextMark(scoped) }
+        }
+    }
+
+    func removeTextMark(_ mark: ReaderTextMark) {
+        updateMarks { try await self.library.deleteTextMark(mark.id) }
+    }
+
+    func relocateTextMark(_ mark: ReaderTextMark) {
+        guard let book, let selectedLocation, book.id == mark.bookID else { return }
+        updateMarks { try await self.library.relocateTextMark(mark.id, in: book.generation, to: selectedLocation) }
+    }
+
+    private func updateMarks(_ perform: @escaping @MainActor () async throws -> Void) {
+        let id = sessionID
+        Task {
+            do {
+                try await perform()
+                if id == sessionID { await reloadMarks() }
+                ReaderCloudController.shared.requestSync()
+            } catch {
+                if id == sessionID { markError = error.localizedDescription }
+            }
+        }
+    }
+
+    func selectionText(_ selector: String) async -> String? {
+        guard let chapter, let range = chapter.logicalRange(for: selector), !range.isEmpty else { return nil }
+        return (chapter.text.string as NSString).substring(with: NSRange(range))
+    }
+
+    func exportNotes(title: String) async throws -> ReaderMarkdownNotes {
+        let id = sessionID
+        var cached: ReaderEPUBChapter?
+        var entries: [ReaderMarkdownNotes.Entry] = []
+        for mark in marks.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
+            try Task.checkCancellation()
+            var quote: String?
+            if let index = section(for: mark.location) {
+                let source: ReaderEPUBChapter?
+                if let cached, cached.spineIndex == index { source = cached }
+                else { source = try? await chapter(for: index); cached = source }
+                if let source, let range = ReaderEPUBAnchor.resolve(mark.location, in: source, revision: revision), !range.isEmpty {
+                    quote = (source.text.string as NSString).substring(with: NSRange(range))
+                }
+            }
+            guard id == sessionID else { throw CancellationError() }
+            var reference = mark.createdAt.formatted(date: .abbreviated, time: .shortened)
+            if quote == nil && mark.location.mayHaveTruncatedQuote { reference += " · " + String(localized: "Saved excerpt only") }
+            entries.append(.init(reference: reference, quote: quote ?? mark.location.quote, note: mark.note))
+        }
+        try Task.checkCancellation()
+        return ReaderMarkdownNotes(title: title, entries: entries)
+    }
+
+    func clearAppearanceError() { appearanceError = nil }
+    func clearPositionError() { positionError = nil }
+    func clearSpeechError() { speechError = nil }
+    func clearMarkError() { markError = nil }
+    func clearSearchNavigationError() { searchNavigationError = nil }
+
+    @concurrent
+    private static func readPackage(_ file: URL) async throws -> (ReaderEPUBPackage, ReaderEPUBPackage.Navigation) {
+        let package = try ReaderEPUBPackage(file: file)
+        let navigation = (try? package.navigation()) ?? .init(contents: [], pages: [])
+        try Task.checkCancellation()
+        return (package, navigation)
+    }
+
+    @concurrent
+    private static func readChapter(_ index: Int, _ package: ReaderEPUBPackage, lease: ReaderReadingLease?) async throws -> ReaderEPUBChapter {
+        try withExtendedLifetime(lease) { try package.chapter(at: index) }
+    }
+}

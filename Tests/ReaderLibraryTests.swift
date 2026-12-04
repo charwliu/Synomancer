@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBAnchors(in: root)
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
         header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
@@ -2205,6 +2206,55 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    private static func checkNativeEPUBAnchors(in root: URL) throws {
+        let passage = "書庫 Café🙂 ＆ 範圍"
+        let markup = """
+            <html><body><p>One \(passage) end.</p><p>Two \(passage) then.</p>
+            <p>Original chapter anchor</p></body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Native anchors", chapterMarkup: markup)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let text = chapter.text.string as NSString
+        let first = text.range(of: passage)
+        let second = text.range(of: passage, options: .backwards)
+        let firstRange = first.location..<NSMaxRange(first)
+        let secondRange = second.location..<NSMaxRange(second)
+        guard var current = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: "original",
+                                                       spineID: "chapter", sectionCount: 1) else {
+            preconditionFailure("Missing native selection anchor")
+        }
+        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == secondRange)
+        current.prefix = "Two"
+        current.suffix = "then."
+        current.selector = chapter.selector(for: firstRange)
+        // On this revision the quote agrees with a valid structural address, even if repeated.
+        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == firstRange)
+        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "revised") == secondRange)
+        current.prefix = nil
+        current.suffix = nil
+        precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "revised") == nil)
+
+        let decomposed = try makeEPUB(in: root, name: "Canonical anchors",
+                                     chapterMarkup: "<html><body><p>Cafe\u{0301}🙂  脚注结尾</p></body></html>")
+        let composed = try ReaderEPUBPackage(file: decomposed).chapter(at: 0)
+        let hint = ReaderLocation(selector: "unsupported", resource: "chapter.xhtml", publicationRevision: "older",
+                                  quote: "Café🙂 脚注结尾")
+        precondition(ReaderEPUBAnchor.resolve(hint, in: composed, revision: "changed") == 0..<composed.text.length)
+
+        let longBody = "开始" + String(repeating: "書庫 ", count: 1600) + "结束"
+        let longFile = try makeEPUB(in: root, name: "Native large excerpt", chapterMarkup: "<html><body><p>\(longBody)</p></body></html>")
+        let partlySaved = try ReaderEPUBPackage(file: longFile).chapter(at: 0)
+        guard var extended = ReaderEPUBAnchor.location(in: partlySaved, range: 0..<partlySaved.text.length, revision: "before",
+                                                        spineID: "chapter", sectionCount: 1), let extent = extended.quoteExtent else {
+            preconditionFailure("Missing long quotation extent")
+        }
+        precondition(ReaderEPUBAnchor.resolve(extended, in: partlySaved, revision: "after") == 0..<partlySaved.text.length)
+        extended.quoteExtent = ReaderQuoteExtent(length: extent.length, tail: extent.tail, checksum: extent.checksum &+ 1)
+        precondition(ReaderEPUBAnchor.resolve(extended, in: partlySaved, revision: "after") == nil)
+        print("Native EPUB anchor matching, Unicode normalization, duplicate quote recovery and long excerpt verification passed")
     }
 
     private static func checkNativeEPUBLayout(in root: URL) throws {
