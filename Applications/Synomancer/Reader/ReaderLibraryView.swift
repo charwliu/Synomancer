@@ -764,9 +764,9 @@ struct ReaderLibraryView: View {
         } else {
             Button("Open", systemImage: "book") { open(book) }
             if cloud.enabled {
-                if !snapshot.localBooks.contains(book.id) {
+                if !snapshot.localBooks.contains(book.id), let library = snapshotLibrary, let account = snapshotRevision {
                     Button("Download for Offline Reading", systemImage: "arrow.down.circle") {
-                        perform(sync: false) { try await cloud.downloadForOfflineReading(book) }
+                        perform(sync: false) { try await cloud.downloadForOfflineReading(book, library: library, account: account) }
                     }.disabled(isDownloading(book))
                 }
                 if snapshot.booksWithRemovableFiles.contains(book.id), snapshot.cloudBooks.contains(book.id),

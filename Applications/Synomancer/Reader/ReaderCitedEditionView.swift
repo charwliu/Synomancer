@@ -89,12 +89,11 @@ struct ReaderCitedEditionView: View {
             do {
                 switch edition.content {
                 case .original:
-                    if let local = try? await library.file(for: edition.book) { file = local }
-                    else { file = try await cloud.file(for: edition.book) }
+                    file = try await cloud.file(for: edition.book, library: library, account: presentation.account)
                 case .pdf(let revision):
-                    file = try await cloud.file(for: revision, library: library)
+                    file = try await cloud.file(for: revision, library: library, account: presentation.account)
                 case .epub(let revision):
-                    file = try await cloud.file(for: revision, library: library)
+                    file = try await cloud.file(for: revision, library: library, account: presentation.account)
                 }
             } catch {
                 try Task.checkCancellation()

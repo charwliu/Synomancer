@@ -530,12 +530,14 @@ actor ReaderLibrary {
     }
 
     func installCloudEdition(_ source: URL, for edition: ReaderDerivedEPUB) throws -> URL {
+        try Task.checkCancellation()
         let target = try derivedFile(edition.file)
         let stage = target.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).download")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (hash, bytes) = try Self.copyAndHash(source: source, destination: stage)
         guard hash == edition.file.fingerprint, bytes == edition.file.bytes,
               try Self.detectFormat(stage, size: bytes) == .epub else { throw ReaderFailure.invalidEdition }
+        try Task.checkCancellation()
         return try store().transaction {
             guard try canDownload(edition.generation), try derivedEPUB(edition.id, for: edition.generation) == edition
             else { throw ReaderFailure.missingBook }
@@ -1119,6 +1121,7 @@ actor ReaderLibrary {
     }
 
     func installCloudRevision(_ source: URL, for revision: ReaderPDFRevision) throws -> URL {
+        try Task.checkCancellation()
         guard try canDownload(.init(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)),
               try pdfRevision(revision.id, for: revision.bookID) == revision else { throw ReaderFailure.missingBook }
         let target = try revisionFile(for: revision.file)
@@ -1133,6 +1136,7 @@ actor ReaderLibrary {
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: revision.pages),
               ReaderPDFAnnotations.detachSnapshot(manifest, from: document, pages: revision.pages).count == manifest.count
         else { throw ReaderFailure.invalidCloudData }
+        try Task.checkCancellation()
         try FileManager.default.moveItem(at: stage, to: target)
         return target
     }
@@ -1149,6 +1153,7 @@ actor ReaderLibrary {
     }
 
     func installCloudFile(_ source: URL, for book: ReaderBook) throws -> URL {
+        try Task.checkCancellation()
         guard book.generation.isValid else { throw ReaderFailure.invalidCloudData }
         guard try canDownload(book.generation) else { throw ReaderFailure.missingBook }
         let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
@@ -1160,9 +1165,81 @@ actor ReaderLibrary {
         guard hash == book.id, size == book.bytes, try Self.detectFormat(stage, size: size) == book.format else {
             throw ReaderFailure.invalidCloudData
         }
+        try Task.checkCancellation()
         try FileManager.default.moveItem(at: stage, to: target)
         try confirmCloudOriginal(book.generation)
         return target
+    }
+
+    enum OfflineFile: Sendable {
+        case original(ReaderBook)
+        case pdf(ReaderPDFRevision)
+        case epub(ReaderDerivedEPUB)
+    }
+
+    func prepareOfflineReading(_ scope: ReaderBookGeneration,
+                               download: @Sendable (OfflineFile) async throws -> Void) async throws {
+        let partition = partitionRevision
+        let lease = try acquireReadingLease(for: scope)
+        defer { withExtendedLifetime(lease) {} }
+        let book = try offlineBook(scope, partition: partition)
+        try await ensureOfflineFile(.original(book), download: download)
+
+        while true {
+            let selected = try offlineBook(scope, partition: partition)
+            let revision = try selectedOfflineRevision(of: selected)
+            do {
+                if let revision { try await ensureOfflineFile(revision, download: download) }
+            } catch {
+                let current = try offlineBook(scope, partition: partition)
+                if current.pdfRevisionID != selected.pdfRevisionID || current.epubRevisionID != selected.epubRevisionID {
+                    continue
+                }
+                throw error
+            }
+            let current = try offlineBook(scope, partition: partition)
+            if current.pdfRevisionID == selected.pdfRevisionID && current.epubRevisionID == selected.epubRevisionID {
+                _ = try file(for: current)
+                return
+            }
+        }
+    }
+
+    private func offlineBook(_ scope: ReaderBookGeneration, partition: UUID) throws -> ReaderBook {
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard let book = try store().read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.removedAt == nil else { throw ReaderFailure.missingBook }
+        return book
+    }
+
+    private func selectedOfflineRevision(of book: ReaderBook) throws -> OfflineFile? {
+        if let id = book.pdfRevisionID {
+            guard let revision = try pdfRevision(id, for: book.id) else { throw ReaderFailure.cloudFileNotReady }
+            return .pdf(revision)
+        }
+        if let id = book.epubRevisionID {
+            guard let edition = try derivedEPUB(id, for: book.generation) else { throw ReaderFailure.cloudFileNotReady }
+            return .epub(edition)
+        }
+        return nil
+    }
+
+    private func ensureOfflineFile(_ request: OfflineFile,
+                                   download: @Sendable (OfflineFile) async throws -> Void) async throws {
+        func checkFile() throws {
+            switch request {
+            case .original(let book): _ = try file(for: book)
+            case .pdf(let revision): _ = try file(for: revision)
+            case .epub(let edition): _ = try file(for: edition)
+            }
+        }
+        do { try checkFile() }
+        catch ReaderFailure.missingBook {
+            try await download(request)
+            try Task.checkCancellation()
+            try checkFile()
+        }
     }
 
     func removeDownloadedFile(_ book: ReaderBook) throws {

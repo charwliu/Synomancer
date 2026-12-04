@@ -213,10 +213,10 @@ struct ReaderBookView: View {
                     if let id = target.epubRevisionID {
                         guard let derived = try await resolvedLibrary.derivedEPUB(id, for: target.generation)
                         else { throw ReaderFailure.cloudFileNotReady }
-                        let url = try await cloud.file(for: derived, library: resolvedLibrary)
+                        let url = try await cloud.file(for: derived, library: resolvedLibrary, account: expected)
                         result = .success((url, derived, lease))
                     } else {
-                        let url = try await cloud.file(for: target)
+                        let url = try await cloud.file(for: target, library: resolvedLibrary, account: expected)
                         result = .success((url, nil, lease))
                     }
                 } catch {

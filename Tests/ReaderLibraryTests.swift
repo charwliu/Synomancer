@@ -135,6 +135,7 @@ struct ReaderLibraryTests {
         try await checkSynchronizedReadingPositions(root: temporary.appending(path: "Position Sync"), source: first)
         try await checkManualReadingStatusSync(root: temporary.appending(path: "Status Sync"), source: first)
         try await checkConcurrentCollectionMoves(root: temporary.appending(path: "Collection Sync"))
+        try await checkOfflineReadingTracksSelectedRevision(in: temporary.appending(path: "Offline Revision Download"))
         try await checkWebAppearance(library, root: home, first: one, second: two)
         let original = try Data(contentsOf: first)
         let stored = try await library.file(for: one)
@@ -7783,8 +7784,16 @@ struct ReaderLibraryTests {
         try await peer.removeDownloadedFile(selected)
         precondition(!FileManager.default.fileExists(atPath: editionOnly.path))
 
-        _ = try await peer.installCloudFile(original, for: selected)
-        let peerFile = try await peer.installCloudEdition(epub, for: edition)
+        try await peer.prepareOfflineReading(kindle.generation) { request in
+            switch request {
+            case .original(let selected): _ = try await peer.installCloudFile(original, for: selected)
+            case .epub(let requested):
+                precondition(requested == edition)
+                _ = try await peer.installCloudEdition(epub, for: requested)
+            case .pdf: preconditionFailure("An AZW3 requested a PDF revision")
+            }
+        }
+        let peerFile = try await peer.file(for: edition)
         let peerBytes = try Data(contentsOf: peerFile)
         let peerSnapshot = try await peer.snapshot()
         precondition(peerBytes == bytes && peerSnapshot.localBooks.contains(kindle.id))
@@ -9469,6 +9478,107 @@ struct ReaderLibraryTests {
                          && insertion.position.lexicographicallyPrecedes(upper.position))
             lower = insertion
         }
+    }
+
+    private static func checkOfflineReadingTracksSelectedRevision(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let files = (0..<4).map { root.appending(path: "Revision \($0).pdf") }
+        for (index, file) in files.enumerated() { try makePDF(file, pages: 4 - index) }
+        let origin = ReaderLibrary(root: root.appending(path: "Source"))
+        let book = try await origin.importBook(from: files[0])
+        let pages = ReaderPDFAnchor.originalPages(count: 4)
+        let first = try await origin.savePDFRevision(from: files[1], bookID: book.id, expectedParent: nil,
+                                                     pages: Array(pages.prefix(3)))
+        let second = try await origin.savePDFRevision(from: files[2], bookID: book.id, expectedParent: first.id,
+                                                      pages: Array(pages.prefix(2)))
+        let third = try await origin.savePDFRevision(from: files[3], bookID: book.id, expectedParent: second.id,
+                                                     pages: Array(pages.prefix(1)))
+
+        @Sendable func recordSelecting(_ revision: ReaderPDFRevision) throws -> ReaderRemoteRecord {
+            var selected = book
+            selected.pdfRevisionID = revision.id
+            return try remote(selected, kind: .book, id: book.id, version: UUID().uuidString)
+        }
+
+        let peer = ReaderLibrary(root: root.appending(path: "Receiver"))
+        let catalog = try [first, second, third].map { revision in
+            try remote(revision, kind: .pdfRevision, id: revision.id, version: UUID().uuidString)
+        }
+        _ = try await peer.applyCloudCatalogPage(catalog + [try recordSelecting(first)], account: "offline", checkpoint: Data([1]))
+
+        // Returning from a transfer is insufficient if the promised file never arrived.
+        do {
+            try await peer.prepareOfflineReading(book.generation) { request in
+                if case .original(let selected) = request {
+                    _ = try await peer.installCloudFile(files[0], for: selected)
+                }
+            }
+            preconditionFailure("A missing selected PDF revision was reported ready")
+        } catch ReaderFailure.missingBook {}
+        let partial = try await peer.snapshot()
+        precondition(partial.localOriginals == [book.id] && partial.localBooks.isEmpty)
+
+        actor Transfers {
+            private(set) var ids: [String] = []
+            func add(_ id: String) { ids.append(id) }
+        }
+        let transfers = Transfers()
+        try await peer.prepareOfflineReading(book.generation) { request in
+            guard case .pdf(let revision) = request else {
+                preconditionFailure("An existing original was requested again")
+            }
+            await transfers.add(revision.id)
+            if revision.id == first.id {
+                do {
+                    try await peer.removeDownloadedFile(book)
+                    preconditionFailure("The original was evicted during its offline download")
+                } catch ReaderFailure.bookOpenForReading {}
+                _ = try await peer.applyCloudCatalogPage([try recordSelecting(second)],
+                                                         account: "offline", checkpoint: Data([2]))
+                throw ReaderFailure.cloudFileNotReady // This transfer was superseded.
+            } else if revision.id == second.id {
+                _ = try await peer.installCloudRevision(files[2], for: revision)
+                _ = try await peer.applyCloudCatalogPage([try recordSelecting(third)],
+                                                         account: "offline", checkpoint: Data([3]))
+            } else {
+                precondition(revision.id == third.id)
+                _ = try await peer.installCloudRevision(files[3], for: revision)
+            }
+        }
+        let order = await transfers.ids
+        precondition(order == [first.id, second.id, third.id])
+        let ready = try await peer.snapshot()
+        precondition(ready.books.first?.pdfRevisionID == third.id && ready.localBooks == [book.id])
+        let selectedFile = try await peer.file(for: third)
+        let actualBytes = try Data(contentsOf: selectedFile)
+        let expectedBytes = try Data(contentsOf: files[3])
+        precondition(actualBytes == expectedBytes)
+        try await peer.prepareOfflineReading(book.generation) { _ in preconditionFailure("A local file was downloaded twice") }
+
+        try await peer.removeDownloadedFile(book)
+        let (entered, signal) = AsyncStream<Void>.makeStream()
+        let pending = Task {
+            defer { signal.finish() }
+            try await peer.prepareOfflineReading(book.generation) { _ in
+                signal.yield(())
+                try await Task.sleep(for: .seconds(10))
+                preconditionFailure("The cancelled transfer finished")
+            }
+        }
+        var arrivals = entered.makeAsyncIterator()
+        guard await arrivals.next() != nil else {
+            try await pending.value
+            preconditionFailure("Missing in-flight offline transfer")
+        }
+        pending.cancel()
+        do {
+            try await pending.value
+            preconditionFailure("Cancelled offline download completed")
+        } catch is CancellationError {}
+        try await peer.removeDownloadedFile(book)
+        let cancelled = try await peer.snapshot()
+        precondition(cancelled.localBooks.isEmpty && cancelled.localOriginals.isEmpty)
+        print("Offline PDF downloads followed a changing catalog selection, checked installed bytes and released the eviction lease")
     }
 
     private static func checkCloudDownload(_ root: URL, source: URL, mismatched: URL, book: ReaderBook) async throws {

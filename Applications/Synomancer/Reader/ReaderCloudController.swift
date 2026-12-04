@@ -21,7 +21,18 @@ final class ReaderCloudController {
     private(set) var status: String?
     private(set) var libraryRevision = UUID()
     private(set) var progressRevision = UUID()
-    var downloading: Set<String> { Set(downloadTasks.keys.map(\.bookID)) }
+    var downloading: Set<String> {
+        Set((Array(offlineDownloads.keys) + Array(fileDownloads.keys)).compactMap {
+            if $0.account == libraryRevision, case .original(let scope) = $0.file { return scope.bookID }
+            return nil
+        })
+    }
+    var downloadingRevisions: Set<String> {
+        Set(fileDownloads.keys.compactMap {
+            if $0.account == libraryRevision, case .revision(let id) = $0.file { return id }
+            return nil
+        })
+    }
     private var session: ReaderCloudSession?
     private var connectionTask: Task<Void, Never>?
     private var scheduled: Task<Void, Never>?
@@ -30,9 +41,18 @@ final class ReaderCloudController {
     private var generation = UUID()
     private var accountObserver: (any NSObjectProtocol)?
     private var connecting: Task<ReaderCloudSession, Error>?
-    private var downloadTasks: [ReaderBookGeneration: Task<URL, Error>] = [:]
-    private var revisionDownloads: [String: Task<URL, Error>] = [:]
-    private(set) var downloadingRevisions: Set<String> = []
+    private struct DownloadKey: Hashable {
+        enum File: Hashable {
+            case original(ReaderBookGeneration)
+            case revision(String)
+        }
+
+        let account: UUID
+        let file: File
+    }
+
+    private var fileDownloads: [DownloadKey: Task<URL, Error>] = [:]
+    private var offlineDownloads: [DownloadKey: Task<Void, Error>] = [:]
 
     private init() {}
 
@@ -145,88 +165,108 @@ final class ReaderCloudController {
         retryDelay = 2
     }
 
-    func file(for book: ReaderBook) async throws -> URL {
-        do { return try await ReaderLibrary.shared.file(for: book) }
-        catch ReaderFailure.missingBook where enabled {
-            let scope = book.generation
-            if let pending = downloadTasks[scope] { return try await pending.value }
-            let token = generation
-            let task = Task {
-                let session = try await sessionForAccount(token)
-                return try await session.download(book)
-            }
-            downloadTasks[scope] = task
-            defer {
-                if token == generation {
-                    downloadTasks.removeValue(forKey: scope)
-                }
-            }
-            let result = try await task.value
-            guard token == generation else { throw ReaderFailure.cloudAccountChanged }
-            return result
+    func file(for book: ReaderBook, library: ReaderLibrary, account: UUID) async throws -> URL {
+        try await readingFile(.original(book.generation), account: account) {
+            try await library.file(for: book)
+        } download: {
+            try await $0.download(book)
         }
     }
 
-    func file(for revision: ReaderPDFRevision, library: ReaderLibrary) async throws -> URL {
-        do { return try await library.file(for: revision) }
-        catch ReaderFailure.missingBook where enabled {
-            return try await downloadRevision(revision.id) { try await $0.download(revision) }
+    func file(for revision: ReaderPDFRevision, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
+        try await readingFile(.revision(revision.id), account: account ?? libraryRevision) {
+            try await library.file(for: revision)
+        } download: {
+            try await $0.download(revision)
         }
     }
 
-    func file(for edition: ReaderDerivedEPUB, library: ReaderLibrary) async throws -> URL {
-        do { return try await library.file(for: edition) }
-        catch ReaderFailure.missingBook where enabled {
-            return try await downloadRevision(edition.id) { try await $0.download(edition) }
+    func file(for edition: ReaderDerivedEPUB, library: ReaderLibrary, account: UUID? = nil) async throws -> URL {
+        try await readingFile(.revision(edition.id), account: account ?? libraryRevision) {
+            try await library.file(for: edition)
+        } download: {
+            try await $0.download(edition)
         }
     }
 
     func file(for attachment: ReaderNoteAttachment, library: ReaderLibrary) async throws -> URL {
-        do { return try await library.file(for: attachment) }
-        catch ReaderNoteAttachmentError.notDownloaded where enabled {
-            return try await downloadRevision("note-attachment.\(attachment.id.uuidString)") { try await $0.download(attachment) }
-        } catch ReaderNoteAttachmentError.integrity where enabled {
-            return try await downloadRevision("note-attachment.\(attachment.id.uuidString)") { try await $0.download(attachment) }
+        try await readingFile(.revision("note-attachment.\(attachment.id.uuidString)"), account: libraryRevision) {
+            try await library.file(for: attachment)
+        } download: {
+            try await $0.download(attachment)
         }
     }
 
-    private func downloadRevision(_ id: String, download: @escaping @MainActor (ReaderCloudSession) async throws -> URL)
-        async throws -> URL {
-        if let pending = revisionDownloads[id] { return try await pending.value }
-        downloadingRevisions.insert(id)
+    private func readingFile(_ fileID: DownloadKey.File, account: UUID, local: () async throws -> URL,
+                             download: @escaping @MainActor (ReaderCloudSession) async throws -> URL) async throws -> URL {
         let token = generation
+        guard account == libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        let file: URL
+        do { file = try await local() }
+        catch {
+            guard enabled else { throw error }
+            switch error {
+            case ReaderFailure.missingBook, ReaderNoteAttachmentError.notDownloaded, ReaderNoteAttachmentError.integrity:
+                return try await downloadFile(.init(account: account, file: fileID), token: token, download: download)
+            default:
+                throw error
+            }
+        }
+        try Task.checkCancellation()
+        guard account == libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        return file
+    }
+
+    private func downloadFile(_ key: DownloadKey, token: UUID,
+                              download: @escaping @MainActor (ReaderCloudSession) async throws -> URL) async throws -> URL {
+        try checkDownload(token, account: key.account)
+        if let pending = fileDownloads[key] {
+            let file = try await pending.value
+            try checkDownload(token, account: key.account)
+            return file
+        }
         let task = Task {
             let session = try await sessionForAccount(token)
+            try checkDownload(token, account: key.account)
             return try await download(session)
         }
-        revisionDownloads[id] = task
-        defer {
-            if token == generation {
-                downloadingRevisions.remove(id)
-                revisionDownloads.removeValue(forKey: id)
-            }
-        }
-        let result = try await task.value
-        guard token == generation else { throw ReaderFailure.cloudAccountChanged }
+        fileDownloads[key] = task
+        defer { if generation == token { fileDownloads.removeValue(forKey: key) } }
+        let file = try await task.value
+        try checkDownload(token, account: key.account)
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-        return result
+        return file
     }
 
-    func downloadForOfflineReading(_ book: ReaderBook) async throws {
+    func downloadForOfflineReading(_ book: ReaderBook, library: ReaderLibrary, account: UUID) async throws {
+        let scope = book.generation
+        let key = DownloadKey(account: account, file: .original(scope))
         let token = generation
-        let library = try await ReaderLibrary.shared.currentLibrary()
-        _ = try await file(for: book)
-        guard token == generation else { throw ReaderFailure.cloudAccountChanged }
-        if let id = book.epubRevisionID {
-            guard let edition = try await library.derivedEPUB(id, for: book.generation) else { throw ReaderFailure.cloudFileNotReady }
-            _ = try await file(for: edition, library: library)
+        try checkDownload(token, account: account)
+        if let pending = offlineDownloads[key] {
+            try await pending.value
+            try checkDownload(token, account: account)
+            return
         }
-        if let id = book.pdfRevisionID {
-            guard let revision = try await library.pdfRevision(id, for: book.id) else {
-                throw ReaderFailure.cloudFileNotReady
+        let task = Task {
+            try await library.prepareOfflineReading(scope) { [self] request in
+                try await checkDownload(token, account: account)
+                switch request {
+                case .original(let book): _ = try await file(for: book, library: library, account: account)
+                case .pdf(let revision): _ = try await file(for: revision, library: library, account: account)
+                case .epub(let edition): _ = try await file(for: edition, library: library, account: account)
+                }
             }
-            _ = try await file(for: revision, library: library)
         }
+        offlineDownloads[key] = task
+        defer { if generation == token { offlineDownloads.removeValue(forKey: key) } }
+        try await task.value
+        try checkDownload(token, account: account)
+    }
+
+    private func checkDownload(_ token: UUID, account: UUID) throws {
+        try Task.checkCancellation()
+        guard generation == token, libraryRevision == account, enabled else { throw ReaderFailure.cloudAccountChanged }
     }
 
     func createLibraryBackup() async throws -> ReaderBackupPackage {
@@ -358,14 +398,13 @@ final class ReaderCloudController {
         connectionTask = nil
         connecting?.cancel()
         connecting = nil
-        for task in downloadTasks.values { task.cancel() }
-        downloadTasks.removeAll()
-        for task in revisionDownloads.values { task.cancel() }
-        revisionDownloads.removeAll()
+        for task in offlineDownloads.values { task.cancel() }
+        offlineDownloads.removeAll()
+        for task in fileDownloads.values { task.cancel() }
+        fileDownloads.removeAll()
         needsAnotherPass = false
         resetRetry()
         isSyncing = false
-        downloadingRevisions = []
         if let session {
             self.session = nil
             Task { await session.stop() }
