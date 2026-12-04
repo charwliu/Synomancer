@@ -12,6 +12,38 @@ private struct ReaderCollectionDrag: Codable, Transferable {
     }
 }
 
+private enum ReaderLibraryDrop: Transferable {
+    case member(ReaderCollectionDrag)
+    case file(URL)
+
+    static var transferRepresentation: some TransferRepresentation {
+        ProxyRepresentation(importing: { (member: ReaderCollectionDrag) in Self.member(member) })
+        ProxyRepresentation(importing: { (url: URL) in Self.file(url) })
+    }
+}
+
+#if os(macOS)
+private struct ReaderCollectionDropFrames: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+
+#endif
+
+private extension View {
+    func collectionDropTarget(for bookID: String, drop: @escaping ([ReaderLibraryDrop]) -> Bool) -> some View {
+        #if os(macOS)
+        anchorPreference(key: ReaderCollectionDropFrames.self, value: .bounds) { [bookID: $0] }
+        #else
+        dropDestination(for: ReaderLibraryDrop.self) { items, _ in
+            _ = drop(items)
+        }
+        #endif
+    }
+}
+
 @MainActor
 @Observable
 final class ReaderLibraryPresentation {
@@ -308,12 +340,28 @@ struct ReaderLibraryView: View {
                 .searchable(text: $query, prompt: "Title or author")
                 .toolbar { libraryToolbar }
         }
-        .dropDestination(for: URL.self) { urls, _ in
-            let files = urls.filter(\.isFileURL)
-            guard !files.isEmpty else { return false }
-            importBooks(files, openSingle: false)
-            return true
+        #if os(macOS)
+        // A single receiver handles imported files and book moves. Resolve row and card
+        // anchors in the receiver itself so scrolling and the toolbar inset are accounted for.
+        .backgroundPreferenceValue(ReaderCollectionDropFrames.self) { frames in
+            GeometryReader { geometry in
+                Color.clear.contentShape(.rect)
+                    .dropDestination(for: ReaderLibraryDrop.self) { items, point in
+                        let target = frames.first { geometry[$0.value].contains(point) }?.key
+                        return handleLibraryDrop(items, onto: target)
+                    }
+            }
         }
+        #else
+        .dropDestination(for: URL.self) { urls, _ in importDroppedFiles(urls) }
+        #endif
+    }
+
+    private func importDroppedFiles(_ urls: [URL]) -> Bool {
+        let files = urls.filter(\.isFileURL)
+        guard !files.isEmpty else { return false }
+        importBooks(files, openSingle: false)
+        return true
     }
 
     @ToolbarContentBuilder
@@ -479,9 +527,7 @@ struct ReaderLibraryView: View {
                         }
                         .frame(minHeight: 44)
                         .contentShape(.rect)
-                        .dropDestination(for: ReaderCollectionDrag.self) { items, _ in
-                            _ = moveDroppedBook(items.first, before: book.id, in: collectionID)
-                        }
+                        .collectionDropTarget(for: book.id) { handleLibraryDrop($0, onto: book.id) }
                         Divider()
                     }
                 }
@@ -518,19 +564,25 @@ struct ReaderLibraryView: View {
         if !selectingBooks, let collectionID = activeCollection {
             content()
                 .draggable(ReaderCollectionDrag(collectionID: collectionID, bookID: book.id))
-                .dropDestination(for: ReaderCollectionDrag.self) { items, _ in
-                    _ = moveDroppedBook(items.first, before: book.id, in: collectionID)
-                }
+                .collectionDropTarget(for: book.id) { handleLibraryDrop($0, onto: book.id) }
         } else {
             content()
         }
     }
 
-    private func moveDroppedBook(_ item: ReaderCollectionDrag?, before bookID: String, in collectionID: String) -> Bool {
-        guard activeCollection == collectionID, !selectingBooks,
-              let item, item.collectionID == collectionID, item.bookID != bookID else { return false }
+    private func handleLibraryDrop(_ items: [ReaderLibraryDrop], onto bookID: String?) -> Bool {
+        guard case .member(let item) = items.first else {
+            return importDroppedFiles(items.compactMap {
+                if case .file(let url) = $0 { return url }
+                return nil
+            })
+        }
+        guard let collectionID = activeCollection, item.collectionID == collectionID,
+              let bookID, !selectingBooks,
+              let placement = ReaderCollectionOrder.Placement(dragging: item.bookID, onto: bookID,
+                                                               displayed: visibleBooks.map(\.id)) else { return false }
         sort = .manual
-        perform { try await ReaderLibrary.shared.moveBook(item.bookID, before: bookID, in: collectionID) }
+        perform { try await ReaderLibrary.shared.moveBook(item.bookID, to: placement, in: collectionID) }
         return true
     }
 
@@ -643,7 +695,7 @@ struct ReaderLibraryView: View {
                 }
                 Button("Move to End of Collection") {
                     sort = .manual
-                    perform { try await ReaderLibrary.shared.moveBook(book.id, before: nil, in: activeCollection) }
+                    perform { try await ReaderLibrary.shared.moveBook(book.id, to: .end, in: activeCollection) }
                 }
             }
             Button("Move to Recently Deleted", role: .destructive) {

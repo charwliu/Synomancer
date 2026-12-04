@@ -1,6 +1,24 @@
 import Foundation
 
 enum ReaderCollectionOrder {
+    enum Placement: Sendable {
+        case before(String), after(String), end
+
+        init?(dragging sourceID: String, onto targetID: String, displayed: [String]) {
+            guard sourceID != targetID, let source = displayed.firstIndex(of: sourceID),
+                  let target = displayed.firstIndex(of: targetID) else { return nil }
+            self = source < target ? .after(targetID) : .before(targetID)
+        }
+
+        func insertionIndex(in members: [ReaderCollectionEntry]) -> Int? {
+            switch self {
+            case .before(let id): members.firstIndex { $0.bookID == id }
+            case .after(let id): members.firstIndex { $0.bookID == id }.map { $0 + 1 }
+            case .end: members.endIndex
+            }
+        }
+    }
+
     static func legacyKey(for entry: ReaderCollectionEntry) -> Data {
         let bits = entry.order == 0 ? UInt64(0) : entry.order.bitPattern
         let sign: UInt64 = 1 << 63

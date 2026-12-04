@@ -112,7 +112,7 @@ struct ReaderLibraryTests {
 
         let collection = try await library.addCollection(name: "Research")
         try await library.addBooks([one.id, two.id, one.id], to: collection.id)
-        try await library.moveBook(two.id, before: one.id, in: collection.id)
+        try await library.moveBook(two.id, to: .before(one.id), in: collection.id)
         try await library.renameCollection(collection, name: "Field Work")
 
         let location = ReaderLocation(pageIndex: 1, progression: 0.5)
@@ -3522,8 +3522,12 @@ struct ReaderLibraryTests {
         }
 
         // Legacy ranks for the first two members are equal. A new placement must update just the moved member.
-        try await mac.moveBook(identifiers[2], before: identifiers[1], in: collection.id)
-        try await ipad.moveBook(identifiers[3], before: identifiers[0], in: collection.id)
+        guard let upward = ReaderCollectionOrder.Placement(dragging: identifiers[2], onto: identifiers[1],
+                                                            displayed: identifiers) else {
+            preconditionFailure("Missing upward collection drop")
+        }
+        try await mac.moveBook(identifiers[2], to: upward, in: collection.id)
+        try await ipad.moveBook(identifiers[3], to: .before(identifiers[0]), in: collection.id)
         let firstMove = try await change(mac, only: members[2])
         let secondMove = try await change(ipad, only: members[3])
         try await send(firstMove, from: mac, to: ipad, step: 2)
@@ -3563,7 +3567,7 @@ struct ReaderLibraryTests {
         try await send(repaired, from: mac, to: ipad, step: 5)
 
         try await mac.removeBook(identifiers[2], from: collection.id)
-        try await ipad.moveBook(identifiers[2], before: nil, in: collection.id)
+        try await ipad.moveBook(identifiers[2], to: .end, in: collection.id)
         let removal = try await change(mac, only: members[2])
         let staleMove = try await change(ipad, only: members[2])
         _ = try await mac.applyCloudCatalogPage([.init(change: staleMove, systemFields: Data([6]))],
@@ -3583,9 +3587,28 @@ struct ReaderLibraryTests {
         let ipadReadded = try await order(ipad)
         precondition(macReadded == afterRemoval + [identifiers[2]] && ipadReadded == macReadded)
 
+        // Drop the first book onto the last. Only the dragged member is uploaded.
+        guard let downward = ReaderCollectionOrder.Placement(dragging: identifiers[3], onto: identifiers[2],
+                                                              displayed: ipadReadded) else {
+            preconditionFailure("Missing downward collection drop")
+        }
+        try await ipad.moveBook(identifiers[3], to: downward, in: collection.id)
+        let movedToEnd = try await change(ipad, only: members[3])
+        try await send(movedToEnd, from: ipad, to: mac, step: 9)
+        let receivedOrder = try await order(mac)
+        let reopenedOrder = try await order(ReaderLibrary(root: root.appending(path: "iPad")))
+        precondition(receivedOrder == identifiers && reopenedOrder == identifiers)
+
+        // A stale drop target, a drop onto itself, and an already satisfied move are no-ops.
+        try await ipad.moveBook(identifiers[3], to: .after("missing"), in: collection.id)
+        try await ipad.moveBook(identifiers[3], to: .after(identifiers[3]), in: collection.id)
+        try await ipad.moveBook(identifiers[3], to: .after(identifiers[2]), in: collection.id)
+        let afterNoOps = try await ipad.pendingCloudChanges().filter { $0.kind == .membership }
+        precondition(afterNoOps.isEmpty)
+
         let deleted = ReaderPendingChange(kind: .collection, id: collection.id, version: "deleted-collection", payload: nil)
-        _ = try await ipad.applyCloudCatalogPage([.init(change: deleted, systemFields: Data([9]))],
-                                                account: "collection", checkpoint: Data([9]))
+        _ = try await ipad.applyCloudCatalogPage([.init(change: deleted, systemFields: Data([10]))],
+                                                account: "collection", checkpoint: Data([10]))
         let withoutCollection = try await ipad.snapshot()
         precondition(withoutCollection.collections.isEmpty && withoutCollection.entries.isEmpty
                      && Set(withoutCollection.books.map(\.id)) == Set(identifiers))

@@ -1401,16 +1401,15 @@ actor ReaderLibrary {
         }
     }
 
-    func moveBook(_ bookID: String, before neighborID: String?, in collectionID: String) throws {
+    func moveBook(_ bookID: String, to placement: ReaderCollectionOrder.Placement, in collectionID: String) throws {
         let database = try store()
         try database.transaction {
             let current = try currentMemberships(in: collectionID, database: database)
                 .sorted(by: ReaderCollectionEntry.comesBefore)
-            guard let oldIndex = current.firstIndex(where: { $0.bookID == bookID }), neighborID != bookID else { return }
+            guard let oldIndex = current.firstIndex(where: { $0.bookID == bookID }) else { return }
             var entry = current[oldIndex]
             let others = current.filter { $0.bookID != bookID }
-            let destination = if let neighborID { others.firstIndex { $0.bookID == neighborID } } else { Optional(others.endIndex) }
-            guard let destination, destination != oldIndex else { return }
+            guard let destination = placement.insertionIndex(in: others), destination != oldIndex else { return }
             let previous = destination == others.startIndex ? nil : others[destination - 1]
             let next = destination == others.endIndex ? nil : others[destination]
             entry.place(between: previous, and: next)
