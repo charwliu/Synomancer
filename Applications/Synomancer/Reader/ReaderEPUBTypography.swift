@@ -30,6 +30,7 @@ struct ReaderEPUBTypography {
         var direction: CTWritingDirection = .natural
         var mode = ReaderEPUBWritingMode.horizontal
         var language: String?
+        var color: String?
     }
 
     private struct StyledElement {
@@ -52,19 +53,23 @@ struct ReaderEPUBTypography {
     let rubyGroups: [Ruby]
 
     init(chapter: ReaderEPUBChapter, stylesheets: [String], appearance: ReaderWebAppearance) throws {
-        let baseSize = 18.0
+        let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
+        var initialStyle = Style()
+        initialStyle.size = baseSize
         let stylesheet = ReaderEPUBCSS(sources: stylesheets, chapter: chapter)
         var styles: [[Int]: Style] = [:]
         var elements: [StyledElement] = []
         for element in chapter.elements {
             try Task.checkCancellation()
-            let inherited = styles[Array(element.path.dropLast())] ?? Style()
+            let inherited = styles[Array(element.path.dropLast())] ?? initialStyle
             var style = Self.defaultStyle(for: element, inherited: inherited)
-            Self.apply(stylesheet.declarations(for: element), to: &style, inherited: inherited, baseSize: baseSize)
+            let declarations = stylesheet.declarations(for: element)
+            Self.apply(declarations, to: &style, inherited: inherited, baseSize: baseSize)
+            if chapter.fixedMarkup, let color = declarations["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
             styles[element.path] = style
             elements.append(.init(element: element, style: style))
         }
-        let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? Style()
+        let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
         writingMode = documentStyle.mode
         var stylesByRange: [[Int]: Style] = [:]
         var fontCache: [FontKey: CTFont] = [:]
@@ -311,7 +316,8 @@ struct ReaderEPUBTypography {
         }
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
-            .init(kCTForegroundColorAttributeName as String): style.link ? linkColor(appearance.theme) : foreground(appearance.theme),
+            .init(kCTForegroundColorAttributeName as String): ReaderEPUBFixedPage.color(style.color)
+                ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme)),
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0

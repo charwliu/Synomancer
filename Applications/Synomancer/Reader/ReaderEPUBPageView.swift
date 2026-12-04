@@ -7,7 +7,8 @@ struct ReaderEPUBPageView: View {
     let index: Int
     var selection: Range<Int>?
     var highlights: [ReaderEPUBLayout.Highlight] = []
-    var onTextHit: ((ReaderEPUBLayout.Hit) -> Void)?
+    var onTextHit: ((ReaderEPUBLayout.Hit, ReaderPagePoint?) -> Void)?
+    var onGraphicalLink: ((ReaderEPUBChapter.Link) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
     var onBlankHit: (() -> Void)?
     var onSelection: ((Range<Int>?) -> Void)?
@@ -27,7 +28,8 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func hit(_ point: CGPoint) {
-        if let hit = textHit(point) { onTextHit?(hit) }
+        if let hit = textHit(point) { onTextHit?(hit, layout.imagePoint(at: point, onPage: index)) }
+        else if let link = layout.graphicalLink(at: point, onPage: index) { onGraphicalLink?(link) }
         else if let point = layout.imagePoint(at: point, onPage: index) { onImageHit?(point) }
         else { onBlankHit?() }
     }

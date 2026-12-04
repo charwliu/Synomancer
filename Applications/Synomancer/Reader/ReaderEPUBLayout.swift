@@ -45,6 +45,18 @@ final class ReaderEPUBLayout {
         let columns: [Column]
         let layoutRange: Range<Int>
         fileprivate var image: ImagePlacement?
+        fileprivate var fixedDrawing: FixedDrawing?
+    }
+
+    fileprivate struct FixedDrawing {
+        let page: ReaderEPUBFixedPage
+        let rect: CGRect
+        let scale: CGFloat
+        let textLayers: [Int: Column]
+
+        var transform: CGAffineTransform {
+            CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
+        }
     }
 
     struct Hit {
@@ -87,13 +99,30 @@ final class ReaderEPUBLayout {
         self.chapter = chapter
         self.package = package
         self.configuration = configuration
-        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: Self.stylesheets(chapter, in: package),
-                                                  appearance: configuration.appearance)
+        let sources = Self.stylesheets(chapter, in: package)
+        var appearance = configuration.appearance
+        if chapter.fixedMarkup {
+            appearance.restorePublicationTypography()
+            appearance.theme = .light
+        }
+        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: sources.map(\.css), appearance: appearance)
         writingMode = typography.writingMode
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, mode: writingMode,
                                        maxAttachmentSize: bounds.first?.size ?? size, package: package)
-        if let reference = chapter.imagePage, let dimensions = try Self.imageSize(reference, in: package) {
+        if chapter.fixedMarkup {
+            let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
+            var imageSizes: [String: CGSize] = [:]
+            let layoutText = text
+            let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed, viewport: size,
+                                                     layoutRange: layoutText.inclusiveLayoutRange) { reference in
+                if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
+                let result = try? Self.imageSize(reference, in: package)
+                imageSizes[reference.path] = result ?? .zero
+                return result
+            }
+            pages = [Self.fixedPage(authorPage, text: text.attributed, mode: writingMode, configuration: configuration)]
+        } else if let reference = chapter.imagePage, let dimensions = try Self.imageSize(reference, in: package) {
             let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
             pages = [image]
         } else {
@@ -135,7 +164,11 @@ final class ReaderEPUBLayout {
 
     func hit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard pages.indices.contains(index) else { return nil }
-        for column in pages[index].columns where column.bounds.contains(point) {
+        let page = pages[index]
+        if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
+        let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
+        let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
+        for column in columns where column.bounds.contains(point) {
             for line in column.lines where line.bounds.contains(point) {
                 for note in rubyPlacements(on: line) where note.bounds.contains(point) {
                     let along = writingMode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
@@ -162,16 +195,38 @@ final class ReaderEPUBLayout {
     }
 
     func imagePoint(at point: CGPoint, onPage index: Int) -> ReaderPagePoint? {
-        guard pages.indices.contains(index), let rect = pages[index].image?.rect,
+        guard let rect = fixedPageBounds(onPage: index),
               rect.contains(point) else { return nil }
         return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
     func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize) -> CGPoint? {
-        guard pages.indices.contains(index), let rect = pages[index].image?.rect else { return nil }
+        guard let rect = fixedPageBounds(onPage: index) else { return nil }
         let page = pages[index].size
         return CGPoint(x: min(max(0, page.width - viewport.width), max(0, rect.minX + rect.width * point.x - viewport.width / 2)),
                        y: min(max(0, page.height - viewport.height), max(0, rect.minY + rect.height * point.y - viewport.height / 2)))
+    }
+
+    func fixedPageBounds(onPage index: Int) -> CGRect? {
+        guard pages.indices.contains(index) else { return nil }
+        return pages[index].fixedDrawing?.rect ?? pages[index].image?.rect
+    }
+
+    func fixedTextPoint(for offset: Int, onPage index: Int) -> ReaderPagePoint? {
+        guard pages.indices.contains(index), pages[index].fixedDrawing != nil, chapter.text.length > 0 else { return nil }
+        let start = scalarBoundary(min(offset, chapter.text.length - 1), affinity: .before)
+        let end = scalarBoundary(start + 1, affinity: .after)
+        guard let rect = selectionRects(for: start..<end, onPage: index).first else { return nil }
+        return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
+    }
+
+    func graphicalLink(at point: CGPoint, onPage index: Int) -> ReaderEPUBChapter.Link? {
+        guard pages.indices.contains(index), let fixed = pages[index].fixedDrawing, fixed.rect.contains(point) else { return nil }
+        let source = point.applying(fixed.transform.inverted())
+        for layer in fixed.page.layers.reversed() where layer.clip.contains(source) && layer.content.contains(source) {
+            return layer.link
+        }
+        return nil
     }
 
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
@@ -198,6 +253,7 @@ final class ReaderEPUBLayout {
                 }
             }
         }
+        if let fixed = pages[index].fixedDrawing { return rectangles.map { $0.applying(fixed.transform) } }
         return rectangles
     }
 
@@ -211,6 +267,17 @@ final class ReaderEPUBLayout {
         context.clip(to: sheet)
         context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
         context.fill(sheet)
+        if let fixed = page.fixedDrawing {
+            drawFixed(fixed, in: context)
+            drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
+            return
+        }
+        drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
+        if let image = page.image { drawImage(image, in: context) }
+        for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context) }
+    }
+
+    private func drawHighlights(page index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight]) {
         for highlight in highlights {
             let color: (CGFloat, CGFloat, CGFloat) = switch highlight.color {
             case .yellow: (0.95, 0.75, 0.13)
@@ -225,26 +292,60 @@ final class ReaderEPUBLayout {
             context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
             context.fill(selectionRects(for: selection, onPage: index))
         }
-        if let image = page.image { drawImage(image, in: context) }
-        for column in page.columns {
-            drawText(column, pageHeight: page.size.height, in: context)
+    }
+
+    private func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
+        drawText(column, pageHeight: pageHeight, in: context)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: column.bounds)
+        for line in column.lines {
+            for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
+            for attachment in text.attachments(in: line.layoutRange) {
+                let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
+                let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
+                let inline = min(a, b)
+                let rect: CGRect
+                if writingMode == .horizontal {
+                    rect = CGRect(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height,
+                                  width: attachment.size.width, height: attachment.size.height)
+                } else {
+                    rect = CGRect(x: line.baseline.x, y: line.baseline.y + inline,
+                                  width: attachment.size.width, height: attachment.size.height)
+                }
+                drawImage(.init(reference: attachment.reference, rect: rect), in: context)
+            }
+        }
+    }
+
+    private func drawFixed(_ fixed: FixedDrawing, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: fixed.rect)
+        context.concatenate(fixed.transform)
+        context.setFillColor(CGColor(gray: 1, alpha: 1))
+        context.fill(CGRect(origin: .zero, size: fixed.page.size))
+        for (index, layer) in fixed.page.layers.enumerated() where !layer.clip.isEmpty {
             context.saveGState()
-            context.clip(to: column.bounds)
-            for line in column.lines {
-                for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
-                for attachment in text.attachments(in: line.layoutRange) {
-                    let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
-                    let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
-                    let inline = min(a, b)
-                    let rect: CGRect
-                    if writingMode == .horizontal {
-                        rect = CGRect(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height,
-                                      width: attachment.size.width, height: attachment.size.height)
-                    } else {
-                        rect = CGRect(x: line.baseline.x, y: line.baseline.y + inline,
-                                      width: attachment.size.width, height: attachment.size.height)
-                    }
-                    drawImage(.init(reference: attachment.reference, rect: rect), in: context)
+            context.clip(to: layer.clip)
+            switch layer.content {
+            case .text:
+                if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
+            case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
+            case let .fill(color, rect):
+                context.setFillColor(color)
+                context.fill(rect)
+            case let .vector(path, fill, stroke, width, evenOdd):
+                if let fill {
+                    context.setFillColor(fill)
+                    context.addPath(path)
+                    context.fillPath(using: evenOdd ? .evenOdd : .winding)
+                }
+                if let stroke, width > 0 {
+                    context.setStrokeColor(stroke)
+                    context.setLineWidth(width)
+                    context.addPath(path)
+                    context.strokePath()
                 }
             }
             context.restoreGState()
@@ -520,6 +621,41 @@ final class ReaderEPUBLayout {
     }
 
     private static func imagePage(_ reference: ReaderEPUBReference, imageSize: CGSize, configuration: Configuration) -> Page {
+        let placement = fixedPlacement(imageSize, configuration: configuration)
+        return Page(size: placement.canvas, columns: [], layoutRange: 0..<0,
+                    image: ImagePlacement(reference: reference, rect: placement.rect))
+    }
+
+    private static func fixedPage(_ page: ReaderEPUBFixedPage, text: NSAttributedString, mode: ReaderEPUBWritingMode,
+                                  configuration: Configuration) -> Page {
+        let placement = fixedPlacement(page.size, configuration: configuration)
+        let setter = CTFramesetterCreateWithAttributedString(text)
+        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
+        var columns: [Column] = []
+        var textLayers: [Int: Column] = [:]
+        for (index, layer) in page.layers.enumerated() {
+            guard case let .text(range, rect) = layer.content, !range.isEmpty else { continue }
+            let clip = rect.intersection(layer.clip)
+            guard !clip.isEmpty else { continue }
+            let bounds = CGRect(x: rect.minX, y: page.size.height - rect.maxY, width: rect.width, height: rect.height)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
+                                                 CGPath(rect: bounds, transform: nil), attributes)
+            let raw = CTFrameGetLines(frame) as! [CTLine]
+            guard !raw.isEmpty else { continue }
+            var origins = [CGPoint](repeating: .zero, count: raw.count)
+            CTFrameGetLineOrigins(frame, CFRange(), &origins)
+            let lines = zip(raw, origins).map { line, origin in
+                makeLine(line, baseline: CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y), mode: mode)
+            }
+            let column = Column(bounds: clip, lines: lines, frame: frame)
+            columns.append(column)
+            textLayers[index] = column
+        }
+        let drawing = FixedDrawing(page: page, rect: placement.rect, scale: placement.scale, textLayers: textLayers)
+        return Page(size: placement.canvas, columns: columns, layoutRange: 0..<text.length, fixedDrawing: drawing)
+    }
+
+    private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
         let viewport = configuration.viewport
         let zoom: CGFloat = switch configuration.appearance.fixedZoom {
         case .fitPage: min(viewport.width / imageSize.width, viewport.height / imageSize.height)
@@ -529,7 +665,7 @@ final class ReaderEPUBLayout {
         let size = CGSize(width: imageSize.width * zoom, height: imageSize.height * zoom)
         let canvas = CGSize(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
         let rect = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
-        return Page(size: canvas, columns: [], layoutRange: 0..<0, image: ImagePlacement(reference: reference, rect: rect))
+        return (canvas, rect, zoom)
     }
 
     fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
@@ -547,20 +683,30 @@ final class ReaderEPUBLayout {
         return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
-    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> [String] {
-        var sources: [String] = []
+    static func supportsFixedMarkup(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> Bool {
+        let sources = stylesheets(chapter, in: package)
+        let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
+        return ReaderEPUBFixedPage.supports(chapter, css: css)
+    }
+
+    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> [(css: String, path: String)] {
+        var sources: [(String, String)] = []
         var remaining = 2 * 1024 * 1024
         for stylesheet in chapter.stylesheets where remaining > 0 && !Task.isCancelled {
             let source: String?
+            let path: String
             switch stylesheet {
-            case let .embedded(value, media): source = isScreen(media) ? value : nil
+            case let .embedded(value, media):
+                path = chapter.reference.path
+                source = isScreen(media) ? value : nil
             case let .resource(reference, media):
+                path = reference.path
                 if isScreen(media), let data = try? package.data(for: reference, limit: min(remaining, 512 * 1024)) {
                     source = String(data: data, encoding: .utf8)
                 } else { source = nil }
             }
             if let source, source.utf8.count <= min(remaining, 512 * 1024) {
-                sources.append(source)
+                sources.append((source, path))
                 remaining -= source.utf8.count
             }
         }
@@ -628,7 +774,7 @@ private struct ReaderEPUBLayoutText {
                 offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: offset))
             }
         }
-        for element in chapter.elements {
+        for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
             guard let reference = element.image else { continue }
             let original: CGSize
@@ -692,6 +838,10 @@ private struct ReaderEPUBLayoutText {
             let source = insertedOffsets[$0]
             return source > offset || (source == offset && affinity == .before)
         }
+    }
+
+    func inclusiveLayoutRange(_ range: Range<Int>) -> Range<Int> {
+        layoutOffset(forSource: range.lowerBound, affinity: .before)..<layoutOffset(forSource: range.upperBound, affinity: .before)
     }
 
     func attachments(in range: Range<Int>) -> ArraySlice<Attachment> {

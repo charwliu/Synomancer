@@ -33,6 +33,8 @@ struct ReaderEPUBChapter: Sendable {
     let stylesheets: [Stylesheet]
     let imagePage: ReaderEPUBReference?
     let viewport: String?
+    let fixedMarkup: Bool
+    var isFixedPage: Bool { fixedMarkup || imagePage != nil }
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]
@@ -41,7 +43,7 @@ struct ReaderEPUBChapter: Sendable {
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, elements: [Element],
-                     stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?,
+                     stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
@@ -51,6 +53,7 @@ struct ReaderEPUBChapter: Sendable {
         self.stylesheets = stylesheets
         self.imagePage = imagePage
         self.viewport = viewport
+        self.fixedMarkup = fixedMarkup
         self.kindle = kindle
         self.kindleText = kindleText
         elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
@@ -182,7 +185,8 @@ extension ReaderEPUBPackage {
         }
         let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
         try builder.read(root, publicationLanguage: language)
-        return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil)
+        return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
+                              fixedMarkup: isFixedLayout(spine[spineIndex]))
     }
 }
 
@@ -200,6 +204,7 @@ struct ReaderEPUBChapterBuilder {
     private var elements: [ReaderEPUBChapter.Element] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
     private var viewport: String?
+    private var hasViewport = false
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
          resolveReference: ((String) -> ReaderEPUBReference?)? = nil) {
@@ -213,9 +218,11 @@ struct ReaderEPUBChapterBuilder {
     }
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
-                         kindle: ReaderKF8Publication.Chapter? = nil, kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
+                         fixedMarkup: Bool = false, kindle: ReaderKF8Publication.Chapter? = nil,
+                         kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements,
-                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, kindle: kindle, kindleText: kindleText)
+                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, fixedMarkup: fixedMarkup,
+                          kindle: kindle, kindleText: kindleText)
     }
 
     private static let blocks: Set<String> = [
@@ -325,7 +332,10 @@ struct ReaderEPUBChapterBuilder {
                 stylesheets.append(.resource(target, media: media))
             }
         case "meta":
-            if attributes["name"]?.lowercased() == "viewport" { viewport = attributes["content"] }
+            if !hasViewport, attributes["name"]?.lowercased() == "viewport" {
+                hasViewport = true
+                viewport = attributes["content"]
+            }
         default: break
         }
     }

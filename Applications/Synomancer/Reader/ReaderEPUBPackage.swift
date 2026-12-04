@@ -108,6 +108,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     private let spineContent: [String: Resource]
     private let navigationPath: String?
     private let ncxPath: String?
+    private let legacyFixedLayout: Bool
 
     init(file: URL) throws {
         let archive = try ReaderEPUBArchive(file: file)
@@ -147,6 +148,12 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
             .compactMap(\.label) ?? []
         self.language = metadata?.child("language", namespace: Self.dublinCore)?.label
         self.layout = metadata?.children.first { $0.name == "meta" && $0.attributes["property"] == "rendition:layout" }?.label
+        self.legacyFixedLayout = ["com.apple.ibooks.display-options.xml", "com.kobobooks.display-options.xml"].contains { name in
+            guard let options = try? Self.xml("META-INF/\(name)", in: archive) else { return false }
+            return options.firstDescendant { node in
+                node.name == "option" && node.attributes["name"] == "fixed-layout" && node.label == "true"
+            } != nil
+        }
 
         var resources: [String: Resource] = [:]
         var nav: String?
@@ -196,18 +203,10 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         spineContent[item.resource.id]
     }
 
-    func requiresFixedMarkupLayout() -> Bool {
-        let fixed = layout == "pre-paginated" || spine.contains { $0.properties.contains("rendition:layout-pre-paginated") }
-            || ["com.apple.ibooks.display-options.xml", "com.kobobooks.display-options.xml"].contains { name in
-                guard let options = try? Self.xml("META-INF/\(name)", in: archive) else { return false }
-                return options.firstDescendant { node in
-                    node.name == "option" && node.attributes["name"] == "fixed-layout" && node.label == "true"
-                } != nil
-            }
-        return fixed && spine.contains { item in
-            guard let mime = contentResource(for: item)?.mediaType else { return false }
-            return !mime.hasPrefix("image/") || mime == "image/svg+xml"
-        }
+    func isFixedLayout(_ item: SpineItem) -> Bool {
+        if item.properties.contains("rendition:layout-reflowable") { return false }
+        if item.properties.contains("rendition:layout-pre-paginated") { return true }
+        return layout == "pre-paginated" || (layout == nil && legacyFixedLayout)
     }
 
     struct Navigation: Sendable {

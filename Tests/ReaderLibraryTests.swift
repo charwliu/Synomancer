@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBAnchors(in: root)
         try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
@@ -2362,6 +2363,98 @@ struct ReaderLibraryTests {
         precondition(blue, "The inline image should have been drawn from the EPUB")
         try checkVerticalDescenderDrawing(in: root)
         print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+    }
+
+    private static func checkNativeEPUBFixedPages(in root: URL) throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <meta name="viewport" content="width=1000, height=1500"/>
+          <meta name="viewport" content="width=30, height=20"/>
+          <link rel="stylesheet" href="styles/layout.css"/>
+        </head><body>
+          <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="1500" viewBox="0 0 1000 1500">
+            <a href="#caption"><g transform="translate(250 900)"><path d="M-20-20 h40 v40 h-40 z" fill="#f00"/></g></a>
+          </svg>
+          <div class="caption"><p id="caption">Native fixed page text</p></div>
+        </body></html>
+        """
+        let css = """
+        body { margin: 0; background-image: url('../cover.png'); background-size: 100% 100%; }
+        svg { position: absolute; top: 0; left: 0; }
+        .caption { position: absolute; left: 10%; top: 20%; width: 320px; padding: 12px; }
+        .caption p { font-size: 32px; color: #160e60; }
+        """
+        let url = try makeEPUB(in: root, name: "Native fixed EPUB", chapterMarkup: markup,
+                               notesMarkup: "<html><body><p>Reflowable override</p></body></html>", stylesheet: css,
+                               stylesheetPath: "styles/layout.css", fixedLayout: true, coverInSpine: true)
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        let image = try book.chapter(at: 1)
+        let reflowable = try book.chapter(at: 2)
+        precondition(chapter.fixedMarkup && chapter.viewport == "width=1000, height=1500")
+        precondition(image.imagePage != nil && image.isFixedPage && !reflowable.isFixedPage)
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        let range = chapter.element(withFragment: "caption")!.range
+        let size = CGSize(width: 800, height: 600)
+        var previousTextFrame: CGRect?
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
+            var appearance = ReaderWebAppearance(theme: .dark, font: .sansSerif, textSize: 160, fixedZoom: zoom)
+            let configuration = ReaderEPUBLayout.Configuration(viewport: size, appearance: appearance)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+            guard let page = layout.fixedPageBounds(onPage: 0), let frame = layout.selectionRects(for: range, onPage: 0).first else {
+                preconditionFailure("Missing authored page or selectable text")
+            }
+            let scale = page.width / 1000
+            precondition(layout.pages.count == 1 && abs(page.height / scale - 1500) < 0.001)
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let marker = project(250, 900)
+            let focus = layout.imagePoint(at: marker, onPage: 0)
+            precondition(focus.map { abs($0.x - 0.25) < 0.0001 && abs($0.y - 0.6) < 0.0001 } == true)
+            precondition(layout.graphicalLink(at: marker, onPage: 0) == .book(ReaderEPUBReference(path: "chapter.xhtml", fragment: "caption")))
+            precondition(layout.graphicalLink(at: project(310, 900), onPage: 0) == nil)
+            if zoom == .fitPage { precondition(layout.imagePoint(at: CGPoint(x: 20, y: 20), onPage: 0) == nil) }
+            let authorText = CGRect(x: (frame.minX - page.minX) / scale, y: (frame.minY - page.minY) / scale,
+                                    width: frame.width / scale, height: frame.height / scale)
+            precondition(abs(authorText.minX - 112) < 1 && abs(authorText.minY - 312) < 4)
+            if let previousTextFrame { precondition(abs(previousTextFrame.width - authorText.width) < 0.01) }
+            previousTextFrame = authorText
+            guard let hit = layout.hit(at: CGPoint(x: frame.midX, y: frame.midY), onPage: 0) else {
+                preconditionFailure("Text hit was lost after zoom")
+            }
+            precondition(range.contains(hit.logicalOffset))
+            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
+            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
+            appearance.restorePublicationTypography()
+            let defaults = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+            precondition(defaults.selectionRects(for: range, onPage: 0) == layout.selectionRects(for: range, onPage: 0))
+            let bitmap = CGContext(data: nil, width: Int(layout.pages[0].size.width), height: Int(layout.pages[0].size.height),
+                                   bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.translateBy(x: 0, y: CGFloat(bitmap.height))
+            bitmap.scaleBy(x: 1, y: -1)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func rgb(_ point: CGPoint) -> [UInt8] {
+                let pixel = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                return Array(UnsafeBufferPointer(start: pixels + pixel, count: 3))
+            }
+            let red = rgb(marker)
+            precondition(red[0] > 225 && red[1] < 50 && red[2] < 50, "Marker was \(red) at \(marker) in \(zoom)")
+            let corner = rgb(project(10, 10))
+            precondition(corner[2] > 140 && corner[0] < 60 && corner[1] < 100)
+            let raster = try ReaderEPUBLayout(package: book, chapter: image, configuration: configuration)
+            let bounds = raster.fixedPageBounds(onPage: 0)!
+            let imageFocus = ReaderPagePoint(x: 0.25, y: 0.60)
+            let imagePoint = CGPoint(x: bounds.minX + bounds.width * imageFocus.x, y: bounds.minY + bounds.height * imageFocus.y)
+            let resolved = raster.imagePoint(at: imagePoint, onPage: 0)!
+            precondition(abs(resolved.x - 0.25) < 0.0001 && abs(resolved.y - 0.60) < 0.0001)
+            let pan = layout.imagePanOffset(for: focus!, onPage: 0, viewport: size)!
+            precondition(CGRect(origin: pan, size: size).contains(marker))
+            if page.height > size.height { precondition(abs(pan.y + size.height / 2 - marker.y) < 0.01) }
+        }
+        print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {
@@ -3953,7 +4046,8 @@ struct ReaderLibraryTests {
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
                                  notesLinear: Bool = false, navigationLists: String? = nil,
-                                 stylesheet: String? = nil, pageDirection: String? = nil) throws -> URL {
+                                 stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
+                                 fixedLayout: Bool = false, coverInSpine: Bool = false) throws -> URL {
         let source = root.appending(path: name)
         let target = root.appending(path: "\(name).epub")
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
@@ -3971,15 +4065,19 @@ struct ReaderLibraryTests {
                 <meta refines="#main" property="title-type">main</meta>
                 <dc:creator>Archive Author</dc:creator><dc:language>zh</dc:language>
                 <meta property="dcterms:modified">2026-12-04T00:00:00Z</meta>
+                \(fixedLayout ? #"<meta property="rendition:layout">pre-paginated</meta>"# : "")
               </metadata>
               <manifest>
                 <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
-                \(stylesheet == nil ? "" : #"<item id="css" href="layout.css" media-type="text/css"/>"#)
+                \(stylesheet == nil ? "" : #"<item id="css" href="\#(stylesheetPath)" media-type="text/css"/>"#)
               </manifest>
-              <spine\(pageDirection.map { #" page-progression-direction="\#($0)""# } ?? "")><itemref idref="chapter"/>\(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"/>"#)</spine>
+              <spine\(pageDirection.map { #" page-progression-direction="\#($0)""# } ?? "")>
+                <itemref idref="chapter"/>\(coverInSpine ? #"<itemref idref="cover"/>"# : "")
+                \(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"\#(fixedLayout ? #" properties="rendition:layout-reflowable""# : "")/>"#)
+              </spine>
             </package>
             """.utf8).write(to: source.appending(path: "book.opf"))
         let lists = navigationLists ?? #"<nav epub:type="toc"><ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>"#
@@ -3998,8 +4096,10 @@ struct ReaderLibraryTests {
         }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
         if let stylesheet {
-            try Data(stylesheet.utf8).write(to: source.appending(path: "layout.css"))
-            entries.append("layout.css")
+            let location = source.appending(path: stylesheetPath)
+            try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(stylesheet.utf8).write(to: location)
+            entries.append(stylesheetPath)
         }
         if !omitChapter {
             let chapter = chapterMarkup ?? "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body><p>Sample text</p></body></html>"

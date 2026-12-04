@@ -41,7 +41,8 @@ struct ReaderEPUBReadingSurface: View {
         var page = ReaderEPUBPageView(layout: layout, index: index)
         page.selection = session.selection
         page.highlights = session.highlights
-        page.onTextHit = { session.tap($0) }
+        page.onTextHit = { session.tap($0, onPage: $1) }
+        page.onGraphicalLink = { session.tapLink($0) }
         page.onImageHit = { session.tapImage(at: $0) }
         page.onBlankHit = { session.tapBlank() }
         page.onSelection = { session.select($0) }
@@ -89,7 +90,7 @@ struct ReaderEPUBReadingSurface: View {
         }
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
-            let point = session.imagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
+            let point = session.fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
             if let offset = layout.imagePanOffset(for: point, onPage: session.pageIndex, viewport: viewport) {
                 pan.scrollTo(point: offset)
             }

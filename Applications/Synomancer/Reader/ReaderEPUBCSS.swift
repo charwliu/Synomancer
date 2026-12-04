@@ -5,6 +5,7 @@ struct ReaderEPUBCSS {
     private struct Declaration {
         let value: String
         let important: Bool
+        let path: String
     }
 
     private struct Compound {
@@ -101,16 +102,21 @@ struct ReaderEPUBCSS {
 
     private static let properties: Set<String> = ["font-family", "font-size", "font-style", "font-weight", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "line-height", "letter-spacing", "text-align",
-        "text-decoration", "text-decoration-line"]
+        "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "height",
+        "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
+        "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
+        "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow"]
 
     private let chapter: ReaderEPUBChapter
     private let indexed: [String: [Rule]]
 
-    init(sources: [String], chapter: ReaderEPUBChapter) {
+    init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = []) {
         self.chapter = chapter
         var indexed: [String: [Rule]] = [:]
         var order = 0
-        for source in sources {
+        for (index, source) in sources.enumerated() {
+            let path = index < paths.count ? paths[index] : chapter.reference.path
             let css = source.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
             var remainder = css[...]
             while order < 4096, let opening = remainder.firstIndex(of: "{") {
@@ -122,7 +128,7 @@ struct ReaderEPUBCSS {
                 // An at-rule without a block (for example @charset) may precede a normal rule.
                 let selectorList = selectors.split(separator: ";").last ?? ""
                 guard !selectorList.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@") else { continue }
-                let values = Self.parse(declarations)
+                let values = Self.parse(declarations, path: path)
                 guard !values.isEmpty else { continue }
                 for part in selectorList.split(separator: ",") where order < 4096 {
                     guard let selector = Selector(part), let last = selector.terms.last else { continue }
@@ -136,6 +142,20 @@ struct ReaderEPUBCSS {
     }
 
     func declarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
+        resolved(for: element).mapValues(\.value)
+    }
+
+    func background(for element: ReaderEPUBChapter.Element) -> ReaderEPUBReference? {
+        let values = resolved(for: element)
+        guard let declaration = values["background-image"] ?? values["background"],
+              let start = declaration.value.range(of: "url(", options: .caseInsensitive)?.upperBound,
+              let end = declaration.value[start...].firstIndex(of: ")") else { return nil }
+        let url = declaration.value[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
+        return url.isEmpty ? nil : ReaderEPUBReference(href: url, from: declaration.path)
+    }
+
+    private func resolved(for element: ReaderEPUBChapter.Element) -> [String: Declaration] {
         let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
         var keys = Set(classKeys + ["*", element.name])
         if let id = element.id { keys.insert("#\(id)") }
@@ -144,11 +164,13 @@ struct ReaderEPUBCSS {
         }
         var result: [String: Declaration] = [:]
         for rule in matching { result.merge(rule.declarations, uniquingKeysWith: Self.preferred) }
-        if let style = element.attributes["style"] { result.merge(Self.parse(style[...]), uniquingKeysWith: Self.preferred) }
-        return result.mapValues(\.value)
+        if let style = element.attributes["style"] {
+            result.merge(Self.parse(style[...], path: chapter.reference.path), uniquingKeysWith: Self.preferred)
+        }
+        return result
     }
 
-    private static func parse(_ source: Substring) -> [String: Declaration] {
+    private static func parse(_ source: Substring, path: String) -> [String: Declaration] {
         var result: [String: Declaration] = [:]
         for entry in source.split(separator: ";") {
             let pair = entry.split(separator: ":", maxSplits: 1)
@@ -159,7 +181,7 @@ struct ReaderEPUBCSS {
             let important = value.lowercased().hasSuffix("!important")
             if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
             if !value.isEmpty {
-                let declaration = Declaration(value: value, important: important)
+                let declaration = Declaration(value: value, important: important, path: path)
                 result[property] = result[property].map { preferred($0, declaration) } ?? declaration
             }
         }
