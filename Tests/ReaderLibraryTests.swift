@@ -2156,6 +2156,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBMath(in: root)
         try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
+        try checkNativeEPUBFixedImageAlternatives(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBSpineSelection(in: root)
@@ -3214,6 +3215,88 @@ struct ReaderLibraryTests {
             if page.height > size.height { precondition(abs(pan.y + size.height / 2 - marker.y) < 0.01) }
         }
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
+    }
+
+    private static func checkNativeEPUBFixedImageAlternatives(in root: URL) throws {
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=800"/></head><body>
+              <p style="position:absolute;left:40px;top:25px;width:240px">Before the illustrations.</p>
+              <a href="#caption"><img src="missing.png" alt="Diagram in the original box."
+                style="position:absolute;left:40px;top:100px;width:240px;height:72px"/></a>
+              <svg xmlns="http://www.w3.org/2000/svg" width="600" height="800" viewBox="0 0 600 800"
+                style="position:absolute;left:0;top:0">
+                <a href="#caption"><g transform="translate(380 100) rotate(18)">
+                  <image href="absent.png" width="155" height="75"><title>Rotated chart</title></image>
+                </g></a>
+              </svg>
+              <div style="position:absolute;left:40px;top:240px;width:105px;height:42px;overflow:hidden">
+                <a href="#caption"><img src="missing-detail.png" alt="Clipped image text in a fixed rectangle."
+                  style="width:280px;height:50px"/></a>
+              </div>
+              <img src="missing-miniature.png" alt="Mini" style="position:absolute;left:40px;top:325px;width:45px;height:12px"/>
+              <img src="cover.png" alt="Existing image description" style="position:absolute;left:380px;top:240px;width:50px;height:80px"/>
+              <img src="hidden.png" alt="Hidden image description" style="display:none;width:20px;height:20px"/>
+              <p id="caption" style="position:absolute;left:40px;top:400px;width:400px">Caption keeps its original source.</p>
+            </body></html>
+            """
+        let url = try makeEPUB(in: root, name: "Fixed illustration alternatives", chapterMarkup: markup, fixedLayout: true)
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        let caption = chapter.element(withFragment: "caption")!.range
+        let selector = chapter.selector(for: caption)!
+        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "caption"))
+        let viewport = CGSize(width: 660, height: 520)
+        let svg = CGAffineTransform(rotationAngle: 18 * .pi / 180)
+            .concatenating(CGAffineTransform(translationX: 380, y: 100))
+
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .fitWidth, .actualSize] {
+            let appearance = ReaderWebAppearance(theme: .dark, textSize: 155, fixedZoom: zoom)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: appearance))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let projection = CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(translationX: page.minX, y: page.minY))
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y).applying(projection) }
+            let focus = layout.imagePoint(at: project(160, 135), onPage: 0)!
+            precondition(abs(focus.x - 160.0 / 600) < 0.0001 && abs(focus.y - 135.0 / 800) < 0.0001)
+            precondition(layout.graphicalLink(at: project(160, 135), onPage: 0) == target)
+            precondition(layout.hit(at: project(110, 112), onPage: 0) == nil)
+            let rotated = CGPoint(x: 72, y: 32).applying(svg).applying(projection)
+            precondition(layout.graphicalLink(at: rotated, onPage: 0) == target)
+            let outsideRotated = CGPoint(x: -5, y: 30).applying(svg).applying(projection)
+            precondition(layout.graphicalLink(at: outsideRotated, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(90, 259), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: project(165, 259), onPage: 0) == nil)
+            precondition(layout.pageIndex(forSelector: selector) == 0 && chapter.logicalRange(for: selector) == caption)
+            precondition(layout.selectionRects(for: caption, onPage: 0).first.map { abs($0.minY - project(0, 400).y) < 3 } == true)
+            let spoken = layout.accessibilityText(onPage: 0)
+            precondition(spoken.contains("Before the illustrations.\nDiagram in the original box."))
+            precondition(spoken.components(separatedBy: "Rotated chart").count == 2 && spoken.contains("Mini"))
+            precondition(spoken.contains("Clipped image text in a fixed rectangle.") && spoken.contains("Caption keeps its original source."))
+            precondition(!spoken.contains("Existing image description") && !spoken.contains("Hidden image description"))
+            precondition(!layout.visibleText(onPage: 0).contains("Diagram in the original box."))
+
+            let size = layout.pages[0].size
+            let bitmap = CGContext(data: nil, width: Int(size.width.rounded(.up)), height: Int(size.height.rounded(.up)), bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.translateBy(x: 0, y: CGFloat(bitmap.height))
+            bitmap.scaleBy(x: 1, y: -1)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func hasInk(_ region: CGRect) -> Bool {
+                let rect = region.applying(projection).integral
+                return (Int(rect.minY)..<Int(rect.maxY)).contains { row in
+                    (Int(rect.minX)..<Int(rect.maxX)).contains { col in pixels[row * bitmap.bytesPerRow + col * 4] < 120 }
+                }
+            }
+            precondition(hasInk(CGRect(x: 40, y: 100, width: 240, height: 72)))
+            precondition(hasInk(CGRect(x: 0, y: 0, width: 130, height: 28).applying(svg)))
+            precondition(hasInk(CGRect(x: 40, y: 325, width: 45, height: 12)))
+            precondition(!hasInk(CGRect(x: 150, y: 242, width: 145, height: 35)))
+        }
+        print("Fixed EPUB XHTML and SVG missing illustration alternatives, viewport clipping, links, source anchors and zoom passed")
     }
 
     private static func checkNativeEPUBFixedSpreads(in root: URL) throws {

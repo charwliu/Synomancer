@@ -171,7 +171,8 @@ final class ReaderEPUBLayout {
             let layoutText = text
             let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
-                                                     layoutRange: layoutText.inclusiveLayoutRange) { reference in
+                                                     layoutRange: layoutText.inclusiveLayoutRange,
+                                                     alternativeText: typography.imageAlternative) { reference in
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
                 imageSizes[reference.path] = result ?? .zero
@@ -240,6 +241,9 @@ final class ReaderEPUBLayout {
 
     func accessibilityText(onPage index: Int) -> String {
         guard pages.indices.contains(index) else { return "" }
+        if let fixed = pages[index].fixedDrawing {
+            return fixed.page.accessibilityText(source: chapter.text.string as NSString)
+        }
         if !text.hasImageAlternatives { return visibleText(onPage: index) }
         if let table = pages[index].table {
             return table.fragment.readingRanges.map { text.accessibleText(in: $0, source: chapter.text.string as NSString) }
@@ -646,6 +650,13 @@ final class ReaderEPUBLayout {
             case .text:
                 if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
             case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
+            case .imageAlternative(let alternative):
+                context.concatenate(alternative.transform)
+                context.clip(to: CGRect(origin: .zero, size: alternative.size))
+                context.translateBy(x: 0, y: alternative.size.height)
+                context.scaleBy(x: 1, y: -1)
+                context.textMatrix = .identity
+                CTFrameDraw(alternative.frame, context)
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)

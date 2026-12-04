@@ -6,6 +6,7 @@ struct ReaderEPUBFixedPage {
     enum Content {
         case text(Range<Int>, CGRect)
         case image(ReaderEPUBReference, CGRect)
+        case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
         case vector(CGPath, fill: CGColor?, stroke: CGColor?, width: CGFloat, evenOdd: Bool)
 
@@ -13,6 +14,8 @@ struct ReaderEPUBFixedPage {
             switch self {
             case .text, .fill: return false
             case .image(_, let rect): return rect.contains(point)
+            case .imageAlternative(let alternative):
+                return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
             case .vector(let path, let fill, let stroke, let width, let evenOdd):
                 if fill != nil, path.contains(point, using: evenOdd ? .evenOdd : .winding) { return true }
                 if stroke != nil, width > 0 {
@@ -21,6 +24,16 @@ struct ReaderEPUBFixedPage {
                 return false
             }
         }
+    }
+
+    struct ImageAlternative {
+        let frame: CTFrame
+        let size: CGSize
+        let transform: CGAffineTransform
+        let label: String
+        let sourceOffset: Int
+        let sourcePath: [Int]
+        let alreadyInSource: Bool
     }
 
     struct Layer {
@@ -34,6 +47,7 @@ struct ReaderEPUBFixedPage {
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, viewport: CGSize,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
+         alternativeText: @escaping (String, Int) -> NSAttributedString,
          imageSize: @escaping (ReaderEPUBReference) -> CGSize?) throws {
         guard let size = Self.dimensions(chapter, viewport: viewport) else { throw ReaderEPUBError.invalidPackage }
         self.size = size
@@ -41,12 +55,34 @@ struct ReaderEPUBFixedPage {
         let root = chapter.elements.first
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let composer = Composer(css: css, text: text, source: chapter.text.string as NSString, children: children, size: size)
-        let resources = Resources(layoutRange: layoutRange, imageSize: imageSize)
+        let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText)
         if let root, root.name == "svg" {
             layers = try composer.svg(root, in: sheet, clip: sheet, link: nil, resources: resources)
         } else if let root {
             layers = try composer.box(root, flow: sheet, containing: sheet, clip: sheet, link: nil, resources: resources).layers
         } else { layers = [] }
+    }
+
+    func accessibilityText(source: NSString) -> String {
+        let alternatives = layers.compactMap { layer -> ImageAlternative? in
+            if case .imageAlternative(let alternative) = layer.content, !alternative.alreadyInSource { return alternative }
+            return nil
+        }.sorted { first, second in
+            if first.sourceOffset != second.sourceOffset { return first.sourceOffset < second.sourceOffset }
+            return first.sourcePath.lexicographicallyPrecedes(second.sourcePath)
+        }
+        guard !alternatives.isEmpty else { return source as String }
+        var offset = 0
+        var parts: [String] = []
+        for alternative in alternatives {
+            if offset < alternative.sourceOffset {
+                parts.append(source.substring(with: NSRange(offset..<alternative.sourceOffset)))
+            }
+            parts.append(alternative.label)
+            offset = alternative.sourceOffset
+        }
+        if offset < source.length { parts.append(source.substring(from: offset)) }
+        return parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     static func dimensions(_ chapter: ReaderEPUBChapter, viewport: CGSize) -> CGSize? {
@@ -140,6 +176,7 @@ struct ReaderEPUBFixedPage {
     private struct Resources {
         let layoutRange: (Range<Int>) -> Range<Int>
         let imageSize: (ReaderEPUBReference) -> CGSize?
+        let alternativeText: (String, Int) -> NSAttributedString
     }
 
     private struct Composer {
@@ -192,6 +229,9 @@ struct ReaderEPUBFixedPage {
             let top = length(style["top"], relative: base.height, em: em)
             let bottom = length(style["bottom"], relative: base.height, em: em)
             let intrinsic = element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
+            let alternative = element.name == "img" && intrinsic == nil
+                ? element.attributes["alt"].flatMap(Self.normalizedLabel).map { resources.alternativeText($0, element.range.lowerBound) }
+                : nil
             let width = length(style["width"] ?? element.attributes["width"], relative: base.width, em: em)
             let height = length(style["height"] ?? element.attributes["height"], relative: base.height, em: em)
             let insetWidth = padding.left + padding.right
@@ -203,10 +243,17 @@ struct ReaderEPUBFixedPage {
             let outerWidth = max(0, measuredWidth + (width != nil && !borderBox ? insetWidth : 0))
             let widthForText = max(0, outerWidth - insetWidth)
             let inferredHeight = intrinsic.map { widthForText * $0.height / $0.width }
+            let alternativeHeight = alternative.map { value in
+                let setter = CTFramesetterCreateWithAttributedString(value)
+                let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
+                    CGSize(width: widthForText, height: CGFloat.greatestFiniteMagnitude), nil)
+                return ceil(measured.height) + insetHeight
+            }
             let requiredHeight = height.map { max(0, $0 + (borderBox ? 0 : insetHeight)) }
                 ?? inferredHeight.map { $0 + insetHeight }
                 ?? (absolute && top != nil && bottom != nil
                     ? max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom) : nil)
+                ?? alternativeHeight
             let x = base.minX + margin.left + (absolute ? (left ?? right.map { base.width - outerWidth - $0 - margin.left - margin.right } ?? 0)
                 : relative ? (left ?? -(right ?? 0)) : 0)
             let y = base.minY + margin.top + (absolute ? (top ?? bottom.map { base.height - (requiredHeight ?? 0) - $0 - margin.top - margin.bottom } ?? 0)
@@ -222,6 +269,11 @@ struct ReaderEPUBFixedPage {
             if let reference = element.image, intrinsic != nil {
                 contents.append(Layer(content: .image(reference, contentFrame), clip: drawingClip, link: link))
                 flowHeight = contentFrame.height
+            } else if let alternative {
+                if let layer = Self.alternativeLayer(alternative, element: element, rect: contentFrame, clip: drawingClip, link: link) {
+                    contents.append(layer)
+                    flowHeight = contentFrame.height
+                }
             } else if element.name == "svg" {
                 contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources)
                 flowHeight = contentFrame.height
@@ -270,6 +322,42 @@ struct ReaderEPUBFixedPage {
                                         clip: clip.intersection(rect), link: link))
             }
             return (absolute ? 0 : margin.top + boxHeight + margin.bottom, decoration + contents)
+        }
+
+        private static func normalizedLabel(_ value: String) -> String? {
+            let normalized = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            return normalized.isEmpty ? nil : normalized
+        }
+
+        private static func alternativeLayer(_ text: NSAttributedString, element: ReaderEPUBChapter.Element,
+                                             rect: CGRect, transform: CGAffineTransform = .identity, clip: CGRect,
+                                             link: ReaderEPUBChapter.Link?, alreadyInSource: Bool = false) -> Layer? {
+            guard rect.width > 0, rect.height > 0, clip.intersects(rect.applying(transform)),
+                  (transform.a * transform.d - transform.b * transform.c) != 0 else { return nil }
+            let setter = CTFramesetterCreateWithAttributedString(text)
+            func frame(in size: CGSize) -> CTFrame {
+                CTFramesetterCreateFrame(setter, CFRange(), CGPath(rect: CGRect(origin: .zero, size: size), transform: nil), nil)
+            }
+            var size = rect.size
+            var rendered = frame(in: size)
+            var scale: CGFloat = 1
+            if CTFrameGetVisibleStringRange(rendered).length == 0 {
+                let line = CTLineCreateWithAttributedString(text)
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                var leading: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, &leading)
+                scale = min(1, rect.height / max(1, ascent + descent + leading + 1))
+                guard scale > 0 else { return nil }
+                size = CGSize(width: rect.width / scale, height: rect.height / scale)
+                guard size.width.isFinite, size.height.isFinite else { return nil }
+                rendered = frame(in: size)
+            }
+            let placement = CGAffineTransform(scaleX: scale, y: scale)
+                .concatenating(CGAffineTransform(translationX: rect.minX, y: rect.minY)).concatenating(transform)
+            let alternate = ImageAlternative(frame: rendered, size: size, transform: placement, label: text.string,
+                sourceOffset: element.range.lowerBound, sourcePath: element.path, alreadyInSource: alreadyInSource)
+            return Layer(content: .imageAlternative(alternate), clip: clip, link: link)
         }
 
         private func background(_ natural: CGSize, in rect: CGRect, style: [String: String]) -> CGRect {
@@ -345,7 +433,15 @@ struct ReaderEPUBFixedPage {
             let vector: CGPath?
             switch element.name {
             case "image":
-                guard let ref = element.image, let natural = resources.imageSize(ref), !rect.isEmpty else { return [] }
+                guard !rect.isEmpty else { return [] }
+                guard let ref = element.image, let natural = resources.imageSize(ref) else {
+                    let labels = children[element.path, default: []].filter { ["title", "desc"].contains($0.name) }
+                        .map { source.substring(with: NSRange($0.range)) }.compactMap(Self.normalizedLabel)
+                    let value = element.attributes["aria-label"].flatMap(Self.normalizedLabel) ?? labels.first
+                    guard let value, let alternate = Self.alternativeLayer(resources.alternativeText(value, element.range.lowerBound),
+                        element: element, rect: rect, transform: map, clip: clip, link: link, alreadyInSource: labels.contains(value)) else { return [] }
+                    return [alternate]
+                }
                 let target = rect.applying(map)
                 let scale = min(target.width / natural.width, target.height / natural.height)
                 let fitted = CGSize(width: natural.width * scale, height: natural.height * scale)
