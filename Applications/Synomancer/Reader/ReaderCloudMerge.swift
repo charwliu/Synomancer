@@ -13,10 +13,14 @@ enum ReaderCloudMerge {
     }
 
     static func decode(_ change: ReaderPendingChange) throws {
+        let maximumPayloadBytes = switch change.kind {
+        case .pdfRevision: 768 * 1024
+        default: 256 * 1024
+        }
         guard !change.id.isEmpty, change.id.utf8.count <= 140, !change.id.contains("/"),
               !change.id.contains("\\"), !change.id.contains("\u{0}"),
               !change.version.isEmpty, change.version.utf8.count <= 100,
-              change.payload?.count ?? 0 <= (change.kind == .pdfRevision ? 768 * 1024 : 256 * 1024)
+              change.payload?.count ?? 0 <= maximumPayloadBytes
         else { throw ReaderFailure.invalidCloudData }
         guard let payload = change.payload else { return }
         let decoder = JSONDecoder()
@@ -86,6 +90,14 @@ enum ReaderCloudMerge {
                 throw ReaderFailure.invalidCloudData
             }
             id = revision.id
+        case .aiTurn:
+            let turn = try decoder.decode(ReaderAIRecordedTurn.self, from: payload)
+            guard turn.isValid else { throw ReaderFailure.invalidCloudData }
+            id = turn.recordID
+        case .aiClosure:
+            let closure = try decoder.decode(ReaderAIConversationClosure.self, from: payload)
+            guard closure.isValid else { throw ReaderFailure.invalidCloudData }
+            id = closure.recordID
         case .bookClosure:
             let closure = try decoder.decode(ReaderBookClosure.self, from: payload)
             guard closure.scope.isValid else { throw ReaderFailure.invalidCloudData }

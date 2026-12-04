@@ -23,7 +23,10 @@ struct ReaderAIAnswer {
     let document: ReaderMarkdownDocument
 
     init?(completedMessage: String, question: String) {
-        let markdown = AssistantMessageContent(completedMessage).answerMarkdown
+        self.init(formalMarkdown: AssistantMessageContent(completedMessage).answerMarkdown, question: question)
+    }
+
+    init?(formalMarkdown markdown: String, question: String) {
         guard !markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         self.question = question
         self.markdown = markdown

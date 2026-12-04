@@ -46,6 +46,8 @@ struct ReaderBackupCatalog: Sendable {
         var collections = Set<String>()
         var membership: [ReaderCollectionEntry] = []
         var scopes = Set<ReaderBookGeneration>()
+        var aiNotes = Set<UUID>()
+        var notes = Set<UUID>()
         var fileSizes: [String: Int64] = [:]
         var labels: [String: String] = [:]
         var keys = Set<ReaderBackupRecord.Key>()
@@ -64,6 +66,9 @@ struct ReaderBackupCatalog: Sendable {
                     scopes.insert(scope)
                 }
             } catch { throw ReaderBackupError.invalidArchive }
+            if record.kind.rawValue == "noteRevision" {
+                notes.insert(try decoder.decode(ReaderAIHistoryNoteID.self, from: record.payload).noteID)
+            }
             switch record.kind {
             case .bookClosure:
                 throw ReaderBackupError.invalidArchive
@@ -80,6 +85,10 @@ struct ReaderBackupCatalog: Sendable {
                 collections.insert(record.id)
             case .membership:
                 membership.append(try decoder.decode(ReaderCollectionEntry.self, from: record.payload))
+            case .aiTurn, .aiClosure:
+                let source = try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup",
+                                                     payload: record.payload).aiHistorySource()
+                if case .note(let id) = source { aiNotes.insert(id) }
             case .bookmark, .pdfMark, .textMark:
                 break
             }
@@ -87,6 +96,7 @@ struct ReaderBackupCatalog: Sendable {
         let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
         guard scopes.isSubset(of: Set(books.map(\.generation))),
+              aiNotes.isSubset(of: notes),
               membership.allSatisfy({ collections.contains($0.collectionID) })
         else { throw ReaderBackupError.invalidArchive }
         let editionsByID = Dictionary(uniqueKeysWithValues: editions.map { ($0.id, $0) })
@@ -129,10 +139,33 @@ struct ReaderBackupCatalog: Sendable {
 
     func restoring(generations: [String: Int]) throws -> Self {
         guard !generations.isEmpty else { return self }
+        let pdfScopes = Set(books.lazy.filter { $0.format == .pdf }.map(\.generation))
+        let revisionIDs = Dictionary(records.lazy.filter { $0.kind.isFileRevision }.map {
+            (ReaderBackupRecord.Key(kind: $0.kind, id: $0.id.lowercased()), $0.id)
+        }, uniquingKeysWith: min)
         let remapped = try records.map { record in
             try Task.checkCancellation()
             guard let scope = try record.scope(), let generation = generations[scope.bookID] else { return record }
             let destination = ReaderBookGeneration(bookID: scope.bookID, number: generation)
+            if record.kind.isAIHistory {
+                let revisionKind: ReaderRecordKind = pdfScopes.contains(scope) ? .pdfRevision : .epubRevision
+                func mappedSource(_ source: ReaderAIConversationSource) -> ReaderAIConversationSource {
+                    guard case .book(_, let revision) = source else { return source }
+                    let oldID = revision.flatMap { revisionIDs[.init(kind: revisionKind, id: $0)] }
+                    return .book(destination, revision: (oldID ?? revision).map {
+                        Self.restoredID($0, kind: revisionKind, into: destination).lowercased()
+                    })
+                }
+                if record.kind == .aiTurn {
+                    var turn = try JSONDecoder().decode(ReaderAIRecordedTurn.self, from: record.payload)
+                    turn.source = mappedSource(turn.source)
+                    return .init(kind: record.kind, id: turn.recordID, payload: try JSONEncoder().encode(turn))
+                } else {
+                    var closure = try JSONDecoder().decode(ReaderAIConversationClosure.self, from: record.payload)
+                    closure.source = mappedSource(closure.source)
+                    return .init(kind: record.kind, id: closure.recordID, payload: try JSONEncoder().encode(closure))
+                }
+            }
             // Keep unknown fields, including location selectors authored by newer readers.
             guard var fields = try JSONSerialization.jsonObject(with: record.payload) as? [String: Any]
             else { throw ReaderBackupError.invalidArchive }
@@ -172,7 +205,7 @@ struct ReaderBackupCatalog: Sendable {
                         return result
                     }
                 }
-            case .bookClosure, .collection:
+            case .bookClosure, .collection, .aiTurn, .aiClosure:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

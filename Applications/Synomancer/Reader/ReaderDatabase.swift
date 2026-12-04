@@ -3,8 +3,10 @@ import SQLite3
 
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
+    case aiTurn, aiClosure
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
+    var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
 }
 
 enum ReaderCloudChangeBatch: Int32, Sendable {
@@ -516,8 +518,78 @@ final class ReaderDatabase {
     func savePayload(_ payload: Data, kind: ReaderRecordKind, id: String) throws {
         let scope = try ReaderPendingChange(kind: kind, id: id, version: "", payload: payload).scope()
         if let scope, try isClosed(scope) { throw ReaderFailure.missingBook }
+        if kind.isAIHistory, try !acceptsAIRecord(kind: kind, id: id, payload: payload) { return }
         try writePayload(payload, kind: kind, id: id)
         try recordChange(kind, id: id)
+        if kind == .aiClosure { try retireAIConversation(try JSONDecoder().decode(ReaderAIConversationClosure.self, from: payload)) }
+    }
+
+    private func readAIRecords<Value: Decodable>(_ kind: ReaderRecordKind, source: ReaderAIConversationSource, as type: Value.Type)
+        throws -> [Value] {
+        let key = source.storageKey
+        return try withStatement("SELECT payload FROM reader_records WHERE kind = ?1 AND id >= ?2 AND id < ?3") {
+            statement in
+            try bind(kind.rawValue, at: 1, statement)
+            try bind(key + ":", at: 2, statement)
+            try bind(key + ";", at: 3, statement)
+            let decoder = JSONDecoder()
+            var values: [Value] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return values
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 0) else { throw failure }
+                    values.append(try decoder.decode(type, from: payload))
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func aiConversationGeneration(for source: ReaderAIConversationSource) throws -> Int {
+        (try readAIRecords(.aiClosure, source: source, as: ReaderAIConversationClosure.self).map(\.generation).max() ?? -1) + 1
+    }
+
+    func aiConversationHistory(for source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {
+        try ReaderAIConversationHistory(generation: aiConversationGeneration(for: source),
+                                        records: readAIRecords(.aiTurn, source: source, as: ReaderAIRecordedTurn.self))
+    }
+
+    func hasAINoteSource(_ id: UUID) throws -> Bool {
+        try withStatement("""
+            SELECT 1 FROM reader_records
+            WHERE kind = 'noteRevision' AND json_extract(CAST(payload AS TEXT), '$.noteID') = ?1 LIMIT 1
+            """) { statement in
+            try bind(id.uuidString, at: 1, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
+    private func acceptsAIRecord(kind: ReaderRecordKind, id: String, payload: Data) throws -> Bool {
+        try ReaderCloudMerge.decode(.init(kind: kind, id: id, version: "record", payload: payload))
+        let decoder = JSONDecoder()
+        let existing = try recordPayload(table: "reader_records", kind: kind, id: id)
+        if kind == .aiTurn {
+            let turn = try decoder.decode(ReaderAIRecordedTurn.self, from: payload)
+            guard try turn.generation >= aiConversationGeneration(for: turn.source) else { return false }
+            if let existing, try decoder.decode(ReaderAIRecordedTurn.self, from: existing) != turn {
+                throw ReaderFailure.invalidCloudData
+            }
+        } else if let existing, !ReaderCloudMerge.equivalent(existing, payload) {
+            throw ReaderFailure.invalidCloudData
+        }
+        return true
+    }
+
+    private func retireAIConversation(_ closure: ReaderAIConversationClosure) throws {
+        let records = try readAIRecords(.aiTurn, source: closure.source, as: ReaderAIRecordedTurn.self)
+        for turn in records where turn.generation <= closure.generation {
+            try forgetRecord(kind: .aiTurn, id: turn.recordID)
+        }
     }
 
     func pendingPDFEdits(for bookID: String? = nil) throws -> [ReaderPendingPDFEdit] {
@@ -593,7 +665,18 @@ final class ReaderDatabase {
     }
 
     func backupCatalogRecords() throws -> [ReaderBackupRecord] {
-        var rows = try backupRecords().map { row -> ReaderBackupRecord in
+        let records = try backupRecords()
+        let books = Set(try records.filter { $0.kind == .book }.compactMap { try $0.scope() })
+        let notes = Set(try records.filter { $0.kind.rawValue == "noteRevision" }
+            .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
+        let publishable = try records.filter { record in
+            switch try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup", payload: record.payload).aiHistorySource() {
+            case .book(let scope, _): return books.contains(scope)
+            case .note(let id): return notes.contains(id)
+            case nil: return true
+            }
+        }
+        var rows = try publishable.map { row -> ReaderBackupRecord in
             var record = row
             if record.kind == .pdfMark { record.annotationVersion = try pdfAnnotationVersion(record.id) }
             return record
@@ -812,7 +895,8 @@ final class ReaderDatabase {
         precondition(sqlite3_get_autocommit(connection) == 0)
         let remote = try stagedRemote()
         for item in remote where item.change.kind == .bookClosure { try applyRemote(item) }
-        for item in remote where item.change.kind != .bookClosure { try applyRemote(item) }
+        for item in remote where item.change.kind == .aiClosure { try applyRemote(item) }
+        for item in remote where item.change.kind != .bookClosure && item.change.kind != .aiClosure { try applyRemote(item) }
         try execute("DELETE FROM reader_cloud_inbox")
         try writeCheckpoint(account: account, checkpoint: checkpoint)
         return !remote.isEmpty
@@ -901,6 +985,9 @@ final class ReaderDatabase {
         let change = remote.change
         let kind = change.kind
         let id = change.id
+        if kind.isAIHistory {
+            guard let payload = change.payload, try acceptsAIRecord(kind: kind, id: id, payload: payload) else { return }
+        }
         if kind == .bookClosure {
             guard let payload = change.payload else { return }
             if try settleSubmittedChange(change, systemFields: remote.systemFields) == true {
@@ -986,6 +1073,9 @@ final class ReaderDatabase {
             if !ReaderCloudMerge.equivalent(payload, change.payload) { try recordChange(kind, id: id) }
         }
         try writeCloudBase(change, systemFields: remote.systemFields)
+        if kind == .aiClosure, let payload = change.payload {
+            try retireAIConversation(try JSONDecoder().decode(ReaderAIConversationClosure.self, from: payload))
+        }
     }
 
     private func stagedRemote() throws -> [ReaderRemoteRecord] {

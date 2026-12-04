@@ -23,6 +23,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private static let recordType = "ReaderCatalogItemV1"
     private static let editionRecordType = "ReaderDerivedEPUBV1"
     private static let generationRecordType = "ReaderCatalogGenerationV1"
+    private static let aiHistoryRecordType = "ReaderAIHistoryV1"
 
     private let library: ReaderLibrary
     private let account: String
@@ -458,9 +459,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         guard !stopped, engine === syncEngine, failedInDelegate == nil else { return nil }
         let requests = syncEngine.state.pendingRecordZoneChanges.filter { context.options.scope.contains($0) }
         var records: [CKRecord] = []
+        var payloadBytes = 0
         for request in requests {
             guard case .saveRecord(let id) = request, let change = readyToSend[id], id.zoneID == Self.catalogZone
             else { continue }
+            let bytes = change.payload?.count ?? 0
+            // Keep catalog requests bounded when several large revisions are queued offline.
+            if !records.isEmpty, payloadBytes + bytes > 1536 * 1024 { break }
             do {
                 let upload = try await library.prepareCloudUpload(for: change)
                 guard !stopped, engine === syncEngine, failedInDelegate == nil else { return nil }
@@ -470,6 +475,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                     continue
                 }
                 records.append(try Self.encode(change, fields: upload.systemFields))
+                payloadBytes += bytes
                 if records.count >= 50 { break }
             } catch {
                 await recordDelegateFailure(error, using: syncEngine)
@@ -562,10 +568,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     }
 
     private static func isCatalogRecord(_ record: CKRecord) -> Bool {
-        record.recordType == recordType || record.recordType == generationRecordType || record.recordType == editionRecordType
+        record.recordType == recordType || record.recordType == generationRecordType
+            || record.recordType == editionRecordType
+            || record.recordType == aiHistoryRecordType
     }
 
     private static func type(for change: ReaderPendingChange) throws -> String {
+        if change.kind.isAIHistory { return aiHistoryRecordType }
         if change.kind == .epubRevision { return editionRecordType }
         if change.kind == .bookClosure { return generationRecordType }
         return try (change.scope()?.number ?? 0) > 0 ? generationRecordType : recordType

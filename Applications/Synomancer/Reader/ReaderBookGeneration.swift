@@ -126,6 +126,8 @@ extension ReaderPendingChange {
         switch kind {
         case .collection, .bookClosure:
             return nil
+        case .aiTurn, .aiClosure:
+            return try aiHistorySource()?.bookScope
         case .book:
             let fields = try payload.map { try JSONDecoder().decode(ScopeFields.self, from: $0) }
             return .init(bookID: id, number: fields?.libraryGeneration ?? 0)

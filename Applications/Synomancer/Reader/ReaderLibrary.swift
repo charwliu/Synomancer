@@ -355,7 +355,8 @@ actor ReaderLibrary {
                         continue
                     }
                     // Revision IDs identify immutable files and page maps.
-                    let replace = current == nil || (replaceConflicts && !record.kind.isFileRevision)
+                    let replace = current == nil || (replaceConflicts && !record.kind.isFileRevision
+                        && !record.kind.isAIHistory)
                     var selected = replace ? record.payload : current
                     if record.kind == .book {
                         selected = try ReaderCloudMerge.keepingBookDetails(
@@ -1680,6 +1681,70 @@ actor ReaderLibrary {
     func deleteTextMark(_ id: String) throws {
         let database = try store()
         try database.transaction { try database.remove(.textMark, id: id) }
+    }
+
+    func aiConversation(_ source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            return try database.aiConversationHistory(for: source)
+        }
+    }
+
+    func aiConversationGeneration(_ source: ReaderAIConversationSource) throws -> Int {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            return try database.aiConversationGeneration(for: source)
+        }
+    }
+
+    func saveAIConversationTurn(_ turn: ReaderAIRecordedTurn) throws -> ReaderAIConversationHistory {
+        try Task.checkCancellation()
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(turn.source, in: database)
+            let history = try database.aiConversationHistory(for: turn.source)
+            guard turn.generation == history.generation, turn.parentID.map(history.contains) ?? true else {
+                throw ReaderAIConversationError.changed
+            }
+            if let saved = try database.read(.aiTurn, id: turn.recordID, as: ReaderAIRecordedTurn.self) {
+                guard saved == turn else { throw ReaderFailure.invalidCloudData }
+                return history
+            }
+            let payload = try JSONEncoder().encode(turn)
+            guard turn.isValid, payload.count <= 256 * 1024 else { throw ReaderAIConversationError.turnTooLarge }
+            try database.savePayload(payload, kind: .aiTurn, id: turn.recordID)
+            try Task.checkCancellation()
+            return try database.aiConversationHistory(for: turn.source)
+        }
+    }
+
+    func closeAIConversation(_ source: ReaderAIConversationSource, generation: Int) throws -> ReaderAIConversationHistory {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            let current = try database.aiConversationGeneration(for: source)
+            if current == generation {
+                let closure = ReaderAIConversationClosure(source: source, generation: generation)
+                guard closure.isValid else { throw ReaderAIConversationError.changed }
+                try database.save(closure, kind: .aiClosure, id: closure.recordID)
+            } else if current < generation {
+                throw ReaderAIConversationError.changed
+            }
+            return try database.aiConversationHistory(for: source)
+        }
+    }
+
+    private func requireAIConversationSource(_ source: ReaderAIConversationSource, in database: ReaderDatabase) throws {
+        guard source.isValid else { throw ReaderFailure.invalidCloudData }
+        if let scope = source.bookScope {
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, book.removedAt == nil, !book.requiresPassword,
+                  try !database.isClosed(scope) else { throw ReaderFailure.missingBook }
+        } else if case .note(let id) = source, try !database.hasAINoteSource(id) {
+            throw ReaderAIConversationError.sourceUnavailable
+        }
     }
 
     private func changeBook(_ id: String, expectedGeneration: Int? = nil, _ update: (inout ReaderBook) throws -> Void) throws {

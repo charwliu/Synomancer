@@ -2421,6 +2421,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBTranslation(in: root)
         try await checkNativeEPUBSpeech(in: root)
         try await checkMarkdownPreviewReading()
+        try await checkReaderAIHistory(in: root.appending(path: "AI History"))
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBMixedWritingModes(in: root)
@@ -2499,6 +2500,94 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    private static func checkReaderAIHistory(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let original = root.appending(path: "Fixture.pdf")
+        try makePDF(original, pages: 1)
+        let macRoot = root.appending(path: "Mac")
+        let mac = ReaderLibrary(root: macRoot)
+        let pad = ReaderLibrary(root: root.appending(path: "iPad"))
+        let book = try await mac.importBook(from: original)
+        let source = ReaderAIConversationSource.book(book.generation, revision: nil)
+        let bookRecord = try await mac.pendingCloudChanges().first { $0.kind == .book }!
+        func deliver(_ changes: [ReaderPendingChange], to peer: ReaderLibrary, checkpoint: UInt8) async throws {
+            let records = changes.map { ReaderRemoteRecord(change: $0, systemFields: Data([checkpoint])) }
+            _ = try await peer.applyCloudCatalogPage(records, account: "reader-ai-fixture", checkpoint: Data([checkpoint]))
+        }
+        try await deliver([bookRecord], to: pad, checkpoint: 1)
+
+        func turn(_ question: String, parent: ReaderAIRecordedTurn? = nil, generation: Int = 0) -> ReaderAIRecordedTurn {
+            .init(id: UUID(), source: source, generation: generation, parentID: parent?.id, createdAt: .now,
+                  question: question, answer: "    sample\r\n\r\n🚄 Cafe\u{0301} $x_i^2$  \r\n")
+        }
+        let start = turn("Mac first"), independent = turn("iPad first")
+        let macReply = turn("Mac reply", parent: start)
+        _ = try await mac.saveAIConversationTurn(start)
+        _ = try await mac.saveAIConversationTurn(macReply)
+        _ = try await pad.saveAIConversationTurn(independent)
+        let macChanges = try await mac.pendingCloudChanges().filter { $0.kind == .aiTurn }
+        let startRecord = macChanges.first { $0.id == start.recordID }!
+        let childRecord = macChanges.first { $0.id == macReply.recordID }!
+        try await deliver([childRecord], to: pad, checkpoint: 2)
+        let missingParent = try await pad.aiConversation(source)
+        precondition(missingParent.turns.map(\.id) == [independent.id])
+        try await deliver([startRecord, childRecord], to: pad, checkpoint: 3)
+        let padReply = turn("iPad reply", parent: start)
+        _ = try await pad.saveAIConversationTurn(padReply)
+        let padChanges = try await pad.pendingCloudChanges().filter { $0.kind == .aiTurn }
+        try await deliver(padChanges + padChanges, to: mac, checkpoint: 4)
+        for peer in [ReaderLibrary(root: macRoot), pad] {
+            let snapshot = try await peer.aiConversation(source)
+            precondition(Set(snapshot.heads.map(\.id)) == Set([macReply.id, independent.id, padReply.id]))
+            precondition(snapshot.branch(endingAt: macReply.id) == [start, macReply])
+            precondition(snapshot.branch(endingAt: padReply.id) == [start, padReply])
+        }
+
+        _ = try await mac.closeAIConversation(source, generation: 0)
+        _ = try await pad.closeAIConversation(source, generation: 0)
+        let macClosure = try await mac.pendingCloudChanges().first { $0.kind == .aiClosure }!
+        let padClosure = try await pad.pendingCloudChanges().first { $0.kind == .aiClosure }!
+        precondition(macClosure.id == padClosure.id && ReaderCloudMerge.equivalent(macClosure.payload, padClosure.payload))
+        let nextMac = turn("New Mac question", generation: 1), nextPad = turn("New iPad question", generation: 1)
+        _ = try await mac.saveAIConversationTurn(nextMac)
+        _ = try await pad.saveAIConversationTurn(nextPad)
+        let nextMacChange = try await mac.pendingCloudChanges().first { $0.id == nextMac.recordID }!
+        let nextPadChange = try await pad.pendingCloudChanges().first { $0.id == nextPad.recordID }!
+        try await deliver([macClosure, nextMacChange, startRecord, childRecord], to: pad, checkpoint: 5)
+        try await deliver([nextPadChange, padClosure] + padChanges, to: mac, checkpoint: 6)
+        do {
+            _ = try await mac.saveAIConversationTurn(turn("Late completion", parent: start))
+            preconditionFailure("A cleared conversation accepted a late answer")
+        } catch ReaderAIConversationError.changed {}
+        for peer in [mac, pad] {
+            let snapshot = try await peer.closeAIConversation(source, generation: 0)
+            precondition(snapshot.generation == 1 && Set(snapshot.turns.map(\.id)) == Set([nextMac.id, nextPad.id]))
+        }
+        let replica = ReaderLibrary(root: root.appending(path: "New Device"))
+        try await deliver([bookRecord, nextMacChange], to: replica, checkpoint: 7)
+        let waiting = try await replica.aiConversation(source)
+        precondition(waiting.generation == 0 && waiting.turns.isEmpty)
+        try await deliver([macClosure, startRecord], to: replica, checkpoint: 8)
+        let activated = try await replica.aiConversation(source)
+        precondition(activated.generation == 1 && activated.turns == [nextMac])
+
+        let backup = try await mac.freezeBackup()
+        let package = try await ReaderBackupArchive.create(from: backup)
+        let contents = try ReaderBackupArchive.read(package.url)
+        try await mac.setRemoved(true, for: book.id)
+        try await mac.closeDeletedBook(book.generation)
+        let restore = try await mac.previewRestore(contents)
+        try await mac.restoreBackup(restore, replaceConflicts: false)
+        let restoredBook = try await mac.snapshot().books.first!
+        precondition(restoredBook.generation.number == 1)
+        let restoredScope = ReaderAIConversationSource.book(restoredBook.generation, revision: nil)
+        try await deliver([startRecord, nextMacChange, macClosure], to: mac, checkpoint: 9)
+        let restored = try await mac.aiConversation(restoredScope)
+        precondition(restored.generation == 1 && Set(restored.turns.map(\.id)) == Set([nextMac.id, nextPad.id]))
+        precondition(restored.turns.allSatisfy { $0.answer.utf8.elementsEqual(nextMac.answer.utf8) })
+        print("Reader AI history retained offline branches, held late parents, rejected retired turns, and remapped backup history")
     }
 
     private static func checkNativeEPUBTranslation(in root: URL) throws {

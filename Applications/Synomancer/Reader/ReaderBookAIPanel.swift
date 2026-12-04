@@ -7,10 +7,7 @@ extension EnvironmentValues {
 
 @MainActor
 final class ReaderBookAIWorkspace {
-    enum Key: Hashable {
-        case book(ReaderBookGeneration, revision: String?)
-        case note(UUID)
-    }
+    typealias Key = ReaderAIConversationSource
 
     private struct PrivateSession {
         weak var conversation: ReaderBookAIConversation?
@@ -19,17 +16,18 @@ final class ReaderBookAIWorkspace {
     private var conversations: [Key: ReaderBookAIConversation] = [:]
     private var privateSessions: [PrivateSession] = []
     private var closed = false
+    private let accountRevision = ReaderCloudController.shared.libraryRevision
 
     func conversation(for key: Key, isPrivate: Bool = false) -> ReaderBookAIConversation? {
         guard !closed else { return nil }
         if isPrivate {
-            let conversation = ReaderBookAIConversation(isPrivate: true)
+            let conversation = ReaderBookAIConversation()
             privateSessions.removeAll { $0.conversation == nil }
             privateSessions.append(PrivateSession(conversation: conversation))
             return conversation
         }
         if let existing = conversations[key] { return existing }
-        let conversation = ReaderBookAIConversation()
+        let conversation = ReaderBookAIConversation(source: key, accountRevision: accountRevision)
         conversations[key] = conversation
         return conversation
     }
@@ -47,7 +45,7 @@ final class ReaderBookAIWorkspace {
 @Observable
 final class ReaderBookAIConversation {
     struct Turn: Identifiable {
-        let id = UUID()
+        var id = UUID()
         let excerpt: String?
         let answer: ReaderAIAnswer
         var question: String { answer.question }
@@ -59,6 +57,8 @@ final class ReaderBookAIConversation {
         fileprivate let owner: UUID
         fileprivate let draftQuestion: String
         fileprivate let draftSelection: String?
+        fileprivate let generation: Int?
+        fileprivate let parentID: UUID?
         let question: ReaderAIQuestion
     }
 
@@ -68,30 +68,111 @@ final class ReaderBookAIConversation {
     }
 
     private let id = UUID()
-    let isPrivate: Bool
+    private let source: ReaderAIConversationSource?
+    private let accountRevision: UUID?
+    var isPrivate: Bool { source == nil }
     var question = ""
     var excerpt: String?
     var modelName: String?
     var feedback: String?
     private(set) var turns: [Turn] = []
     private(set) var closed = false
+    private(set) var history: ReaderAIConversationHistory?
+    private(set) var selectedTurnID: UUID?
+    private(set) var pendingTurn: ReaderAIRecordedTurn?
+    private(set) var clearing = false
+    private var refreshID = UUID()
     private var requestID: UUID?
     @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var library: ReaderLibrary?
 
     var running: Bool { requestID != nil }
+    var canSend: Bool { !closed && !running && !clearing && pendingTurn == nil && (isPrivate || history != nil) }
 
-    init(isPrivate: Bool = false) { self.isPrivate = isPrivate }
+    init(source: ReaderAIConversationSource, accountRevision: UUID) {
+        self.source = source
+        self.accountRevision = accountRevision
+    }
+
+    init() {
+        source = nil
+        accountRevision = nil
+    }
+
+    func refresh() async {
+        guard !closed, let source, accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+        let id = UUID()
+        refreshID = id
+        do {
+            let library = try await ReaderLibrary.shared.currentLibrary()
+            let snapshot = try await library.aiConversation(source)
+            guard !Task.isCancelled, !closed, refreshID == id,
+                  accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+            self.library = library
+            display(snapshot)
+        } catch {
+            guard !Task.isCancelled, !closed, refreshID == id else { return }
+            switch error {
+            case ReaderFailure.missingBook, ReaderAIConversationError.sourceUnavailable:
+                stop()
+                history = nil
+                selectedTurnID = nil
+                pendingTurn = nil
+                turns.removeAll()
+                question = ""
+                excerpt = nil
+            default:
+                break
+            }
+            feedback = error.localizedDescription
+        }
+    }
+
+    func selectTurn(_ turn: UUID) {
+        guard !running, !clearing, let history, history.contains(turn) else { return }
+        selectedTurnID = turn
+        displayBranch(history)
+    }
+
+    private func display(_ snapshot: ReaderAIConversationHistory, selecting selection: UUID? = nil) {
+        if let history {
+            guard snapshot.generation >= history.generation else { return }
+            if snapshot.generation == history.generation, snapshot.turns.count < history.turns.count { return }
+            if snapshot.generation > history.generation {
+                stop()
+                selectedTurnID = nil
+                pendingTurn = nil
+                question = ""
+                excerpt = nil
+            }
+        }
+        history = snapshot
+        if let selection, snapshot.contains(selection) { selectedTurnID = selection }
+        if selectedTurnID.map(snapshot.contains) != true { selectedTurnID = snapshot.heads.last?.id }
+        displayBranch(snapshot)
+    }
+
+    private func displayBranch(_ snapshot: ReaderAIConversationHistory) {
+        let previous = Dictionary(uniqueKeysWithValues: turns.map { ($0.id, $0) })
+        turns = snapshot.branch(endingAt: selectedTurnID).compactMap { record in
+            if let turn = previous[record.id] { return turn }
+            guard let answer = ReaderAIAnswer(formalMarkdown: record.answer, question: record.question) else { return nil }
+            return Turn(id: record.id, excerpt: nil, answer: answer)
+        }
+    }
 
     func prepareQuestion(source: ReaderAISource) -> Submission? {
-        guard !closed, !running,
+        guard canSend,
               let prepared = ReaderAIQuestion(source: source, question: question, selection: excerpt,
                                               history: turns.suffix(4).map(\.history)) else { return nil }
-        return Submission(owner: id, draftQuestion: question, draftSelection: excerpt, question: prepared)
+        return Submission(owner: id, draftQuestion: question, draftSelection: excerpt,
+                          generation: history?.generation, parentID: selectedTurnID, question: prepared)
     }
 
     @discardableResult
     func send(_ submission: Submission, to destination: Destination) -> Task<Void, Never>? {
-        guard submission.owner == id, !closed, !running else { return nil }
+        guard submission.owner == id, canSend, submission.generation == history?.generation,
+              submission.parentID == selectedTurnID else { return nil }
         if case .external = destination, isPrivate { return nil }
         let submitted = submission.question
         let messages = submitted.messages.map { LocalChatMessage(role: $0.role, content: $0.content) }
@@ -107,6 +188,14 @@ final class ReaderBookAIConversation {
             }
             do {
                 try Task.checkCancellation()
+                if let source, let generation = submission.generation {
+                    guard let library, accountRevision == ReaderCloudController.shared.libraryRevision,
+                          try await library.aiConversationGeneration(source) == generation else {
+                        throw ReaderAIConversationError.changed
+                    }
+                    try Task.checkCancellation()
+                    guard requestID == id, accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+                }
                 let answer: LocalChatResult
                 switch destination {
                 case .local(let modelID):
@@ -122,15 +211,75 @@ final class ReaderBookAIConversation {
                     feedback = String(localized: "The model did not produce an answer.")
                     return
                 }
-                turns.append(Turn(excerpt: submitted.excerpt, answer: completed))
+                if let source, let generation = submission.generation {
+                    let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: submission.parentID,
+                                                      createdAt: .now, question: completed.question, answer: completed.markdown)
+                    pendingTurn = record
+                    try await save(record)
+                } else {
+                    turns.append(Turn(excerpt: submitted.excerpt, answer: completed))
+                }
+                guard requestID == id, !Task.isCancelled else { return }
                 if question.utf8.elementsEqual(submission.draftQuestion.utf8) { question = "" }
                 if excerpt == submission.draftSelection { excerpt = nil }
             } catch {
+                if case ReaderAIConversationError.changed = error { await refresh() }
                 if requestID == id, !Task.isCancelled, !(error is CancellationError) { feedback = error.localizedDescription }
             }
         }
         request = task
         return task
+    }
+
+    func retryPendingSave() {
+        guard !running, !clearing, !closed, let pendingTurn else { return }
+        let id = UUID()
+        requestID = id
+        request = Task {
+            defer {
+                if requestID == id {
+                    requestID = nil
+                    request = nil
+                }
+            }
+            do {
+                try await save(pendingTurn)
+                guard requestID == id, !Task.isCancelled else { return }
+                if question.trimmingCharacters(in: .whitespacesAndNewlines) == pendingTurn.question { question = "" }
+                feedback = nil
+            } catch {
+                if requestID == id, !Task.isCancelled { feedback = error.localizedDescription }
+            }
+        }
+    }
+
+    func discardPendingSave() { pendingTurn = nil }
+
+    private func save(_ turn: ReaderAIRecordedTurn) async throws {
+        guard !closed, let library, accountRevision == ReaderCloudController.shared.libraryRevision else { throw CancellationError() }
+        let updated = try await library.saveAIConversationTurn(turn)
+        guard !closed, accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+        ReaderCloudController.shared.requestSync()
+        guard !Task.isCancelled else { return }
+        pendingTurn = nil
+        display(updated, selecting: turn.id)
+    }
+
+    func clearHistory() async {
+        guard !closed, !clearing, let source, let library, let generation = history?.generation,
+              accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+        stop()
+        clearing = true
+        defer { clearing = false }
+        do {
+            let snapshot = try await library.closeAIConversation(source, generation: generation)
+            guard !closed, accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+            display(snapshot)
+            feedback = nil
+            ReaderCloudController.shared.requestSync()
+        } catch {
+            if !closed { feedback = error.localizedDescription }
+        }
     }
 
     func stop() {
@@ -145,6 +294,10 @@ final class ReaderBookAIConversation {
         question = ""
         excerpt = nil
         turns.removeAll()
+        history = nil
+        pendingTurn = nil
+        selectedTurnID = nil
+        library = nil
         modelName = nil
         feedback = nil
     }
@@ -177,7 +330,7 @@ struct ReaderBookAIPanel: View {
                                        description: Text("This PDF restricts access to its text."))
             case .localOnly, .unrestricted:
                 ReaderSourceAIPanel(
-                    key: .book(book.generation, revision: revisionID ?? book.pdfRevisionID ?? book.epubRevisionID),
+                    key: .book(book.generation, revision: (revisionID ?? book.pdfRevisionID ?? book.epubRevisionID)?.lowercased()),
                     source: .init(title: book.title, author: book.author, format: book.format.rawValue.uppercased()),
                     isPrivate: access == .localOnly,
                     readSelection: readSelection
@@ -268,6 +421,7 @@ private struct ReaderSourceAIChat: View {
     @State private var models = LanguageModelStore.shared
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
+    @State private var confirmingClear = false
 
     private var availableModels: [LanguageModelSD] {
         models.models.filter { $0.isAvailable && (!conversation.isPrivate || $0.provider == .mlx) }
@@ -298,6 +452,11 @@ private struct ReaderSourceAIChat: View {
                                     Text(turn.question).font(.headline).textSelection(.enabled)
                                     ReaderMarkdownAnswerView(document: turn.answer.document)
                                     saveMenu(turn.answer)
+                                    if !conversation.isPrivate, turn.id != conversation.selectedTurnID {
+                                        Button("Continue from This Answer") { conversation.selectTurn(turn.id) }
+                                            .buttonStyle(.borderless)
+                                            .disabled(conversation.running || conversation.clearing)
+                                    }
                                 }
                                 .id(turn.id)
                             }
@@ -324,10 +483,18 @@ private struct ReaderSourceAIChat: View {
                 conversation.send(request.submission, to: .external(request.model))
             }
         }
+        .confirmationDialog("Clear This Conversation?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear Conversation", role: .destructive) { Task { await conversation.clearHistory() } }
+        }
+        .onChange(of: conversation.history?.generation) { _, _ in externalRequest = nil }
+        .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+            Task { await conversation.refresh() }
+        }
         .onDisappear {
             selectionRequest?.cancel()
             externalRequest = nil
         }
+        .task { await conversation.refresh() }
         .task {
             do {
                 if models.models.isEmpty { try await models.loadModels() }
@@ -387,8 +554,8 @@ private struct ReaderSourceAIChat: View {
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
             ViewThatFits(in: .horizontal) {
-                HStack { modelPicker; Spacer(minLength: 8); selectionAction }
-                VStack(alignment: .leading, spacing: 8) { modelPicker; selectionAction }
+                HStack { modelPicker; Spacer(minLength: 8); selectionAction; conversationMenu }
+                VStack(alignment: .leading, spacing: 8) { modelPicker; selectionAction; conversationMenu }
             }
             if conversation.isPrivate {
                 Text("Protected PDF. This chat runs on this device and is cleared when closed.")
@@ -410,11 +577,20 @@ private struct ReaderSourceAIChat: View {
                 }
             }
             if let feedback = conversation.feedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
+            if !conversation.isPrivate, conversation.history == nil {
+                Button("Reload Conversation") { Task { await conversation.refresh() } }
+            }
+            if conversation.pendingTurn != nil, !conversation.running {
+                HStack {
+                    Button("Retry Saving Answer", action: conversation.retryPendingSave)
+                    Button("Discard Unsaved Answer", action: conversation.discardPendingSave)
+                }
+            }
             HStack(alignment: .bottom) {
                 TextField("Ask a question", text: $conversation.question, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(conversation.running)
+                    .disabled(conversation.running || conversation.clearing)
                 if conversation.running {
                     Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
                 } else {
@@ -422,11 +598,29 @@ private struct ReaderSourceAIChat: View {
                         sendQuestion()
                     }
                     .labelStyle(.iconOnly)
-                    .disabled(selectedModel == nil || conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!conversation.canSend || selectedModel == nil
+                              || conversation.question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
         }
         .background(.background)
+    }
+
+    @ViewBuilder
+    private var conversationMenu: some View {
+        if let history = conversation.history, !history.turns.isEmpty {
+            Menu("Conversation", systemImage: "ellipsis.circle") {
+                if history.heads.count > 1 || history.heads.first?.id != conversation.selectedTurnID {
+                    ForEach(history.heads) { head in
+                        Button(String(head.question.prefix(72))) { conversation.selectTurn(head.id) }
+                    }
+                    Divider()
+                }
+                Button("Clear Conversation", role: .destructive) { confirmingClear = true }
+            }
+            .labelStyle(.iconOnly)
+            .disabled(conversation.running || conversation.clearing)
+        }
     }
 
     @ViewBuilder

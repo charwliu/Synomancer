@@ -195,6 +195,8 @@ private extension ReaderRecordKind {
     var backupName: String {
         switch self {
         case .bookClosure: String(localized: "Closed Book Generation")
+        case .aiTurn: String(localized: "AI Conversation Turn")
+        case .aiClosure: String(localized: "Cleared AI Conversation")
         case .book: String(localized: "Book")
         case .collection: String(localized: "Collection")
         case .membership: String(localized: "Collection Membership")
