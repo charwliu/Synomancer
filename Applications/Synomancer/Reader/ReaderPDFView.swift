@@ -572,7 +572,7 @@ struct ReaderPDFView: View {
     }
 
     private var sidebarSections: [ReaderSidebarSection] {
-        bookmarkPanel == nil ? [.contents, .annotations, .pages, .search] : ReaderSidebarSection.allCases
+        bookmarkPanel == nil ? [.contents, .annotations, .ai, .pages, .search] : ReaderSidebarSection.allCases
     }
 
     @ViewBuilder
@@ -581,6 +581,22 @@ struct ReaderPDFView: View {
         case .contents: outline(didNavigate: didNavigate)
         case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
         case .annotations: marksPanel(didNavigate: didNavigate)
+        case .ai:
+            ReaderBookAIPanel(book: book, revisionID: revision?.id,
+                              pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
+                                                          allowsCopying: canExtractText), readSelection: {
+                guard isTabActive, canExtractText, let selection = pdfView.currentSelection, let document else { return nil }
+                return ReaderAIPDFCitation.capture(selection, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs)
+            }, openCitation: { target in
+                guard isTabActive, canExtractText, let document,
+                      let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
+                                                                 pageIDs: pageIDs) else { return false }
+                navigate(recordingJump: true, recordsReading: false) {
+                    pdfView.setCurrentSelection(selection, animate: false)
+                    pdfView.go(to: selection)
+                }
+                return true
+            })
         case .pages:
             if let document {
                 ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,
@@ -597,6 +613,9 @@ struct ReaderPDFView: View {
     private var readerToolbar: some View {
         if let document, !locked {
             ReaderSidebarToggle(section: $sidebarSection)
+            Button("AI", systemImage: "sparkles") {
+                sidebarSection = sidebarSection == .ai ? nil : .ai
+            }
             Picker("PDF Tool Mode", selection: $tools) {
                 ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
             }

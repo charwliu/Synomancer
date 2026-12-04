@@ -42,6 +42,7 @@ struct ReaderAIRecordedTurn: Codable, Identifiable, Equatable, Sendable {
     let createdAt: Date
     let question: String
     let answer: String
+    var citations: ReaderAICitationReview? = nil
 
     var recordID: String { source.storageKey + ":" + id.uuidString }
 
@@ -50,12 +51,14 @@ struct ReaderAIRecordedTurn: Codable, Identifiable, Equatable, Sendable {
             && createdAt.timeIntervalSinceReferenceDate.isFinite
             && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && question.utf8.count <= 16 * 1024
             && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && answer.utf8.count <= 96 * 1024
+            && (citations?.isValid(for: answer) ?? true)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id == rhs.id && lhs.source == rhs.source && lhs.generation == rhs.generation
             && lhs.parentID == rhs.parentID && lhs.createdAt == rhs.createdAt
             && lhs.question.utf8.elementsEqual(rhs.question.utf8) && lhs.answer.utf8.elementsEqual(rhs.answer.utf8)
+            && lhs.citations == rhs.citations
     }
 }
 

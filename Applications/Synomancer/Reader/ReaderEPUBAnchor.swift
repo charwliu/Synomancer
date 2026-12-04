@@ -145,7 +145,7 @@ enum ReaderEPUBAnchor {
         units.reduce(0) { $0 &* checksumBase &+ UInt32($1) }
     }
 
-    private static func normalize(_ value: String) -> String {
+    static func normalize(_ value: String) -> String {
         value.precomposedStringWithCanonicalMapping.split(whereSeparator: isWhitespace).joined(separator: " ")
     }
 

@@ -48,6 +48,7 @@ final class ReaderBookAIConversation {
         var id = UUID()
         let excerpt: String?
         let answer: ReaderAIAnswer
+        var citations: ReaderAICitationReview? = nil
         var question: String { answer.question }
 
         var history: ReaderAIQuestion.PriorTurn { .init(question: question, excerpt: excerpt, answer: answer.markdown) }
@@ -56,7 +57,7 @@ final class ReaderBookAIConversation {
     struct Submission {
         fileprivate let owner: UUID
         fileprivate let draftQuestion: String
-        fileprivate let draftSelection: String?
+        fileprivate let draftSelection: ReaderAITextPassage?
         fileprivate let generation: Int?
         fileprivate let parentID: UUID?
         let question: ReaderAIQuestion
@@ -72,7 +73,8 @@ final class ReaderBookAIConversation {
     private let accountRevision: UUID?
     var isPrivate: Bool { source == nil }
     var question = ""
-    var excerpt: String?
+    var selectedPassage: ReaderAITextPassage?
+    var excerpt: String? { selectedPassage?.text }
     var modelName: String?
     var feedback: String?
     private(set) var turns: [Turn] = []
@@ -120,7 +122,7 @@ final class ReaderBookAIConversation {
                 pendingTurn = nil
                 turns.removeAll()
                 question = ""
-                excerpt = nil
+                selectedPassage = nil
             default:
                 break
             }
@@ -143,7 +145,7 @@ final class ReaderBookAIConversation {
                 selectedTurnID = nil
                 pendingTurn = nil
                 question = ""
-                excerpt = nil
+                selectedPassage = nil
             }
         }
         history = snapshot
@@ -157,15 +159,16 @@ final class ReaderBookAIConversation {
         turns = snapshot.branch(endingAt: selectedTurnID).compactMap { record in
             if let turn = previous[record.id] { return turn }
             guard let answer = ReaderAIAnswer(formalMarkdown: record.answer, question: record.question) else { return nil }
-            return Turn(id: record.id, excerpt: nil, answer: answer)
+            return Turn(id: record.id, excerpt: nil, answer: answer, citations: record.citations)
         }
     }
 
     func prepareQuestion(source: ReaderAISource) -> Submission? {
         guard canSend,
               let prepared = ReaderAIQuestion(source: source, question: question, selection: excerpt,
-                                              history: turns.suffix(4).map(\.history)) else { return nil }
-        return Submission(owner: id, draftQuestion: question, draftSelection: excerpt,
+                                              history: turns.suffix(4).map(\.history),
+                                              citableSelection: selectedPassage) else { return nil }
+        return Submission(owner: id, draftQuestion: question, draftSelection: selectedPassage,
                           generation: history?.generation, parentID: selectedTurnID, question: prepared)
     }
 
@@ -211,17 +214,19 @@ final class ReaderBookAIConversation {
                     feedback = String(localized: "The model did not produce an answer.")
                     return
                 }
+                let citations = ReaderAICitationReview(document: completed.document, passage: submitted.citationPassage)
                 if let source, let generation = submission.generation {
                     let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: submission.parentID,
-                                                      createdAt: .now, question: completed.question, answer: completed.markdown)
+                                                      createdAt: .now, question: completed.question, answer: completed.markdown,
+                                                      citations: citations)
                     pendingTurn = record
                     try await save(record)
                 } else {
-                    turns.append(Turn(excerpt: submitted.excerpt, answer: completed))
+                    turns.append(Turn(excerpt: submitted.excerpt, answer: completed, citations: citations))
                 }
                 guard requestID == id, !Task.isCancelled else { return }
                 if question.utf8.elementsEqual(submission.draftQuestion.utf8) { question = "" }
-                if excerpt == submission.draftSelection { excerpt = nil }
+                if selectedPassage == submission.draftSelection { selectedPassage = nil }
             } catch {
                 if case ReaderAIConversationError.changed = error { await refresh() }
                 if requestID == id, !Task.isCancelled, !(error is CancellationError) { feedback = error.localizedDescription }
@@ -292,7 +297,7 @@ final class ReaderBookAIConversation {
         stop()
         closed = true
         question = ""
-        excerpt = nil
+        selectedPassage = nil
         turns.removeAll()
         history = nil
         pendingTurn = nil
@@ -308,7 +313,8 @@ struct ReaderBookAIPanel: View {
     var revisionID: String? = nil
     var pdfAccess: ReaderAIPDFAccess? = nil
     var openBook: (() -> Void)? = nil
-    var readSelection: (() async -> String?)? = nil
+    var readSelection: (() async -> ReaderAITextPassage?)? = nil
+    var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
 
     private var access: ReaderAIPDFAccess {
         guard book.format == .pdf else { return .unrestricted }
@@ -333,7 +339,8 @@ struct ReaderBookAIPanel: View {
                     key: .book(book.generation, revision: (revisionID ?? book.pdfRevisionID ?? book.epubRevisionID)?.lowercased()),
                     source: .init(title: book.title, author: book.author, format: book.format.rawValue.uppercased()),
                     isPrivate: access == .localOnly,
-                    readSelection: readSelection
+                    readSelection: readSelection,
+                    openCitation: openCitation
                 )
                 .accessibilityIdentifier("BookAI")
             }
@@ -359,7 +366,8 @@ struct ReaderSourceAIPanel: View {
     let key: ReaderBookAIWorkspace.Key
     let source: ReaderAISource
     var isPrivate = false
-    var readSelection: (() async -> String?)? = nil
+    var readSelection: (() async -> ReaderAITextPassage?)? = nil
+    var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
     var appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)? = nil
 
     @Environment(\.readerBookAI) private var workspace
@@ -372,7 +380,7 @@ struct ReaderSourceAIPanel: View {
     var body: some View {
         Group {
             if let active, active.id == conversationID {
-                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
+                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection, openCitation: openCitation,
                                    appendToNote: appendToNote)
                     .id(active.id)
             } else {
@@ -414,10 +422,12 @@ private struct ReaderSourceAIChat: View {
 
     let source: ReaderAISource
     @Bindable var conversation: ReaderBookAIConversation
-    let readSelection: (() async -> String?)?
+    let readSelection: (() async -> ReaderAITextPassage?)?
+    let openCitation: ((ReaderAICitationTarget) async -> Bool)?
     let appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
     @State private var selectionRequest: Task<Void, Never>?
+    @State private var citationRequest: Task<Void, Never>?
     @State private var models = LanguageModelStore.shared
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
@@ -451,6 +461,7 @@ private struct ReaderSourceAIChat: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(turn.question).font(.headline).textSelection(.enabled)
                                     ReaderMarkdownAnswerView(document: turn.answer.document)
+                                    if let review = turn.citations { sources(review) }
                                     saveMenu(turn.answer)
                                     if !conversation.isPrivate, turn.id != conversation.selectedTurnID {
                                         Button("Continue from This Answer") { conversation.selectTurn(turn.id) }
@@ -492,6 +503,7 @@ private struct ReaderSourceAIChat: View {
         }
         .onDisappear {
             selectionRequest?.cancel()
+            citationRequest?.cancel()
             externalRequest = nil
         }
         .task { await conversation.refresh() }
@@ -508,6 +520,37 @@ private struct ReaderSourceAIChat: View {
             } catch {
                 if !Task.isCancelled, !conversation.closed { conversation.feedback = error.localizedDescription }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sources(_ review: ReaderAICitationReview) -> some View {
+        if let target = review.verified {
+            if let openCitation {
+                Button {
+                    citationRequest = Task {
+                        defer { citationRequest = nil }
+                        let opened = await openCitation(target)
+                        guard !Task.isCancelled, !conversation.closed else { return }
+                        conversation.feedback = opened ? nil : String(localized: "Open the cited version to find this source. The text could not be verified in this view.")
+                    }
+                } label: {
+                    Label("S1 · \(target.label)", systemImage: "text.quote")
+                }
+                .buttonStyle(.borderless)
+                .disabled(citationRequest != nil)
+            } else {
+                Label("S1 · \(target.label)", systemImage: "text.quote")
+                Text("Open the book to view this source.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if review.hasMismatchedQuote {
+            Text("A quotation does not match the source.").font(.caption).foregroundStyle(.secondary)
+        }
+        if review.hasUnsupportedText {
+            Text(review.verified == nil ? "No source citation was verified." : "Some answer text has no verified source citation.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
@@ -565,7 +608,7 @@ private struct ReaderSourceAIChat: View {
                 HStack {
                     Label(excerpt, systemImage: "quote.opening").font(.caption).lineLimit(2)
                     Spacer()
-                    Button("Remove Selected Text", systemImage: "xmark") { conversation.excerpt = nil }
+                    Button("Remove Selected Text", systemImage: "xmark") { conversation.selectedPassage = nil }
                         .labelStyle(.iconOnly)
                 }
             } else {
@@ -646,14 +689,18 @@ private struct ReaderSourceAIChat: View {
             Button("Use Selection", systemImage: "text.quote") {
                 selectionRequest = Task {
                     defer { selectionRequest = nil }
-                    let selectedText = await readSelection()?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let selected = await readSelection()
                     guard !Task.isCancelled, !conversation.closed else { return }
-                    guard let text = selectedText, !text.isEmpty else {
+                    guard let selected, !selected.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         conversation.feedback = String(localized: "Select text in the book first.")
                         return
                     }
+                    guard selected.text.count <= 6_000 else {
+                        conversation.feedback = String(localized: "Select less text before asking a question.")
+                        return
+                    }
                     conversation.feedback = nil
-                    conversation.excerpt = String(text.prefix(6_000))
+                    conversation.selectedPassage = selected
                 }
             }
             .disabled(selectionRequest != nil || conversation.running)

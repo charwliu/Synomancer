@@ -1168,6 +1168,51 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return (chapter.text.string as NSString).substring(with: NSRange(range))
     }
 
+    func aiSelectionPassage() async -> ReaderAITextPassage? {
+        let id = sessionID
+        guard hasCompletedSelection, let location = selectedLocation, location.publicationRevision == revision,
+              let selector = location.selector, let section = section(for: location),
+              let text = await selectionText(selector) else { return nil }
+        let offset = selectedSpine?.start.offset ?? selection?.lowerBound ?? 0
+        let sourceChapter = try? await chapter(for: section)
+        guard !Task.isCancelled, sessionID == id, selectedLocation == location, hasCompletedSelection else { return nil }
+        let label = sourceChapter.flatMap { navigationEntry(contentsEntries, in: $0, offset: offset)?.label }
+            ?? String(localized: "Section \(section + 1)")
+        let target = ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
+        return ReaderAITextPassage(text: text, citation: target.isValid ? target : nil)
+    }
+
+    func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
+        guard ready, target.isValid, case .reflow(let location) = target.anchor,
+              location.publicationRevision == revision, let index = section(for: location) else { return false }
+        cancelNavigation()
+        let token = navigationID
+        do {
+            if location.epubRangeEnd != nil {
+                guard let span = try await resolveSpineSelection(location), target.matches(span.text),
+                      token == navigationID, !Task.isCancelled else { return false }
+                let result = try await move(to: Address(section: span.start.section, offset: span.start.offset), token: token,
+                                            recordHistory: true, reading: false)
+                guard result != nil, token == navigationID, !Task.isCancelled else { return false }
+                selectedSpine = span
+                selectedLocation = location
+                selection = span.range(in: span.start.section)
+                return true
+            }
+            let chapter = try await chapter(for: index)
+            guard token == navigationID, !Task.isCancelled,
+                  let range = target.reflowRange(in: chapter, revision: revision),
+                  let address = resolved(location, in: chapter) else { return false }
+            let result = try await move(to: address, chapter: chapter, token: token, recordHistory: true, reading: false)
+            guard result != nil, token == navigationID, !Task.isCancelled else { return false }
+            selection = range
+            selectedLocation = location
+            return true
+        } catch {
+            return false
+        }
+    }
+
     func translationSelectionText() -> String {
         guard hasCompletedSelection else { return "" }
         if let selectedSpine { return selectedSpine.translationText }

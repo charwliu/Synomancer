@@ -76,8 +76,8 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private var readerAndSidebar: some View {
         ReaderSidebarLayout(section: $sidebarSection,
-                            sections: bookmarkPanel == nil ? [.contents, .annotations, .search]
-                                : [.contents, .bookmarks, .annotations, .search]) {
+                            sections: bookmarkPanel == nil ? [.contents, .annotations, .ai, .search]
+                                : [.contents, .bookmarks, .annotations, .ai, .search]) {
             readingContent
         } panel: { section, didNavigate in
             switch section {
@@ -85,6 +85,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
             case .annotations: notes(didNavigate: didNavigate)
             case .search: searchPanel(didNavigate: didNavigate)
+            case .ai:
+                ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
+                    guard isTabActive else { return nil }
+                    return await session.aiSelectionPassage()
+                }, openCitation: { target in
+                    guard isTabActive else { return false }
+                    return await session.openAICitation(target)
+                })
             case .pages: EmptyView()
             }
         } tools: {
@@ -121,6 +129,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @ViewBuilder
     private var readerToolbar: some View {
         ReaderSidebarToggle(section: $sidebarSection).disabled(!session.ready)
+        Button("AI", systemImage: "sparkles") {
+            sidebarSection = sidebarSection == .ai ? nil : .ai
+        }
+        .disabled(!session.ready)
         Button("Search in Book", systemImage: "magnifyingglass") {
             if sidebarSection == .search { sidebarSection = nil }
             else { showSearch() }

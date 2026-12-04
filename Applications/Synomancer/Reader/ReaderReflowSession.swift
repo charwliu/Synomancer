@@ -76,6 +76,8 @@ protocol ReaderReflowSession: AnyObject {
     func removeTextMark(_ mark: ReaderTextMark)
     func relocateTextMark(_ mark: ReaderTextMark)
     func selectionText(_ selector: String) async -> String?
+    func aiSelectionPassage() async -> ReaderAITextPassage?
+    func openAICitation(_ target: ReaderAICitationTarget) async -> Bool
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes
     func clearAppearanceError()
     func clearPositionError()
@@ -88,4 +90,12 @@ extension ReaderReflowSession {
     var supportsFixedSpreads: Bool { false }
     func navigate(_ direction: String) { navigate(direction, "") }
     func readAloud() { readAloud(selection: nil) }
+
+    func aiSelectionPassage() async -> ReaderAITextPassage? {
+        guard let location = selectedLocation, let selector = location.selector,
+              let text = await selectionText(selector), !Task.isCancelled, selectedLocation == location else { return nil }
+        return ReaderAITextPassage(text: text)
+    }
+
+    func openAICitation(_ target: ReaderAICitationTarget) async -> Bool { false }
 }

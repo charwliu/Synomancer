@@ -1173,6 +1173,18 @@ struct ReaderLibraryTests {
             let prepared = ReaderPDFTranslation.text(for: selection)
             precondition(prepared == expected, "PDF translation boundaries on pages \(spans.map(\.0)): \(prepared)")
             precondition(selection.string == original)
+            let pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount)
+            let fingerprint = String(repeating: "a", count: 64)
+            let passage = ReaderAIPDFCitation.capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs)
+            precondition(passage?.text == expected)
+            guard let target = passage?.citation,
+                  let reopened = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs)
+            else { preconditionFailure("PDF selection failed AI citation round-trip") }
+            precondition(ReaderPDFTranslation.text(for: reopened) == expected)
+            let wrongRevision = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: String(repeating: "b", count: 64),
+                                                            pageIDs: pageIDs)
+            precondition(wrongRevision == nil)
+            precondition(ReaderAIPDFCitation.resolve(target, in: document, fingerprint: fingerprint, pageIDs: []) == nil)
         }
         for (start, end, separator) in [(6, 6, ""), (7, 7, "\n"), (8, 9, ""), (10, 11, "\n")] {
             checkBoundary([(start, outgoing), (end, incoming)], expected: outgoing + separator + incoming)
@@ -2750,8 +2762,45 @@ struct ReaderLibraryTests {
         try await checkMarkdownMath()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
+        checkAIAnswerCitations()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkAIAnswerCitations() {
+        let text = "The Cafe\u{0301} example uses two observations."
+        let location = ReaderLocation(selector: "epubcfi(/6/2!/4/2,/1:0,/1:44)",
+                                      resource: "chapter.xhtml", spineID: "chapter",
+                                      publicationRevision: String(repeating: "b", count: 64), quote: text)
+        let target = ReaderAICitationTarget(label: "Chapter 1", anchor: .reflow(location), text: text)
+        let passage = ReaderAITextPassage(text: text, citation: target)
+        precondition(target.isValid)
+        let prepared = ReaderAIQuestion(source: .init(title: "Example EPUB", format: "EPUB"),
+                                        question: "What does it say?", selection: text, history: [],
+                                        citableSelection: passage)!
+        precondition(prepared.citationPassage?.citation == target && prepared.messages.last!.content.contains("Source text [[S1]]:"))
+        precondition(!prepared.messages.last!.content.contains("epubcfi"))
+        func review(_ answer: String) -> ReaderAICitationReview {
+            ReaderAICitationReview(document: ReaderMarkdownDocument(answer), passage: passage)
+        }
+        let exact = review("The author writes “Café example” [[S1]].")
+        precondition(exact.verified == target && !exact.hasMismatchedQuote && !exact.hasUnsupportedText)
+        let paraphrase = review("There are two observations [[S1]].")
+        precondition(paraphrase.verified == target && !paraphrase.hasUnsupportedText)
+        let mismatch = review("The author writes “three observations” [[S1]].")
+        precondition(mismatch.verified == nil && mismatch.hasMismatchedQuote)
+        let mixed = review("There are two observations [[S1]].\n\nOther material is cited as [[S2]].")
+        precondition(mixed.verified == target && mixed.hasUnsupportedText && !mixed.hasMismatchedQuote)
+        let missing = review("There are two observations [[S1]].\n\nUncited content.")
+        precondition(missing.verified == target && missing.hasUnsupportedText)
+        precondition(review("The token `[[S1]]` is shown as code.").verified == nil)
+        precondition(review("An external [link [[S1]]](https://example.invalid).").verified == nil)
+        precondition(!exact.isValid(for: "This answer lost its marker."))
+        let oversized = String(repeating: "甲", count: 6_001)
+        let capped = ReaderAIQuestion(source: .init(title: "Example EPUB"), question: "Q", selection: oversized, history: [],
+                                       citableSelection: .init(text: oversized, citation: target))!
+        precondition(capped.citationPassage == nil)
+        print("Reader AI citations checked quotations and markers against the frozen passage and ignored code and external links")
     }
 
     private static func checkAIQuestionBoundaries() {
@@ -3085,6 +3134,24 @@ struct ReaderLibraryTests {
             preconditionFailure("Missing native selection anchor")
         }
         precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == secondRange)
+        let revision = String(repeating: "a", count: 64)
+        let location = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: revision,
+                                                 spineID: "chapter", sectionCount: 1)!
+        let cite = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: passage)
+        precondition(cite.reflowRange(in: chapter, revision: revision) == secondRange)
+        precondition(cite.reflowRange(in: chapter, revision: String(repeating: "b", count: 64)) == nil)
+        let mismatch = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: "A different passage")
+        precondition(mismatch.reflowRange(in: chapter, revision: revision) == nil)
+        let answer = "The passage includes “Café🙂” [[S1]]."
+        let review = ReaderAICitationReview(document: .init(answer), passage: .init(text: passage, citation: cite))
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: .book(.init(bookID: revision, number: 0), revision: nil),
+                                        generation: 0, parentID: nil, createdAt: .now, question: "What appears in the chapter?",
+                                        answer: answer, citations: review)
+        precondition(turn.citations?.verified == cite && turn.isValid)
+        let encoded = try JSONEncoder().encode(turn)
+        try ReaderCloudMerge.decode(.init(kind: .aiTurn, id: turn.recordID, version: "citation-fixture", payload: encoded))
+        let replayed = try JSONDecoder().decode(ReaderAIRecordedTurn.self, from: encoded)
+        precondition(replayed == turn && replayed.citations?.verified?.reflowRange(in: chapter, revision: revision) == secondRange)
         current.prefix = "Two"
         current.suffix = "then."
         current.selector = chapter.selector(for: firstRange)

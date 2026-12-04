@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum ReaderSidebarSection: String, CaseIterable, Identifiable {
-    case contents, bookmarks, annotations, pages, search
+    case contents, bookmarks, annotations, ai, pages, search
 
     var id: Self { self }
 
@@ -10,6 +10,7 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
         case .contents: String(localized: "Contents")
         case .bookmarks: String(localized: "Bookmarks")
         case .annotations: String(localized: "Annotations")
+        case .ai: String(localized: "AI")
         case .pages: String(localized: "Pages")
         case .search: String(localized: "Search")
         }
@@ -20,6 +21,7 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
         case .contents: "list.bullet.indent"
         case .bookmarks: "bookmark"
         case .annotations: "highlighter"
+        case .ai: "sparkles"
         case .pages: "rectangle.grid.2x2"
         case .search: "magnifyingglass"
         }
