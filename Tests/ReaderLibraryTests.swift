@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBCombinedText(in: root)
+        try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBFloatingImages(in: root)
         try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBDelayedImageDimensions(in: root)
@@ -3721,6 +3722,67 @@ struct ReaderLibraryTests {
             precondition(resized.pages.indices.map { resized.visibleText(onPage: $0) }.joined() == chapter.text.string)
         }
         print("Native EPUB horizontal-in-vertical composition preserved CSS groups, individual digits, bitmap geometry, links and resized anchors")
+    }
+
+    private static func checkNativeEPUBVerticalLineBreaks(in root: URL) throws {
+        let prose = String(repeating: "甲（乙、丙）丁《戊己》庚辛：壬癸；「子丑」，寅卯！辰巳？甲EPC，丙Swift：『垂直』丁2026年乙。戊“字符”己。", count: 8)
+        let closing: Set<Character> = Set("、，。；：！？）》」』】〉〕〗”’")
+        let opening: Set<Character> = Set("（《「『【〈〔〖“‘")
+        var results: [[String]] = []
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let url = try makeEPUB(in: root, name: "EPUB vertical punctuation \(mode)", chapterMarkup: """
+                <html lang="zh"><head><style>body { writing-mode:\(mode);font-size:20px; }</style></head>
+                <body><p>\(prose)</p><p id="forced">原书换行“<br/>，照原书排版。</p></body></html>
+                """, notesMarkup: """
+                <html lang="zh"><head><style>body { writing-mode:\(mode);font-size:20px; }
+                .combine { text-combine-upright: all; }</style></head><body>
+                <p>甲乙丙<span class="combine" id="before-comma">12</span>，丁戊。</p>
+                <p>丁戊“<span class="combine" id="after-quote">34</span>”庚辛。</p>
+                </body></html>
+                """, notesLinear: true)
+            let book = try ReaderEPUBPackage(file: url)
+            let chapter = try book.chapter(at: 0)
+            let text = chapter.text.string as NSString
+            var runs: [String] = []
+            for height: CGFloat in [75, 84, 135, 168] {
+                let appearance = ReaderWebAppearance(columns: .single)
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 225, height: height), appearance: appearance))
+                let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
+                let content = lines.map { text.substring(with: NSRange($0.layoutRange)) }
+                precondition(content.joined() == chapter.text.string && layout.pages.count > 2)
+                for (current, next) in zip(content, content.dropFirst()) where current.last?.isNewline != true {
+                    let before = current.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let after = next.trimmingCharacters(in: .whitespacesAndNewlines)
+                    precondition(before.last.map { !opening.contains($0) } ?? true, "\(mode) at \(height): opening punctuation at the end of \(before)")
+                    precondition(after.first.map { !closing.contains($0) } ?? true, "\(mode) at \(height): closing punctuation at the start of \(after)")
+                }
+                precondition(content.contains { $0.hasSuffix("“\n") } && content.contains { $0.hasPrefix("，照") })
+                let forced = chapter.element(withFragment: "forced")!.range
+                let selector = chapter.selector(for: forced)!
+                let page = layout.pageIndex(forSelector: selector)!
+                precondition(layout.logicalRange(onPage: page)?.contains(forced.lowerBound) == true)
+                precondition(!layout.selectionRects(for: forced, onPage: page).isEmpty)
+                runs += content
+            }
+            results.append(runs)
+
+            let mixed = try book.chapter(at: 1)
+            let combined = try ReaderEPUBLayout(package: book, chapter: mixed,
+                configuration: .init(viewport: CGSize(width: 225, height: 75), appearance: .init(columns: .single)))
+            for (fragment, previous) in [("before-comma", false), ("after-quote", true)] {
+                let number = mixed.element(withFragment: fragment)!.range
+                let punctuation = previous ? number.lowerBound - 1 : number.upperBound
+                let page = combined.pageIndex(forLogicalOffset: number.lowerBound)!
+                precondition(combined.pageIndex(forLogicalOffset: punctuation) == page)
+                let cell = combined.selectionRects(for: number, onPage: page).first!
+                let mark = combined.selectionRects(for: punctuation..<(punctuation + 1), onPage: page).first!
+                precondition(mark.minX...mark.maxX ~= cell.midX, "Combined digits and their punctuation should share a column")
+            }
+            precondition(combined.pages.indices.map { combined.visibleText(onPage: $0) }.joined() == mixed.text.string)
+        }
+        precondition(results[0] == results[1])
+        print("Native EPUB vertical line breaks preserved punctuation, explicit breaks, reading order and selection anchors")
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {

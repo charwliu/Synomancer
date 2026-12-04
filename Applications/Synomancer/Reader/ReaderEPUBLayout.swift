@@ -1213,18 +1213,20 @@ final class ReaderEPUBLayout {
         var floats: [FloatingImage] = []
         for rect in bounds where offset < range.upperBound {
             let range = offset..<range.upperBound
+            if mode != .horizontal {
+                let vertical = try verticalColumns(setter, text: string, range: range, bounds: rect, mode: mode, pageHeight: pageHeight)
+                if vertical.end > offset {
+                    columns += vertical.columns
+                    offset = vertical.end
+                    continue
+                }
+            }
             let (frame, placed) = try columnFrame(setter, captionSetter: captionSetter, range: range, bounds: rect, pageHeight: pageHeight,
                                                  mode: mode, floats: layoutText.floats(in: range))
             let visible = CTFrameGetVisibleStringRange(frame)
-            let rawLines = CTFrameGetLines(frame) as! [CTLine]
-            if visible.location == offset, visible.length > 0, !rawLines.isEmpty {
-                var origins = [CGPoint](repeating: .zero, count: rawLines.count)
-                CTFrameGetLineOrigins(frame, CFRange(), &origins)
-                let lines = zip(rawLines, origins).map { line, origin in
-                    let baseline = CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y)
-                    return makeLine(line, baseline: baseline, mode: mode)
-                }
-                columns.append(Column(bounds: rect, lines: lines, frame: frame))
+            let column = framedColumn(frame, in: rect, mode: mode)
+            if visible.location == offset, visible.length > 0, !column.lines.isEmpty {
+                columns.append(column)
                 offset += visible.length
             } else {
                 guard allowClippedLine || !placed.isEmpty else { break }
@@ -1250,6 +1252,131 @@ final class ReaderEPUBLayout {
         }
         return ColumnSet(columns: columns, floats: floats, end: offset)
     }
+
+    private static func framedColumn(_ frame: CTFrame, in bounds: CGRect, mode: ReaderEPUBWritingMode) -> Column {
+        let raw = CTFrameGetLines(frame) as! [CTLine]
+        guard !raw.isEmpty else { return Column(bounds: bounds, lines: [], frame: frame) }
+        var origins = [CGPoint](repeating: .zero, count: raw.count)
+        CTFrameGetLineOrigins(frame, CFRange(), &origins)
+        let lines = zip(raw, origins).map { line, origin in
+            let baseline = CGPoint(x: bounds.minX + origin.x, y: bounds.maxY - origin.y)
+            return makeLine(line, baseline: baseline, mode: mode)
+        }
+        return Column(bounds: bounds, lines: lines, frame: frame)
+    }
+
+    private static func verticalColumns(_ setter: CTFramesetter, text: NSString, range: Range<Int>, bounds: CGRect,
+                                        mode: ReaderEPUBWritingMode, pageHeight: CGFloat) throws -> ColumnSet {
+        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
+        var available = bounds
+        var offset = range.lowerBound
+        var columns: [Column] = []
+        while offset < range.upperBound, available.width > 0.01 {
+            try Task.checkCancellation()
+            let rect = CGRect(x: available.minX, y: pageHeight - available.maxY, width: available.width, height: available.height)
+            let path = CGPath(rect: rect, transform: nil)
+            let frame = CTFramesetterCreateFrame(setter, CFRange(location: offset, length: range.upperBound - offset), path, attributes)
+            let visible = CTFrameGetVisibleStringRange(frame)
+            guard visible.location == offset, visible.length > 0 else { break }
+            let native = framedColumn(frame, in: available, mode: mode)
+            guard !native.lines.isEmpty else { break }
+
+            func prefix(endingAt end: Int) -> Column? {
+                let frame = CTFramesetterCreateFrame(setter, CFRange(location: offset, length: end - offset), path, attributes)
+                let extent = CTFrameGetVisibleStringRange(frame)
+                guard extent.location == offset, extent.length == end - offset else { return nil }
+                let column = framedColumn(frame, in: available, mode: mode)
+                return column.lines.isEmpty ? nil : column
+            }
+
+            var adjustment: (index: Int, end: Int, columns: [Column])?
+            for (index, line) in native.lines.enumerated() {
+                let start = line.layoutRange.lowerBound
+                guard let end = verticalBreak(in: text, after: start, at: line.layoutRange.upperBound,
+                                              before: range.upperBound) else { continue }
+                if end < line.layoutRange.upperBound {
+                    guard let corrected = prefix(endingAt: end), corrected.lines.count <= index + 1 else { continue }
+                    adjustment = (index, end, [corrected])
+                } else {
+                    let fragment = CTTypesetterCreateLine(CTFramesetterGetTypesetter(setter), CFRange(location: start, length: end - start))
+                    let hanging = makeLine(fragment, baseline: line.baseline, mode: mode)
+                    guard hanging.bounds.maxY <= pageHeight + 0.01 else { continue }
+                    var corrected: [Column] = []
+                    if start > offset {
+                        guard let preceding = prefix(endingAt: start), preceding.lines.count <= index else { continue }
+                        corrected.append(preceding)
+                    }
+                    // When the marks and their base nearly fit in an empty column, use the bottom margin.
+                    let clip = available.union(hanging.bounds).intersection(CGRect(x: available.minX, y: 0,
+                                                                                  width: available.width, height: pageHeight))
+                    corrected.append(Column(bounds: clip, lines: [hanging], frame: nil))
+                    adjustment = (index, end, corrected)
+                }
+                break
+            }
+            if let adjustment {
+                columns += adjustment.columns
+                offset = adjustment.end
+                let next = adjustment.index + 1
+                guard native.lines.indices.contains(next) else { break }
+                // Use the next native column's outer edge so Core Text retains authored column spacing.
+                let box = native.lines[next].bounds
+                let suffix = mode == .verticalRightToLeft
+                    ? CGRect(x: available.minX, y: available.minY, width: box.maxX - available.minX, height: available.height)
+                    : CGRect(x: box.minX, y: available.minY, width: available.maxX - box.minX, height: available.height)
+                guard suffix.width > 0.01, suffix.width < available.width - 0.01 else { break }
+                available = suffix
+                continue
+            }
+            columns.append(native)
+            offset += visible.length
+            break
+        }
+        return ColumnSet(columns: columns, floats: [], end: offset)
+    }
+
+    private static func verticalBreak(in text: NSString, after start: Int, at proposed: Int, before end: Int) -> Int? {
+        func adjacent(to offset: Int, step: Int) -> Int? {
+            var index = step < 0 ? offset - 1 : offset
+            while (start..<end).contains(index) {
+                switch text.character(at: index) {
+                case 0x0a, 0x0d, 0x2028, 0x2029: return nil
+                case 0x09, 0x20, 0x2060, 0x3000: index += step
+                default: return index
+                }
+            }
+            return nil
+        }
+        func disallowed(left: Int, right: Int) -> Bool {
+            let leading = Unicode.Scalar(text.character(at: left))?.properties.generalCategory
+            let trailing = Unicode.Scalar(text.character(at: right))
+            return leading == .openPunctuation || leading == .initialPunctuation || trailing.map {
+                $0.properties.generalCategory == .closePunctuation || $0.properties.generalCategory == .finalPunctuation
+                    || verticalNonStarters.contains($0)
+            } == true
+        }
+        guard let left = adjacent(to: proposed, step: -1), let right = adjacent(to: proposed, step: 1),
+              disallowed(left: left, right: right) else { return nil }
+        var candidate = text.rangeOfComposedCharacterSequence(at: left).location
+        while candidate > start, let earlier = adjacent(to: candidate, step: -1), let later = adjacent(to: candidate, step: 1) {
+            if !disallowed(left: earlier, right: later), text.character(at: candidate - 1) != 0x2060,
+               text.character(at: candidate) != 0x2060 {
+                return candidate
+            }
+            candidate = text.rangeOfComposedCharacterSequence(at: earlier).location
+        }
+        // If no earlier break is usable, see whether the following marks can hang in the margin.
+        candidate = proposed
+        while candidate - proposed < 12, let before = adjacent(to: candidate, step: -1),
+              let after = adjacent(to: candidate, step: 1), disallowed(left: before, right: after) {
+            candidate = NSMaxRange(text.rangeOfComposedCharacterSequence(at: after))
+        }
+        if let before = adjacent(to: candidate, step: -1), let after = adjacent(to: candidate, step: 1),
+           disallowed(left: before, right: after) { return nil }
+        return candidate > proposed ? candidate : nil
+    }
+
+    private static let verticalNonStarters = CharacterSet(charactersIn: "、，。．：；！？…⋯｡､︐︑︒︓︔︕︖︙")
 
     private static func spanningPlan(_ image: ReaderEPUBLayoutText.SpanningAttachment, in page: CGSize, spacing: CGFloat, end: Int,
                                      layoutText: ReaderEPUBLayoutText, setter: CTFramesetter, string: NSString)
