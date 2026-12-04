@@ -59,6 +59,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private(set) var highlights: [ReaderEPUBLayout.Highlight] = []
     private(set) var selectedLocation: ReaderLocation?
     private(set) var selection: Range<Int>?
+    private(set) var rubySearchMatch: ReaderEPUBChapter.RubySearchMatch?
     private(set) var error: String?
     private(set) var appearanceError: String?
     private(set) var positionError: String?
@@ -438,7 +439,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @discardableResult
     private func move(to destination: Address, chapter loaded: ReaderEPUBChapter? = nil, token: UUID, recordHistory: Bool, reading: Bool,
-                      right: Bool? = nil, preservingSelection: Bool = false) async throws -> ReaderLocation? {
+                      right: Bool? = nil, preservingSelection: Bool = false,
+                      rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) async throws -> ReaderLocation? {
         guard let package else { throw CancellationError() }
         let chapter: ReaderEPUBChapter
         if let loaded { chapter = loaded }
@@ -457,6 +459,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         resolved.offset = min(destination.offset, chapter.text.length)
         let currentPlan = spreadPlan(for: chapter)
         let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan)
+        if let rubyMatch {
+            let page = next.pageIndex(forLogicalOffset: resolved.offset) ?? 0
+            guard !next.rubySearchRects(for: rubyMatch, onPage: page).isEmpty else {
+                showMissingSearchHit()
+                return nil
+            }
+        }
         if recordHistory, let previous = address, previous != resolved {
             back.append(previous)
             if back.count > 100 { back.removeFirst() }
@@ -466,6 +475,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionTask?.cancel()
         zoomFocus = nil
         install(next, spread: spread, at: resolved, turnRight: right)
+        if let rubyMatch { rubySearchMatch = rubyMatch }
         if spread == nil { loadCompanionIfNeeded(currentPlan, for: resolved.section, package: package) }
         return publish(reading: reading)
     }
@@ -702,7 +712,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func tap(_ hit: ReaderEPUBLayout.Hit, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
         guard activate(page), let chapter else { return }
-        if selection != nil { clearSelection(); return }
+        if selection != nil || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             address?.offset = hit.logicalOffset
             address?.point = point
@@ -718,7 +728,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func tapLink(_ link: ReaderEPUBChapter.Link, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
         guard activate(page) else { return }
-        if selection != nil { clearSelection(); return }
+        if selection != nil || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             updateFixedPagePoint(point)
             publish(reading: false)
@@ -734,7 +744,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func tapBlank() {
-        if selection != nil { clearSelection() }
+        if selection != nil || rubySearchMatch != nil { clearSelection() }
         else { toggleReadingControls?() }
     }
 
@@ -800,6 +810,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let requestedRange = range, !requestedRange.isEmpty else { if page === layout { clearSelection() }; return }
         guard activate(page), let chapter, let package else { return }
         let range = chapter.expandingFormulas(in: requestedRange)
+        rubySearchMatch = nil
         selectedSpine = nil
         selection = range
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
@@ -946,6 +957,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         selectionTask = nil
         selectedSpine = nil
         selection = nil
+        rubySearchMatch = nil
         selectedLocation = nil
     }
 
@@ -1016,37 +1028,34 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func openIndex(_ package: any ReaderReflowPublication, book: ReaderBook, format: ReaderFormat) {
         let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: format,
-                                            generation: book.generation.number, textVersion: 3)
+                                            generation: book.generation.number, textVersion: ReaderEPUBChapter.searchTextVersion)
         textIndex.open(.init(document: document, unitCount: package.spine.count, library: library) { [readingLease] index in
             let chapter = try await Self.readChapter(index, package, lease: readingLease)
-            let text = chapter.text.string as NSString
-            return chapter.text.paragraphs.map { text.substring(with: NSRange($0)) }
+            return chapter.searchPassages()
         })
     }
 
     func openSearchHit(_ hit: ReaderSearchHit) {
         enqueue { session, token in
             let chapter = try await session.chapter(for: hit.unit)
-            guard chapter.text.paragraphs.indices.contains(hit.passage), hit.range.location >= 0, hit.range.length > 0 else {
-                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+            guard let target = chapter.searchTarget(for: hit) else {
+                session.showMissingSearchHit()
                 return
             }
-            let base = chapter.text.paragraphs[hit.passage]
-            guard hit.range.location <= base.count, hit.range.length <= base.count - hit.range.location else {
-                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
-                return
+            switch target {
+            case .body(let selection):
+                try await session.move(to: Address(section: hit.unit, offset: selection.lowerBound), chapter: chapter,
+                                       token: token, recordHistory: true, reading: true)
+                session.selection = selection
+            case .ruby(let match):
+                try await session.move(to: Address(section: hit.unit, offset: match.base.lowerBound), chapter: chapter,
+                                       token: token, recordHistory: true, reading: true, rubyMatch: match)
             }
-            let start = base.lowerBound + hit.range.location
-            let range = start..<start + hit.range.length
-            guard (chapter.text.string as NSString).substring(with: NSRange(range)) == hit.match else {
-                session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
-                return
-            }
-            let selection = chapter.expandingFormulas(in: range)
-            try await session.move(to: Address(section: hit.unit, offset: selection.lowerBound), chapter: chapter,
-                                   token: token, recordHistory: true, reading: true)
-            session.selection = selection
         }
+    }
+
+    private func showMissingSearchHit() {
+        searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
     }
 
     func reloadMarks() async {

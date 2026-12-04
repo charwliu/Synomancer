@@ -1,6 +1,8 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
+    static let searchTextVersion = 4
+
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
         case web(URL)
@@ -30,11 +32,29 @@ struct ReaderEPUBChapter: Sendable {
         }
     }
 
+    struct RubyReading: Sendable {
+        let path: [Int]
+        let base: Range<Int>
+        let text: ReaderEPUBText
+    }
+
+    struct RubySearchMatch: Equatable, Sendable {
+        let path: [Int]
+        let base: Range<Int>
+        let range: Range<Int>
+    }
+
+    enum SearchTarget {
+        case body(Range<Int>)
+        case ruby(RubySearchMatch)
+    }
+
     let spineIndex: Int
     let reference: ReaderEPUBReference
     let text: ReaderEPUBText
     let formulas: [ReaderEPUBFormula]
     let elements: [Element]
+    let rubyReadings: [RubyReading]
     let stylesheets: [Stylesheet]
     let imagePage: ReaderEPUBReference?
     let viewport: String?
@@ -62,15 +82,60 @@ struct ReaderEPUBChapter: Sendable {
         self.fixedMarkup = fixedMarkup
         self.kindle = kindle
         self.kindleText = kindleText
-        elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
+        let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
+        self.elementsByPath = elementsByPath
         var fragments: [String: Int] = [:]
+        var rubyCursor: [[Int]: Int] = [:]
+        var readings: [RubyReading] = []
         for (index, element) in elements.enumerated() {
             if let fragment = element.id ?? (element.name == "a" ? element.attributes["name"] : nil),
                fragments[fragment] == nil {
                 fragments[fragment] = index
             }
+            guard element.name == "rt", let reading = element.auxiliaryText, !reading.string.isEmpty else { continue }
+            var path = element.path
+            while !path.isEmpty {
+                path.removeLast()
+                if let index = elementsByPath[path], elements[index].name == "ruby" {
+                    let ruby = elements[index]
+                    let start = rubyCursor[ruby.path, default: ruby.range.lowerBound]
+                    let end = min(element.range.lowerBound, ruby.range.upperBound)
+                    if start < end {
+                        let base = start..<end
+                        rubyCursor[ruby.path] = end
+                        if !formulas.contains(where: { base.overlaps($0.range) }) {
+                            readings.append(RubyReading(path: element.path, base: base, text: reading))
+                        }
+                    }
+                    break
+                }
+            }
         }
         self.fragments = fragments
+        rubyReadings = readings
+    }
+
+    func searchPassages() -> [String] {
+        let body = text.string as NSString
+        return text.paragraphs.map { body.substring(with: NSRange($0)) } + rubyReadings.map(\.text.string)
+    }
+
+    func searchTarget(for hit: ReaderSearchHit) -> SearchTarget? {
+        guard hit.passage >= 0, hit.range.location >= 0, hit.range.length > 0 else { return nil }
+        func verifiedRange(in content: String, passage: Range<Int>) -> Range<Int>? {
+            guard hit.range.location <= passage.count, hit.range.length <= passage.count - hit.range.location else { return nil }
+            let start = passage.lowerBound + hit.range.location
+            let range = start..<start + hit.range.length
+            return (content as NSString).substring(with: NSRange(range)) == hit.match ? range : nil
+        }
+        if text.paragraphs.indices.contains(hit.passage) {
+            return verifiedRange(in: text.string, passage: text.paragraphs[hit.passage]).map { .body(expandingFormulas(in: $0)) }
+        }
+        let index = hit.passage - text.paragraphs.count
+        guard rubyReadings.indices.contains(index) else { return nil }
+        let reading = rubyReadings[index]
+        guard let range = verifiedRange(in: reading.text.string, passage: 0..<reading.text.length) else { return nil }
+        return .ruby(.init(path: reading.path, base: reading.base, range: range))
     }
 
     func element(at path: [Int]) -> Element? {

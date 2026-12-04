@@ -611,7 +611,8 @@ final class ReaderEPUBLayout {
     }
 
     /// The caller provides a context whose origin is the top left and whose y axis points down.
-    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = []) {
+    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
+              rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
         context.saveGState()
@@ -623,12 +624,13 @@ final class ReaderEPUBLayout {
         if let table = page.table {
             context.clip(to: table.frame)
             context.translateBy(x: table.frame.minX, y: table.frame.minY)
-            drawTable(onPage: index, in: context, selection: selection, highlights: highlights)
+            drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
             return
         }
         if let fixed = page.fixedDrawing {
             drawFixed(fixed, in: context)
             drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
+            drawRubyMatch(rubyMatch, page: index, in: context)
             return
         }
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
@@ -636,6 +638,7 @@ final class ReaderEPUBLayout {
         for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context) }
         for image in page.floatingImages { drawImage(.init(reference: image.reference, rect: image.rect), in: context) }
         for image in page.spanningImages { drawImage(.init(reference: image.reference, rect: image.rect), in: context) }
+        drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
     private func drawHighlights(page index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
@@ -659,7 +662,8 @@ final class ReaderEPUBLayout {
         }
     }
 
-    func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight]) {
+    func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
+                   rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) {
         guard pages.indices.contains(index), let table = pages[index].table else { return }
         let dark = configuration.appearance.theme == .dark
         context.saveGState()
@@ -681,6 +685,33 @@ final class ReaderEPUBLayout {
                 drawColumn(Column(bounds: cell.rect, lines: [line], frame: nil), pageHeight: table.fragment.height, in: context)
             }
         }
+        drawRubyMatch(rubyMatch, page: index, in: context)
+    }
+
+    /// Table results use the scrollable table's local coordinates, like its selection rectangles.
+    func rubySearchRects(for match: ReaderEPUBChapter.RubySearchMatch, onPage index: Int) -> [CGRect] {
+        guard pages.indices.contains(index) else { return [] }
+        let page = pages[index]
+        let columns = page.table.map { table in
+            table.fragment.cells.filter { !$0.repeatHeading && $0.source.range.overlaps(match.base) }
+                .map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
+        } ?? page.columns
+        return columns.flatMap { column in
+            column.lines.flatMap { line in
+                rubyPlacements(on: line).filter { $0.group.source.path == match.path }.flatMap { note in
+                    rubySearchRects(for: match.range, in: note, mode: line.mode)
+                        .map { $0.intersection(column.bounds) }
+                        .filter { !$0.isEmpty }
+                        .map { rect in page.fixedDrawing.map { rect.applying($0.transform) } ?? rect }
+                }
+            }
+        }
+    }
+
+    private func drawRubyMatch(_ match: ReaderEPUBChapter.RubySearchMatch?, page: Int, in context: CGContext) {
+        guard let match else { return }
+        context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
+        context.fill(rubySearchRects(for: match, onPage: page))
     }
 
     private func drawColumn(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
@@ -830,6 +861,26 @@ final class ReaderEPUBLayout {
             let baseline = CGPoint(x: line.baseline.x + separation, y: line.baseline.y + along)
             let bounds = CGRect(x: baseline.x - descent * scale, y: baseline.y, width: (ascent + descent) * scale, height: width * scale)
             return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
+        }
+    }
+
+    private func rubySearchRects(for range: Range<Int>, in note: RubyPlacement, mode: ReaderEPUBWritingMode) -> [CGRect] {
+        let line = note.group.line
+        return (CTLineGetGlyphRuns(line) as! [CTRun]).compactMap { run in
+            let indices = CTRunGetStringRange(run)
+            let start = max(range.lowerBound, indices.location)
+            let end = min(range.upperBound, indices.location + indices.length)
+            guard start < end else { return nil }
+            let bounds = mode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line)
+            guard let bounds else { return nil }
+            let a = Self.caret(on: line, at: start, inside: bounds) * note.scale
+            let b = Self.caret(on: line, at: end, inside: bounds) * note.scale
+            let offset = min(a, b)
+            let width = abs(b - a)
+            if mode == .horizontal {
+                return CGRect(x: note.baseline.x + offset, y: note.bounds.minY, width: width, height: note.bounds.height)
+            }
+            return CGRect(x: note.bounds.minX, y: note.baseline.y + offset, width: note.bounds.width, height: width)
         }
     }
 
@@ -1846,7 +1897,6 @@ private struct ReaderEPUBLayoutText {
         }
         for group in typography.rubyGroups {
             let base = group.base
-            if chapter.formulas.contains(where: { base.overlaps($0.range) }) { continue }
             edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyMarker(group)))
             edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyJoiner))
             var offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: base.lowerBound))

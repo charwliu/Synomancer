@@ -2210,6 +2210,7 @@ struct ReaderLibraryTests {
         try await checkVerticalPublicationLayout(in: root)
         try await checkFootnoteHistory(in: root)
         try await checkRubySearch(in: root)
+        try await checkNativeRubySearch(in: root)
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
@@ -5300,6 +5301,61 @@ struct ReaderLibraryTests {
             precondition(result as? String == "ok", "Ruby search: \(String(describing: result))")
         }
         print("EPUB ruby base text, annotation search and exact overlays passed")
+    }
+
+    @MainActor
+    private static func checkNativeRubySearch(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Native Ruby Index"))
+        for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+            let markup = """
+            <html><head><style>body { writing-mode: \(mode); font-size: 30px; }</style></head><body>
+            <p>甲<ruby>東京<rt id="first">とうきょう</rt></ruby>乙<ruby>東京<rt id="second">とうきょう</rt></ruby>丙</p>
+            <p hidden="hidden"><ruby>隠<rt>hidden-pronunciation</rt></ruby></p></body></html>
+            """
+            let file = try makeEPUB(in: root, name: "Native Ruby Search \(mode)", chapterMarkup: markup)
+            let book = try await library.importBook(from: file)
+            let package = try ReaderEPUBPackage(file: file)
+            let chapter = try package.chapter(at: 0)
+            let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub, textVersion: 3)
+            let index = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
+                                             textVersion: ReaderEPUBChapter.searchTextVersion)
+            try await library.indexSearchUnit(0, passages: [chapter.text.string], in: oldIndex)
+            let existing = try await library.indexedSearchUnits(for: index)
+            precondition(existing.isEmpty)
+            let passages = chapter.searchPassages()
+            precondition(passages == ["甲東京乙東京丙", "とうきょう", "とうきょう"])
+            try await library.indexSearchUnit(0, passages: passages, in: index)
+            let partial = try await library.searchIndexedText("きょう", in: index, unit: nil, limit: 8)
+            let full = try await library.searchIndexedText("とうきょう", in: index, unit: nil, limit: 8)
+            let base = try await library.searchIndexedText("東京", in: index, unit: nil, limit: 8)
+            precondition(partial.count == 2 && full.count == 2 && base.count == 2)
+
+            var appearance = ReaderWebAppearance(columns: .single)
+            for size in [100, 140] {
+                appearance.textSize = size
+                let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 340, height: 360), appearance: appearance))
+                for (offset, id) in ["first", "second"].enumerated() {
+                    guard case .ruby(let match) = chapter.searchTarget(for: partial[offset]),
+                          case .ruby(let whole) = chapter.searchTarget(for: full[offset]),
+                          case .body(let bodyRange) = chapter.searchTarget(for: base[offset]),
+                          let page = layout.pageIndex(forLogicalOffset: match.base.lowerBound) else {
+                        preconditionFailure("Missing native ruby search target")
+                    }
+                    precondition(match.path == chapter.element(withFragment: id)?.path && match.base == bodyRange && match.range == 2..<5)
+                    let partialRects = layout.rubySearchRects(for: match, onPage: page)
+                    let wholeRects = layout.rubySearchRects(for: whole, onPage: page)
+                    precondition(partialRects.count == 1 && wholeRects.count == 1)
+                    let matchRect = partialRects[0]
+                    let fullRect = wholeRects[0]
+                    precondition(fullRect.insetBy(dx: -0.01, dy: -0.01).contains(matchRect))
+                    precondition(mode == "horizontal-tb" ? matchRect.width < fullRect.width : matchRect.height < fullRect.height)
+                    let hit = layout.hit(at: CGPoint(x: matchRect.midX, y: matchRect.midY), onPage: page)
+                    precondition(hit?.isRuby == true && hit?.source.path.starts(with: match.path) == true)
+                }
+            }
+        }
+        print("Native ruby search rebuilt old indexes and located partial readings independently of base text")
     }
 
     @MainActor

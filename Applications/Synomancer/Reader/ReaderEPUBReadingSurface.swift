@@ -106,6 +106,7 @@ struct ReaderEPUBReadingSurface: View {
         var page = ReaderEPUBPageView(layout: layout, index: index)
         if layout === session.layout {
             page.selection = session.selection
+            page.rubyMatch = session.rubySearchMatch
             page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
         } else { page.highlights = session.highlights(in: layout.chapter) }

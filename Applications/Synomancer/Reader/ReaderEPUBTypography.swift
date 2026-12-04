@@ -53,12 +53,13 @@ struct ReaderEPUBTypography {
     }
 
     struct Ruby {
-        let base: Range<Int>
-        let reading: ReaderEPUBText
+        let source: ReaderEPUBChapter.RubyReading
         let line: CTLine
         let baseAscent: CGFloat
         let readingSize: CGFloat
 
+        var base: Range<Int> { source.base }
+        var reading: ReaderEPUBText { source.text }
         var reservedAscent: CGFloat { baseAscent + readingSize * 1.2 }
     }
 
@@ -130,7 +131,8 @@ struct ReaderEPUBTypography {
             elements.append(.init(element: element, style: style))
         }
         let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
-        writingMode = documentStyle.mode
+        let mode = documentStyle.mode
+        writingMode = mode
         var blocks: [HorizontalBlock] = []
         if !chapter.fixedMarkup, writingMode != .horizontal {
             for item in horizontalCandidates where blocks.last.map({ $0.element.range.upperBound <= item.element.range.lowerBound }) ?? true {
@@ -144,8 +146,6 @@ struct ReaderEPUBTypography {
         let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
-        var rubyCursor: [[Int]: Int] = [:]
-        var rubyGroups: [Ruby] = []
         for item in elements {
             try Task.checkCancellation()
             let element = item.element
@@ -163,30 +163,26 @@ struct ReaderEPUBTypography {
                 }
                 output.addAttributes(attributes, range: range)
             }
-            if element.name == "rt", let reading = element.auxiliaryText, !reading.string.isEmpty,
-               let ruby = Self.rubyParent(of: element, chapter: chapter) {
-                let start = rubyCursor[ruby.path, default: ruby.range.lowerBound]
-                let end = min(element.range.lowerBound, ruby.range.upperBound)
-                guard start < end else { continue }
-                let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
-                let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
-                let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
-                let annotation = NSAttributedString(string: reading.string, attributes: [
-                    .init(kCTFontAttributeName as String): font,
-                    .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
-                    .init(kCTVerticalFormsAttributeName as String): writingMode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
-                ])
-                rubyGroups.append(Ruby(base: start..<end, reading: reading, line: CTLineCreateWithAttributedString(annotation),
-                                       baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize))
-                rubyCursor[ruby.path] = end
-            }
+        }
+        rubyGroups = try chapter.rubyReadings.map { reading in
+            try Task.checkCancellation()
+            let start = reading.base.lowerBound
+            let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
+            let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
+            let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
+            let annotation = NSAttributedString(string: reading.text.string, attributes: [
+                .init(kCTFontAttributeName as String): font,
+                .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
+                .init(kCTVerticalFormsAttributeName as String): mode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
+            ])
+            return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
+                        baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
         }
         if writingMode != .horizontal { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
         combinedText = if writingMode != .horizontal, !chapter.fixedMarkup, !combinationScopes.isEmpty {
             try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
-        self.rubyGroups = rubyGroups
     }
 
     func imageAlternative(_ value: String, at offset: Int, mode: ReaderEPUBWritingMode? = nil) -> NSMutableAttributedString {
@@ -263,15 +259,6 @@ struct ReaderEPUBTypography {
             guard !path.isEmpty else { return nil }
             path.removeLast()
         }
-    }
-
-    private static func rubyParent(of element: ReaderEPUBChapter.Element, chapter: ReaderEPUBChapter) -> ReaderEPUBChapter.Element? {
-        var path = element.path
-        while !path.isEmpty {
-            path.removeLast()
-            if let parent = chapter.element(at: path), parent.name == "ruby" { return parent }
-        }
-        return nil
     }
 
     private struct LatinGlyph: Hashable {

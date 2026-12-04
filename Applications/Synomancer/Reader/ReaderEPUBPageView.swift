@@ -6,6 +6,7 @@ struct ReaderEPUBPageView: View {
     let layout: ReaderEPUBLayout
     let index: Int
     var selection: Range<Int>?
+    var rubyMatch: ReaderEPUBChapter.RubySearchMatch?
     var highlights: [ReaderEPUBLayout.Highlight] = []
     var onTextHit: ((ReaderEPUBLayout.Hit, ReaderPagePoint?) -> Void)?
     var onGraphicalLink: ((ReaderEPUBChapter.Link, ReaderPagePoint?) -> Void)?
@@ -77,8 +78,8 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func draw(in context: CGContext) {
-        if table != nil { layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights) }
-        else { layout.draw(page: index, in: context, selection: selection, highlights: highlights) }
+        if table != nil { layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch) }
+        else { layout.draw(page: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch) }
     }
 
     fileprivate func hit(_ point: CGPoint) {
