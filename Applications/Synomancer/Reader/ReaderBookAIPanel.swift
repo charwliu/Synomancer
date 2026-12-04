@@ -585,7 +585,8 @@ private struct ReaderSourceAIChat: View {
         let draft: ReaderAINoteDraft
         let destination: ReaderAIAnswerSaveView.Destination
         var titleModel: ReaderAIAnswerSaveView.TitleModel? = nil
-        let save: @MainActor (String, UUID, UUID) async throws -> Void
+        let writer: ReaderAIAnswerNoteWriter?
+        let save: @MainActor (ReaderAIAnswerSaveView.Confirmation, UUID, UUID) async throws -> UUID
     }
 
     private struct SummaryPreview: Identifiable {
@@ -671,8 +672,9 @@ private struct ReaderSourceAIChat: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $saveRequest) { request in
             ReaderAIAnswerSaveView(answer: request.draft.answer, destination: request.destination,
-                                   references: request.draft.verifiedReferences, titleModel: request.titleModel) { title in
-                try await request.save(title, request.id, request.revisionID)
+                                   references: request.draft.verifiedReferences, titleModel: request.titleModel,
+                                   operationID: request.id, writer: request.writer) { confirmation, operation in
+                try await request.save(confirmation, operation, request.revisionID)
             }
         }
         .sheet(item: $externalRequest) { request in
@@ -771,19 +773,30 @@ private struct ReaderSourceAIChat: View {
     private func saveMenu(_ turn: ReaderBookAIConversation.Turn) -> some View {
         if !conversation.isPrivate, answerNoteWriter != nil || appendToNote != nil {
             Menu("Save Answer", systemImage: "square.and.pencil") {
-                if let answerNoteWriter {
-                    Button("Save as New Note") {
-                        let draft = conversation.noteDraft(for: turn)
-                        saveRequest = SaveRequest(draft: draft, destination: .newNote, titleModel: titleModel) { title, id, revision in
-                            try await answerNoteWriter.save(draft, title, id, revision)
-                        }
-                    }
-                }
                 if let appendToNote {
                     Button("Append to This Note") {
                         let draft = conversation.noteDraft(for: turn)
-                        saveRequest = SaveRequest(draft: draft, destination: .currentNote(source.title)) { _, id, _ in
+                        guard case .note(let noteID) = draft.source else { return }
+                        saveRequest = SaveRequest(draft: draft, destination: .currentNote(source.title), writer: answerNoteWriter) { _, id, _ in
                             try await appendToNote(draft, id)
+                            return noteID
+                        }
+                    }
+                }
+                if let answerNoteWriter {
+                    Button("Save as New Note") {
+                        let draft = conversation.noteDraft(for: turn)
+                        saveRequest = SaveRequest(draft: draft, destination: .newNote, titleModel: titleModel,
+                                                  writer: answerNoteWriter) { confirmation, id, revision in
+                            guard case .newNote(let title) = confirmation else { throw ReaderNoteError.unavailable }
+                            return try await answerNoteWriter.save(draft, title: title, noteID: id, revisionID: revision)
+                        }
+                    }
+                    Button("Append to Existing Note") {
+                        let draft = conversation.noteDraft(for: turn)
+                        saveRequest = SaveRequest(draft: draft, destination: .existingNote, writer: answerNoteWriter) { confirmation, id, _ in
+                            guard case .existingNote(let noteID) = confirmation else { throw ReaderNoteError.unavailable }
+                            return try await answerNoteWriter.append(draft, to: noteID, operation: id)
                         }
                     }
                 }

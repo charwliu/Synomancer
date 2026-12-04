@@ -2088,7 +2088,63 @@ struct ReaderLibraryTests {
         try await checkHistoricalPDFCitation(in: root)
         try await checkHistoricalNoteCitation(in: root)
         try await checkBookExcerpts(in: root)
+        try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    private static func checkAppendToPickedNote(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Additional Answer Destination"))
+        let sourceID = UUID()
+        let source = try await library.savePersonalNote(noteID: sourceID, revisionID: UUID(), baseID: nil,
+                                                        title: "Shipment", source: Data("Wednesday is the confirmed deadline.\r\n".utf8))
+        let question = "When is the deadline?"
+        let passage = ReaderAINoteEvidence.passages(in: source, question: question).first!
+        let markdown = "  The deadline is “Wednesday” [[S1]].  \r\n\r\n$$\r\n x^2 + 1\r\n$$\r\n"
+        let answer = ReaderAIAnswer(formalMarkdown: markdown, question: question)!
+        let review = ReaderAICitationReview(document: answer.document, passage: passage)
+        let draft = ReaderAINoteDraft(answer: answer, source: .note(sourceID), review: review)
+        let destination = UUID()
+        let previewed = try await library.savePersonalNote(noteID: destination, revisionID: UUID(), baseID: nil, title: "Planning",
+                                                           source: Data("Original user note 👩‍💻\r\n".utf8))
+        let lastEdit = previewed.source + Data("\r\nLocally edited before confirming.\r\n".utf8)
+        let latest = try await library.savePersonalNote(noteID: destination, revisionID: UUID(), baseID: previewed.id,
+                                                        title: "Updated plan", source: lastEdit)
+        let operation = UUID()
+        let saved = try await library.appendAIAnswer(draft, to: destination, operation: operation)
+        let savedAnswer = saved.revision.aiAnswerBlocks!.last!
+        precondition(saved.appended && saved.revision.parents == [latest.id] && saved.revision.title == latest.title)
+        precondition(saved.revision.source.starts(with: lastEdit) && saved.revision.source[savedAnswer.noteBytes].elementsEqual(markdown.utf8))
+        let reference = savedAnswer.references.first!
+        let original = try await library.citedNote(for: reference.target)
+        precondition(original.revision.id == source.id && reference.source == .note(sourceID))
+
+        let after = try await library.savePersonalNote(noteID: destination, revisionID: UUID(), baseID: saved.revision.id,
+                                                       title: latest.title, source: saved.revision.source + Data("\nPersonal follow-up".utf8))
+        let retry = try await library.appendAIAnswer(draft, to: destination, operation: operation)
+        precondition(!retry.appended && retry.revision.id == saved.revision.id)
+        let notes = try await library.personalNotes()
+        precondition(notes.first(where: { $0.id == destination })?.current.id == after.id)
+        precondition(notes.first(where: { $0.id == sourceID })?.current == source)
+        do {
+            _ = try await library.appendAIAnswer(draft, to: sourceID, operation: operation)
+            preconditionFailure("A receipt was reused in a different destination note")
+        } catch ReaderFailure.invalidCloudData {}
+
+        let conflicted = try await library.savePersonalNote(noteID: destination, revisionID: UUID(), baseID: latest.id,
+                                                            title: latest.title, source: Data("Concurrent editing branch".utf8))
+        do {
+            _ = try await library.appendAIAnswer(draft, to: destination, operation: UUID())
+            preconditionFailure("The picker silently appended to one of two conflicting note versions")
+        } catch ReaderNoteError.versionsChanged {}
+        let versions = try await library.personalNotes().first(where: { $0.id == destination })?.versions ?? []
+        precondition(Set(versions.map(\.id)) == [after.id, conflicted.id])
+        let fence = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                       title: "Unclosed fence", source: Data("Intro\n\n```\nlet value = 1\n".utf8))
+        do {
+            _ = try await library.appendAIAnswer(draft, to: fence.noteID, operation: UUID())
+            preconditionFailure("The answer was appended inside an unclosed Markdown fence")
+        } catch ReaderAIAnswer.InsertionError.openCodeFence(let line) { precondition(line == 3) }
+        print("Picked note appends used its latest saved bytes, kept cross-note citations, and rejected unsafe or conflicting destinations")
     }
 
     @MainActor

@@ -30,6 +30,7 @@ struct ReaderPersonalNotesView: View {
     @State private var query = ""
     @State private var showsAI = false
     let drafts: ReaderNoteDrafts
+    @Binding var requestedNote: UUID?
     let returnToLibrary: () -> Void
     @State private var error: String?
     @State private var creating = false
@@ -58,6 +59,9 @@ struct ReaderPersonalNotesView: View {
             if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
             }
+        }
+        .onChange(of: requestedNote) { _, id in
+            if let id { openRequestedNote(id) }
         }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
@@ -257,6 +261,7 @@ struct ReaderPersonalNotesView: View {
             notes = result
             pendingSync = pending
             for note in result { drafts.editors[note.id]?.receive(note) }
+            if let requestedNote { openRequestedNote(requestedNote) }
         } catch {
             guard request == readRequest, account == cloud.libraryRevision else { return }
             self.error = error.localizedDescription
@@ -271,6 +276,15 @@ struct ReaderPersonalNotesView: View {
             drafts.editors[id] = ReaderNoteEditing(note.current, library: library)
         }
         selection = id
+    }
+
+    private func openRequestedNote(_ id: UUID) {
+        guard let note = notes.first(where: { $0.id == id }) else { return }
+        query = ""
+        scope = note.current.isPrivate ? .privateNotes : .all
+        changeSelection(id)
+        compactColumn = .detail
+        requestedNote = nil
     }
 
     private func createNote(title: String = "", source: Data = Data(), privateNote: Bool? = nil) {
@@ -304,11 +318,11 @@ struct ReaderPersonalNotesView: View {
 final class ReaderNoteDrafts {
     fileprivate var editors: [UUID: ReaderNoteEditing] = [:]
 
-    func flushForExcerpt(to destination: UUID) async throws {
+    func flushBeforeAppend(to destination: UUID) async throws {
         if let editor = editors[destination] { _ = try await editor.savedVersionForAI() }
     }
 
-    func didSaveExcerpt() { ReaderNoteEditing.didSave() }
+    func didSaveNote() { ReaderNoteEditing.didSave() }
 }
 
 @MainActor

@@ -1792,7 +1792,7 @@ actor ReaderLibrary {
         }
     }
 
-    func appendAIAnswer(_ draft: ReaderAINoteDraft, to noteID: UUID, baseID: UUID,
+    func appendAIAnswer(_ draft: ReaderAINoteDraft, to noteID: UUID, baseID: UUID? = nil,
                         operation: UUID) throws -> (revision: ReaderNoteRevision, appended: Bool) {
         let database = try store()
         return try database.transaction {
@@ -1805,7 +1805,8 @@ actor ReaderLibrary {
                 return (saved, false)
             }
             guard let note = try personalNotes().first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
-            guard let base = note.versions.first(where: { $0.id == baseID }) ?? (note.versions.count == 1 ? note.current : nil) else {
+            let matching = baseID.flatMap { id in note.versions.first(where: { $0.id == id }) }
+            guard let base = matching ?? (note.versions.count == 1 ? note.current : nil) else {
                 throw ReaderNoteError.versionsChanged
             }
             let insertion = try draft.answer.appending(to: base.markdown)

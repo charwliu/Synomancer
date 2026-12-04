@@ -15,7 +15,6 @@ struct ReaderExcerptSaveView: View {
     @State private var notes: [ReaderPersonalNote] = []
     @State private var existing = false
     @State private var selection: UUID?
-    @State private var query = ""
     @State private var title = ""
     @State private var comment = ""
     @State private var saving = false
@@ -38,21 +37,7 @@ struct ReaderExcerptSaveView: View {
             }
             .pickerStyle(.segmented)
             if existing {
-                TextField("Search Notes", text: $query).textFieldStyle(.roundedBorder)
-                List {
-                    ForEach(notes.filter { query.isEmpty || $0.current.title.localizedCaseInsensitiveContains(query) }) { note in
-                        Button { selection = note.id } label: {
-                            HStack {
-                                Text(note.current.title.isEmpty ? String(localized: "Untitled Note") : note.current.title)
-                                Spacer()
-                                if selection == note.id { Image(systemName: "checkmark") }
-                                else if note.versions.count > 1 { Text("Multiple Versions").font(.caption) }
-                            }
-                        }
-                        .disabled(note.versions.count > 1)
-                    }
-                }
-                .frame(minHeight: 120, maxHeight: 200)
+                ReaderNoteDestinationPicker(notes: notes, selection: $selection)
             } else {
                 TextField("Note Title", text: $title).textFieldStyle(.roundedBorder)
             }
@@ -98,16 +83,65 @@ struct ReaderExcerptSaveView: View {
         Task {
             defer { saving = false }
             do {
-                if let destination { try await drafts.flushForExcerpt(to: destination) }
+                if let destination { try await drafts.flushBeforeAppend(to: destination) }
                 guard request.account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
                 _ = try await library.saveExcerpt(request.draft, comment: comment, to: destination,
                                                   title: title, operation: request.id)
                 guard request.account == ReaderCloudController.shared.libraryRevision else { return }
-                drafts.didSaveExcerpt()
+                drafts.didSaveNote()
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
             }
         }
+    }
+}
+
+struct ReaderNoteDestinationPicker: View {
+    let notes: [ReaderPersonalNote]
+    @Binding var selection: UUID?
+    @State private var query = ""
+
+    private var matches: [ReaderPersonalNote] {
+        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return notes.filter {
+            search.isEmpty || title(for: $0).localizedCaseInsensitiveContains(search)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search Notes", text: $query).textFieldStyle(.roundedBorder)
+            if matches.isEmpty {
+                Text(notes.isEmpty ? "No Notes" : "No Matching Notes").foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 60)
+            } else {
+                List(matches) { note in
+                    Button { selection = note.id } label: {
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(title(for: note))
+                                if note.versions.count > 1 {
+                                    Text("Multiple Versions").font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text(note.current.modifiedAt, format: .dateTime.day().month().hour().minute())
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if selection == note.id { Image(systemName: "checkmark") }
+                        }
+                    }
+                    .disabled(note.versions.count > 1)
+                    .accessibilityAddTraits(selection == note.id ? .isSelected : [])
+                }
+                .listStyle(.plain)
+                .frame(minHeight: 100, idealHeight: 144, maxHeight: 180)
+            }
+        }
+    }
+
+    private func title(for note: ReaderPersonalNote) -> String {
+        note.current.title.isEmpty ? String(localized: "Untitled Note") : note.current.title
     }
 }

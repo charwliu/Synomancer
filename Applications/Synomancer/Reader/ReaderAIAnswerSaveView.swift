@@ -6,10 +6,53 @@ extension EnvironmentValues {
 
 @MainActor
 final class ReaderAIAnswerNoteWriter {
-    let save: @MainActor (ReaderAINoteDraft, String, UUID, UUID) async throws -> Void
+    let account: UUID
+    let drafts: ReaderNoteDrafts
+    private let open: @MainActor (UUID) -> Void
 
-    init(save: @escaping @MainActor (ReaderAINoteDraft, String, UUID, UUID) async throws -> Void) {
-        self.save = save
+    init(account: UUID, drafts: ReaderNoteDrafts, open: @escaping @MainActor (UUID) -> Void) {
+        self.account = account
+        self.drafts = drafts
+        self.open = open
+    }
+
+    private func currentLibrary() async throws -> ReaderLibrary {
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        let library = try await ReaderLibrary.shared.currentLibrary()
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        return library
+    }
+
+    func openNote(_ id: UUID) {
+        if account == ReaderCloudController.shared.libraryRevision { open(id) }
+    }
+
+    func notes() async throws -> [ReaderPersonalNote] {
+        let library = try await currentLibrary()
+        let notes = try await library.personalNotes()
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        return notes
+    }
+
+    func save(_ draft: ReaderAINoteDraft, title: String, noteID: UUID, revisionID: UUID) async throws -> UUID {
+        let library = try await currentLibrary()
+        let bytes = draft.answer.source
+        let block = draft.block(operation: noteID, noteBytes: 0..<bytes.count)
+        _ = try await library.savePersonalNote(noteID: noteID, revisionID: revisionID, baseID: nil,
+                                               title: title, source: bytes, aiAnswer: block)
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        drafts.didSaveNote()
+        return noteID
+    }
+
+    func append(_ draft: ReaderAINoteDraft, to noteID: UUID, operation: UUID) async throws -> UUID {
+        let library = try await currentLibrary()
+        try await drafts.flushBeforeAppend(to: noteID)
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        _ = try await library.appendAIAnswer(draft, to: noteID, operation: operation)
+        guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        drafts.didSaveNote()
+        return noteID
     }
 }
 
@@ -17,6 +60,13 @@ struct ReaderAIAnswerSaveView: View {
     enum Destination {
         case newNote
         case currentNote(String)
+        case existingNote
+    }
+
+    enum Confirmation {
+        case newNote(String)
+        case currentNote
+        case existingNote(UUID)
     }
 
     enum TitleModel {
@@ -28,21 +78,30 @@ struct ReaderAIAnswerSaveView: View {
     let references: [ReaderAICitationReview.Reference]
     let destination: Destination
     let titleModel: TitleModel?
-    let save: @MainActor (String) async throws -> Void
+    let operationID: UUID
+    let writer: ReaderAIAnswerNoteWriter?
+    let save: @MainActor (Confirmation, UUID) async throws -> UUID
 
     @Environment(\.dismiss) private var dismiss
     @State private var title: ReaderAIAnswerTitleDraft
     @State private var remoteRequest: UUID?
     @State private var saving = false
     @State private var failure: String?
+    @State private var notes: [ReaderPersonalNote] = []
+    @State private var selectedNote: UUID?
+    @State private var existingOperations: [UUID: UUID] = [:]
+    @State private var loadingNotes = false
+    @State private var savedNote: UUID?
 
     init(answer: ReaderAIAnswer, destination: Destination, references: [ReaderAICitationReview.Reference] = [],
-         titleModel: TitleModel? = nil,
-         save: @escaping @MainActor (String) async throws -> Void) {
+         titleModel: TitleModel? = nil, operationID: UUID, writer: ReaderAIAnswerNoteWriter?,
+         save: @escaping @MainActor (Confirmation, UUID) async throws -> UUID) {
         self.answer = answer
         self.references = references
         self.destination = destination
         self.titleModel = titleModel
+        self.operationID = operationID
+        self.writer = writer
         self.save = save
         _title = State(initialValue: ReaderAIAnswerTitleDraft(initialTitle: answer.suggestedTitle))
     }
@@ -52,17 +111,55 @@ struct ReaderAIAnswerSaveView: View {
         return false
     }
 
+    private var heading: LocalizedStringKey {
+        switch destination {
+        case .newNote: "Save as New Note"
+        case .currentNote: "Append to This Note"
+        case .existingNote: "Append to Existing Note"
+        }
+    }
+
+    private var selectedTarget: ReaderPersonalNote? {
+        notes.first { $0.id == selectedNote && $0.versions.count == 1 }
+    }
+
+    private var openFence: Int? {
+        selectedTarget.flatMap { ReaderAIAnswer.unclosedCodeFence(in: $0.current.markdown) }
+    }
+
+    private var canSave: Bool {
+        guard !saving, savedNote == nil else { return false }
+        switch destination {
+        case .newNote: return !title.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .currentNote: return true
+        case .existingNote: return selectedTarget != nil && openFence == nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
-                Text(isNewNote ? "Save as New Note" : "Append to This Note").font(.headline)
+                Text(heading).font(.headline)
                 switch destination {
                 case .newNote:
                     TextField("Note Title", text: Binding(get: { title.title }, set: { title.edit($0) }))
-                        .disabled(saving)
-                    titleGenerationStatus
+                        .disabled(saving || savedNote != nil)
+                    if savedNote == nil { titleGenerationStatus }
                 case .currentNote(let name):
                     Label(name, systemImage: "note.text")
+                case .existingNote:
+                    if let savedNote, let note = notes.first(where: { $0.id == savedNote }) {
+                        Label(note.current.title, systemImage: "note.text")
+                    } else if loadingNotes {
+                        ProgressView("Loading Notes")
+                    } else {
+                        ReaderNoteDestinationPicker(notes: notes, selection: $selectedNote)
+                            .disabled(saving)
+                        if let openFence {
+                            Text(ReaderAIAnswer.InsertionError.openCodeFence(line: openFence).localizedDescription)
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
             .padding(16)
@@ -88,14 +185,25 @@ struct ReaderAIAnswerSaveView: View {
             HStack {
                 if saving { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel", role: .cancel) {
-                    title.cancel()
-                    dismiss()
+                if let savedNote {
+                    Button("Done") { dismiss() }
+                    if let writer {
+                        Button("Open Note") {
+                            dismiss()
+                            writer.openNote(savedNote)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                } else {
+                    Button("Cancel", role: .cancel) {
+                        title.cancel()
+                        dismiss()
+                    }
+                    .disabled(saving)
+                    Button(isNewNote ? "Save Note" : "Append") { confirm() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(!canSave)
                 }
-                .disabled(saving)
-                Button(isNewNote ? "Save Note" : "Append") { confirm() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(saving || (isNewNote && title.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
             .padding(16)
         }
@@ -104,6 +212,8 @@ struct ReaderAIAnswerSaveView: View {
             guard isNewNote, !saving, case .local(let modelID) = titleModel else { return }
             await title.generate { try await ReaderAIAnswerTitleGenerator.generateLocally(markdown: answer.markdown, modelID: modelID) }
         }
+        .task { await refreshNotes() }
+        .onChange(of: selectedNote) { _, _ in failure = nil }
         .task(id: remoteRequest) {
             guard isNewNote, !saving, remoteRequest != nil, case .external(let model) = titleModel else { return }
             await title.generate { try await ReaderAIAnswerTitleGenerator.generateRemotely(markdown: answer.markdown, model: model) }
@@ -140,20 +250,47 @@ struct ReaderAIAnswerSaveView: View {
     }
 
     private func confirm() {
-        guard !saving else { return }
+        guard canSave else { return }
+        let confirmation: Confirmation
+        let operation: UUID
+        switch destination {
+        case .newNote:
+            confirmation = .newNote(title.title)
+            operation = operationID
+        case .currentNote:
+            confirmation = .currentNote
+            operation = operationID
+        case .existingNote:
+            guard let selectedNote else { return }
+            confirmation = .existingNote(selectedNote)
+            operation = existingOperations[selectedNote] ?? UUID()
+            existingOperations[selectedNote] = operation
+        }
         saving = true
         failure = nil
-        let confirmedTitle = title.title
         title.cancel()
         remoteRequest = nil
         Task {
             defer { saving = false }
             do {
-                try await save(confirmedTitle)
-                dismiss()
+                savedNote = try await save(confirmation, operation)
             } catch {
                 failure = error.localizedDescription
+                await refreshNotes()
             }
+        }
+    }
+
+    private func refreshNotes() async {
+        guard case .existingNote = destination, let writer, !loadingNotes else { return }
+        loadingNotes = true
+        defer { loadingNotes = false }
+        do {
+            let available = try await writer.notes()
+            guard !Task.isCancelled else { return }
+            notes = available
+        } catch {
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
     }
 }

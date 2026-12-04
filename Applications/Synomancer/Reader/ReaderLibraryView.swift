@@ -105,7 +105,7 @@ struct ReaderLibraryView: View {
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var noteDrafts = ReaderNoteDrafts()
     @State private var bookAI = ReaderBookAIWorkspace()
-    @State private var answerNoteWriter = ReaderLibraryView.makeAnswerNoteWriter()
+    @State private var requestedNote: UUID?
     @State private var noteCitationRequest: ReaderAINoteCitationRequest?
     @State private var citedEdition: ReaderCitedEditionPresentation?
     @State private var citedNote: ReaderCitedNote?
@@ -218,7 +218,7 @@ struct ReaderLibraryView: View {
             ZStack {
                 if selection == .library {
                     if filter == .notes {
-                        ReaderPersonalNotesView(drafts: noteDrafts) { filter = .all }
+                        ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote) { filter = .all }
                             .id(cloud.libraryRevision)
                     } else {
                         libraryPane
@@ -238,7 +238,8 @@ struct ReaderLibraryView: View {
             }
         }
         .environment(\.readerBookAI, bookAI)
-        .environment(\.readerAIAnswerNoteWriter, answerNoteWriter)
+        .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
+                                                                           open: openSavedNote))
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
         .environment(\.openReaderAINoteCitation, openNoteCitation)
         .environment(\.openReaderSourceCitation, openSourceCitation)
@@ -272,7 +273,7 @@ struct ReaderLibraryView: View {
             noteDrafts = ReaderNoteDrafts()
             bookAI.stop()
             bookAI = ReaderBookAIWorkspace()
-            answerNoteWriter = Self.makeAnswerNoteWriter()
+            requestedNote = nil
             noteCitationRequest = nil
             citedEdition = nil
             citedNote = nil
@@ -438,19 +439,10 @@ struct ReaderLibraryView: View {
         #endif
     }
 
-    private static func makeAnswerNoteWriter() -> ReaderAIAnswerNoteWriter {
-        let cloud = ReaderCloudController.shared
-        let account = cloud.libraryRevision
-        return ReaderAIAnswerNoteWriter { draft, title, noteID, revisionID in
-            guard account == cloud.libraryRevision else { throw CancellationError() }
-            let library = try await ReaderLibrary.shared.currentLibrary()
-            guard account == cloud.libraryRevision else { throw CancellationError() }
-            let bytes = draft.answer.source
-            let block = draft.block(operation: noteID, noteBytes: 0..<bytes.count)
-            _ = try await library.savePersonalNote(noteID: noteID, revisionID: revisionID, baseID: nil,
-                                                   title: title, source: bytes, aiAnswer: block)
-            if account == cloud.libraryRevision { cloud.requestSync() }
-        }
+    private func openSavedNote(_ id: UUID) {
+        requestedNote = id
+        filter = .notes
+        readingTabs.select(.library)
     }
 
     private func saveReadingPositionsBeforeSuspension() {
