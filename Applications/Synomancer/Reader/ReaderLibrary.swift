@@ -372,6 +372,7 @@ actor ReaderLibrary {
                     }
                 }
                 if restored.records.contains(where: { $0.kind == .noteRevision }) { try database.reconcileNoteAppends() }
+                try database.reconcileRetiredNoteRevisions()
                 for (identity, target) in try backupFiles(restored, root: preview.libraryRoot) {
                     try Task.checkCancellation()
                     if manager.fileExists(atPath: target.path) {
@@ -1932,18 +1933,21 @@ actor ReaderLibrary {
     func personalNoteShelf() throws -> ReaderNoteShelf {
         let database = try store()
         let history = Dictionary(grouping: try database.read(.noteRevision, as: ReaderNoteRevision.self), by: \.noteID)
-        let notes = try ReaderPersonalNote.grouped(history.values.flatMap { $0 })
         let states = try Dictionary(uniqueKeysWithValues: database.read(.noteLifecycle, as: ReaderNoteLifecycle.self).map { ($0.noteID, $0) })
+        let notes = try ReaderPersonalNote.grouped(history.filter { states[$0.key]?.phase != .retired }.values.flatMap { $0 })
+        let markers = Dictionary(grouping: try database.read(.noteRevisionRetirement, as: ReaderRetiredNoteRevision.self), by: \.noteID)
         let active = notes.filter { (states[$0.id]?.phase ?? .active) == .active }
         let trash = notes.filter { states[$0.id]?.phase == .trashed }.sorted {
             (states[$0.id]?.changedAt ?? .distantPast, $0.id.uuidString) > (states[$1.id]?.changedAt ?? .distantPast, $1.id.uuidString)
         }
-        let recoveries = notes.compactMap { note -> ReaderPersonalNote? in
-            guard let state = states[note.id], state.phase == .retired, let revisions = history[note.id] else { return nil }
-            let drafts = state.recoverableVersions(note.versions, history: revisions).filter {
+        let recoveries = states.values.compactMap { state -> ReaderPersonalNote? in
+            guard state.phase == .retired, let revisions = history[state.noteID] else { return nil }
+            let drafts = state.recoverableVersions(history: revisions, markers: markers[state.noteID] ?? []).filter {
                 history[ReaderNoteRevision.recoveredNoteID(for: $0.id)] == nil
             }
-            return drafts.isEmpty ? nil : ReaderPersonalNote(id: note.id, versions: drafts)
+            return drafts.isEmpty ? nil : ReaderPersonalNote(id: state.noteID, versions: drafts)
+        }.sorted {
+            ($0.current.modifiedAt, $0.id.uuidString) > ($1.current.modifiedAt, $1.id.uuidString)
         }
         return try ReaderNoteShelf(notes: active, trashed: trash, recoveries: recoveries,
                                    notebooks: database.read(.notebook, as: ReaderNotebook.self),
@@ -1992,6 +1996,7 @@ actor ReaderLibrary {
                 try setNotePlacement(id, notebookID: ReaderNotebook.defaultID, in: database)
             }
             try database.save(state, kind: .noteLifecycle, id: id.uuidString)
+            if phase == .retired { try database.reconcileRetiredNoteRevisions() }
         }
     }
 
@@ -2150,10 +2155,11 @@ actor ReaderLibrary {
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
                           aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
-                          tagID: UUID? = nil) throws -> ReaderNoteRevision {
+                          tagID: UUID? = nil, editingBase: ReaderNoteRevision? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
-            guard try baseID != nil || database.notePhase(noteID) == .active else { throw ReaderNoteError.unavailable }
+            let phase = try database.notePhase(noteID)
+            guard baseID != nil || phase == .active else { throw ReaderNoteError.unavailable }
             if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
                 guard saved.noteID == noteID, saved.title == title, saved.source == source,
                       aiAnswer.map({ saved.aiAnswerBlocks?.contains($0) == true }) ?? true
@@ -2161,7 +2167,7 @@ actor ReaderLibrary {
                 return saved
             }
             let parents: [ReaderNoteRevision]
-            if let expectedHeads {
+            if let expectedHeads, phase != .retired {
                 guard let note = try personalNotes().first(where: { $0.id == noteID }),
                       Set(note.versions.map(\.id)) == expectedHeads,
                       let base = note.versions.first(where: { $0.id == baseID }) else {
@@ -2169,8 +2175,19 @@ actor ReaderLibrary {
                 }
                 parents = [base] + note.versions.filter { $0.id != base.id }
             } else if let baseID {
-                guard let base = try database.read(.noteRevision, id: baseID.uuidString, as: ReaderNoteRevision.self),
-                      base.noteID == noteID else { throw ReaderNoteError.unavailable }
+                let base: ReaderNoteRevision
+                if let saved = try database.read(.noteRevision, id: baseID.uuidString, as: ReaderNoteRevision.self),
+                   saved.noteID == noteID {
+                    base = saved
+                } else if phase == .retired, let editingBase, editingBase.id == baseID, editingBase.noteID == noteID,
+                          try database.read(.noteRevisionRetirement, id: baseID.uuidString, as: ReaderRetiredNoteRevision.self)
+                            == ReaderRetiredNoteRevision(editingBase) {
+                    // An editor already holding this base can still persist its unsaved draft.
+                    try editingBase.validate()
+                    base = editingBase
+                } else {
+                    throw ReaderNoteError.unavailable
+                }
                 parents = [base]
             } else {
                 parents = []
@@ -2373,6 +2390,7 @@ actor ReaderLibrary {
     private func store() throws -> ReaderDatabase {
         if let database { return database }
         let value = try ReaderDatabase(url: root().appending(path: "Library.sqlite"))
+        try value.migrateRetiredNoteRevisions()
         database = value
         return value
     }

@@ -103,6 +103,10 @@ enum ReaderCloudMerge {
             let state = try decoder.decode(ReaderNoteLifecycle.self, from: payload)
             guard state.isValid else { throw ReaderFailure.invalidCloudData }
             id = state.noteID.uuidString
+        case .noteRevisionRetirement:
+            let marker = try decoder.decode(ReaderRetiredNoteRevision.self, from: payload)
+            guard marker.isValid else { throw ReaderFailure.invalidCloudData }
+            id = marker.id.uuidString
         case .notebook:
             let notebook = try decoder.decode(ReaderNotebook.self, from: payload)
             guard notebook.isValid else { throw ReaderFailure.invalidCloudData }

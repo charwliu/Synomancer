@@ -2266,7 +2266,8 @@ struct ReaderLibraryTests {
     }
 
     private static func checkPersonalNoteLifecycle(in root: URL) async throws {
-        let mac = ReaderLibrary(root: root.appending(path: "Note Lifecycle Mac"))
+        let macRoot = root.appending(path: "Note Lifecycle Mac")
+        let mac = ReaderLibrary(root: macRoot)
         let iPad = ReaderLibrary(root: root.appending(path: "Note Lifecycle iPad"))
         let late = ReaderLibrary(root: root.appending(path: "Note Lifecycle Late"))
         let noteID = UUID()
@@ -2290,6 +2291,8 @@ struct ReaderLibraryTests {
                                         question: "What is this?", answer: "A reference.")
         _ = try await mac.saveAIConversationTurn(turn)
         let oldArchive = try await ReaderBackupArchive.create(from: mac.freezeBackup())
+        let indexed = try await mac.searchPersonalNotes("Summary", visibleRevisions: [base.id])
+        precondition(indexed.count == 1)
 
         func deliver(_ changes: [ReaderPendingChange], to library: ReaderLibrary, cursor: UInt8) async throws {
             _ = try await library.applyCloudCatalogPage(changes.map { .init(change: $0, systemFields: Data([cursor])) },
@@ -2297,6 +2300,9 @@ struct ReaderLibraryTests {
         }
 
         let initial = try await mac.pendingCloudChanges()
+        let baseUpload = initial.first { $0.kind == .noteRevision && $0.id == base.id.uuidString }!
+        let submitted = try await mac.prepareCloudUpload(for: baseUpload)
+        precondition(submitted != nil)
         try await deliver(initial, to: iPad, cursor: 1)
         _ = try await iPad.installNoteAttachment(fixture, for: attachment)
         try await mac.trashPersonalNote(noteID)
@@ -2326,7 +2332,44 @@ struct ReaderLibraryTests {
         let edits = try await iPad.pendingCloudChanges().filter { $0.kind == .noteRevision && $0.id == draft.id.uuidString }
         try await mac.trashPersonalNote(noteID)
         try await mac.retirePersonalNote(noteID)
-        let retired = try await mac.pendingCloudChanges().filter { $0.kind == .noteLifecycle }
+        let retirementChanges = try await mac.pendingCloudChanges()
+        let retired = retirementChanges.filter { $0.kind == .noteLifecycle }
+        let markers = retirementChanges.filter { $0.kind == .noteRevisionRetirement }
+        let retiredIDs = Set([base.id.uuidString, rootRevision.id.uuidString])
+        precondition(Set(markers.map(\.id)) == retiredIDs)
+        precondition(retirementChanges.allSatisfy { $0.kind != .noteRevision })
+        try await mac.acknowledgeCloudChange(baseUpload, systemFields: Data([8]))
+        let recordStore = try ReaderDatabase(url: macRoot.appending(path: "Library.sqlite"))
+        let stored = try recordStore.read(.noteRevision, id: base.id.uuidString, as: ReaderNoteRevision.self)
+        precondition(stored == nil)
+        var reader: OpaquePointer?
+        precondition(sqlite3_open_v2(macRoot.appending(path: "Library.sqlite").path, &reader, SQLITE_OPEN_READONLY, nil) == SQLITE_OK)
+        defer { sqlite3_close(reader) }
+        var statement: OpaquePointer?
+        precondition(sqlite3_prepare_v2(reader, """
+            SELECT (SELECT count(*) FROM reader_search_passages WHERE corpus = '1:personal-notes')
+                + (SELECT count(*) FROM reader_search_substrings WHERE reader_search_substrings MATCH 'summary')
+                + (SELECT count(*) FROM reader_cloud_values WHERE kind = 'noteRevision' AND payload IS NOT NULL)
+            """, -1, &statement, nil) == SQLITE_OK)
+        precondition(sqlite3_step(statement) == SQLITE_ROW && sqlite3_column_int64(statement, 0) == 0)
+        sqlite3_finalize(statement)
+        let compacted = try await mac.freezeBackup()
+        precondition(compacted.catalog.attachments.isEmpty)
+        precondition(compacted.catalog.records.allSatisfy { $0.kind != .noteRevision })
+
+        for marker in markers {
+            let upload = try await mac.prepareCloudUpload(for: marker)
+            precondition(upload != nil)
+            try await mac.acknowledgeCloudChange(marker, systemFields: Data([9]))
+        }
+        let blocked = try await mac.pendingCloudChanges()
+        precondition(blocked.allSatisfy { $0.kind != .noteRevision })
+        let closure = retired.first!
+        let closureUpload = try await mac.prepareCloudUpload(for: closure)
+        precondition(closureUpload != nil)
+        try await mac.acknowledgeCloudChange(closure, systemFields: Data([10]))
+        let bodyRemovals = try await mac.pendingCloudChanges().filter { $0.kind == .noteRevision && $0.payload == nil }
+        precondition(Set(bodyRemovals.map(\.id)) == retiredIDs)
         try await deliver(retired, to: iPad, cursor: 5)
         try await deliver(restoredChanges, to: iPad, cursor: 6)
         let recovery = try await iPad.personalNoteShelf()
@@ -2344,9 +2387,27 @@ struct ReaderLibraryTests {
         try await deliver(edits, to: late, cursor: 2)
         let waiting = try await late.personalNoteShelf()
         precondition(waiting.notes.isEmpty && waiting.recoveries.isEmpty)
-        try await deliver(initial, to: late, cursor: 3)
+        try await deliver(markers, to: late, cursor: 3)
         let recoveredLate = try await late.personalNoteShelf()
         precondition(recoveredLate.recoveries.first?.versions == [draft])
+        try await deliver(initial, to: late, cursor: 4)
+        try await deliver(bodyRemovals, to: late, cursor: 5)
+        let lateSnapshot = try await late.freezeBackup()
+        precondition(lateSnapshot.catalog.records.filter { $0.kind == .noteRevision }.map(\.id) == [draft.id.uuidString])
+
+        let activePeer = ReaderLibrary(root: root.appending(path: "Note Lifecycle Out of Order"))
+        try await deliver(initial, to: activePeer, cursor: 1)
+        try await deliver(markers + bodyRemovals, to: activePeer, cursor: 2)
+        let stillActive = try await activePeer.personalNotes()
+        precondition(stillActive.first?.current == base)
+        try await deliver(retired, to: activePeer, cursor: 3)
+        let closedPeer = try await activePeer.personalNoteShelf()
+        precondition(closedPeer.notes.isEmpty && closedPeer.recoveries.isEmpty)
+        let buffered = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: base.id,
+                                                        title: "Open editor draft", source: base.source + Data("\nEditor text".utf8),
+                                                        editingBase: base)
+        let localRecovery = try await mac.personalNoteShelf()
+        precondition(localRecovery.recoveries.first?.versions == [buffered])
         try await deliver(edits, to: mac, cursor: 1)
         let newID = try await iPad.restorePersonalNoteDraft(draft.id, from: noteID)
         let retried = try await iPad.restorePersonalNoteDraft(draft.id, from: noteID)
@@ -2362,6 +2423,8 @@ struct ReaderLibraryTests {
         precondition((try? Data(contentsOf: exportedFile)) == bytes)
         let retained = try await iPad.freezeBackup()
         precondition(retained.catalog.records.allSatisfy { $0.kind != .aiTurn })
+        precondition(retained.catalog.attachments == [attachment])
+        print("Retired note bodies waited for cloud receipts and preserved recovery after ancestry-only replay")
         print("Note lifecycle preserved offline drafts and shared attachments after permanent deletion")
     }
 

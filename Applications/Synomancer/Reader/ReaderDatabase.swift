@@ -4,14 +4,15 @@ import SQLite3
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
-    case noteRevision, noteAttachment, noteLifecycle
+    case noteRevision, noteAttachment, noteLifecycle, noteRevisionRetirement
     case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
     var isNoteTagOrPin: Bool { self == .noteTag || self == .noteTagLink || self == .notePin }
     var isNoteOrganization: Bool {
-        self == .notebook || self == .notePlacement || isNoteTagOrPin || self == .noteAttachment || self == .noteLifecycle
+        self == .notebook || self == .notePlacement || isNoteTagOrPin || self == .noteAttachment
+            || self == .noteLifecycle || self == .noteRevisionRetirement
     }
 }
 
@@ -543,6 +544,10 @@ final class ReaderDatabase {
     func savePayload(_ payload: Data, kind: ReaderRecordKind, id: String) throws {
         let scope = try ReaderPendingChange(kind: kind, id: id, version: "", payload: payload).scope()
         if let scope, try isClosed(scope) { throw ReaderFailure.missingBook }
+        if kind == .noteRevision, let marker = try retiredNoteRevision(id) {
+            try verifyRetiredRevision(payload, matches: marker)
+            return
+        }
         if kind.isAIHistory, try !acceptsAIRecord(kind: kind, id: id, payload: payload) { return }
         try writePayload(payload, kind: kind, id: id)
         try recordChange(kind, id: id)
@@ -552,10 +557,75 @@ final class ReaderDatabase {
     func reconcileNoteAppends() throws {
         precondition(sqlite3_get_autocommit(connection) == 0)
         let byNote = Dictionary(grouping: try read(.noteRevision, as: ReaderNoteRevision.self), by: \.noteID)
-        for revisions in byNote.values where revisions.contains(where: { $0.appendHistory != nil }) {
+        for (noteID, revisions) in byNote where revisions.contains(where: { $0.appendHistory != nil }) {
+            guard try notePhase(noteID) != .retired else { continue }
             for merged in try ReaderNoteAppendGraph(revisions).newSnapshots {
                 try save(merged, kind: .noteRevision, id: merged.id.uuidString)
             }
+        }
+    }
+
+    func reconcileRetiredNoteRevisions() throws {
+        precondition(sqlite3_get_autocommit(connection) == 0)
+        let retired = try read(.noteLifecycle, as: ReaderNoteLifecycle.self).filter { $0.phase == .retired }
+        guard !retired.isEmpty else { return }
+        let history = Dictionary(grouping: try read(.noteRevision, as: ReaderNoteRevision.self), by: \.noteID)
+        let markers = Dictionary(grouping: try read(.noteRevisionRetirement, as: ReaderRetiredNoteRevision.self), by: \.noteID)
+        var cleared: [String] = []
+        for state in retired {
+            try Task.checkCancellation()
+            guard let revisions = history[state.noteID] else { continue }
+            let existing = markers[state.noteID] ?? []
+            let known = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+            let observed = state.retiredRevisionIDs(history: revisions, markers: existing)
+            for revision in revisions {
+                try Task.checkCancellation()
+                let covered: Bool
+                if case .merge = revision.appendHistory, let observed {
+                    covered = revision.parents.allSatisfy(observed.contains)
+                } else {
+                    covered = false
+                }
+                let marker = ReaderRetiredNoteRevision(revision)
+                guard known[revision.id] != nil || observed?.contains(revision.id) == true || covered else { continue }
+                let id = revision.id.uuidString
+                if let earlier = known[revision.id] {
+                    guard earlier == marker else { throw ReaderNoteError.operationConflict(id) }
+                } else {
+                    try save(marker, kind: .noteRevisionRetirement, id: id)
+                }
+                try remove(.noteRevision, id: id)
+                try clearRetiredBodyFromBase(id)
+                cleared.append(id)
+            }
+        }
+        try discardRetiredNoteSearchRows(cleared)
+    }
+
+    func migrateRetiredNoteRevisions() throws {
+        let key = "reader:note-revision-retirement-v1"
+        guard try checkpoint(for: key) == nil else { return }
+        try transaction {
+            try reconcileRetiredNoteRevisions()
+            try writeCheckpoint(account: key, checkpoint: Data([1]))
+        }
+    }
+
+    private func retiredNoteRevision(_ id: String) throws -> ReaderRetiredNoteRevision? {
+        guard let marker = try read(.noteRevisionRetirement, id: id, as: ReaderRetiredNoteRevision.self),
+              try notePhase(marker.noteID) == .retired else { return nil }
+        return marker
+    }
+
+    private func verifyRetiredRevision(_ payload: Data, matches marker: ReaderRetiredNoteRevision) throws {
+        let revision = try JSONDecoder().decode(ReaderNoteRevision.self, from: payload)
+        guard ReaderRetiredNoteRevision(revision) == marker else { throw ReaderNoteError.operationConflict(marker.id.uuidString) }
+    }
+
+    private func clearRetiredBodyFromBase(_ id: String) throws {
+        try withStatement("UPDATE reader_cloud_values SET payload = NULL WHERE kind = 'noteRevision' AND id = ?1") {
+            try bind(id, at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -723,9 +793,18 @@ final class ReaderDatabase {
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
         let tags = Set(records.filter { $0.kind == .noteTag }.map(\.id))
         let retired = Set(try read(.noteLifecycle, as: ReaderNoteLifecycle.self).filter { $0.phase == .retired }.map(\.noteID))
+        let attachmentIDs = retired.isEmpty ? [] : Set(try read(.noteRevision, as: ReaderNoteRevision.self)
+            .flatMap { ReaderNoteAttachmentReference.read($0.markdown).map { $0.id.uuidString } })
         let publishable = try records.filter { record in
+            if record.kind == .noteRevisionRetirement {
+                return try retired.contains(JSONDecoder().decode(ReaderRetiredNoteRevision.self, from: record.payload).noteID)
+            }
             if let owner = try record.noteOrganizationOwner() {
-                return notes.contains(owner.noteID) && (owner.tagID.map { tags.contains($0.uuidString) } ?? true)
+                if record.kind == .noteAttachment, retired.contains(owner.noteID) {
+                    return attachmentIDs.contains(record.id)
+                }
+                return (notes.contains(owner.noteID) || retired.contains(owner.noteID))
+                    && (owner.tagID.map { tags.contains($0.uuidString) } ?? true)
             }
             switch try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup", payload: record.payload).aiHistorySource() {
             case .book(let scope, _): return books.contains(scope)
@@ -794,13 +873,26 @@ final class ReaderDatabase {
         try recordChange(kind, id: id)
     }
 
+    // A receiving device needs the closure and ancestry record before the server can discard the original body.
+    private static let readyNoteBodyUpload = """
+        (o.kind != 'noteRevision' OR r.payload IS NOT NULL OR EXISTS (
+            SELECT 1 FROM reader_records marker
+            JOIN reader_cloud_base marker_receipt ON marker_receipt.kind = marker.kind AND marker_receipt.id = marker.id
+            JOIN reader_cloud_values closure ON closure.kind = 'noteLifecycle'
+                AND closure.id = json_extract(CAST(marker.payload AS TEXT), '$.noteID')
+            WHERE marker.kind = 'noteRevisionRetirement' AND marker.id = o.id
+                AND json_extract(CAST(closure.payload AS TEXT), '$.phase') = 'retired'
+        ))
+        """
+
     func pendingChanges(limit: Int, batch: ReaderCloudChangeBatch = .all) throws -> [ReaderPendingChange] {
         try withStatement("""
             SELECT o.kind, o.id, o.version, r.payload
             FROM reader_outbox o
             LEFT JOIN reader_records r ON o.kind = r.kind AND o.id = r.id
-            WHERE ?1 = 0 OR (?1 = 1 AND (o.kind NOT IN ('pdfRevision', 'epubRevision', 'noteAttachment') OR r.payload IS NULL))
-                         OR (?1 = 2 AND o.kind IN ('pdfRevision', 'epubRevision', 'noteAttachment') AND r.payload IS NOT NULL)
+            WHERE (?1 = 0 OR (?1 = 1 AND (o.kind NOT IN ('pdfRevision', 'epubRevision', 'noteAttachment') OR r.payload IS NULL))
+                          OR (?1 = 2 AND o.kind IN ('pdfRevision', 'epubRevision', 'noteAttachment') AND r.payload IS NOT NULL))
+                AND \(Self.readyNoteBodyUpload)
             ORDER BY CASE o.kind WHEN 'bookClosure' THEN 0 WHEN 'pdfRevision' THEN 1 WHEN 'epubRevision' THEN 1 ELSE 2 END, o.rowid LIMIT ?2
             """) { statement in
             guard limit > 0, sqlite3_bind_int(statement, 1, batch.rawValue) == SQLITE_OK,
@@ -825,7 +917,7 @@ final class ReaderDatabase {
     func hasPendingPersonalNoteChanges() throws -> Bool {
         try withStatement("""
             SELECT 1 FROM reader_outbox
-            WHERE kind IN ('noteRevision', 'noteAttachment', 'noteLifecycle', 'notebook', 'notePlacement',
+            WHERE kind IN ('noteRevision', 'noteAttachment', 'noteLifecycle', 'noteRevisionRetirement', 'notebook', 'notePlacement',
                            'noteTag', 'noteTagLink', 'notePin') LIMIT 1
             """) {
             switch sqlite3_step($0) {
@@ -857,7 +949,8 @@ final class ReaderDatabase {
         return try withStatement("""
             SELECT b.system_fields FROM reader_outbox o
             LEFT JOIN reader_cloud_base b ON o.kind = b.kind AND o.id = b.id
-            WHERE o.kind = ? AND o.id = ? AND o.version = ?
+            LEFT JOIN reader_records r ON o.kind = r.kind AND o.id = r.id
+            WHERE o.kind = ? AND o.id = ? AND o.version = ? AND \(Self.readyNoteBodyUpload)
             """) { statement in
             try bind(change.kind.rawValue, at: 1, statement)
             try bind(change.id, at: 2, statement)
@@ -985,6 +1078,9 @@ final class ReaderDatabase {
         for item in remote where item.change.kind == .aiClosure { try applyRemote(item) }
         for item in remote where item.change.kind != .bookClosure && item.change.kind != .aiClosure { try applyRemote(item) }
         if remote.contains(where: { $0.change.kind == .noteRevision }) { try reconcileNoteAppends() }
+        if remote.contains(where: { [.noteLifecycle, .noteRevisionRetirement, .noteRevision].contains($0.change.kind) }) {
+            try reconcileRetiredNoteRevisions()
+        }
         try execute("DELETE FROM reader_cloud_inbox")
         try writeCheckpoint(account: account, checkpoint: checkpoint)
         return !remote.isEmpty
@@ -995,6 +1091,9 @@ final class ReaderDatabase {
         try transaction {
             try applyRemote(remote, resolvingConflict: true)
             if remote.change.kind == .noteRevision { try reconcileNoteAppends() }
+            if [.noteLifecycle, .noteRevisionRetirement, .noteRevision].contains(remote.change.kind) {
+                try reconcileRetiredNoteRevisions()
+            }
         }
     }
 
@@ -1061,13 +1160,18 @@ final class ReaderDatabase {
             try bind(systemFields, at: 4, statement)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
         }
+        let retainedPayload = if change.kind == .noteRevision, try retiredNoteRevision(change.id) != nil {
+            nil as Data?
+        } else {
+            change.payload
+        }
         try withStatement("""
             INSERT INTO reader_cloud_values (kind, id, payload) VALUES (?, ?, ?)
             ON CONFLICT (kind, id) DO UPDATE SET payload = excluded.payload
             """) { statement in
             try bind(change.kind.rawValue, at: 1, statement)
             try bind(change.id, at: 2, statement)
-            try bindOptional(change.payload, at: 3, statement)
+            try bindOptional(retainedPayload, at: 3, statement)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
         }
     }
@@ -1080,9 +1184,21 @@ final class ReaderDatabase {
             guard let payload = change.payload, try acceptsAIRecord(kind: kind, id: id, payload: payload) else { return }
         }
         if kind == .noteRevision {
+            if let marker = try read(.noteRevisionRetirement, id: id, as: ReaderRetiredNoteRevision.self) {
+                if let payload = change.payload { try verifyRetiredRevision(payload, matches: marker) }
+                if try notePhase(marker.noteID) == .retired {
+                    try applyRetiredNoteRevision(remote)
+                    return
+                }
+            }
             guard let incoming = change.payload else { return }
             if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
                !ReaderCloudMerge.equivalent(existing, incoming) { throw ReaderNoteError.operationConflict(id) }
+        }
+        if kind == .noteRevisionRetirement, let payload = change.payload,
+           let existing = try read(.noteRevision, id: id, as: ReaderNoteRevision.self) {
+            guard try JSONDecoder().decode(ReaderRetiredNoteRevision.self, from: payload) == ReaderRetiredNoteRevision(existing)
+            else { throw ReaderFailure.invalidCloudData }
         }
         if kind == .bookClosure {
             guard let payload = change.payload else { return }
@@ -1175,6 +1291,22 @@ final class ReaderDatabase {
         try writeCloudBase(change, systemFields: remote.systemFields)
         if kind == .aiClosure, let payload = change.payload {
             try retireAIConversation(try JSONDecoder().decode(ReaderAIConversationClosure.self, from: payload))
+        }
+    }
+
+    private func applyRetiredNoteRevision(_ remote: ReaderRemoteRecord) throws {
+        let change = remote.change
+        let id = change.id
+        let previouslySeen = try cloudVersion(kind: .noteRevision, id: id)
+        _ = try settleSubmittedChange(change, systemFields: remote.systemFields)
+        try writeCloudBase(change, systemFields: remote.systemFields)
+        try writePayload(nil, kind: .noteRevision, id: id)
+        try discardRetiredNoteSearchRows([id])
+        let pending = try pendingVersion(kind: .noteRevision, id: id)
+        if change.payload == nil {
+            if let pending { try clearPending(.init(kind: .noteRevision, id: id, version: pending, payload: nil)) }
+        } else if previouslySeen != change.version || pending == nil {
+            try recordChange(.noteRevision, id: id, after: change.version)
         }
     }
 
@@ -1737,6 +1869,27 @@ extension ReaderDatabase {
 
 extension ReaderDatabase {
     private static let noteSearchCorpus = "1:personal-notes"
+
+    private func discardRetiredNoteSearchRows(_ ids: [String]) throws {
+        guard !ids.isEmpty else { return }
+        let prepared = try withStatement("SELECT 1 FROM sqlite_master WHERE name = 'reader_note_search_revisions'") {
+            sqlite3_step($0) == SQLITE_ROW
+        }
+        guard prepared else { return }
+        for table in ["reader_search_passages", "reader_search_units", "reader_note_search_revisions"] {
+            let condition = table == "reader_note_search_revisions"
+                ? "revision = ?1 OR revision GLOB ?2"
+                : "corpus = ?3 AND unit IN (SELECT unit FROM reader_note_search_revisions WHERE revision = ?1 OR revision GLOB ?2)"
+            try withStatement("DELETE FROM \(table) WHERE \(condition)") { statement in
+                if table != "reader_note_search_revisions" { try bind(Self.noteSearchCorpus, at: 3, statement) }
+                for id in ids {
+                    try bind(id, at: 1, statement)
+                    try bind("*:\(id):*", at: 2, statement)
+                    guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK else { throw failure }
+                }
+            }
+        }
+    }
 
     private func clearClosedSearchIndex(_ scope: ReaderBookGeneration, format: ReaderFormat) throws {
         let exists = try withStatement("SELECT 1 FROM sqlite_master WHERE name = 'reader_search_passages'") {

@@ -111,7 +111,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         try validate()
     }
 
-    private static let maximumParents = 128
+    static let maximumParents = 128
 
     static func recoveredNoteID(for revisionID: UUID) -> UUID {
         deterministicUUID(Data("reader-recovered-note/1/\(revisionID.uuidString)".utf8))

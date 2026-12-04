@@ -64,6 +64,8 @@ struct ReaderBackupCatalog: Sendable {
         var scopes = Set<ReaderBookGeneration>()
         var aiNotes = Set<UUID>()
         var notes = Set<UUID>()
+        var retiredNotes = Set<UUID>()
+        var retirementOwners = Set<UUID>()
         var organizedNotes = Set<UUID>()
         var tags = Set<String>()
         var linkedTags = Set<String>()
@@ -120,14 +122,20 @@ struct ReaderBackupCatalog: Sendable {
                 let attachment = try decoder.decode(ReaderNoteAttachment.self, from: record.payload)
                 organizedNotes.insert(attachment.noteID)
                 attachments.append(attachment)
-            case .bookmark, .pdfMark, .textMark, .notebook, .noteLifecycle:
+            case .noteLifecycle:
+                let state = try decoder.decode(ReaderNoteLifecycle.self, from: record.payload)
+                if state.phase == .retired { retiredNotes.insert(state.noteID) }
+            case .noteRevisionRetirement:
+                retirementOwners.insert(try decoder.decode(ReaderRetiredNoteRevision.self, from: record.payload).noteID)
+            case .bookmark, .pdfMark, .textMark, .notebook:
                 break
             }
         }
         let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
         guard scopes.isSubset(of: Set(books.map(\.generation))),
-              aiNotes.isSubset(of: notes), organizedNotes.isSubset(of: notes), linkedTags.isSubset(of: tags),
+              aiNotes.isSubset(of: notes), organizedNotes.isSubset(of: notes.union(retiredNotes)),
+              retirementOwners.isSubset(of: retiredNotes), linkedTags.isSubset(of: tags),
               membership.allSatisfy({ collections.contains($0.collectionID) })
         else { throw ReaderBackupError.invalidArchive }
         let editionsByID = Dictionary(uniqueKeysWithValues: editions.map { ($0.id, $0) })
@@ -248,7 +256,7 @@ struct ReaderBackupCatalog: Sendable {
                     }
                 }
             case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement,
-                 .noteTag, .noteTagLink, .notePin, .noteAttachment, .noteLifecycle:
+                 .noteTag, .noteTagLink, .notePin, .noteAttachment, .noteLifecycle, .noteRevisionRetirement:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

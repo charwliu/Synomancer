@@ -26,6 +26,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private static let noteTagAndPinRecordType = "ReaderNoteOrganizationV2"
     private static let noteAttachmentRecordType = "ReaderNoteAttachmentV1"
     private static let noteLifecycleRecordType = "ReaderNoteLifecycleV1"
+    private static let noteRevisionRetirementRecordType = "ReaderNoteRevisionRetirementV1"
     private static let editionRecordType = "ReaderDerivedEPUBV1"
     private static let generationRecordType = "ReaderCatalogGenerationV1"
     private static let aiHistoryRecordType = "ReaderAIHistoryV1"
@@ -33,7 +34,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private let library: ReaderLibrary
     private let account: String
     // Replay once on upgrade to fetch organization records a legacy client skipped.
-    private var catalogCheckpoint: String { "\(account):catalog-v5" }
+    private var catalogCheckpoint: String { "\(account):catalog-v6" }
     private let assets: ReaderCloudAssets
     private let notify: @Sendable (ReaderCloudEvent) async -> Void
     private var engine: CKSyncEngine?
@@ -602,13 +603,14 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType
             || record.recordType == aiHistoryRecordType || record.recordType == noteOrganizationRecordType
             || record.recordType == noteTagAndPinRecordType || record.recordType == noteAttachmentRecordType
-            || record.recordType == noteLifecycleRecordType
+            || record.recordType == noteLifecycleRecordType || record.recordType == noteRevisionRetirementRecordType
     }
 
     private static func type(for change: ReaderPendingChange) throws -> String {
         if change.kind.isAIHistory { return aiHistoryRecordType }
         if change.kind == .noteAttachment { return noteAttachmentRecordType }
         if change.kind == .noteLifecycle { return noteLifecycleRecordType }
+        if change.kind == .noteRevisionRetirement { return noteRevisionRetirementRecordType }
         if change.kind.isNoteTagOrPin { return noteTagAndPinRecordType }
         if change.kind.isNoteOrganization { return noteOrganizationRecordType }
         if change.kind == .noteRevision { return noteRevisionRecordType }

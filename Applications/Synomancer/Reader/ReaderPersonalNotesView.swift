@@ -857,7 +857,7 @@ fileprivate final class ReaderNoteEditing {
                 do {
                     base = try await library.savePersonalNote(noteID: base.noteID, revisionID: UUID(), baseID: base.id,
                                                               title: snapshotTitle, source: snapshotSource,
-                                                              resolving: resolution)
+                                                              resolving: resolution, editingBase: base)
                     resolution = nil
                     Self.didSave()
                 } catch {
