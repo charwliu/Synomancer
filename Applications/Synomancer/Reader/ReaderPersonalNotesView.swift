@@ -769,6 +769,17 @@ fileprivate final class ReaderNoteEditing {
         scheduleSave()
     }
 
+    func replaceMarkdown(_ value: String, expecting expected: String, undoManager: UndoManager) {
+        guard markdown.utf8.elementsEqual(expected.utf8), !value.utf8.elementsEqual(expected.utf8) else { return }
+        undoManager.registerUndo(withTarget: self) { [weak undoManager] editor in
+            MainActor.assumeIsolated {
+                guard let undoManager else { return }
+                editor.replaceMarkdown(expected, expecting: value, undoManager: undoManager)
+            }
+        }
+        changeMarkdown(value)
+    }
+
     private struct AppendFailure: LocalizedError {
         let message: String
         var errorDescription: String? { message }
@@ -909,6 +920,7 @@ private struct ReaderNoteEditor: View {
     @State private var speechID = UUID()
     @Binding var showsAI: Bool
     @Environment(\.undoManager) private var undoManager
+    @State private var noteUndoManager = UndoManager()
     @Environment(\.openReaderAINoteCitation) private var openCitation
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @Environment(\.openReaderNotePassage) private var openNotePassage
@@ -942,17 +954,7 @@ private struct ReaderNoteEditor: View {
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityIdentifier("NoteTitle")
                     .disabled(attaching)
-                if preview {
-                    ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
-                                          sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments)
-                        .id(searchPassage?.id)
-                } else {
-                    TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown))
-                        .font(.body.monospaced())
-                        .scrollContentBackground(.hidden)
-                        .accessibilityLabel("Markdown Source")
-                        .disabled(attaching)
-                }
+                noteContent
             }
             .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
             .padding(20)
@@ -1290,10 +1292,12 @@ private struct ReaderNoteEditor: View {
 
     private var actions: some View {
         HStack {
-            Button("Undo", systemImage: "arrow.uturn.backward") { undoManager?.undo() }
+            Button("Undo", systemImage: "arrow.uturn.backward") { (undoManager ?? noteUndoManager).undo() }
                 .labelStyle(.iconOnly)
-            Button("Redo", systemImage: "arrow.uturn.forward") { undoManager?.redo() }
+                .disabled(attaching)
+            Button("Redo", systemImage: "arrow.uturn.forward") { (undoManager ?? noteUndoManager).redo() }
                 .labelStyle(.iconOnly)
+                .disabled(attaching)
             Button { editing.flush() } label: { Label("Save", systemImage: "checkmark") }
                 .disabled(!editing.hasEdits || editing.saving)
                 .keyboardShortcut("s", modifiers: .command)
@@ -1313,6 +1317,34 @@ private struct ReaderNoteEditor: View {
             Button("AI", systemImage: "sparkles") { showsAI.toggle() }
                 .accessibilityValue(showsAI ? "Shown" : "Hidden")
         }
+    }
+
+    @ViewBuilder
+    private var noteContent: some View {
+        if preview {
+            notePreview
+        } else {
+            TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown))
+                .font(.body.monospaced())
+                .scrollContentBackground(.hidden)
+                .accessibilityLabel("Markdown Source")
+                .disabled(attaching)
+        }
+    }
+
+    private var notePreview: some View {
+        let action: (ReaderMarkdownDocument.TaskMarker, String) -> Void = { task, source in
+            toggleTask(task, displayedSource: source)
+        }
+        return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
+                                     sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
+                                     toggleTask: attaching ? nil : action)
+            .id(searchPassage?.id)
+    }
+
+    private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {
+        guard !attaching, let value = task.toggled(in: displayedSource) else { return }
+        editing.replaceMarkdown(value, expecting: displayedSource, undoManager: undoManager ?? noteUndoManager)
     }
 
     private var versionPicker: some View {

@@ -2,6 +2,19 @@ import Foundation
 
 /// One immutable projection of a Markdown revision into selectable UTF-16 text.
 struct ReaderMarkdownDocument {
+    struct TaskMarker: Equatable {
+        let stateRange: NSRange
+        let displayOffset: Int
+        let state: String
+
+        var isChecked: Bool { state != " " }
+
+        func toggled(in source: String) -> String? {
+            guard let range = Range(stateRange, in: source), source[range] == state else { return nil }
+            return source.replacingCharacters(in: range, with: isChecked ? " " : "x")
+        }
+    }
+
     struct Run {
         let range: Range<Int>
         let sourceRange: Range<Int>?
@@ -17,6 +30,7 @@ struct ReaderMarkdownDocument {
         let displayRange: Range<Int>
         let kind: PresentationIntent.Kind
         let quoted: Bool
+        let task: TaskMarker?
         let runs: [Run]
     }
 
@@ -187,6 +201,7 @@ struct ReaderMarkdownDocument {
         return NSRange(lower..<upper)
     }
     private struct Builder {
+        private static let listMarker = try! NSRegularExpression(pattern: #"^[\t >]*(?:[-+*]|[0-9]{1,9}[.)])[\t ]+$"#)
         let source: NSString
         let coordinates: SourceCoordinates
         let math: ReaderMarkdownMath?
@@ -198,6 +213,7 @@ struct ReaderMarkdownDocument {
         private var contentsStart = 0
         private var displayStart = 0
         private var quoted = false
+        private var task: TaskMarker?
         private var runs: [Run] = []
 
         init(source: String, math: ReaderMarkdownMath?) {
@@ -217,6 +233,8 @@ struct ReaderMarkdownDocument {
             }
             let cell = components.first { if case .tableCell = $0.kind { true } else { false } }
             let intent = row ?? components.first ?? PresentationIntent(.paragraph, identity: 0).components[0]
+            var value = noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
+            var projected = position.flatMap { coordinates.range(for: $0) }
             if current != intent {
                 finishBlock()
                 if offset > 0 { appendText("\n") }
@@ -225,7 +243,17 @@ struct ReaderMarkdownDocument {
                 quoted = components.contains { $0.kind == .blockQuote }
                 if let list = components.first(where: { if case .listItem = $0.kind { true } else { false } }),
                    case .listItem(let ordinal) = list.kind {
-                    appendText(components.contains { $0.kind == .orderedList } ? "\(ordinal).  " : "•  ")
+                    let ordered = components.drop(while: { $0 != list }).dropFirst().first?.kind == .orderedList
+                    if ordered { appendText("\(ordinal).  ") }
+                    if let range = projected, let marker = taskMarker(in: value, projected: range) {
+                        task = marker
+                        appendText(marker.isChecked ? "☑  " : "☐  ")
+                        let length = value.utf16.count
+                        value = String(value.dropFirst(3).drop(while: { $0 == " " || $0 == "\t" }))
+                        projected = min(range.lowerBound + length - value.utf16.count, range.upperBound)..<range.upperBound
+                    } else if !ordered {
+                        appendText("•  ")
+                    }
                 }
                 contentsStart = offset
             } else if let cell, currentCell != cell.identity {
@@ -234,9 +262,7 @@ struct ReaderMarkdownDocument {
             currentCell = cell?.identity
             // Preserve a break inside its paragraph. The translation joiner
             // can then reconnect Chinese across a Markdown soft break as well.
-            let value = noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
             guard !value.isEmpty else { return }
-            let projected = position.flatMap { coordinates.range(for: $0) }
             if let math, value.contains(math.marker) {
                 let string = value as NSString
                 let exactProjection = projected.map {
@@ -269,6 +295,20 @@ struct ReaderMarkdownDocument {
             appendRun(value, style: style, link: link, sourceRange: sourceRange, noteImage: noteImage)
         }
 
+        private func taskMarker(in text: String, projected: Range<Int>) -> TaskMarker? {
+            let marker = String(text.prefix(3))
+            guard marker == "[ ]" || marker == "[x]" || marker == "[X]",
+                  text.dropFirst(3).first.map({ $0 == " " || $0 == "\t" }) ?? true else { return nil }
+            let range = math?.sourceRange(for: projected) ?? projected
+            guard range.count >= 3, range.upperBound <= source.length,
+                  source.substring(with: NSRange(location: range.lowerBound, length: 3)) == marker else { return nil }
+            let line = source.lineRange(for: NSRange(location: range.lowerBound, length: 0))
+            let prefix = source.substring(with: NSRange(line.location..<range.lowerBound))
+            guard Self.listMarker.firstMatch(in: prefix, range: NSRange(location: 0, length: prefix.utf16.count)) != nil else { return nil }
+            return TaskMarker(stateRange: NSRange(location: range.lowerBound + 1, length: 1),
+                              displayOffset: offset, state: String(marker.dropFirst().prefix(1)))
+        }
+
         private mutating func appendRun(_ value: String, style: InlinePresentationIntent, link: URL?,
                                         sourceRange: Range<Int>?, formula: ReaderMarkdownMath.Formula? = nil,
                                         noteImage: ReaderNoteAttachmentReference? = nil) {
@@ -283,8 +323,9 @@ struct ReaderMarkdownDocument {
         mutating func finishBlock() {
             guard let current else { return }
             blocks.append(Block(range: contentsStart..<offset, displayRange: displayStart..<offset,
-                                kind: current.kind, quoted: quoted, runs: runs))
+                                kind: current.kind, quoted: quoted, task: task, runs: runs))
             runs.removeAll(keepingCapacity: true)
+            task = nil
             self.current = nil
         }
 

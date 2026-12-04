@@ -3970,6 +3970,7 @@ struct ReaderLibraryTests {
         let next = try await continuation.load(first.end)!
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
+        checkMarkdownTasks()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
         checkAIAnswerCitations()
@@ -3977,6 +3978,36 @@ struct ReaderLibraryTests {
         try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkMarkdownTasks() {
+        let source = "先看 $E=mc^2$。\r\n\r\n- [ ] 重复 👀\r\n  - [X] **重复 👀**\r\n"
+            + "  - [x] $x^2$\r\n\r\n> 1. [ ] 引用\r\n> 2. [ ]\r\n\r\n"
+            + "- 普通\r\n  [x] 接着写\r\n- \\[x] 转义\r\n- [x]紧接文字\r\n\r\n"
+            + "```\r\n- [x] 代码\r\n```"
+        let document = ReaderMarkdownDocument(source)
+        let tasks = document.blocks.compactMap(\.task)
+        precondition(tasks.map(\.isChecked) == [false, true, true, false, false],
+                     "Unexpected task states: \(tasks.map(\.isChecked)), rendered: \(document.text)")
+        let visible = document.text as NSString
+        for task in tasks {
+            let box = visible.substring(with: NSRange(location: task.displayOffset, length: 1))
+            precondition(box == (task.isChecked ? "☑" : "☐"))
+        }
+        precondition(document.text.contains("☐  重复 👀") && document.text.contains("☑  重复 👀"))
+        precondition(document.text.contains("[x] 接着写") && document.text.contains("[x] 转义"))
+        precondition(document.text.contains("[x]紧接文字") && document.text.contains("- [x] 代码"))
+        let toggled = tasks[1].toggled(in: source)!
+        let expected = source.replacingOccurrences(of: "[X] **重复 👀**", with: "[ ] **重复 👀**")
+        precondition(toggled.utf8.elementsEqual(expected.utf8))
+        precondition(zip(toggled.utf8, source.utf8).filter { $0 != $1 }.count == 1)
+        precondition(tasks[1].toggled(in: toggled) == nil)
+        let reparsed = ReaderMarkdownDocument(toggled)
+        precondition(reparsed.blocks.compactMap(\.task).map(\.isChecked) == [false, false, true, false, false])
+        let selected = visible.range(of: "重复 👀", options: .backwards)
+        let original = document.sourceRanges(in: selected)
+        precondition(original?.map { (source as NSString).substring(with: NSRange($0)) }.joined() == "重复 👀")
+        print("Markdown tasks toggle one UTF-8 byte and preserve repeated, nested and ordered items, formulas and CRLF")
     }
 
     @MainActor

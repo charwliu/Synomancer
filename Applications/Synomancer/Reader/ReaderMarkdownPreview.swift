@@ -17,6 +17,7 @@ struct ReaderMarkdownPreview: View {
     let speechID: UUID
     var sourceFocus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
+    var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -43,7 +44,8 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) }, noteImages: noteImages)
+                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) }, noteImages: noteImages,
+                                       toggleTask: toggleTask)
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
@@ -188,6 +190,13 @@ private struct ReaderMarkdownTextView {
     let perform: ((ReaderMarkdownCommand) -> Void)?
     var focus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
+    var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
+
+    private static let taskTag = "synomancer-note-task"
+
+    private func task(at offset: Int) -> ReaderMarkdownDocument.TaskMarker? {
+        document.blocks.first { $0.task?.displayOffset == offset }?.task
+    }
 
     private func renderedText() -> NSAttributedString {
         let result = NSMutableAttributedString(string: document.text)
@@ -221,6 +230,15 @@ private struct ReaderMarkdownTextView {
             result.addAttributes([.font: font(size: size, weight: weight, code: code, italic: false),
                                   .foregroundColor: foreground,
                                   .paragraphStyle: paragraph], range: NSRange(block.displayRange))
+            if let task = block.task, toggleTask != nil {
+                let range = NSRange(location: task.displayOffset, length: 1)
+                #if os(macOS)
+                result.addAttribute(.link, value: URL(string: "\(Self.taskTag):toggle")!, range: range)
+                #else
+                result.addAttribute(.textItemTag, value: Self.taskTag, range: range)
+                result.addAttribute(.foregroundColor, value: UIColor.tintColor, range: range)
+                #endif
+            }
             for run in block.runs {
                 let range = NSRange(run.range)
                 let emphatic = run.style.contains(.emphasized)
@@ -310,7 +328,8 @@ private struct ReaderMarkdownTextView {
 
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
-        return focus != previous.focus || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty)
+        return focus != previous.focus || (toggleTask == nil) != (previous.toggleTask == nil)
+            || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
@@ -336,6 +355,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             if let view = notification.object as? NSTextView { settings?.selectionChanged?(view.selectedRange()) }
+        }
+
+        func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+            guard let url = link as? URL, url.scheme == ReaderMarkdownTextView.taskTag else { return false }
+            if let settings, let task = settings.task(at: charIndex) {
+                settings.toggleTask?(task, settings.document.source)
+            }
+            return true
         }
     }
 
@@ -468,6 +495,24 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var source: Data?
 
         func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged?(textView.selectedRange) }
+
+        func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return defaultAction }
+            return taskAction(at: textItem.range.location)
+        }
+
+        func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
+                      defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return .init(menu: defaultMenu) }
+            guard let action = taskAction(at: textItem.range.location) else { return nil }
+            return .init(preview: nil, menu: UIMenu(children: [action]))
+        }
+
+        private func taskAction(at offset: Int) -> UIAction? {
+            guard let settings, let task = settings.task(at: offset), let toggle = settings.toggleTask else { return nil }
+            let title = task.isChecked ? String(localized: "Mark Incomplete") : String(localized: "Mark Complete")
+            return UIAction(title: title) { _ in toggle(task, settings.document.source) }
+        }
 
         func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
