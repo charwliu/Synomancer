@@ -267,12 +267,12 @@ final class ReaderBookAIConversation {
     }
 
     func prepareQuestion(source: ReaderAISource, currentText: ReaderAICurrentText? = nil,
-                         bookPassages: [ReaderAITextPassage]? = nil) -> Submission? {
+                         bookPassages: [ReaderAITextPassage]? = nil, notePassages: [ReaderAITextPassage]? = nil) -> Submission? {
         guard canSend,
               let prepared = ReaderAIQuestion(source: source, question: question, selection: excerpt,
                                               history: turns.suffix(4).map(\.history),
                                               citableSelection: selectedPassage, currentText: currentText,
-                                              bookPassages: bookPassages) else { return nil }
+                                              bookPassages: bookPassages, notePassages: notePassages) else { return nil }
         return Submission(context: requestContext(), question: prepared)
     }
 
@@ -528,6 +528,7 @@ struct ReaderSourceAIPanel: View {
     let key: ReaderBookAIWorkspace.Key
     let source: ReaderAISource
     var isPrivate = false
+    var readNote: (@MainActor () async throws -> ReaderNoteRevision)? = nil
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
     var readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])? = nil
@@ -546,7 +547,8 @@ struct ReaderSourceAIPanel: View {
         Group {
             if let active, active.id == conversationID {
                 ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
-                                   readCurrentText: readCurrentText, readBookPassages: readBookPassages, readSummarySource: readSummarySource,
+                                   readCurrentText: readCurrentText, readBookPassages: readBookPassages, readNote: readNote,
+                                   readSummarySource: readSummarySource,
                                    openCitation: openCitation, appendToNote: appendToNote)
                     .id(active.id)
             } else {
@@ -598,13 +600,14 @@ private struct ReaderSourceAIChat: View {
     let readSelection: (() async -> ReaderAITextPassage?)?
     let readCurrentText: (() -> ReaderAICurrentText?)?
     let readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])?
+    let readNote: (@MainActor () async throws -> ReaderNoteRevision)?
     let readSummarySource: (@MainActor () async throws -> ReaderAIBookSummary.Source)?
     let openCitation: ((ReaderAICitationTarget) async -> Bool)?
     let appendToNote: (@MainActor (ReaderAINoteDraft, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
     @State private var selectionRequest: Task<Void, Never>?
     @State private var citationRequest: Task<Void, Never>?
-    @State private var bookSearchRequest: Task<Void, Never>?
+    @State private var sourcePreparation: Task<Void, Never>?
     @State private var summaryPreparation: Task<Void, Never>?
     @State private var preparingCoverage: (completed: Int, total: Int)?
     @State private var searchesBook = false
@@ -708,7 +711,7 @@ private struct ReaderSourceAIChat: View {
         .onDisappear {
             selectionRequest?.cancel()
             citationRequest?.cancel()
-            bookSearchRequest?.cancel()
+            sourcePreparation?.cancel()
             summaryPreparation?.cancel()
             summaryPreview = nil
             externalRequest = nil
@@ -789,11 +792,20 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func sendQuestion() {
-        guard let model = selectedModel, conversation.canSend, bookSearchRequest == nil, summaryPreparation == nil else { return }
+        guard let model = selectedModel, conversation.canSend, sourcePreparation == nil, summaryPreparation == nil else { return }
+        if let readNote {
+            preparePassages(with: model) { question in
+                let revision = try await readNote()
+                let passages = ReaderAINoteEvidence.passages(in: revision, question: question)
+                guard !passages.isEmpty else { throw ReaderNoteError.noReadableText }
+                return (.init(title: revision.title, noteMarkdown: revision.markdown), passages)
+            }
+            return
+        }
         var currentText: ReaderAICurrentText?
         if conversation.selectedPassage == nil {
             if searchesBook, let readBookPassages {
-                searchBook(readBookPassages, model: model)
+                preparePassages(with: model) { question in (source, try await readBookPassages(question)) }
                 return
             }
             if let readCurrentText {
@@ -808,20 +820,23 @@ private struct ReaderSourceAIChat: View {
         send(submission, with: model)
     }
 
-    private func searchBook(_ read: @escaping @MainActor (String) async throws -> [ReaderAITextPassage], model: LanguageModelSD) {
+    private func preparePassages(with model: LanguageModelSD,
+                                 read: @escaping @MainActor (String) async throws -> (ReaderAISource, [ReaderAITextPassage])) {
         let question = conversation.question
         let generation = conversation.history?.generation
         let parent = conversation.selectedTurnID
         conversation.feedback = nil
-        bookSearchRequest = Task {
-            defer { bookSearchRequest = nil }
+        sourcePreparation = Task {
+            defer { sourcePreparation = nil }
             do {
-                let passages = try await read(question)
+                let (source, passages) = try await read(question)
                 try Task.checkCancellation()
+                let note = source.noteMarkdown != nil
                 guard !conversation.closed, conversation.history?.generation == generation,
                       conversation.selectedTurnID == parent, conversation.selectedPassage == nil,
                       conversation.question.utf8.elementsEqual(question.utf8),
-                      let submission = conversation.prepareQuestion(source: source, bookPassages: passages) else { return }
+                      let submission = conversation.prepareQuestion(source: source, bookPassages: note ? nil : passages,
+                                                                    notePassages: note ? passages : nil) else { return }
                 send(submission, with: model)
             } catch is CancellationError {
                 if !Task.isCancelled, !conversation.closed {
@@ -852,7 +867,7 @@ private struct ReaderSourceAIChat: View {
 
     private func prepareSummary() {
         guard let readSummarySource, let model = selectedModel, conversation.canSend,
-              summaryPreparation == nil, bookSearchRequest == nil else { return }
+              summaryPreparation == nil, sourcePreparation == nil else { return }
         let destination: ReaderBookAIConversation.Destination
         do {
             if model.provider == .mlx { destination = .local(modelID: model.requestModelID) }
@@ -906,7 +921,7 @@ private struct ReaderSourceAIChat: View {
             }
             if readSummarySource != nil {
                 Button("Summarize Book", systemImage: "book") { prepareSummary() }
-                    .disabled(!conversation.canSend || selectedModel == nil || bookSearchRequest != nil || summaryPreparation != nil)
+                    .disabled(!conversation.canSend || selectedModel == nil || sourcePreparation != nil || summaryPreparation != nil)
             }
             if let excerpt = conversation.excerpt {
                 HStack {
@@ -921,18 +936,18 @@ private struct ReaderSourceAIChat: View {
                         Text("Current Page or Section").tag(false)
                         Text("Search This Book").tag(true)
                     }
-                    .disabled(conversation.running || bookSearchRequest != nil)
+                    .disabled(conversation.running || sourcePreparation != nil)
                 }
                 if let scope = conversation.requestScope {
                     scopeLabel(scope)
-                } else if bookSearchRequest != nil {
+                } else if sourcePreparation != nil {
                     ProgressView("Finding passages").font(.caption)
                 } else if searchesBook, readBookPassages != nil {
                     Text("Uses matching passages from this version").font(.caption).foregroundStyle(.secondary)
                 } else if readCurrentText != nil {
                     Text("Uses the current page or section when sent").font(.caption).foregroundStyle(.secondary)
-                } else if let sourceText = source.noteMarkdown {
-                    Text(sourceText.count > 12_000 ? "First 12,000 Characters of This Note" : "This Note as Context")
+                } else if readNote != nil {
+                    Text("Uses saved paragraphs from this note")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("Book details as context").font(.caption).foregroundStyle(.secondary)
@@ -962,11 +977,11 @@ private struct ReaderSourceAIChat: View {
                 TextField("Ask a question", text: $conversation.question, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(conversation.running || conversation.clearing || bookSearchRequest != nil)
+                    .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
                 if let summaryPreparation {
                     Button("Stop", systemImage: "stop.circle", action: summaryPreparation.cancel).labelStyle(.iconOnly)
-                } else if let bookSearchRequest {
-                    Button("Stop", systemImage: "stop.circle", action: bookSearchRequest.cancel).labelStyle(.iconOnly)
+                } else if let sourcePreparation {
+                    Button("Stop", systemImage: "stop.circle", action: sourcePreparation.cancel).labelStyle(.iconOnly)
                 } else if conversation.running {
                     Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
                 } else {
@@ -995,7 +1010,7 @@ private struct ReaderSourceAIChat: View {
                 Button("Clear Conversation", role: .destructive) { confirmingClear = true }
             }
             .labelStyle(.iconOnly)
-            .disabled(conversation.running || conversation.clearing || bookSearchRequest != nil)
+            .disabled(conversation.running || conversation.clearing || sourcePreparation != nil)
         }
     }
 
@@ -1012,7 +1027,7 @@ private struct ReaderSourceAIChat: View {
                 ForEach(availableModels, id: \.name) { model in Text(model.displayName).tag(Optional(model.name)) }
             }
             .labelsHidden()
-            .disabled(conversation.running || bookSearchRequest != nil)
+            .disabled(conversation.running || sourcePreparation != nil)
         }
     }
 
@@ -1036,7 +1051,7 @@ private struct ReaderSourceAIChat: View {
                     conversation.selectedPassage = selected
                 }
             }
-            .disabled(selectionRequest != nil || conversation.running || bookSearchRequest != nil)
+            .disabled(selectionRequest != nil || conversation.running || sourcePreparation != nil)
         }
     }
 }

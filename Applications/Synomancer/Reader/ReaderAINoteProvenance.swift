@@ -1,6 +1,80 @@
 import CryptoKit
 import Foundation
 
+struct ReaderAINoteAnchor: Codable, Equatable, Sendable {
+    let noteID: UUID
+    let revisionID: UUID
+    let revisionDigest: Data
+    let blockID: UUID
+    let blockBytes: Range<Int>
+
+    var isValid: Bool {
+        revisionDigest.count == 32 && !blockBytes.isEmpty && blockBytes.lowerBound >= 0
+            && blockBytes.upperBound <= ReaderNoteRevision.maximumBodyBytes
+    }
+
+    func resolve(in revision: ReaderNoteRevision) -> Range<Int>? {
+        guard isValid, revision.noteID == noteID, revision.id == revisionID, revision.sourceDigest == revisionDigest,
+              let block = revision.blocks.first(where: { $0.id == blockID }),
+              blockBytes.upperBound <= block.end - block.start else { return nil }
+        return (block.start + blockBytes.lowerBound)..<(block.start + blockBytes.upperBound)
+    }
+}
+
+enum ReaderAINoteEvidence {
+    static let maximumPassages = 24
+
+    static func passages(in revision: ReaderNoteRevision, question: String) -> [ReaderAITextPassage] {
+        let limit = ReaderAIBookSearch.passageCharacters
+        let terms = ReaderAIBookSearch.terms(in: question)
+        let candidates = revision.blocks.enumerated().compactMap { index, block -> (index: Int, score: Int, clipped: Bool, passage: ReaderAITextPassage)? in
+            guard let text = String(data: revision.source[block.start..<block.end], encoding: .utf8) else { return nil }
+            let normalized = ReaderSearchText.normalize(text)
+            let matches = terms.filter { normalized.contains($0) }
+            let original = text as NSString
+            var window = 0..<original.length
+            if original.length > limit {
+                let match = matches.first.flatMap {
+                    ReaderSearchText.hits(in: text, normalizedQuery: $0, unit: 0, passage: 0, limit: 1).first
+                }
+                guard let bounded = ReaderAICurrentText.boundedRange(in: original, within: window,
+                                                                    at: match?.range.location ?? 0, limit: limit) else { return nil }
+                window = bounded
+            }
+            guard let range = Range(NSRange(window), in: text) else { return nil }
+            let excerpt = String(text[range])
+            guard !excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let start = text.utf8.distance(from: text.utf8.startIndex, to: range.lowerBound)
+            let anchor = ReaderAINoteAnchor(noteID: revision.noteID, revisionID: revision.id, revisionDigest: revision.sourceDigest,
+                                             blockID: block.id, blockBytes: start..<(start + excerpt.utf8.count))
+            let label = String(localized: "Note Paragraph \(index + 1)")
+            let citation = ReaderAICitationTarget(label: label, anchor: .note(anchor), text: excerpt)
+            return (index, matches.count, window.count < original.length, .init(text: excerpt, citation: citation))
+        }
+        if candidates.count <= maximumPassages, revision.markdown.utf16.count <= 4 * limit,
+           candidates.allSatisfy({ !$0.clipped }) {
+            return candidates.map(\.passage)
+        }
+        let ranked = candidates.sorted { $0.score == $1.score ? $0.index < $1.index : $0.score > $1.score }
+        return ranked.prefix(ReaderAIBookSearch.maximumPassages).sorted { $0.index < $1.index }.map(\.passage)
+    }
+}
+
+struct ReaderCitedNote: Identifiable, Sendable {
+    let id = UUID()
+    let revision: ReaderNoteRevision
+    let sourceBytes: Range<Int>
+
+    var sourceRange: NSRange? {
+        let markdown = revision.markdown
+        let utf8 = markdown.utf8
+        let start = utf8.index(utf8.startIndex, offsetBy: sourceBytes.lowerBound)
+        let end = utf8.index(utf8.startIndex, offsetBy: sourceBytes.upperBound)
+        guard let first = String.Index(start, within: markdown), let last = String.Index(end, within: markdown) else { return nil }
+        return NSRange(first..<last, in: markdown)
+    }
+}
+
 struct ReaderAINoteReference: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     let number: Int
@@ -42,7 +116,7 @@ struct ReaderCitedBookEdition: Equatable, Sendable {
 }
 
 enum ReaderAINoteCitationError: LocalizedError {
-    case sourceUnavailable, editionUnavailable, fileUnavailable, invalidFile, protectedPDF, passageUnavailable
+    case sourceUnavailable, editionUnavailable, fileUnavailable, invalidFile, protectedPDF, passageUnavailable, noteUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -52,6 +126,7 @@ enum ReaderAINoteCitationError: LocalizedError {
         case .invalidFile: String(localized: "The file does not match the cited version.")
         case .protectedPDF: String(localized: "PDF permissions prevent verifying the cited text.")
         case .passageUnavailable: String(localized: "The original passage could not be verified in this version.")
+        case .noteUnavailable: String(localized: "The cited note revision is unavailable. Sync the library and try again.")
         }
     }
 }
@@ -71,7 +146,7 @@ struct ReaderAINoteAnswerBlock: Codable, Equatable, Identifiable, Sendable {
         var lastEnd = 0
         for reference in references {
             let range = reference.answerBytes
-            guard reference.number > 0, reference.source.bookScope != nil, reference.source.isValid,
+            guard reference.number > 0, reference.source.isValid, reference.target.belongs(to: reference.source),
                   reference.target.isValid, range.lowerBound >= lastEnd, !range.isEmpty,
                   range.upperBound <= noteBytes.count else { return false }
             let absolute = (noteBytes.lowerBound + range.lowerBound)..<(noteBytes.lowerBound + range.upperBound)
@@ -127,8 +202,10 @@ struct ReaderAINoteDraft {
 
     func block(operation: UUID, noteBytes: Range<Int>) -> ReaderAINoteAnswerBlock {
         var references: [ReaderAINoteReference] = []
-        if let source, source.bookScope != nil {
-            let targets = Dictionary(uniqueKeysWithValues: verifiedReferences.map { ($0.number, $0.target) })
+        if let source {
+            let targets = Dictionary(uniqueKeysWithValues: verifiedReferences.filter { $0.target.belongs(to: source) }.map {
+                ($0.number, $0.target)
+            })
             let visible = answer.document.text as NSString
             for block in answer.document.blocks {
                 for match in ReaderAICitationReview.proseMarkers(in: block, document: answer.document) {

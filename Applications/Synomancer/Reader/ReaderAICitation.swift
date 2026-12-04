@@ -18,6 +18,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
         case pdf(fingerprint: String, pages: [ReaderAIPDFPageRanges])
         case pdfOCR(fingerprint: String, pageID: String, regions: [CGRect])
         case reflow(ReaderLocation)
+        case note(ReaderAINoteAnchor)
     }
 
     let label: String
@@ -45,6 +46,16 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
             return location.publicationRevision.map(ReaderCloudMerge.isFingerprint) == true
                 && location.selector.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true
                 && location.quote.map { !$0.isEmpty && $0.utf8.count <= 24_576 } == true
+        case .note(let anchor):
+            return anchor.isValid
+        }
+    }
+
+    func belongs(to source: ReaderAIConversationSource) -> Bool {
+        switch (anchor, source) {
+        case (.note(let anchor), .note(let id)): anchor.noteID == id
+        case (.pdf, .book), (.pdfOCR, .book), (.reflow, .book): true
+        default: false
         }
     }
 
@@ -170,7 +181,7 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
     }
 
     init(document: ReaderMarkdownDocument, passages: [ReaderAITextPassage]) {
-        let numbered = Dictionary(uniqueKeysWithValues: passages.prefix(ReaderAIBookSearch.maximumPassages).enumerated().map {
+        let numbered = Dictionary(uniqueKeysWithValues: passages.prefix(Self.maximumReferences).enumerated().map {
             ($0.offset + 1, $0.element)
         })
         self.init(document: document, numberedPassages: numbered)

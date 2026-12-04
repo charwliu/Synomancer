@@ -14,6 +14,7 @@ private typealias PreviewColor = UIColor
 struct ReaderMarkdownPreview: View {
     let markdown: String
     let speechID: UUID
+    var sourceFocus: NSRange? = nil
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -40,7 +41,7 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                })
+                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) })
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
@@ -106,6 +107,46 @@ struct ReaderMarkdownPreview: View {
     }
 }
 
+struct ReaderCitedNoteView: View {
+    let passage: ReaderCitedNote
+    @Environment(\.dismiss) private var dismiss
+    @State private var speechID = UUID()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(passage.revision.title).font(.headline)
+                    Text("Version \(passage.revision.id.uuidString.prefix(8)) · Read Only")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            .padding(16)
+            Divider()
+            if let span = passage.sourceRange {
+                let markdown = passage.revision.markdown
+                if ReaderMarkdownDocument(markdown).visibleRange(overlapping: span) != nil {
+                    ReaderMarkdownPreview(markdown: markdown, speechID: speechID, sourceFocus: span)
+                        .padding(16)
+                } else {
+                    ScrollView {
+                        Text((markdown as NSString).substring(with: span))
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(16)
+                    }
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 520, idealWidth: 760, minHeight: 420, idealHeight: 680)
+        #endif
+        .onDisappear { SpeechSynthesizer.shared.stopReading(for: speechID) }
+    }
+}
+
 /// The surrounding conversation owns scrolling. A completed answer uses the
 /// same selectable text and equation attachments as the note preview.
 struct ReaderMarkdownAnswerView: View {
@@ -143,6 +184,7 @@ private struct ReaderMarkdownTextView {
     let viewport: ReaderMarkdownViewport?
     let selectionChanged: ((NSRange) -> Void)?
     let perform: ((ReaderMarkdownCommand) -> Void)?
+    var focus: NSRange? = nil
 
     private func renderedText() -> NSAttributedString {
         let result = NSMutableAttributedString(string: document.text)
@@ -199,6 +241,9 @@ private struct ReaderMarkdownTextView {
                 }
             }
         }
+        if let focus {
+            result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: focus)
+        }
         return result
     }
 
@@ -228,7 +273,7 @@ private struct ReaderMarkdownTextView {
 
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
-        return bodySize != previous.bodySize || (document.hasRenderedMath
+        return focus != previous.focus || bodySize != previous.bodySize || (document.hasRenderedMath
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
@@ -353,6 +398,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         guard let view = (root as? NSScrollView)?.documentView as? TextView ?? root as? TextView else { return }
         let coordinator = context.coordinator
         let needsRerender = needsRerender(from: coordinator.settings)
+        let focusChanged = focus != coordinator.settings?.focus
         coordinator.settings = self
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
@@ -370,6 +416,12 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.textStorage?.setAttributedString(renderedText())
         view.setSelectedRange(selection)
         view.delegate = coordinator
+        if let focus, focusChanged || !sameSource {
+            Task { @MainActor [weak view] in
+                guard coordinator.source == source, coordinator.settings?.focus == focus else { return }
+                view?.scrollRangeToVisible(focus)
+            }
+        }
     }
 }
 #else
@@ -444,6 +496,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
         let needsRerender = needsRerender(from: coordinator.settings)
+        let focusChanged = focus != coordinator.settings?.focus
         coordinator.settings = self
         (view as? TextView)?.copyFormula = document.copyWithFormulas(in:)
         viewport?.firstVisible = { [weak view] in
@@ -462,6 +515,13 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.attributedText = renderedText()
         view.selectedRange = selection
         view.delegate = coordinator
+        if let focus, focusChanged || !sameSource {
+            Task { @MainActor [weak view] in
+                guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
+                view.layoutIfNeeded()
+                view.scrollRangeToVisible(focus)
+            }
+        }
     }
 }
 #endif

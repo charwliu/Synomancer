@@ -68,6 +68,11 @@ struct ReaderAIExternalQuestionView: View {
             }
         case .note(let characters):
             Text("Note title and the first \(characters) characters of the note")
+        case .notePassages(let labels, let characters):
+            Text("Note title and saved paragraphs (\(characters) characters)")
+            ForEach(labels.indices, id: \.self) { index in
+                Text("S\(index + 1) · \(labels[index])").font(.subheadline)
+            }
         }
     }
 }

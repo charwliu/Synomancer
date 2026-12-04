@@ -31,6 +31,7 @@ struct ReaderAIQuestion {
         case currentText(ReaderAICurrentText.Scope, characters: Int)
         case bookSearch(labels: [String], characters: Int)
         case note(characters: Int)
+        case notePassages(labels: [String], characters: Int)
     }
 
     let question: String
@@ -51,7 +52,7 @@ struct ReaderAIQuestion {
 
     init?(source: ReaderAISource, question: String, selection: String?, history: [PriorTurn],
           citableSelection: ReaderAITextPassage? = nil, currentText: ReaderAICurrentText? = nil,
-          bookPassages: [ReaderAITextPassage]? = nil) {
+          bookPassages: [ReaderAITextPassage]? = nil, notePassages: [ReaderAITextPassage]? = nil) {
         let submitted = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !submitted.isEmpty else { return nil }
         self.question = submitted
@@ -61,6 +62,17 @@ struct ReaderAIQuestion {
             excerpt = text
             sourceText = .selection(characters: text.count)
             passage = citableSelection
+        } else if let notePassages {
+            guard source.noteMarkdown != nil, (1...ReaderAINoteEvidence.maximumPassages).contains(notePassages.count),
+                  notePassages.allSatisfy({ passage in
+                      guard let target = passage.citation, case .note = target.anchor else { return false }
+                      return target.isValid && target.matches(passage.text) && !passage.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          && passage.text.utf16.count <= ReaderAIBookSearch.passageCharacters
+                  }) else { return nil }
+            excerpt = nil
+            sourceText = .notePassages(labels: notePassages.compactMap { $0.citation?.label },
+                                       characters: notePassages.reduce(0) { $0 + $1.text.count })
+            passage = nil
         } else if let note = source.noteMarkdown {
             let text = String(note.prefix(12_000))
             excerpt = text
@@ -93,7 +105,9 @@ struct ReaderAIQuestion {
             passage = nil
         }
         let searchesBook = if case .bookSearch = sourceText { true } else { false }
-        if searchesBook, let bookPassages {
+        if case .notePassages = sourceText, let notePassages {
+            citationPassages = notePassages
+        } else if searchesBook, let bookPassages {
             citationPassages = bookPassages
         } else if let passage, let excerpt, passage.text.utf8.elementsEqual(excerpt.utf8),
            let target = passage.citation, target.isValid, target.matches(excerpt) {
@@ -103,7 +117,8 @@ struct ReaderAIQuestion {
         }
 
         let currentScope: ReaderAICurrentText.Scope? = if case .currentText(let scope, _) = sourceText { scope } else { nil }
-        let includesEarlierExcerpts = currentScope == nil && !searchesBook
+        let searchesNote = if case .notePassages = sourceText { true } else { false }
+        let includesEarlierExcerpts = currentScope == nil && !searchesBook && !searchesNote
         let turns = history.suffix(4)
         previousTurns = turns.count
         previousExcerpts = includesEarlierExcerpts ? turns.lazy.filter { $0.excerpt?.isEmpty == false }.count : 0
@@ -122,6 +137,9 @@ struct ReaderAIQuestion {
         }
         if searchesBook {
             system += "\nUse the retrieved passages as the evidence. They represent selected matches only. Do not claim exhaustive coverage."
+        }
+        if searchesNote {
+            system += "\nUse these saved note paragraphs as evidence. Earlier answers may refer to older revisions. Do not claim exhaustive coverage from selected passages."
         }
         if citationPassages.contains(where: { passage in
             if case .pdfOCR? = passage.citation?.anchor { return true }
@@ -142,7 +160,7 @@ struct ReaderAIQuestion {
         let marker = citationPassages.isEmpty ? "" : " " + ReaderAICitationReview.marker(for: 1)
         let label = currentScope.map { "Current reading scope: \($0.label)\nSource text" } ?? "Source text"
         var input = Self.userText(question: submitted, excerpt: excerpt, sourceLabel: label + marker)
-        if searchesBook {
+        if searchesBook || searchesNote {
             for (index, passage) in citationPassages.enumerated() {
                 input += "\n\nSource text \(ReaderAICitationReview.marker(for: index + 1)) · \(passage.citation?.label ?? ""):\n" + passage.text
             }

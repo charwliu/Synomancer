@@ -14,4 +14,5 @@ struct ReaderAINoteCitationLoad: Hashable {
 extension EnvironmentValues {
     @Entry var readerAINoteCitationRequest: ReaderAINoteCitationRequest? = nil
     @Entry var openReaderAINoteCitation: (@MainActor (ReaderAINoteReference) async throws -> Void)? = nil
+    @Entry var openReaderNotePassage: (@MainActor (ReaderAICitationTarget) async throws -> Void)? = nil
 }

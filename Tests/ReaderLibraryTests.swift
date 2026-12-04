@@ -2086,9 +2086,80 @@ struct ReaderLibraryTests {
                      shifted.aiAnswerBlocks?[0].noteBytes.lowerBound == "New paragraph\n\n".utf8.count)
         try await checkConcurrentNoteAppends(in: root)
         try await checkHistoricalPDFCitation(in: root)
+        try await checkHistoricalNoteCitation(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
     }
 
+    private static func checkHistoricalNoteCitation(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Cited Note Mac"))
+        let peer = ReaderLibrary(root: root.appending(path: "Cited Note iPad"))
+        let noteID = UUID()
+        let filler = String(repeating: "Unrelated material appears in the opening of the note.\r\n\r\n", count: 230)
+        let paragraph = "Confirmed deadline: **Wednesday** 🧾.\r\n"
+        let markdown = filler + paragraph
+        let revision = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: nil,
+                                                          title: "Shipment", source: Data(markdown.utf8))
+        let question = "What is the confirmed deadline?"
+        let evidence = ReaderAINoteEvidence.passages(in: revision, question: question)
+        guard let index = evidence.firstIndex(where: { $0.text.contains("Confirmed deadline") }),
+              let target = evidence[index].citation, case .note(let anchor) = target.anchor else {
+            throw ReaderFailure.storage("Note search did not retrieve the saved deadline beyond the opening text.")
+        }
+        precondition(filler.count > 12_000 && evidence.count <= 4)
+        precondition(anchor.noteID == noteID && anchor.revisionID == revision.id && anchor.revisionDigest == revision.sourceDigest)
+        let prompt = ReaderAIQuestion(source: .init(title: revision.title, noteMarkdown: revision.markdown),
+                                      question: question, selection: nil,
+                                      history: [.init(question: "Old deadline", excerpt: "Previous source excerpt", answer: "Previous answer")],
+                                      notePassages: evidence)!
+        let marker = ReaderAICitationReview.marker(for: index + 1)
+        precondition(prompt.messages.last!.content.contains("Source text \(marker)"))
+        precondition(prompt.messages.last!.content.contains(paragraph))
+        precondition(!prompt.messages.contains(where: { $0.content.contains("Previous source excerpt") }))
+        let answer = ReaderAIAnswer(formalMarkdown: "The deadline is “Wednesday” \(marker).", question: question)!
+        let review = ReaderAICitationReview(document: answer.document, passages: prompt.citationPassages)
+        let source = ReaderAIConversationSource.note(noteID)
+        let history = try await library.aiConversation(source)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: source, generation: history.generation, parentID: nil,
+                                        createdAt: .now, question: question, answer: answer.markdown, citations: review)
+        precondition(turn.isValid && review.verifiedReferences.map(\.target) == [target])
+        var wrongTurn = turn
+        wrongTurn.source = .note(UUID())
+        precondition(!wrongTurn.isValid)
+        _ = try await library.saveAIConversationTurn(turn)
+        let draft = ReaderAINoteDraft(answer: answer, source: source, review: review)
+        let appended = try await library.appendAIAnswer(draft, to: noteID, baseID: revision.id, operation: UUID()).revision
+        let updated = Data(("Moved material\r\n\r\n" + filler + paragraph.replacingOccurrences(of: "Wednesday", with: "Friday")).utf8)
+            + appended.source.dropFirst(revision.source.count)
+        let edited = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: appended.id,
+                                                        title: revision.title, source: updated)
+        let cleared = try await library.closeAIConversation(source, generation: history.generation)
+        precondition(cleared.turns.isEmpty)
+        guard let saved = edited.aiAnswerBlocks?.last?.references.first else {
+            throw ReaderFailure.storage("Editing the cited note lost the saved answer's source.")
+        }
+        precondition(saved.target == target && saved.source == source)
+        func deliver(_ revisions: [ReaderNoteRevision], at cursor: UInt8) async throws {
+            let page = try revisions.map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
+            _ = try await peer.applyCloudCatalogPage(page, account: "cited-notes", checkpoint: Data([cursor]))
+        }
+        try await deliver([edited], at: 1)
+        do {
+            _ = try await peer.citedNote(for: saved.target)
+            preconditionFailure("A citation silently opened the current note while its saved revision was missing")
+        } catch ReaderAINoteCitationError.noteUnavailable {}
+        try await deliver([appended, revision], at: 2)
+        let restored = try await peer.citedNote(for: saved.target)
+        let current = try await peer.personalNotes().first!.current
+        precondition(current.id == edited.id && restored.revision.id == revision.id)
+        let rawSpan = restored.sourceRange!
+        precondition((restored.revision.markdown as NSString).substring(with: rawSpan) == paragraph)
+        let projection = ReaderMarkdownDocument(restored.revision.markdown)
+        let highlight = projection.visibleRange(overlapping: rawSpan)!
+        precondition((projection.text as NSString).substring(with: highlight) == "Confirmed deadline: Wednesday 🧾.")
+        print("Historical note citations retrieved late paragraphs and retained exact revision anchors after editing, sync, and clearing chat")
+    }
+
+    @MainActor
     private static func checkHistoricalPDFCitation(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Historical PDF Citation"))
         func makePDF(_ name: String, paragraphs: [String]) -> URL {

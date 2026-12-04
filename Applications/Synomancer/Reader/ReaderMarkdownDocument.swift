@@ -167,6 +167,22 @@ struct ReaderMarkdownDocument {
         return result.isEmpty ? nil : result
     }
 
+    func visibleRange(overlapping source: NSRange) -> NSRange? {
+        guard let target = Range(source), !target.isEmpty else { return nil }
+        var lower: Int?
+        var upper: Int?
+        for run in blocks.lazy.flatMap(\.runs) {
+            guard let rawRange = run.sourceRange, rawRange.overlaps(target) else { continue }
+            let overlap = rawRange.clamped(to: target)
+            let visible = run.exact
+                ? (run.range.lowerBound + overlap.lowerBound - rawRange.lowerBound)..<(run.range.lowerBound + overlap.upperBound - rawRange.lowerBound)
+                : run.range
+            lower = min(lower ?? visible.lowerBound, visible.lowerBound)
+            upper = max(upper ?? visible.upperBound, visible.upperBound)
+        }
+        guard let lower, let upper, lower < upper else { return nil }
+        return NSRange(lower..<upper)
+    }
     private struct Builder {
         let source: NSString
         let coordinates: SourceCoordinates

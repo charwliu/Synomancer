@@ -367,6 +367,12 @@ fileprivate final class ReaderNoteEditing {
         if let failure { throw AppendFailure(message: failure) }
     }
 
+    func savedVersionForAI() async throws -> ReaderNoteRevision {
+        try await flushForSync()
+        guard !hasEdits, !saving else { throw ReaderNoteError.versionsChanged }
+        return base
+    }
+
     private func scheduleSave() {
         debounce?.cancel()
         debounce = Task { [weak self] in
@@ -443,6 +449,7 @@ private struct ReaderNoteEditor: View {
     @Binding var showsAI: Bool
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openReaderAINoteCitation) private var openCitation
+    @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationError: String?
     let editing: ReaderNoteEditing
@@ -512,6 +519,17 @@ private struct ReaderNoteEditor: View {
                     key: .note(editing.base.noteID),
                     source: .init(title: editing.title.isEmpty ? String(localized: "Untitled Note") : editing.title,
                                   noteMarkdown: editing.markdown),
+                    readNote: { try await editing.savedVersionForAI() },
+                    openCitation: { target in
+                        guard let openNotePassage else { return false }
+                        do {
+                            try await openNotePassage(target)
+                            return true
+                        } catch {
+                            if !Task.isCancelled { citationError = error.localizedDescription }
+                            return false
+                        }
+                    },
                     appendToNote: { draft, operation in
                         try await editing.appendAIAnswer(draft, operation: operation)
                     }

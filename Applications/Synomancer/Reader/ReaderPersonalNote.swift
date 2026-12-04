@@ -243,7 +243,7 @@ struct ReaderPersonalNote: Identifiable, Sendable {
 }
 
 enum ReaderNoteError: LocalizedError {
-    case tooLarge, unavailable, versionsChanged
+    case tooLarge, unavailable, versionsChanged, noReadableText
     case operationConflict(String)
 
     var errorDescription: String? {
@@ -251,6 +251,7 @@ enum ReaderNoteError: LocalizedError {
         case .tooLarge: String(localized: "This note is too large to save. Split it into smaller notes.")
         case .unavailable: String(localized: "This note version is unavailable.")
         case .versionsChanged: String(localized: "The note versions changed. Review the available versions and try again.")
+        case .noReadableText: String(localized: "Add readable text to the note before asking about it.")
         case .operationConflict: String(localized: "An incoming note revision conflicts with a saved revision. Your saved version is still available.")
         }
     }

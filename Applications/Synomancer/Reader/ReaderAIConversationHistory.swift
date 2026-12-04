@@ -53,6 +53,7 @@ struct ReaderAIRecordedTurn: Codable, Identifiable, Equatable, Sendable {
             && !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && question.utf8.count <= 16 * 1024
             && !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && answer.utf8.count <= 96 * 1024
             && (citations?.isValid(for: answer) ?? true)
+            && (citations?.verifiedReferences.allSatisfy { $0.target.belongs(to: source) } ?? true)
             && (currentScope.map { source.bookScope != nil && $0.isValid } ?? true)
     }
 

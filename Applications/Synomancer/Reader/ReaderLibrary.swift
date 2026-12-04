@@ -694,6 +694,8 @@ actor ReaderLibrary {
         case .reflow(let location):
             guard book.format != .pdf, location.publicationRevision == edition.file.fingerprint
             else { throw ReaderAINoteCitationError.passageUnavailable }
+        case .note:
+            throw ReaderAINoteCitationError.passageUnavailable
         }
         return edition
     }
@@ -702,6 +704,19 @@ actor ReaderLibrary {
     static func verifyCitedBookFile(_ url: URL, identity: ReaderFileIdentity) async throws {
         let (fingerprint, size) = try hashBookFile(url)
         guard fingerprint == identity.fingerprint, size == identity.bytes else { throw ReaderAINoteCitationError.invalidFile }
+    }
+
+    func citedNote(for target: ReaderAICitationTarget) throws -> ReaderCitedNote {
+        guard target.isValid, case .note(let anchor) = target.anchor else {
+            throw ReaderAINoteCitationError.passageUnavailable
+        }
+        guard let revision = try store().read(.noteRevision, id: anchor.revisionID.uuidString, as: ReaderNoteRevision.self) else {
+            throw ReaderAINoteCitationError.noteUnavailable
+        }
+        try revision.validate()
+        guard let range = anchor.resolve(in: revision), let text = String(data: revision.source[range], encoding: .utf8),
+              target.matches(text) else { throw ReaderAINoteCitationError.passageUnavailable }
+        return ReaderCitedNote(revision: revision, sourceBytes: range)
     }
 
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
