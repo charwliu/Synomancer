@@ -8,6 +8,7 @@ reader_dir="Applications/Synomancer/Reader"
 app="$build_dir/ReaderLibraryTests.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 /usr/bin/ditto "$reader_dir/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
+/usr/bin/ditto "$reader_dir/ReaderChineseLexicon.bundle" "$app/Resources/ReaderChineseLexicon.bundle"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -27,7 +28,7 @@ sources=(
     ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
-    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources
+    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources ReaderWordSelection
 )
 reader_files=()
 for source in "${sources[@]}"; do

@@ -105,6 +105,13 @@ struct ReaderMarkdownDocument {
         return source.rangeOfComposedCharacterSequence(at: offset).location
     }
 
+    func chineseWord(at offset: Int) -> NSRange? {
+        guard let paragraph = blocks.first(where: { $0.range.contains(offset) }),
+              let word = ReaderWordSelection.chineseWord(in: text, paragraph: paragraph.range, at: offset)
+        else { return nil }
+        return NSRange(word)
+    }
+
     func translation(in range: NSRange) -> String {
         guard let selection = validRange(range) else { return "" }
         return blocks.compactMap { block -> String? in

@@ -142,6 +142,21 @@ struct ReaderEPUBChapter: Sendable {
         elementsByPath[path].map { elements[$0] }
     }
 
+    func word(at offset: Int, in bounds: Range<Int>? = nil) -> Range<Int>? {
+        let limits = bounds ?? 0..<text.length
+        guard limits.contains(offset) else { return nil }
+        let paragraph = text.paragraphs.first { $0.contains(offset) }?.clamped(to: limits) ?? limits
+        var language: String?
+        if var path = text.sourcePoint(at: offset, affinity: .after)?.path {
+            while language == nil {
+                language = element(at: path)?.language
+                if path.isEmpty { break }
+                path.removeLast()
+            }
+        }
+        return ReaderWordSelection.word(in: text.string, paragraph: paragraph, at: offset, language: language)
+    }
+
     func element(withFragment fragment: String) -> Element? {
         fragments[fragment].map { elements[$0] }
     }

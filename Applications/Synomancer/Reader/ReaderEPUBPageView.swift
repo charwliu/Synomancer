@@ -1,4 +1,3 @@
-import NaturalLanguage
 import SwiftUI
 
 /// A native drawing surface for one page of a laid-out EPUB chapter.
@@ -129,23 +128,10 @@ struct ReaderEPUBPageView: View {
     func word(at point: CGPoint, character: Range<Int>?) -> Range<Int>? {
         if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
-        let text = layout.chapter.text.string as NSString
-        guard text.length > 0 else { return nil }
-        let bounds = table.flatMap { _ in layout.tableCell(at: point, onPage: index)?.source.range } ?? 0..<text.length
+        let bounds = table.flatMap { _ in layout.tableCell(at: point, onPage: index)?.source.range } ?? 0..<layout.chapter.text.length
         guard !bounds.isEmpty else { return nil }
         let position = min(character?.lowerBound ?? hit.logicalOffset, bounds.upperBound - 1)
-        let window = text.rangeOfComposedCharacterSequences(for: NSRange(max(bounds.lowerBound, position - 128)..<min(bounds.upperBound, position + 128)))
-        let context = text.substring(with: window)
-        let tokenizer = NLTokenizer(unit: .word)
-        tokenizer.string = context
-        let index = String.Index(utf16Offset: position - window.location, in: context)
-        let range = NSRange(tokenizer.tokenRange(at: index), in: context)
-        if range.location != NSNotFound, range.length > 0 {
-            let word = (window.location + range.location)..<(window.location + NSMaxRange(range))
-            if word.contains(position) { return word }
-        }
-        let cluster = text.rangeOfComposedCharacterSequence(at: position)
-        return cluster.location..<NSMaxRange(cluster)
+        return layout.chapter.word(at: position, in: bounds)
     }
 
     fileprivate var accessibilityText: String {

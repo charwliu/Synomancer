@@ -369,6 +369,36 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     final class TextView: NSTextView {
         var perform: ((ReaderMarkdownCommand) -> Void)?
         var copyFormula: ((NSRange) -> String?)?
+        var chineseWord: ((Int) -> NSRange?)?
+        private var doubleClickCharacter: Int?
+
+        override func mouseDown(with event: NSEvent) {
+            let point = convert(event.locationInWindow, from: nil)
+            doubleClickCharacter = event.clickCount == 2 ? character(at: point) : nil
+            defer { doubleClickCharacter = nil }
+            super.mouseDown(with: event)
+        }
+
+        override func selectionRange(forProposedRange range: NSRange, granularity: NSSelectionGranularity) -> NSRange {
+            if granularity == .selectByWord {
+                if let clicked = doubleClickCharacter {
+                    doubleClickCharacter = nil
+                    if let word = chineseWord?(clicked) { return word }
+                }
+                if range.length == 0, let word = chineseWord?(range.location) { return word }
+                if range.length > 0 {
+                    let first = chineseWord?(range.location)
+                    let last = chineseWord?(NSMaxRange(range) - 1)
+                    if first != nil || last != nil {
+                        let native = super.selectionRange(forProposedRange: range, granularity: granularity)
+                        let lower = first?.location ?? native.location
+                        let upper = last.map(NSMaxRange) ?? NSMaxRange(native)
+                        if upper >= lower { return NSRange(lower..<upper) }
+                    }
+                }
+            }
+            return super.selectionRange(forProposedRange: range, granularity: granularity)
+        }
 
         override func copy(_ sender: Any?) {
             guard let text = copyFormula?(selectedRange()) else { super.copy(sender); return }
@@ -466,6 +496,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         coordinator.settings = self
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
+        view.chineseWord = document.chineseWord(at:)
         viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
             let rect = view.visibleRect
@@ -494,7 +525,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var settings: ReaderMarkdownTextView?
         var source: Data?
 
-        func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged?(textView.selectedRange) }
+        func textViewDidChangeSelection(_ textView: UITextView) {
+            (textView as? TextView)?.applyPressedWord()
+            settings?.selectionChanged?(textView.selectedRange)
+        }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return defaultAction }
@@ -544,8 +578,56 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
     }
 
-    final class TextView: UITextView {
+    final class TextView: UITextView, UIGestureRecognizerDelegate {
         var copyFormula: ((NSRange) -> String?)?
+        var chineseWord: ((Int) -> NSRange?)?
+        private var pressedWord: NSRange?
+        private var pressOrigin: CGPoint?
+
+        func installWordSelection() {
+            let press = UILongPressGestureRecognizer(target: self, action: #selector(handleWordPress(_:)))
+            press.cancelsTouchesInView = false
+            press.delegate = self
+            addGestureRecognizer(press)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        func applyPressedWord() {
+            if let pressedWord, selectedRange != pressedWord { selectedRange = pressedWord }
+        }
+
+        @objc private func handleWordPress(_ press: UILongPressGestureRecognizer) {
+            let location = press.location(in: self)
+            switch press.state {
+            case .began:
+                guard let character = characterRange(at: location) else { return }
+                let offset = offset(from: beginningOfDocument, to: character.start)
+                guard let word = chineseWord?(offset),
+                      attributedText.attribute(.link, at: offset, effectiveRange: nil) == nil else { return }
+                pressOrigin = location
+                pressedWord = word
+                applyPressedWord()
+            case .changed:
+                if let pressOrigin, hypot(location.x - pressOrigin.x, location.y - pressOrigin.y) > press.allowableMovement {
+                    pressedWord = nil
+                }
+            case .ended, .failed, .cancelled:
+                pressedWord = nil
+                pressOrigin = nil
+            default:
+                break
+            }
+        }
+
+        override func select(_ sender: Any?) {
+            if selectedRange.length == 0, let word = chineseWord?(selectedRange.location) {
+                selectedRange = word
+            } else {
+                super.select(sender)
+            }
+        }
 
         override func copy(_ sender: Any?) {
             guard let text = copyFormula?(selectedRange) else { super.copy(sender); return }
@@ -557,6 +639,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let view = TextView()
+        view.installWordSelection()
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
@@ -580,7 +663,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         let needsRerender = needsRerender(from: coordinator.settings)
         let focusChanged = focus != coordinator.settings?.focus
         coordinator.settings = self
-        (view as? TextView)?.copyFormula = document.copyWithFormulas(in:)
+        if let view = view as? TextView {
+            view.copyFormula = document.copyWithFormulas(in:)
+            view.chineseWord = document.chineseWord(at:)
+        }
         viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
             let point = CGPoint(x: view.contentOffset.x + view.textContainerInset.left,

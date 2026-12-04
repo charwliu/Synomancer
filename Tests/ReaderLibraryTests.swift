@@ -3639,6 +3639,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBTranslation(in: root)
+        try checkSharedChineseWords(in: root)
         try await checkNativeEPUBSpeech(in: root)
         try await checkMarkdownPreviewReading()
         try await checkReaderAIHistory(in: root.appending(path: "AI History"))
@@ -3810,6 +3811,61 @@ struct ReaderLibraryTests {
         precondition(restored.generation == 1 && Set(restored.turns.map(\.id)) == Set([nextMac.id, nextPad.id]))
         precondition(restored.turns.allSatisfy { $0.answer.utf8.elementsEqual(nextMac.answer.utf8) })
         print("Reader AI history retained offline branches, held late parents, rejected retired turns, and remapped backup history")
+    }
+
+    private static func checkSharedChineseWords(in root: URL) throws {
+        let cases: [(String, [(String, Range<Int>)])] = [
+            ("我们乘坐火车，又看见火车进站。", [("火车", 4..<6), ("火车", 10..<12)]),
+            ("我们研究生命起源。", [("研究", 2..<4), ("生命", 4..<6)]),
+            ("🚄搭乘火車。", [("火車", 4..<6)]),
+            ("三名研究生物色导师。", [("研究生", 2..<5)]),
+            ("三名研究生物色導師。", [("研究生", 2..<5)]),
+            ("他们研究生物多样性。", [("生物", 4..<6)]),
+            ("他們研究生物多樣性。", [("生物", 4..<6)]),
+            ("她梳理头发。", [("头发", 3..<5)]),
+            ("她梳理頭髮。", [("頭髮", 3..<5)]),
+            ("城市发展很快。", [("发展", 2..<4)]),
+            ("城市發展很快。", [("發展", 2..<4)]),
+            ("中，𰀀\u{E0100}。", [("𰀀\u{E0100}", 2..<6)]),
+        ]
+        let plain = cases.map(\.0)
+        let markup = "<html><body lang=\"zh\">" + plain
+            .map { "<p>" + $0.replacingOccurrences(of: "火车", with: "火<strong>车</strong>") + "</p>" }
+            .joined() + "<p>火<br/>車</p></body></html>"
+        let file = try makeEPUB(in: root, name: "Shared Chinese Words", chapterMarkup: markup)
+        let chapter = try ReaderEPUBPackage(file: file).chapter(at: 0)
+        let source = chapter.text.string as NSString
+        let markdown = ReaderMarkdownDocument(plain
+            .map { $0.replacingOccurrences(of: "火车", with: "火**车**") }
+            .joined(separator: "\r\n\r\n") + "\r\n\r\n火\r\n車")
+        precondition(chapter.text.paragraphs.count == cases.count + 1 && markdown.blocks.count == cases.count + 1)
+        for (index, item) in cases.enumerated() {
+            let epubStart = chapter.text.paragraphs[index].lowerBound
+            let noteStart = markdown.blocks[index].range.lowerBound
+            for (term, target) in item.1 {
+                let epub = (epubStart + target.lowerBound)..<(epubStart + target.upperBound)
+                let note = (noteStart + target.lowerBound)..<(noteStart + target.upperBound)
+                precondition(source.substring(with: NSRange(epub)) == term)
+                for offset in target {
+                    precondition(chapter.word(at: epubStart + offset) == epub, "EPUB word \(term) in \(item.0)")
+                    let selected = markdown.chineseWord(at: noteStart + offset)
+                    precondition(selected == NSRange(note), "Markdown word \(term) in \(item.0)")
+                    precondition((markdown.text as NSString).substring(with: selected!) == term)
+                }
+            }
+        }
+        let split = chapter.text.paragraphs.last!
+        let noteSplit = markdown.blocks.last!.range
+        for offset in [split.lowerBound, split.upperBound - 1] { precondition(chapter.word(at: offset) == split) }
+        for offset in [noteSplit.lowerBound, noteSplit.upperBound - 1] {
+            precondition(markdown.chineseWord(at: offset) == NSRange(noteSplit))
+        }
+        let marked = markdown.chineseWord(at: markdown.blocks[0].range.lowerBound + 11)!
+        let runs = markdown.sourceRanges(in: marked)!
+        precondition(runs.map { (markdown.source as NSString).substring(with: NSRange($0)) } == ["火", "车"])
+        precondition(ReaderWordSelection.chineseWord(in: "生命", paragraph: 0..<2, at: 0, language: "ja") == nil)
+        precondition(ReaderWordSelection.chineseWord(in: "生命。", paragraph: 0..<3, at: 2) == nil)
+        print("Shared Chinese words preserve contextual Simplified and Traditional ranges, graphemes and EPUB/Markdown mapping (rules v\(ReaderWordSelection.version))")
     }
 
     private static func checkNativeEPUBTranslation(in root: URL) throws {
