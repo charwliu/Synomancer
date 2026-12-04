@@ -109,6 +109,7 @@ struct ReaderLibraryView: View {
     @State private var noteCitationRequest: ReaderAINoteCitationRequest?
     @State private var citedEdition: ReaderCitedEditionPresentation?
     @State private var citedNote: ReaderCitedNote?
+    @State private var excerptToSave: ReaderExcerptSaveRequest?
     @State private var revisionWrites = ReaderPDFRevisionWrites()
     @State private var filter: Shelf? = .all
     @State private var selectingBooks = false
@@ -240,6 +241,10 @@ struct ReaderLibraryView: View {
         .environment(\.readerAIAnswerNoteWriter, answerNoteWriter)
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
         .environment(\.openReaderAINoteCitation, openNoteCitation)
+        .environment(\.openReaderSourceCitation, openSourceCitation)
+        .environment(\.saveReaderNoteExcerpt) { draft in
+            excerptToSave = ReaderExcerptSaveRequest(draft: draft, account: cloud.libraryRevision)
+        }
         .environment(\.openReaderNotePassage, openNotePassage)
         .environment(\.readerControls, controls)
         #if os(macOS)
@@ -271,6 +276,7 @@ struct ReaderLibraryView: View {
             noteCitationRequest = nil
             citedEdition = nil
             citedNote = nil
+            excerptToSave = nil
             snapshot = ReaderLibrarySnapshot()
             snapshotLibrary = nil
             selectingBooks = false
@@ -304,6 +310,9 @@ struct ReaderLibraryView: View {
         }
         .sheet(item: $citedNote) { passage in
             ReaderCitedNoteView(passage: passage)
+        }
+        .sheet(item: $excerptToSave) { request in
+            ReaderExcerptSaveView(request: request, drafts: noteDrafts)
         }
         .sheet(isPresented: $showingRecoveredNotes) { ReaderRecoveredNotesView() }
         .alert("Library", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
@@ -893,6 +902,10 @@ struct ReaderLibraryView: View {
     }
 
     private func openNoteCitation(_ reference: ReaderAINoteReference) async throws {
+        try await openSourceCitation(reference.citation)
+    }
+
+    private func openSourceCitation(_ reference: ReaderSourceCitation) async throws {
         guard reference.target.belongs(to: reference.source) else { throw ReaderAINoteCitationError.passageUnavailable }
         if case .note = reference.source {
             try await openNotePassage(reference.target)

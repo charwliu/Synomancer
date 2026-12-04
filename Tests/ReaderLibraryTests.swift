@@ -2087,7 +2087,96 @@ struct ReaderLibraryTests {
         try await checkConcurrentNoteAppends(in: root)
         try await checkHistoricalPDFCitation(in: root)
         try await checkHistoricalNoteCitation(in: root)
+        try await checkBookExcerpts(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    @MainActor
+    private static func checkBookExcerpts(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Excerpt Library"))
+        func makeSourcePDF(_ name: String, text: String, permissions: [CFString: Any]? = nil) throws -> URL {
+            let url = root.appending(path: name)
+            var bounds = CGRect(x: 0, y: 0, width: 380, height: 260)
+            guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, permissions as CFDictionary?) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            pdf.beginPDFPage(nil)
+            pdf.textPosition = CGPoint(x: 25, y: 205)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text)), pdf)
+            pdf.endPDFPage()
+            pdf.closePDF()
+            return url
+        }
+        let text = "Literal [link](https://example.invalid) and Café."
+        let url = try makeSourcePDF("Excerpt.pdf", text: text)
+        let original = try await library.importBook(from: url)
+        let pages = ReaderPDFAnchor.originalPages(count: 1)
+        let native = PDFDocument(url: url)!
+        let passage = ReaderAIPDFCitation.currentPage(in: native, index: 0, fingerprint: original.id, pageIDs: pages)!.passage
+        let draft = ReaderNoteExcerptDraft(book: original, revision: nil, target: passage.citation!, quote: passage.text,
+                                           annotationID: "fixture-pdf-annotation")
+        let id = UUID()
+        let note = try await library.saveExcerpt(draft, comment: "My comment", to: nil, title: "Book extracts", operation: id)
+        let replay = try await library.saveExcerpt(draft, comment: "My comment", to: nil, title: "Book extracts", operation: id)
+        precondition(note == replay && note.excerpts?.first?.draft == draft)
+        precondition(ReaderMarkdownDocument(note.markdown).blocks.flatMap(\.runs).allSatisfy { $0.link == nil })
+
+        let epub = try makeEPUB(in: root, name: "Excerpt EPUB")
+        let ebook = try await library.importBook(from: epub)
+        let publication = try ReaderEPUBPackage(file: epub)
+        let chapter = try publication.chapter(at: 0)
+        let content = ReaderAICurrentText.reflow(in: chapter, within: 0..<chapter.text.length, at: 0,
+                                                revision: ebook.id, spineID: publication.spine[0].resource.id,
+                                                sectionCount: publication.spine.count, label: "Chapter")!.passage
+        let ebookDraft = ReaderNoteExcerptDraft(book: ebook, revision: nil, target: content.citation!, quote: content.text,
+                                               annotationID: "fixture-ebook-annotation")
+        let joined = try await library.saveExcerpt(ebookDraft, comment: "", to: note.noteID, title: "", operation: UUID())
+        precondition(joined.source.starts(with: note.source) && joined.excerpts?.map(\.draft) == [draft, ebookDraft])
+        let answer = ReaderAIAnswer(formalMarkdown: "The selection is documented [[S1]].", question: "What does this show?")!
+        let review = ReaderAICitationReview(document: answer.document, passage: passage)
+        let aiDraft = ReaderAINoteDraft(answer: answer, source: draft.source, review: review)
+        let answered = try await library.appendAIAnswer(aiDraft, to: note.noteID, baseID: joined.id, operation: UUID()).revision
+        precondition(answered.excerpts == joined.excerpts && answered.aiAnswerBlocks?.first?.references.first?.target == draft.target)
+        let prefix = Data("Personal observations\n\n".utf8)
+        let edited = try await library.savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: answered.id,
+                                                        title: answered.title, source: prefix + answered.source)
+        precondition(edited.excerpts?.map(\.id) == joined.excerpts?.map(\.id))
+        precondition(edited.excerpts?.first?.noteBytes.lowerBound == prefix.count)
+        let peer = ReaderLibrary(root: root.appending(path: "Excerpt Peer"))
+        let revisions = try [edited, answered, joined, note].map {
+            try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString)
+        }
+        _ = try await peer.applyCloudCatalogPage(revisions, account: "excerpts", checkpoint: Data([1]))
+        let replica = try await peer.personalNotes().first!.current
+        precondition(replica.excerpts == edited.excerpts && replica.aiAnswerBlocks == edited.aiAnswerBlocks)
+        let resolved = try await library.citedBookEdition(for: replica.excerpts!.last!.draft.citation)
+        precondition(resolved.file.fingerprint == ebook.id && resolved.content == .original)
+        precondition(ebookDraft.target.reflowRange(in: chapter, revision: resolved.file.fingerprint) != nil)
+
+        let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
+                                           kCGPDFContextUserPassword: "fixture-reader", kCGPDFContextAccessPermissions: 0]
+        let restricted = try makeSourcePDF("Excerpt Restricted.pdf", text: "Restricted original text.", permissions: permissions)
+        let protected = try await library.importBook(from: restricted)
+        let target = ReaderAICitationTarget(label: "Page 1", anchor: .pdfPosition(fingerprint: protected.id,
+                                                                                pageID: pages[0], rect: nil), text: "")
+        let position = ReaderNoteExcerptDraft(book: protected, revision: nil, target: target, quote: "")
+        let location = try await library.saveExcerpt(position, comment: "Personal follow-up", to: note.noteID, title: "", operation: UUID())
+        precondition(location.excerpts?.last?.draft.quote == "" && !location.markdown.contains("Restricted original text."))
+        let locked = PDFDocument(url: restricted)!
+        precondition(locked.unlock(withPassword: "fixture-reader") && !locked.allowsCopying)
+        guard let reopened = ReaderAIPDFCitation.resolvePosition(target, in: locked, fingerprint: protected.id, pageIDs: pages),
+              reopened.rect == nil, locked.index(for: reopened.page) == 0 else {
+            throw ReaderFailure.storage("The protected position did not reopen its original page.")
+        }
+        let forgedTarget = ReaderAICitationTarget(label: "Page 1", anchor: .pdf(fingerprint: protected.id, pages: [
+            .init(pageID: pages[0], ranges: [0..<5]),
+        ]), text: "Denied")
+        let forged = ReaderNoteExcerptDraft(book: protected, revision: nil, target: forgedTarget, quote: "Denied")
+        do {
+            _ = try await library.saveExcerpt(forged, comment: "", to: nil, title: "", operation: UUID())
+            preconditionFailure("Copy-restricted PDF text was saved")
+        } catch ReaderAINoteCitationError.protectedPDF {}
+        print("Book excerpts retained PDF and EPUB anchors, escaped markup, synced edits, and saved copy-restricted positions without text")
     }
 
     private static func checkHistoricalNoteCitation(in root: URL) async throws {

@@ -36,6 +36,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let sourceDigest: Data
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
+    let excerpts: [ReaderNoteExcerpt]?
     let appendHistory: ReaderNoteAppendHistory?
     let gitCommit: String?
     let privateNote: Bool?
@@ -46,7 +47,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 
     init(id: UUID = UUID(), noteID: UUID, parents: [ReaderNoteRevision], title: String, source: Data,
          gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
-         appendingTo appendedParent: ReaderNoteRevision? = nil) throws {
+         appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -72,11 +73,18 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         blocks = try Self.makeBlocks(source: source, previous: parents.first)
         var preserved: [ReaderAINoteAnswerBlock] = parents.first.map { previous in
             let answers = previous.aiAnswerBlocks ?? []
-            if aiAnswer != nil, source.starts(with: previous.source) { return answers }
+            if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return answers }
             return ReaderAINoteAnswerBlock.preserving(answers, from: previous.source, in: source)
         } ?? []
         if let aiAnswer { preserved.append(aiAnswer) }
         aiAnswerBlocks = preserved.isEmpty ? nil : preserved
+        var kept: [ReaderNoteExcerpt] = parents.first.map { previous in
+            let excerpts = previous.excerpts ?? []
+            if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return excerpts }
+            return ReaderNoteExcerpt.preserving(excerpts, from: previous.source, in: source)
+        } ?? []
+        if let excerpt { kept.append(excerpt) }
+        excerpts = kept.isEmpty ? nil : kept
         try validate()
     }
 
@@ -96,6 +104,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         sourceDigest = Data(SHA256.hash(data: source))
         blocks = try Self.makeBlocks(source: source, previous: base, deterministicSeed: id)
         aiAnswerBlocks = answers
+        excerpts = base.excerpts
         appendHistory = .merge(base: base.id, operations: operations)
         gitCommit = nil
         privateNote = base.privateNote
@@ -144,6 +153,18 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 throw ReaderFailure.invalidCloudData
             }
             end = answer.noteBytes.upperBound
+        }
+        if let excerpts {
+            guard excerpts.count <= Self.maximumBlocks, Set(excerpts.map(\.id)).count == excerpts.count else {
+                throw ReaderFailure.invalidCloudData
+            }
+            var end = 0
+            for excerpt in excerpts {
+                guard excerpt.noteBytes.lowerBound >= end, excerpt.validates(in: source) else {
+                    throw ReaderFailure.invalidCloudData
+                }
+                end = excerpt.noteBytes.upperBound
+            }
         }
         switch appendHistory {
         case .append(let base, let observed):
@@ -243,7 +264,7 @@ struct ReaderPersonalNote: Identifiable, Sendable {
 }
 
 enum ReaderNoteError: LocalizedError {
-    case tooLarge, unavailable, versionsChanged, noReadableText
+    case tooLarge, unavailable, versionsChanged, noReadableText, invalidExcerpt
     case operationConflict(String)
 
     var errorDescription: String? {
@@ -252,6 +273,7 @@ enum ReaderNoteError: LocalizedError {
         case .unavailable: String(localized: "This note version is unavailable.")
         case .versionsChanged: String(localized: "The note versions changed. Review the available versions and try again.")
         case .noReadableText: String(localized: "Add readable text to the note before asking about it.")
+        case .invalidExcerpt: String(localized: "The selected text could not be saved with its original position.")
         case .operationConflict: String(localized: "An incoming note revision conflicts with a saved revision. Your saved version is still available.")
         }
     }

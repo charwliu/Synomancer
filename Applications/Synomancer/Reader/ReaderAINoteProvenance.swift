@@ -83,6 +83,15 @@ struct ReaderAINoteReference: Codable, Equatable, Identifiable, Sendable {
     let target: ReaderAICitationTarget
 }
 
+struct ReaderSourceCitation: Equatable, Sendable {
+    let source: ReaderAIConversationSource
+    let target: ReaderAICitationTarget
+}
+
+extension ReaderAINoteReference {
+    var citation: ReaderSourceCitation { .init(source: source, target: target) }
+}
+
 struct ReaderCitedBookEdition: Equatable, Sendable {
     enum Content: Equatable, Sendable {
         case original
@@ -158,29 +167,42 @@ struct ReaderAINoteAnswerBlock: Codable, Equatable, Identifiable, Sendable {
 
     static func preserving(_ blocks: [Self], from original: Data, in edited: Data) -> [Self] {
         guard original != edited, !blocks.isEmpty else { return blocks }
+        let edit = ReaderNoteByteEdit(original: original, edited: edited)
+        return blocks.compactMap { originalBlock -> Self? in
+            guard originalBlock.validates(in: original), let range = edit.relocated(originalBlock.noteBytes) else { return nil }
+            var block = originalBlock
+            block.noteBytes = range
+            return block.validates(in: edited) ? block : nil
+        }.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+    }
+}
+
+struct ReaderNoteByteEdit {
+    let original: Data
+    let edited: Data
+    private let safePrefix: Int
+    private let safeSuffix: Int
+
+    init(original: Data, edited: Data) {
+        self.original = original
+        self.edited = edited
         let prefix = zip(original, edited).prefix(while: { $0 == $1 }).count
         let suffix = zip(original.reversed(), edited.reversed()).prefix(while: { $0 == $1 }).count
         let shorter = min(original.count, edited.count)
-        // Overlap means repeated bytes admit more than one explanation for the edit.
-        let safePrefix = min(prefix, shorter - suffix)
-        let safeSuffix = min(suffix, shorter - prefix)
-        let changedBy = edited.count - original.count
-        var preserved: [Self] = []
-        for var block in blocks where block.validates(in: original) {
-            let range = block.noteBytes
-            if range.upperBound <= safePrefix {
-                // The answer precedes the edit.
-            } else if range.lowerBound >= original.count - safeSuffix {
-                block.noteBytes = (range.lowerBound + changedBy)..<(range.upperBound + changedBy)
-            } else {
-                let bytes = original.subdata(in: range)
-                guard uniqueRange(of: bytes, in: original) == range,
-                      let moved = uniqueRange(of: bytes, in: edited) else { continue }
-                block.noteBytes = moved
-            }
-            if block.validates(in: edited) { preserved.append(block) }
+        // Repeated bytes can make the beginning and end of an edit ambiguous.
+        safePrefix = min(prefix, shorter - suffix)
+        safeSuffix = min(suffix, shorter - prefix)
+    }
+
+    func relocated(_ range: Range<Int>) -> Range<Int>? {
+        if range.upperBound <= safePrefix { return range }
+        if range.lowerBound >= original.count - safeSuffix {
+            let shift = edited.count - original.count
+            return (range.lowerBound + shift)..<(range.upperBound + shift)
         }
-        return preserved.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+        let bytes = original.subdata(in: range)
+        guard Self.uniqueRange(of: bytes, in: original) == range else { return nil }
+        return Self.uniqueRange(of: bytes, in: edited)
     }
 
     private static func uniqueRange(of bytes: Data, in source: Data) -> Range<Int>? {

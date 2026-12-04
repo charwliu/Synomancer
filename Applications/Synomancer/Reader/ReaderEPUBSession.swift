@@ -1186,6 +1186,31 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return ReaderAITextPassage(text: text, citation: target.isValid ? target : nil)
     }
 
+    func excerptPassage(for mark: ReaderTextMark) async throws -> ReaderAITextPassage? {
+        let openedSession = sessionID
+        let location = mark.location
+        guard let book, mark.bookID == book.id, (mark.libraryGeneration ?? 0) == book.generation.number,
+              location.publicationRevision == revision, let index = section(for: location),
+              location.spineID == package?.spine[index].resource.id else { return nil }
+        let chapter = try await chapter(for: index)
+        let text: String
+        let offset: Int
+        if location.epubRangeEnd != nil {
+            guard let span = try await resolveSpineSelection(location) else { return nil }
+            text = span.text
+            offset = span.start.offset
+        } else {
+            guard let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision, requiringExactAnchor: true),
+                  !range.isEmpty else { return nil }
+            text = (chapter.text.string as NSString).substring(with: NSRange(range))
+            offset = range.lowerBound
+        }
+        guard openedSession == sessionID, !Task.isCancelled else { return nil }
+        let label = navigationEntry(contentsEntries, in: chapter, offset: offset)?.label ?? String(localized: "Section \(index + 1)")
+        let citation = ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
+        return .init(text: text, citation: citation)
+    }
+
     func aiCurrentText() -> ReaderAICurrentText? {
         guard ready, let chapter, let address, let package, chapter.spineIndex == address.section,
               chapter.text.length > 0, package.spine.indices.contains(address.section) else { return nil }

@@ -7,6 +7,15 @@ struct ReaderAIPDFOCRPassage: Sendable {
 }
 
 enum ReaderAIPDFCitation {
+    static func resolvePosition(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
+                                pageIDs: [String]) -> (page: PDFPage, rect: CGRect?)? {
+        guard !document.isLocked, target.isValid, case .pdfPosition(let version, let pageID, let rect) = target.anchor,
+              version == fingerprint, let index = pageIDs.firstIndex(of: pageID), index < document.pageCount,
+              let page = document.page(at: index),
+              rect.map({ page.bounds(for: .cropBox).contains($0) }) ?? true else { return nil }
+        return (page, rect)
+    }
+
     static func summaryContents(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String],
                                 recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
         try Task.checkCancellation()

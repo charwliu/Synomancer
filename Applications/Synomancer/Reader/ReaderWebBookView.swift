@@ -35,9 +35,11 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var notesExport: ReaderMarkdownNotes?
     @State private var exportError: String?
     @State private var readingRetryMessage: String?
+    @State private var excerptError: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
+    @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
 
@@ -177,6 +179,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 }
             }
             .disabled(session.selectedLocation == nil)
+            if saveReaderNoteExcerpt != nil, session is ReaderEPUBSession {
+                Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
+                    .disabled(session.selectedLocation == nil)
+            }
             Divider()
             Button("Show Highlights and Notes") { sidebarSection = .annotations }
             Button("Export Notes as Markdown") { preparingNotes = true }.disabled(session.marks.isEmpty || preparingNotes)
@@ -204,6 +210,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private var bookContentWithNavigation: some View {
         readerAndSidebar
+        .environment(\.addEbookSelectionToNote, excerptSelectionAction)
         .task {
             appearance = await session.loadAppearance(for: book.id)
             guard !Task.isCancelled else { return }
@@ -235,6 +242,12 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     var body: some View {
         bookContentWithNavigation
+        .alert("Could Not Save Excerpt", isPresented: Binding(get: { excerptError != nil },
+                                                               set: { if !$0 { excerptError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(excerptError ?? "")
+        }
         .onChange(of: isTabActive, initial: true) { _, active in
             session.acceptsPageArrows = active
             if active, let controls {
@@ -480,6 +493,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                     }
                     .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
                     .contextMenu {
+                        if saveReaderNoteExcerpt != nil, session is ReaderEPUBSession {
+                            Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
+                        }
                         Button("Edit Note") {
                             didNavigate()
                             edit(mark, existing: true)
@@ -500,6 +516,29 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 }
             }
         }.frame(minWidth: 270, minHeight: 200)
+    }
+
+    private var excerptSelectionAction: (@MainActor () -> Void)? {
+        guard isTabActive, saveReaderNoteExcerpt != nil, session is ReaderEPUBSession else { return nil }
+        return { saveExcerpt() }
+    }
+
+    private func saveExcerpt(mark: ReaderTextMark? = nil) {
+        guard isTabActive, let saveReaderNoteExcerpt, let native = session as? ReaderEPUBSession else { return }
+        Task {
+            do {
+                let passage: ReaderAITextPassage?
+                if let mark { passage = try await native.excerptPassage(for: mark) }
+                else { passage = await native.aiSelectionPassage() }
+                guard !Task.isCancelled, let passage, let target = passage.citation else { throw ReaderNoteError.invalidExcerpt }
+                let draft = ReaderNoteExcerptDraft(book: book, revision: edition?.id, target: target, quote: passage.text,
+                                                   annotationID: mark?.id)
+                guard draft.isValid else { throw ReaderNoteError.invalidExcerpt }
+                saveReaderNoteExcerpt(draft)
+            } catch {
+                if !Task.isCancelled { excerptError = error.localizedDescription }
+            }
+        }
     }
 
     private func edit(_ mark: ReaderTextMark, existing: Bool) {

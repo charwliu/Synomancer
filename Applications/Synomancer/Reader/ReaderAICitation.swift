@@ -17,6 +17,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     enum Anchor: Codable, Equatable, Sendable {
         case pdf(fingerprint: String, pages: [ReaderAIPDFPageRanges])
         case pdfOCR(fingerprint: String, pageID: String, regions: [CGRect])
+        case pdfPosition(fingerprint: String, pageID: String, rect: CGRect?)
         case reflow(ReaderLocation)
         case note(ReaderAINoteAnchor)
     }
@@ -42,6 +43,9 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
                 && (1...Self.maximumOCRRegions).contains(regions.count) && regions.allSatisfy {
                     !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite)
                 }
+        case .pdfPosition(let fingerprint, let pageID, let rect):
+            return ReaderCloudMerge.isFingerprint(fingerprint) && ReaderPDFAnchor.valid(pageID) && matches("")
+                && (rect.map { !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite) } ?? true)
         case .reflow(let location):
             return location.publicationRevision.map(ReaderCloudMerge.isFingerprint) == true
                 && location.selector.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true
@@ -54,7 +58,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     func belongs(to source: ReaderAIConversationSource) -> Bool {
         switch (anchor, source) {
         case (.note(let anchor), .note(let id)): anchor.noteID == id
-        case (.pdf, .book), (.pdfOCR, .book), (.reflow, .book): true
+        case (.pdf, .book), (.pdfOCR, .book), (.pdfPosition, .book), (.reflow, .book): true
         default: false
         }
     }

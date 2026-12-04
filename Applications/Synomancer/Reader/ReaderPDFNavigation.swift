@@ -135,6 +135,7 @@ final class ReaderPDFNavigationView: PDFView {
     var openExternalLink: ((URL) -> Void)?
     var translateSelection: (() -> Void)?
     var readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
+    var addSelectionToNote: (() -> Void)?
     private(set) var fitMode: ReaderPDFFitMode?
     private var fitNeedsUpdate = false
     private(set) var isFitting = false
@@ -211,6 +212,10 @@ final class ReaderPDFNavigationView: PDFView {
             currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
         } else { false }
         let menu = super.menu(for: event) ?? NSMenu()
+        if inSelection, addSelectionToNote != nil {
+            let item = menu.addItem(withTitle: String(localized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
+            item.target = self
+        }
         if offersSelectionTranslation, let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) }) {
             command.action = #selector(translateSelectedPDFText)
             command.target = self
@@ -258,6 +263,11 @@ final class ReaderPDFNavigationView: PDFView {
                     [weak self] _ in self?.readAloud?(.fromSelection)
                 })
             }
+            if self.addSelectionToNote != nil {
+                updated.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
+                    [weak self] _ in self?.saveSelectionToNote()
+                })
+            }
             return updated
         }
     }
@@ -266,6 +276,8 @@ final class ReaderPDFNavigationView: PDFView {
     @objc private func translateSelectedPDFText() {
         if offersSelectionTranslation { translateSelection?() }
     }
+
+    @objc private func saveSelectionToNote() { addSelectionToNote?() }
 
     func prepareNavigation(_ update: () -> Void) {
         let previous = isAppNavigation

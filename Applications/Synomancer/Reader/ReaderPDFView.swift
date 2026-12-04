@@ -20,6 +20,7 @@ struct ReaderPDFView: View {
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
+    @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @Environment(\.readerControls) private var controls
     @Environment(\.openURL) private var openURL
     @Environment(\.readerPDFRevisionWrites) private var revisionWrites
@@ -481,6 +482,9 @@ struct ReaderPDFView: View {
         let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
             { readPDF($0) }
         } else { nil }
+        let addSelection: (() -> Void)? = if isTabActive && canExtractText && document?.isEncrypted == false && saveReaderNoteExcerpt != nil {
+            { saveExcerpt() }
+        } else { nil }
         let toggleControls: (() -> Void)? = if isTabActive && drawTool == nil && !choosingOCRRegion, let controls {
             { [weak controls, weak navigationInput] in
                 navigationInput?.lastAction = nil
@@ -490,7 +494,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection, toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
         }
@@ -503,11 +507,53 @@ struct ReaderPDFView: View {
         }
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection, toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
                                      didNavigate: canUsePageArrows ? { navigationInput.lastAction = .now } : nil)
         #endif
+    }
+
+    private func saveExcerpt(mark: ReaderPDFMark? = nil) {
+        guard isTabActive, let saveReaderNoteExcerpt, let document, !document.isLocked else { return }
+        let page: PDFPage?
+        if let mark {
+            page = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex).flatMap { document.page(at: $0) }
+        } else {
+            page = pdfView.currentPage
+        }
+        let selection: PDFSelection?
+        if document.allowsCopying, !document.isEncrypted {
+            if let mark {
+                switch mark.kind {
+                case .highlight, .underline, .strikeOut: selection = page?.selection(for: mark.bounds)
+                default: selection = nil
+                }
+            } else {
+                selection = pdfView.currentSelection
+            }
+        } else {
+            selection = nil
+        }
+        let draft: ReaderNoteExcerptDraft
+        if let selection, let passage = ReaderAIPDFCitation.capture(selection, in: document,
+                                                                    fingerprint: documentFingerprint, pageIDs: pageIDs),
+           let target = passage.citation {
+            draft = .init(book: book, revision: revision?.id, target: target, quote: passage.text, annotationID: mark?.id)
+        } else if let page, (mark != nil || !document.allowsCopying || document.isEncrypted) {
+            let index = document.index(for: page)
+            guard pageIDs.indices.contains(index) else { return }
+            let rect = mark.map { $0.bounds.intersection(page.bounds(for: .cropBox)) }.flatMap { $0.isEmpty ? nil : $0 }
+            let target = ReaderAICitationTarget(label: String(localized: "Page \(index + 1)"),
+                                                anchor: .pdfPosition(fingerprint: documentFingerprint, pageID: pageIDs[index], rect: rect),
+                                                text: "")
+            draft = .init(book: book, revision: revision?.id, target: target, quote: "", annotationID: mark?.id)
+        } else {
+            operationError = ReaderNoteError.invalidExcerpt.localizedDescription
+            return
+        }
+        if draft.isValid { saveReaderNoteExcerpt(draft) }
+        else { operationError = ReaderNoteError.invalidExcerpt.localizedDescription }
     }
 
     private func translateSelection() {
@@ -710,7 +756,15 @@ struct ReaderPDFView: View {
     }
 
     private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
-        guard isTabActive, canExtractText, let document else { return false }
+        guard isTabActive, let document else { return false }
+        if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
+            navigate(recordingJump: true, recordsReading: false) {
+                if let rect = location.rect { pdfView.go(to: rect, on: location.page) }
+                else { pdfView.go(to: location.page) }
+            }
+            return true
+        }
+        guard canExtractText else { return false }
         if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
             navigate(recordingJump: true, recordsReading: false) {
                 pdfView.setCurrentSelection(selection, animate: false)
@@ -779,6 +833,13 @@ struct ReaderPDFView: View {
             case .read:
                 historyMenu
                 displayMenu
+                if saveReaderNoteExcerpt != nil {
+                    if canExtractText && !document.isEncrypted {
+                        Button("Add to Note", systemImage: "note.text") { saveExcerpt() }.disabled(!selectedText)
+                    } else {
+                        Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
+                    }
+                }
                 readingMenu
             case .annotate:
                 annotationMenu
@@ -1168,6 +1229,10 @@ struct ReaderPDFView: View {
                 }
                 .accessibilityValue(mark.contents.isEmpty ? Text("") : Text(mark.kind.name))
                 .contextMenu {
+                    if saveReaderNoteExcerpt != nil {
+                        Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
+                            .disabled(ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
+                    }
                     if mark.hasEditableText {
                         Button("Edit Annotation Text") {
                             noteToEdit = mark
@@ -2261,6 +2326,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
+    let addSelectionToNote: (() -> Void)?
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
@@ -2391,6 +2457,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
         view.readAloud = readAloud
+        view.addSelectionToNote = addSelectionToNote
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
                                    turnWithArrow: turnWithArrow)
@@ -2401,6 +2468,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.openExternalLink = nil
         view.translateSelection = nil
         view.readAloud = nil
+        view.addSelectionToNote = nil
         coordinator.stop()
     }
 }
@@ -2552,6 +2620,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
+    let addSelectionToNote: (() -> Void)?
     let toggleControls: (() -> Void)?
     let pencilOverlay: ReaderPDFPencilOverlay
     let pencilColor: ReaderPDFMark.Color
@@ -2625,6 +2694,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
         view.readAloud = readAloud
+        view.addSelectionToNote = addSelectionToNote
         pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
         context.coordinator.didNavigate = didNavigate
@@ -2639,6 +2709,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.openExternalLink = nil
         view.translateSelection = nil
         view.readAloud = nil
+        view.addSelectionToNote = nil
         view.removeGestureRecognizer(coordinator.tap)
         view.removeGestureRecognizer(coordinator.pan)
         (view.pageOverlayViewProvider as? ReaderPDFPencilOverlay)?.configure(in: view, color: .black, onStroke: nil)

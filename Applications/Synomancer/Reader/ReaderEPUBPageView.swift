@@ -15,6 +15,7 @@ struct ReaderEPUBPageView: View {
     var onOpenFormula: ((ReaderEPUBLayout.EmbeddedFormula) -> Void)?
     var onSelection: ((Range<Int>?, Int?) -> Void)?
     var onTranslateSelection: (() -> Void)?
+    var onAddSelectionToNote: (() -> Void)?
     var onReadSelection: (() -> Void)?
     var onReadFromHere: ((Int) -> Void)?
     var onWordPress: ((CGPoint) -> Void)?
@@ -51,6 +52,9 @@ struct ReaderEPUBPageView: View {
             .accessibilityActions {
                 if let onTranslateSelection {
                     Button("Translate Selection", action: onTranslateSelection)
+                }
+                if let onAddSelectionToNote {
+                    Button("Add to Note", action: onAddSelectionToNote)
                 }
                 if let onReadSelection {
                     Button("Read Selection", action: onReadSelection)
@@ -215,6 +219,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
                     addAction(String(localized: "Translate Selection"), to: menu, perform: translate)
                 }
                 if let read = page.onReadSelection { addAction(String(localized: "Read Selection"), to: menu, perform: read) }
+                if let save = page.onAddSelectionToNote { addAction(String(localized: "Add to Note"), to: menu, perform: save) }
             }
             if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }
             return menu.items.isEmpty ? super.menu(for: event) : menu

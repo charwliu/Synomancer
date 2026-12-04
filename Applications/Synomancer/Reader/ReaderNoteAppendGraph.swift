@@ -94,7 +94,7 @@ struct ReaderNoteAppendGraph {
     private static func chunk(_ revision: ReaderNoteRevision, following parent: ReaderNoteRevision) throws -> Chunk {
         guard revision.noteID == parent.noteID, revision.title == parent.title,
               revision.createdAt == parent.createdAt, revision.isPrivate == parent.isPrivate,
-              revision.gitCommit == nil, revision.source.starts(with: parent.source),
+              revision.gitCommit == nil, revision.excerpts == parent.excerpts, revision.source.starts(with: parent.source),
               var answer = revision.aiAnswerBlocks?.last, answer.operation == revision.id,
               Array(revision.aiAnswerBlocks?.dropLast() ?? []) == (parent.aiAnswerBlocks ?? []),
               answer.noteBytes.lowerBound > parent.source.count else { throw ReaderFailure.invalidCloudData }

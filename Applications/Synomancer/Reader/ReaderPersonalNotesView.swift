@@ -303,6 +303,12 @@ struct ReaderPersonalNotesView: View {
 @Observable
 final class ReaderNoteDrafts {
     fileprivate var editors: [UUID: ReaderNoteEditing] = [:]
+
+    func flushForExcerpt(to destination: UUID) async throws {
+        if let editor = editors[destination] { _ = try await editor.savedVersionForAI() }
+    }
+
+    func didSaveExcerpt() { ReaderNoteEditing.didSave() }
 }
 
 @MainActor
@@ -345,6 +351,10 @@ fileprivate final class ReaderNoteEditing {
 
     var aiAnswerBlocks: [ReaderAINoteAnswerBlock] {
         ReaderAINoteAnswerBlock.preserving(base.aiAnswerBlocks ?? [], from: base.source, in: Data(markdown.utf8))
+    }
+
+    var excerpts: [ReaderNoteExcerpt] {
+        ReaderNoteExcerpt.preserving(base.excerpts ?? [], from: base.source, in: Data(markdown.utf8))
     }
 
     func appendAIAnswer(_ draft: ReaderAINoteDraft, operation: UUID) async throws {
@@ -449,6 +459,7 @@ private struct ReaderNoteEditor: View {
     @Binding var showsAI: Bool
     @Environment(\.undoManager) private var undoManager
     @Environment(\.openReaderAINoteCitation) private var openCitation
+    @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationError: String?
@@ -464,6 +475,7 @@ private struct ReaderNoteEditor: View {
             .background(.bar)
             Divider()
             if versions.count > 1 { versionPicker }
+            excerptSources
             aiSources
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Untitled Note", text: Binding(get: { editing.title }, set: editing.changeTitle))
@@ -555,6 +567,29 @@ private struct ReaderNoteEditor: View {
         .onDisappear {
             SpeechSynthesizer.shared.stopReading(for: speechID)
             editing.flush()
+        }
+    }
+
+    @ViewBuilder
+    private var excerptSources: some View {
+        let excerpts = editing.excerpts
+        if !excerpts.isEmpty {
+            DisclosureGroup("Book Excerpts") {
+                ForEach(excerpts) { excerpt in
+                    Button {
+                        Task {
+                            do { try await openSourceCitation?(excerpt.draft.citation) }
+                            catch { citationError = error.localizedDescription }
+                        }
+                    } label: {
+                        Label("\(excerpt.draft.bookTitle) · \(excerpt.draft.target.label)", systemImage: "book")
+                    }
+                    .disabled(openSourceCitation == nil)
+                    .buttonStyle(.borderless)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
         }
     }
 

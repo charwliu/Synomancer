@@ -666,6 +666,10 @@ actor ReaderLibrary {
     }
 
     func citedBookEdition(for reference: ReaderAINoteReference) throws -> ReaderCitedBookEdition {
+        try citedBookEdition(for: reference.citation)
+    }
+
+    func citedBookEdition(for reference: ReaderSourceCitation) throws -> ReaderCitedBookEdition {
         guard case .book(let scope, let revisionID) = reference.source, reference.source.isValid,
               let book = try store().read(.book, id: scope.bookID, as: ReaderBook.self),
               book.generation == scope, book.removedAt == nil, try !store().isClosed(scope)
@@ -689,7 +693,7 @@ actor ReaderLibrary {
         let edition = ReaderCitedBookEdition(book: book, content: content)
         guard reference.target.isValid else { throw ReaderAINoteCitationError.passageUnavailable }
         switch reference.target.anchor {
-        case .pdf(let fingerprint, _), .pdfOCR(let fingerprint, _, _):
+        case .pdf(let fingerprint, _), .pdfOCR(let fingerprint, _, _), .pdfPosition(let fingerprint, _, _):
             guard book.format == .pdf, fingerprint == edition.file.fingerprint else { throw ReaderAINoteCitationError.passageUnavailable }
         case .reflow(let location):
             guard book.format != .pdf, location.publicationRevision == edition.file.fingerprint
@@ -1818,6 +1822,58 @@ actor ReaderLibrary {
         let data = try JSONEncoder().encode(revision)
         guard data.count <= ReaderNoteRevision.maximumPayloadBytes else { throw ReaderNoteError.tooLarge }
         try database.savePayload(data, kind: .noteRevision, id: revision.id.uuidString)
+    }
+
+    func saveExcerpt(_ draft: ReaderNoteExcerptDraft, comment: String, to noteID: UUID?, title: String,
+                     operation: UUID) throws -> ReaderNoteRevision {
+        guard draft.isValid, comment.utf8.count <= 16_384 else { throw ReaderNoteError.invalidExcerpt }
+        let database = try store()
+        let destination = noteID ?? operation
+        return try database.transaction {
+            if let saved = try database.read(.noteRevision, id: operation.uuidString, as: ReaderNoteRevision.self) {
+                guard saved.noteID == destination, noteID != nil || saved.title == title,
+                      let excerpt = saved.excerpts?.last, excerpt.id == operation, excerpt.draft == draft,
+                      excerpt.comment.utf8.elementsEqual(comment.utf8) else { throw ReaderFailure.invalidCloudData }
+                return saved
+            }
+            let captured = try citedBookEdition(for: draft.citation)
+            if captured.book.format == .pdf, !draft.quote.isEmpty {
+                let file: URL
+                let savedPages: [String]?
+                if case .pdf(let revision) = captured.content {
+                    file = try self.file(for: revision)
+                    savedPages = revision.pages
+                } else {
+                    file = try self.file(for: captured.book)
+                    savedPages = nil
+                }
+                guard let document = PDFDocument(url: file), !document.isLocked,
+                      !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
+                let pages = savedPages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
+                guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: captured.file.fingerprint,
+                                                  pageIDs: pages) != nil else { throw ReaderAINoteCitationError.passageUnavailable }
+            }
+            let parent: ReaderNoteRevision?
+            if let noteID {
+                guard let note = try personalNotes().first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
+                guard note.versions.count == 1 else { throw ReaderNoteError.versionsChanged }
+                parent = note.current
+                if let line = ReaderAIAnswer.unclosedCodeFence(in: note.current.markdown) {
+                    throw ReaderAIAnswer.InsertionError.openCodeFence(line: line)
+                }
+            } else {
+                parent = nil
+            }
+            var bytes = parent?.source ?? Data()
+            if !bytes.isEmpty { bytes.append(contentsOf: "\n\n---\n\n".utf8) }
+            let start = bytes.count
+            bytes.append(draft.markdown(comment: comment))
+            let excerpt = ReaderNoteExcerpt(id: operation, noteBytes: start..<bytes.count, draft: draft, comment: comment)
+            let revision = try ReaderNoteRevision(id: operation, noteID: destination, parents: parent.map { [$0] } ?? [],
+                                                  title: parent?.title ?? title, source: bytes, excerpt: excerpt)
+            try saveNoteRevision(revision, in: database)
+            return revision
+        }
     }
 
     func aiConversation(_ source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {

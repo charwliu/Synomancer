@@ -23,6 +23,7 @@ struct ReaderEPUBReadingSurface: View {
     let acceptsArrows: Bool
     let pageMode: Bool
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: Int.self)
     @State private var pan = ScrollPosition()
@@ -81,6 +82,9 @@ struct ReaderEPUBReadingSurface: View {
             if acceptsArrows, session.hasCompletedSelection {
                 HStack {
                     Button("Translate Selection", systemImage: "translate", action: translateSelection)
+                    if let addSelectionToNote {
+                        Button("Add to Note", systemImage: "note.text", action: addSelectionToNote)
+                    }
                     Menu("Read Aloud", systemImage: "speaker.wave.2") {
                         Button("Read from Here") { session.readAloudFromSelectionContext() }
                         Button("Read Selection") {
@@ -135,6 +139,7 @@ struct ReaderEPUBReadingSurface: View {
             page.selection = session.selection
             if acceptsArrows, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
                 page.onTranslateSelection = translateSelection
+                page.onAddSelectionToNote = addSelectionToNote
                 page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
             }
             page.rubyMatch = session.rubySearchMatch

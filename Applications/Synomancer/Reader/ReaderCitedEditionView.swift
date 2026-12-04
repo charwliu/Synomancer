@@ -4,7 +4,7 @@ import SwiftUI
 struct ReaderCitedEditionPresentation: Identifiable {
     let id = UUID()
     let edition: ReaderCitedBookEdition
-    let reference: ReaderAINoteReference
+    let reference: ReaderSourceCitation
     let library: ReaderLibrary
     let account: UUID
 }
@@ -107,7 +107,8 @@ struct ReaderCitedEditionView: View {
             }
             if edition.book.format == .pdf {
                 guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
-                guard !document.isLocked, !document.isEncrypted, document.allowsCopying else {
+                let positionOnly = if case .pdfPosition = presentation.reference.target.anchor { true } else { false }
+                guard !document.isLocked, positionOnly || (!document.isEncrypted && document.allowsCopying) else {
                     throw ReaderAINoteCitationError.protectedPDF
                 }
                 let pages: [String]
@@ -174,6 +175,7 @@ private struct ReaderCitedPDFView {
     private enum Focus {
         case text(PDFSelection)
         case ocr(PDFPage, [CGRect])
+        case position(PDFPage, CGRect?)
     }
     private let document: PDFDocument
     private let focus: Focus
@@ -185,6 +187,8 @@ private struct ReaderCitedPDFView {
             focus = .text(selection)
         } else if let match = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pages) {
             focus = .ocr(match.page, match.regions)
+        } else if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: fingerprint, pageIDs: pages) {
+            focus = .position(location.page, location.rect)
         } else {
             throw ReaderAINoteCitationError.passageUnavailable
         }
@@ -205,6 +209,9 @@ private struct ReaderCitedPDFView {
                 let bounds = regions.reduce(CGRect.null) { $0.union($1) }
                 view.go(to: bounds, on: page)
                 view.showOCRCitation(regions: regions, on: page)
+            case .position(let page, let rect):
+                if let rect { view.go(to: rect, on: page) }
+                else { view.go(to: page) }
             }
         }
         return view
