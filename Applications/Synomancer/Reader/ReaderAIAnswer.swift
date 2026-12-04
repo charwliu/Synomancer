@@ -53,12 +53,12 @@ struct ReaderAIAnswer {
             if character.isASCII, character.isPunctuation || character.isSymbol { text.append("\\") }
             text.append(character)
         }
-        let prefix = note + (note.isEmpty ? "" : "\n\n") + "### \(heading)\n\n"
+        let prefix = note + "\n\n### \(heading)\n\n"
         let start = prefix.utf8.count
         return Insertion(markdown: prefix + markdown, answerBytes: start..<(start + markdown.utf8.count))
     }
 
-    private static func unclosedCodeFence(in note: String) -> Int? {
+    static func unclosedCodeFence(in note: String) -> Int? {
         var fence: (marker: Character, count: Int, line: Int)?
         for (index, line) in note.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
             let indent = line.prefix { $0 == " " }

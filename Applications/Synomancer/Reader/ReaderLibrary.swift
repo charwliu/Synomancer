@@ -369,6 +369,7 @@ actor ReaderLibrary {
                         try database.savePayload(selected, kind: record.kind, id: record.id)
                     }
                 }
+                if restored.records.contains(where: { $0.kind == .noteRevision }) { try database.reconcileNoteAppends() }
                 for (identity, target) in try backupFiles(restored, root: preview.libraryRoot) {
                     try Task.checkCancellation()
                     if manager.fileExists(atPath: target.path) {
@@ -1752,7 +1753,8 @@ actor ReaderLibrary {
             let insertion = try draft.answer.appending(to: base.markdown)
             let block = draft.block(operation: operation, noteBytes: insertion.answerBytes)
             let revision = try ReaderNoteRevision(id: operation, noteID: noteID, parents: [base], title: base.title,
-                                                  source: Data(insertion.markdown.utf8), aiAnswer: block)
+                                                  source: Data(insertion.markdown.utf8), aiAnswer: block,
+                                                  appendingTo: base)
             try saveNoteRevision(revision, in: database)
             return (revision, true)
         }

@@ -544,6 +544,16 @@ final class ReaderDatabase {
         if kind == .aiClosure { try retireAIConversation(try JSONDecoder().decode(ReaderAIConversationClosure.self, from: payload)) }
     }
 
+    func reconcileNoteAppends() throws {
+        precondition(sqlite3_get_autocommit(connection) == 0)
+        let byNote = Dictionary(grouping: try read(.noteRevision, as: ReaderNoteRevision.self), by: \.noteID)
+        for revisions in byNote.values where revisions.contains(where: { $0.appendHistory != nil }) {
+            for merged in try ReaderNoteAppendGraph(revisions).newSnapshots {
+                try save(merged, kind: .noteRevision, id: merged.id.uuidString)
+            }
+        }
+    }
+
     private func readAIRecords<Value: Decodable>(_ kind: ReaderRecordKind, source: ReaderAIConversationSource, as type: Value.Type)
         throws -> [Value] {
         let key = source.storageKey
@@ -897,9 +907,16 @@ final class ReaderDatabase {
 
     func stageRemote(_ changes: [ReaderRemoteRecord]) throws {
         try transaction {
+            var notePayloads: [String: Data] = [:]
             for remote in changes {
                 let change = remote.change
                 try ReaderCloudMerge.decode(change)
+                if change.kind == .noteRevision, let payload = change.payload {
+                    if let prior = notePayloads[change.id], !ReaderCloudMerge.equivalent(prior, payload) {
+                        throw ReaderNoteError.operationConflict(change.id)
+                    }
+                    notePayloads[change.id] = payload
+                }
                 try withStatement("""
                     INSERT OR IGNORE INTO reader_cloud_inbox (kind, id, version, payload, system_fields)
                     VALUES (?, ?, ?, ?, ?)
@@ -916,8 +933,17 @@ final class ReaderDatabase {
     }
 
     func advanceCloudCheckpoint(account: String, checkpoint: Data) throws -> Bool {
-        try transaction {
-            try applyStagedCatalogPageInTransaction(account: account, checkpoint: checkpoint)
+        do {
+            return try transaction {
+                try applyStagedCatalogPageInTransaction(account: account, checkpoint: checkpoint)
+            }
+        } catch ReaderNoteError.operationConflict(let id) {
+            // The cursor did not advance. Allow the next fetch to replace this payload.
+            try withStatement("DELETE FROM reader_cloud_inbox WHERE kind = 'noteRevision' AND id = ?1") { statement in
+                try bind(id, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+            throw ReaderNoteError.operationConflict(id)
         }
     }
 
@@ -927,6 +953,7 @@ final class ReaderDatabase {
         for item in remote where item.change.kind == .bookClosure { try applyRemote(item) }
         for item in remote where item.change.kind == .aiClosure { try applyRemote(item) }
         for item in remote where item.change.kind != .bookClosure && item.change.kind != .aiClosure { try applyRemote(item) }
+        if remote.contains(where: { $0.change.kind == .noteRevision }) { try reconcileNoteAppends() }
         try execute("DELETE FROM reader_cloud_inbox")
         try writeCheckpoint(account: account, checkpoint: checkpoint)
         return !remote.isEmpty
@@ -934,7 +961,10 @@ final class ReaderDatabase {
 
     func resolveServerConflict(_ remote: ReaderRemoteRecord) throws {
         try ReaderCloudMerge.decode(remote.change)
-        try transaction { try applyRemote(remote, resolvingConflict: true) }
+        try transaction {
+            try applyRemote(remote, resolvingConflict: true)
+            if remote.change.kind == .noteRevision { try reconcileNoteAppends() }
+        }
     }
 
     func resetCloudCheckpoint(account: String, discardInbox: Bool = true) throws {
@@ -1021,7 +1051,7 @@ final class ReaderDatabase {
         if kind == .noteRevision {
             guard let incoming = change.payload else { return }
             if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
-               !ReaderCloudMerge.equivalent(existing, incoming) { throw ReaderFailure.invalidCloudData }
+               !ReaderCloudMerge.equivalent(existing, incoming) { throw ReaderNoteError.operationConflict(id) }
         }
         if kind == .bookClosure {
             guard let payload = change.payload else { return }

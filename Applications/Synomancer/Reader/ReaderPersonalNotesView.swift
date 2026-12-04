@@ -606,7 +606,12 @@ private struct ReaderNoteEditor: View {
                     Button {
                         editing.open(version)
                     } label: {
-                        Label("Version \(index + 1)", systemImage: version.id == editing.base.id ? "checkmark" : "doc.text")
+                        let symbol = version.id == editing.base.id ? "checkmark" : "doc.text"
+                        if let count = version.aiAnswerBlocks?.count, count > 0 {
+                            Label("Version \(index + 1) · AI answers: \(count)", systemImage: symbol)
+                        } else {
+                            Label("Version \(index + 1)", systemImage: symbol)
+                        }
                     }
                 }
             }

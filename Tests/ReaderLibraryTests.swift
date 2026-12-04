@@ -2084,7 +2084,155 @@ struct ReaderLibraryTests {
                                                       title: "Edited", source: Data("New paragraph\n\n".utf8) + appended.revision.source)
         precondition(shifted.aiAnswerBlocks?.map(\.operation) == aiBlocks.map(\.operation) &&
                      shifted.aiAnswerBlocks?[0].noteBytes.lowerBound == "New paragraph\n\n".utf8.count)
+        try await checkConcurrentNoteAppends(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    private static func checkConcurrentNoteAppends(in root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Append Mac"))
+        let pad = ReaderLibrary(root: root.appending(path: "Append iPad"))
+        let third = ReaderLibrary(root: root.appending(path: "Append Third"))
+        let edited = ReaderLibrary(root: root.appending(path: "Append Edited"))
+        let noteID = UUID()
+        let base = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: nil, title: "Append",
+                                                  source: Data("共同基础 👩‍💻\r\n".utf8))
+        let a = UUID(uuidString: "00000000-0000-4000-8000-000000000030")!
+        let b = UUID(uuidString: "00000000-0000-4000-8000-000000000010")!
+        let c = UUID(uuidString: "00000000-0000-4000-8000-000000000020")!
+        let d = UUID(uuidString: "00000000-0000-4000-8000-000000000005")!
+
+        func draft(_ question: String, fingerprint character: String) -> ReaderAINoteDraft {
+            let fingerprint = String(repeating: character, count: 64)
+            let quote = "Café carries the record."
+            let answer = ReaderAIAnswer(formalMarkdown: "“\(quote)” [[S1]]  \r\n", question: question)!
+            let target = ReaderAICitationTarget(label: question, anchor: .pdf(fingerprint: fingerprint, pages: [
+                .init(pageID: ReaderPDFAnchor.originalPages(count: 1)[0], ranges: [0..<quote.utf16.count]),
+            ]), text: quote)
+            let review = ReaderAICitationReview(document: answer.document, passage: .init(text: quote, citation: target))
+            return .init(answer: answer, source: .book(.init(bookID: fingerprint, number: 0), revision: nil), review: review)
+        }
+
+        func current(_ library: ReaderLibrary) async throws -> ReaderNoteRevision {
+            let note = try await library.personalNotes().first!
+            precondition(note.versions.count == 1)
+            return note.current
+        }
+
+        func deliver(_ revisions: [ReaderNoteRevision], to library: ReaderLibrary, cursor: UInt8) async throws {
+            let records = try revisions.map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
+            _ = try await library.applyCloudCatalogPage(records, account: "append", checkpoint: Data([cursor]))
+        }
+
+        let da = draft("甲", fingerprint: "a")
+        let db = draft("乙", fingerprint: "b")
+        let dc = draft("丙", fingerprint: "c")
+        let dd = draft("丁", fingerprint: "d")
+        for peer in [pad, third, edited] { try await deliver([base], to: peer, cursor: 1) }
+        let ra = try await mac.appendAIAnswer(da, to: noteID, baseID: base.id, operation: a).revision
+        let rb = try await mac.appendAIAnswer(db, to: noteID, baseID: ra.id, operation: b).revision
+        let rc = try await pad.appendAIAnswer(dc, to: noteID, baseID: base.id, operation: c).revision
+        try await deliver([rb], to: pad, cursor: 2)
+        let whileWaiting = try await current(pad)
+        precondition(whileWaiting == rc)
+        try await deliver([rc], to: mac, cursor: 2)
+        try await deliver([ra, rc, rb], to: pad, cursor: 3)
+        let first = try await current(mac)
+        let other = try await current(pad)
+        var expected = try dc.answer.appending(to: base.markdown).markdown
+        expected = try da.answer.appending(to: expected).markdown
+        expected = try db.answer.appending(to: expected).markdown
+        precondition(first == other && first.source == Data(expected.utf8))
+        precondition(first.parents == [b, c] && first.aiAnswerBlocks?.map(\.operation) == [c, a, b])
+
+        try await deliver([ra, rc], to: third, cursor: 2)
+        let partial = try await current(third)
+        let rd = try await third.appendAIAnswer(dd, to: noteID, baseID: partial.id, operation: d).revision
+        // The operation carries its observed frontier, so its historical parent can be rebuilt.
+        try await deliver([rd], to: mac, cursor: 3)
+        try await deliver([partial, rd, first], to: pad, cursor: 4)
+        try await deliver([first, rb], to: third, cursor: 3)
+        let final = try await current(mac)
+        let finalPad = try await current(pad)
+        let finalThird = try await current(third)
+        precondition(final == finalPad && final == finalThird && final.parents == [d, b])
+        let orderedDrafts = [dc, da, dd, db]
+        expected = base.markdown
+        for draft in orderedDrafts { expected = try draft.answer.appending(to: expected).markdown }
+        precondition(final.source == Data(expected.utf8) && final.sourceDigest == Data(SHA256.hash(data: Data(expected.utf8))))
+        let blocks = final.aiAnswerBlocks!
+        let originalBlocks = [rc, ra, rd, rb].map { $0.aiAnswerBlocks!.last! }
+        precondition(blocks.map(\.operation) == [c, a, d, b])
+        for (index, block) in blocks.enumerated() {
+            precondition(block.references == originalBlocks[index].references && block.references.count == 1)
+            precondition(final.source[block.noteBytes].elementsEqual(orderedDrafts[index].answer.source))
+        }
+        let snapshot = try await mac.freezeBackup()
+        precondition(snapshot.catalog.records.contains { $0.kind == .noteRevision && $0.id == final.id.uuidString })
+        precondition(snapshot.catalog.records.contains { $0.kind == .noteRevision && $0.id == partial.id.uuidString })
+
+        let edit = try await edited.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: base.id, title: base.title,
+                                                     source: Data("手动修改\n".utf8))
+        try await deliver([rb, rc, ra], to: edited, cursor: 2)
+        let conflict = try await edited.personalNotes().first!
+        precondition(Set(conflict.versions.map(\.id)) == [edit.id, b, c])
+
+        do {
+            _ = try await mac.appendAIAnswer(draft("改写同一操作", fingerprint: "e"), to: noteID, baseID: final.id, operation: a)
+            preconditionFailure("Conflicting operation receipt was accepted")
+        } catch ReaderFailure.invalidCloudData {}
+        let altered = draft("甲", fingerprint: "e").block(operation: a, noteBytes: ra.aiAnswerBlocks!.last!.noteBytes)
+        var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(ra)) as! [String: Any]
+        fields["aiAnswerBlocks"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode([altered]))
+        let changed = try JSONDecoder().decode(ReaderNoteRevision.self, from: JSONSerialization.data(withJSONObject: fields))
+        do {
+            try await deliver([changed], to: mac, cursor: 4)
+            preconditionFailure("Cloud replay replaced the source of a saved operation")
+        } catch ReaderNoteError.operationConflict(let id) {
+            precondition(id == a.uuidString)
+        }
+        let unchangedCursor = try await mac.cloudCheckpoint("append")
+        precondition(unchangedCursor == Data([3]))
+        try await deliver([ra, rd], to: mac, cursor: 4)
+        let afterReplay = try await current(mac)
+        precondition(afterReplay == final)
+        let replayedSnapshot = try await mac.freezeBackup()
+        precondition(replayedSnapshot.catalog.records.filter { $0.kind == .noteRevision }.count ==
+                     snapshot.catalog.records.filter { $0.kind == .noteRevision }.count)
+
+        let westRoot = root.appending(path: "Append Six Mac")
+        let west = ReaderLibrary(root: westRoot)
+        let east = ReaderLibrary(root: root.appending(path: "Append Six iPad"))
+        let ids = (1...6).reversed().map { UUID(uuidString: "00000000-0000-4000-9000-00000000000\($0)")! }
+        let drafts = [da, db, dc, dd, draft("戊", fingerprint: "e"), draft("己", fingerprint: "f")]
+        for peer in [west, east] { try await deliver([base], to: peer, cursor: 1) }
+        let one = try await west.appendAIAnswer(drafts[0], to: noteID, baseID: base.id, operation: ids[0]).revision
+        let two = try await west.appendAIAnswer(drafts[1], to: noteID, baseID: one.id, operation: ids[1]).revision
+        let three = try await east.appendAIAnswer(drafts[2], to: noteID, baseID: base.id, operation: ids[2]).revision
+        let four = try await east.appendAIAnswer(drafts[3], to: noteID, baseID: three.id, operation: ids[3]).revision
+        try await deliver([three], to: west, cursor: 2)
+        try await deliver([one], to: east, cursor: 2)
+        let westPartial = try await current(west)
+        let eastPartial = try await current(east)
+        let five = try await west.appendAIAnswer(drafts[4], to: noteID, baseID: westPartial.id, operation: ids[4]).revision
+        let six = try await east.appendAIAnswer(drafts[5], to: noteID, baseID: eastPartial.id, operation: ids[5]).revision
+        try await deliver([six], to: west, cursor: 3)
+        try await deliver([five], to: east, cursor: 3)
+        let reopened = ReaderLibrary(root: westRoot)
+        let westWaiting = try await current(reopened)
+        let eastWaiting = try await current(east)
+        precondition(westWaiting == five && eastWaiting == six)
+        try await deliver([four, six, one], to: reopened, cursor: 4)
+        try await deliver([two, five], to: east, cursor: 4)
+        let westFinal = try await current(reopened)
+        let eastFinal = try await current(east)
+        let order = [2, 3, 0, 5, 1, 4]
+        let authors = [one, two, three, four, five, six]
+        expected = base.markdown
+        for index in order { expected = try drafts[index].answer.appending(to: expected).markdown }
+        precondition(westFinal == eastFinal && westFinal.parents == [six.id, five.id] && westFinal.source == Data(expected.utf8))
+        precondition(westFinal.aiAnswerBlocks?.map(\.operation) == order.map { ids[$0] })
+        precondition(westFinal.aiAnswerBlocks?.map(\.references) == order.map { authors[$0].aiAnswerBlocks!.last!.references })
+        print("Reader note appends converged across receipt batches, preserved citation identities, and kept ordinary edit conflicts")
     }
 
     private static func checkCloudCatalogCheckpoints(in directory: URL) async throws {

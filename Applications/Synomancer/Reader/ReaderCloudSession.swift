@@ -204,6 +204,9 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private func pullCatalogRestoringExpiredCursor(using engine: CKSyncEngine) async throws {
         do {
             try await pullCatalog(using: engine)
+        } catch ReaderNoteError.operationConflict {
+            try check(engine)
+            try await pullCatalog(using: engine)
         } catch let error as CKError where error.code == .changeTokenExpired {
             try check(engine)
             try await library.resetCloudCheckpoint(catalogCheckpoint)

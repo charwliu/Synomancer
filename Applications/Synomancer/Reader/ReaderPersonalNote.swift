@@ -1,6 +1,17 @@
 import CryptoKit
 import Foundation
 
+enum ReaderNoteAppendHistory: Codable, Equatable, Sendable {
+    case append(base: UUID, observed: [UUID]?)
+    case merge(base: UUID, operations: [UUID])
+
+    var baseID: UUID {
+        switch self {
+        case .append(let base, _), .merge(let base, _): base
+        }
+    }
+}
+
 /// Immutable revisions make retries idempotent and preserve edits made on two offline devices.
 struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     struct Block: Codable, Equatable, Sendable {
@@ -25,6 +36,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let sourceDigest: Data
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
+    let appendHistory: ReaderNoteAppendHistory?
     let gitCommit: String?
     let privateNote: Bool?
 
@@ -33,7 +45,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     var markdown: String { String(decoding: source, as: UTF8.self) }
 
     init(id: UUID = UUID(), noteID: UUID, parents: [ReaderNoteRevision], title: String, source: Data,
-         gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil) throws {
+         gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
+         appendingTo appendedParent: ReaderNoteRevision? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -48,6 +61,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         self.source = source
         self.privateNote = (parents.first?.isPrivate ?? privateNote) ? true : nil
         self.gitCommit = gitCommit ?? parents.first.flatMap { $0.source == source ? $0.gitCommit : nil }
+        appendHistory = appendedParent.map { parent in
+            let observed: [UUID]?
+            if case .merge = parent.appendHistory { observed = parent.parents }
+            else { observed = nil }
+            return .append(base: parent.appendHistory?.baseID ?? parent.id, observed: observed)
+        }
         sourceLength = source.count
         sourceDigest = Data(SHA256.hash(data: source))
         blocks = try Self.makeBlocks(source: source, previous: parents.first)
@@ -61,12 +80,53 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         try validate()
     }
 
+    init(merging base: Self, parents: [UUID], operations: [UUID], source: Data,
+         answers: [ReaderAINoteAnswerBlock], modifiedAt: Date) throws {
+        guard source.count <= Self.maximumBodyBytes, parents.count <= Self.maximumParents else { throw ReaderNoteError.tooLarge }
+        let id = Self.mergeID(noteID: base.noteID, base: base.id, operations: operations)
+        self.id = id
+        noteID = base.noteID
+        self.parents = parents.sorted { $0.uuidString < $1.uuidString }
+        title = base.title
+        createdAt = base.createdAt
+        self.modifiedAt = modifiedAt
+        formatVersion = base.formatVersion
+        self.source = source
+        sourceLength = source.count
+        sourceDigest = Data(SHA256.hash(data: source))
+        blocks = try Self.makeBlocks(source: source, previous: base, deterministicSeed: id)
+        aiAnswerBlocks = answers
+        appendHistory = .merge(base: base.id, operations: operations)
+        gitCommit = nil
+        privateNote = base.privateNote
+        try validate()
+    }
+
+    private static let maximumParents = 128
+
+    private static func mergeID(noteID: UUID, base: UUID, operations: [UUID]) -> UUID {
+        // The domain identifies the merge format. UUID fields are fixed at 16 bytes; the list has its own length.
+        var key = Data("reader-note-append-merge/1".utf8)
+        for value in [noteID, base] { withUnsafeBytes(of: value.uuid) { key.append(contentsOf: $0) } }
+        withUnsafeBytes(of: UInt64(operations.count).bigEndian) { key.append(contentsOf: $0) }
+        for operation in operations { withUnsafeBytes(of: operation.uuid) { key.append(contentsOf: $0) } }
+        return deterministicUUID(key)
+    }
+
+    private static func deterministicUUID(_ key: Data) -> UUID {
+        var bytes = Array(SHA256.hash(data: key).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x80
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+
     func validate() throws {
         guard formatVersion == 1, title.utf8.count <= 4096,
               gitCommit.map(Self.isGitCommit) ?? true,
               sourceLength == source.count, source.count <= Self.maximumBodyBytes,
               String(data: source, encoding: .utf8) != nil, sourceDigest == Data(SHA256.hash(data: source)),
-              !parents.contains(id), Set(parents).count == parents.count, parents.count <= 128,
+              !parents.contains(id), Set(parents).count == parents.count, parents.count <= Self.maximumParents,
               blocks.count <= Self.maximumBlocks, Set(blocks.map(\.id)).count == blocks.count
         else { throw ReaderFailure.invalidCloudData }
 
@@ -84,6 +144,25 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 throw ReaderFailure.invalidCloudData
             }
             end = answer.noteBytes.upperBound
+        }
+        switch appendHistory {
+        case .append(let base, let observed):
+            guard base != id, parents.count == 1, answers.last?.operation == id,
+                  answers.last?.noteBytes.upperBound == source.count else { throw ReaderFailure.invalidCloudData }
+            if let observed {
+                guard (2...Self.maximumParents).contains(observed.count), Set(observed).count == observed.count,
+                      !observed.contains(id), observed == observed.sorted(by: { $0.uuidString < $1.uuidString })
+                else { throw ReaderFailure.invalidCloudData }
+            }
+        case .merge(let base, let operations):
+            let set = Set(operations)
+            guard base != id, operations.count <= Self.maximumBlocks, operations.count == set.count,
+                  !set.contains(id), !set.contains(base), parents.count >= 2,
+                  parents.allSatisfy(set.contains), answers.suffix(operations.count).map(\.operation) == operations,
+                  id == Self.mergeID(noteID: noteID, base: base, operations: operations)
+            else { throw ReaderFailure.invalidCloudData }
+        case nil:
+            break
         }
     }
 
@@ -124,7 +203,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         return result
     }
 
-    private static func makeBlocks(source: Data, previous: Self?) throws -> [Block] {
+    private static func makeBlocks(source: Data, previous: Self?, deterministicSeed: UUID? = nil) throws -> [Block] {
         let ranges = blockRanges(in: source)
         guard ranges.count <= maximumBlocks else { throw ReaderNoteError.tooLarge }
         var known: [Data: [UUID]] = [:]
@@ -135,7 +214,10 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         }
         return ranges.map { range in
             let bytes = source.subdata(in: range)
-            return Block(id: known[bytes]?.popLast() ?? UUID(), start: range.lowerBound, end: range.upperBound)
+            let id = known[bytes]?.popLast() ?? deterministicSeed.map {
+                deterministicUUID(Data("reader-note-merge-block/1/\($0.uuidString)/\(range.lowerBound)".utf8))
+            } ?? UUID()
+            return Block(id: id, start: range.lowerBound, end: range.upperBound)
         }
     }
 }
@@ -146,14 +228,9 @@ struct ReaderPersonalNote: Identifiable, Sendable {
 
     var current: ReaderNoteRevision { versions[0] }
 
-    static func grouped(_ revisions: [ReaderNoteRevision]) -> [Self] {
-        Dictionary(grouping: revisions, by: \.noteID).compactMap { noteID, revisions in
-            var superseded = Set<UUID>()
-            let ids = Set(revisions.map(\.id))
-            for revision in revisions {
-                superseded.formUnion(revision.parents.filter { ids.contains($0) })
-            }
-            let versions = revisions.filter { !superseded.contains($0.id) }.sorted {
+    static func grouped(_ revisions: [ReaderNoteRevision]) throws -> [Self] {
+        try Dictionary(grouping: revisions, by: \.noteID).compactMap { noteID, revisions in
+            let versions = try ReaderNoteAppendGraph(revisions).versions.sorted {
                 if $0.modifiedAt != $1.modifiedAt { return $0.modifiedAt > $1.modifiedAt }
                 return $0.id.uuidString < $1.id.uuidString
             }
@@ -167,12 +244,14 @@ struct ReaderPersonalNote: Identifiable, Sendable {
 
 enum ReaderNoteError: LocalizedError {
     case tooLarge, unavailable, versionsChanged
+    case operationConflict(String)
 
     var errorDescription: String? {
         switch self {
         case .tooLarge: String(localized: "This note is too large to save. Split it into smaller notes.")
         case .unavailable: String(localized: "This note version is unavailable.")
         case .versionsChanged: String(localized: "The note versions changed. Review the available versions and try again.")
+        case .operationConflict: String(localized: "An incoming note revision conflicts with a saved revision. Your saved version is still available.")
         }
     }
 }
