@@ -2475,7 +2475,7 @@ struct ReaderLibraryTests {
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
-        precondition(descenderLift.map { $0.doubleValue > 0 && $0.doubleValue <= 22 * 0.055 } == true)
+        precondition(descenderLift.map { (22 * 0.06...22 * 0.08).contains($0.doubleValue) } == true)
         precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
         precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
         let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
@@ -3568,7 +3568,7 @@ struct ReaderLibraryTests {
             let oldL = ink(in: before, rect: lRect)
             precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
             let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
-            precondition((0.75...2).contains(displacement), "\(writingMode) g at offset \(g) moved \(displacement) pt toward the top")
+            precondition((1.75...2.75).contains(displacement), "\(writingMode) g at offset \(g) moved \(displacement) pt toward the top")
             precondition(oldG.map(\.x).min() == newG.map(\.x).min())
             precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
         }
