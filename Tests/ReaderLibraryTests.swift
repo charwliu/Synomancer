@@ -2367,7 +2367,7 @@ struct ReaderLibraryTests {
     private static func checkVerticalDescenderDrawing(in root: URL) throws {
         let styles = "body { writing-mode: vertical-rl; font-size: 32px; }"
         let markup = """
-        <html><head><style>\(styles)</style></head><body><p>甲 gl 乙</p></body></html>
+        <html><head><style>\(styles)</style></head><body><p>gl 甲 gl 乙</p></body></html>
         """
         let url = try makeEPUB(in: root, name: "Vertical Descenders", chapterMarkup: markup)
         let book = try ReaderEPUBPackage(file: url)
@@ -2413,18 +2413,21 @@ struct ReaderLibraryTests {
             }
             return points
         }
-        let g = (chapter.text.string as NSString).range(of: "gl").location
-        let gRect = layout.selectionRects(for: g..<(g + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-        let lRect = layout.selectionRects(for: (g + 1)..<(g + 2), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-        let gArea = gRect.union(gRect.offsetBy(dx: 0, dy: -3))
-        let oldG = ink(in: before, rect: gArea)
-        let newG = ink(in: after, rect: gArea)
-        let oldL = ink(in: before, rect: lRect)
-        precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
-        let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
-        precondition((0.75...2).contains(displacement), "Vertical g moved \(displacement) pt toward the top")
-        precondition(oldG.map(\.x).min() == newG.map(\.x).min())
-        precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
+        let text = chapter.text.string as NSString
+        for pair in [text.range(of: "gl"), text.range(of: "gl", options: .backwards)] {
+            let g = pair.location
+            let gRect = layout.selectionRects(for: g..<(g + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
+            let lRect = layout.selectionRects(for: (g + 1)..<(g + 2), onPage: 0)[0].insetBy(dx: -2, dy: 0)
+            let gArea = gRect.union(gRect.offsetBy(dx: 0, dy: -3))
+            let oldG = ink(in: before, rect: gArea)
+            let newG = ink(in: after, rect: gArea)
+            let oldL = ink(in: before, rect: lRect)
+            precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
+            let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
+            precondition((0.75...2).contains(displacement), "Vertical g at offset \(g) moved \(displacement) pt toward the top")
+            precondition(oldG.map(\.x).min() == newG.map(\.x).min())
+            precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
+        }
     }
 
     @MainActor

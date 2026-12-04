@@ -227,9 +227,9 @@ final class ReaderEPUBLayout {
         }
         if let image = page.image { drawImage(image, in: context) }
         for column in page.columns {
+            drawText(column, pageHeight: page.size.height, in: context)
             context.saveGState()
             context.clip(to: column.bounds)
-            drawText(column, pageHeight: page.size.height, in: context)
             for line in column.lines {
                 for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
                 for attachment in text.attachments(in: line.layoutRange) {
@@ -294,6 +294,10 @@ final class ReaderEPUBLayout {
         defer { context.restoreGState() }
         context.translateBy(x: 0, y: pageHeight)
         context.scaleBy(x: 1, y: -1)
+        let textBounds = CGRect(x: column.bounds.minX, y: pageHeight - column.bounds.maxY,
+                                width: column.bounds.width, height: column.bounds.height)
+        context.saveGState()
+        context.clip(to: textBounds)
         context.textMatrix = .identity
         if writingMode != .horizontal { context.setFillColor(CGColor(gray: 0, alpha: 0)) }
         if let frame = column.frame {
@@ -306,7 +310,11 @@ final class ReaderEPUBLayout {
             CTLineDraw(line.line, context)
             context.restoreGState()
         }
+        context.restoreGState()
         if writingMode != .horizontal {
+            // The top margin gives shifted glyphs at the start of a column room to draw.
+            context.clip(to: CGRect(x: textBounds.minX, y: textBounds.minY, width: textBounds.width,
+                                    height: pageHeight - textBounds.minY))
             for line in column.lines { drawLiftedDescenders(on: line, pageHeight: pageHeight, in: context) }
         }
     }
@@ -328,10 +336,7 @@ final class ReaderEPUBLayout {
             context.setFillColor(color)
             context.textMatrix = .identity
             // Negative inline displacement moves the rotated glyph toward the top of the page.
-            // At the column start the full glyph must stay inside the text clip.
-            let start = CTRunGetStringRange(run).location
-            let inline = CTLineGetOffsetForStringIndex(line.line, start, nil)
-            context.textPosition = CGPoint(x: -min(lift, max(0, inline)), y: 0)
+            context.textPosition = CGPoint(x: -lift, y: 0)
             CTRunDraw(run, context, CFRange())
         }
     }
