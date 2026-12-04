@@ -2154,6 +2154,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
+        try await checkNativeEPUBSpineSelection(in: root)
         try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
@@ -2213,6 +2214,118 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {
+        let source = root.appending(path: changed ? "Cross chapter changed" : "Cross chapter source")
+        let target = source.appendingPathExtension("epub")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        func write(_ value: String, _ path: String) throws { try Data(value.utf8).write(to: source.appending(path: path)) }
+        try write("application/epub+zip", "mimetype")
+        try write("""
+        <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>
+          <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/>
+        </rootfiles></container>
+        """, "META-INF/container.xml")
+        let chapters = ["start", "auxiliary", "middle", "finish"]
+        let manifest = chapters.map { #"<item id="\#($0)" href="\#($0).xhtml" media-type="application/xhtml+xml"/>"# }.joined()
+        let spine = chapters.map { #"<itemref idref="\#($0)" linear="\#($0 == "auxiliary" ? "no" : "yes")"/>"# }.joined()
+        try write("""
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="id">fixture.spine.selection</dc:identifier><dc:title>Cross chapter fixture</dc:title><dc:language>en</dc:language>
+          </metadata><manifest>\(manifest)</manifest><spine page-progression-direction="ltr">\(spine)</spine>
+        </package>
+        """, "book.opf")
+        let before = "Introduction. Begin selected text at the old stone bridge."
+        let middle = (1...90).map { index in
+            let marker = changed && index == 45 ? "changed" : "example"
+            return "<p>Middle panel \(index) contains its original \(marker) and precise line order.</p>"
+        }.joined()
+        let last = "Finish selected text by the harbor. The rest stays outside the annotation."
+        for (name, body) in zip(chapters, ["<p>\(before)</p>", "<p>Auxiliary footnote outside reading order.</p>", middle, "<p>\(last)</p>"]) {
+            try write(#"<html xmlns="http://www.w3.org/1999/xhtml"><body>\#(body)</body></html>"#, "\(name).xhtml")
+        }
+        try zipEPUB(target, source: source, entries: ["META-INF/container.xml", "book.opf"] + chapters.map { "\($0).xhtml" })
+        return target
+    }
+
+    private static func checkNativeEPUBSpineSelection(in root: URL) async throws {
+        let file = try makeSpineSelectionEPUB(in: root)
+        let book = try ReaderEPUBPackage(file: file)
+        let first = try book.chapter(at: 0)
+        let middle = try book.chapter(at: 2)
+        let last = try book.chapter(at: 3)
+        let lower = (first.text.string as NSString).range(of: "Begin").location
+        let upper = NSMaxRange((last.text.string as NSString).range(of: "harbor."))
+        let start = ReaderEPUBSpineSelection.Point(section: 0, offset: lower)
+        let end = ReaderEPUBSpineSelection.Point(section: 3, offset: upper)
+        let picked = try ReaderEPUBSpineSelection.location(from: end, to: start, in: book, revision: "same-edition")!
+        let original = "Begin selected text at the old stone bridge.\n\n" + middle.text.string
+            + "\n\nFinish selected text by the harbor."
+        precondition(picked.content.start == start && picked.content.text == original)
+        precondition(picked.content.fragments.map(\.section) == [0, 2, 3])
+        precondition(picked.content.range(in: 0) == lower..<first.text.length)
+        precondition(picked.content.range(in: 2) == 0..<middle.text.length && picked.content.range(in: 3) == 0..<upper)
+        precondition(picked.location.mayHaveTruncatedQuote)
+        let forward = try ReaderEPUBSpineSelection.location(from: start, to: end, in: book, revision: "same-edition")!
+        precondition(forward.location == picked.location)
+        let upToBoundary = try ReaderEPUBSpineSelection.location(from: start, to: .init(section: 2, offset: 0),
+                                                                in: book, revision: "same-edition")!
+        precondition(upToBoundary.location.epubRangeEnd == nil && upToBoundary.content.fragments.map(\.section) == [0])
+        precondition(ReaderEPUBAnchor.resolve(upToBoundary.location, in: first, revision: "same-edition") == lower..<first.text.length)
+        let afterBoundary = try ReaderEPUBSpineSelection.location(from: .init(section: 0, offset: first.text.length), to: end,
+                                                                 in: book, revision: "same-edition")!
+        precondition(afterBoundary.content.start == .init(section: 2, offset: 0))
+        precondition(afterBoundary.content.fragments.map(\.section) == [2, 3])
+        let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(picked.location))
+        let roundTrip = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "same-edition")
+        precondition(roundTrip?.text == original)
+        let wrongRevision = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "other-edition")
+        precondition(wrongRevision == nil)
+        let modified = try ReaderEPUBPackage(file: makeSpineSelectionEPUB(in: root, changed: true))
+        let stale = try ReaderEPUBSpineSelection.resolve(decoded, in: modified, revision: "same-edition")
+        precondition(stale == nil, "Matching endpoints cannot validate different text in the middle")
+        var wrongEndpoint = decoded
+        let endPoint = decoded.epubRangeEnd!
+        wrongEndpoint.epubRangeEnd = ReaderEPUBRangeEnd(selector: endPoint.selector, resource: "start.xhtml",
+                                                      spineID: endPoint.spineID, textDigest: endPoint.textDigest)
+        let wrong = try ReaderEPUBSpineSelection.resolve(wrongEndpoint, in: book, revision: "same-edition")
+        precondition(wrong == nil)
+        let tiny = try ReaderEPUBLayout(package: book, chapter: last, configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(textSize: 145)))
+        let selection = roundTrip!.range(in: 3)!
+        let page = tiny.pageIndex(forLogicalOffset: selection.lowerBound)!
+        precondition(!tiny.selectionRects(for: selection, onPage: page).isEmpty)
+
+        let publisher = ReaderLibrary(root: root.appending(path: "Spine Publisher"))
+        let receiver = ReaderLibrary(root: root.appending(path: "Spine Receiver"))
+        let imported = try await publisher.importBook(from: file)
+        _ = try await receiver.importBook(from: file)
+        var anchor = picked.location
+        anchor.publicationRevision = imported.id
+        let mark = ReaderTextMark(bookID: imported.id, location: anchor, color: .yellow, note: "Original")
+        try await publisher.saveTextMark(mark)
+        let create = try await publisher.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
+        try ReaderCloudMerge.decode(create)
+        _ = try await publisher.prepareCloudUpload(for: create)
+        try await publisher.acknowledgeCloudChange(create, systemFields: Data([1]))
+        _ = try await receiver.applyCloudCatalogPage([.init(change: create, systemFields: Data([1]))], account: "spine", checkpoint: Data([1]))
+        let received = try await receiver.textMarks(for: imported.id)
+        precondition(received == [mark])
+        try await receiver.updateTextMark(mark.id, note: "Edited on the receiving device", color: .blue)
+        let edit = try await receiver.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
+        _ = try await receiver.prepareCloudUpload(for: edit)
+        try await receiver.acknowledgeCloudChange(edit, systemFields: Data([2]))
+        _ = try await publisher.applyCloudCatalogPage([.init(change: edit, systemFields: Data([2]))], account: "spine", checkpoint: Data([1]))
+        let edited = try await publisher.textMarks(for: imported.id)
+        precondition(edited.map(\.id) == [mark.id] && edited[0].note == "Edited on the receiving device" && edited[0].location == anchor)
+        try await publisher.deleteTextMark(mark.id)
+        let deleted = try await publisher.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
+        precondition(deleted.payload == nil)
+        _ = try await receiver.applyCloudCatalogPage([.init(change: deleted, systemFields: Data([3]))], account: "spine", checkpoint: Data([2]))
+        let remaining = try await receiver.textMarks(for: imported.id)
+        precondition(remaining.isEmpty)
+        print("Native EPUB cross-spine anchors, full excerpt validation, single-record edits and deletion passed")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {

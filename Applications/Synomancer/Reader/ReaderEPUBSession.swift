@@ -16,6 +16,24 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let target: ReaderEPUBReference?
     }
 
+    private struct SelectionDrag {
+        let id = UUID()
+        let section: Int
+        let initial: Range<Int>
+        var focus: ReaderEPUBSpineSelection.Point
+        var finished = false
+
+        var anchor: ReaderEPUBSpineSelection.Point {
+            let lower = ReaderEPUBSpineSelection.Point(section: section, offset: initial.lowerBound)
+            return focus < lower ? .init(section: section, offset: initial.upperBound) : lower
+        }
+    }
+
+    private struct VerifiedSpineMark {
+        let location: ReaderLocation
+        let ranges: [Int: Range<Int>]
+    }
+
     let speechID = UUID()
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
@@ -65,12 +83,18 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var forward: [Address] = []
     private var navigationID = UUID()
     private var sessionID = UUID()
+    private var markReloadID = UUID()
+    private var selectionDrag: SelectionDrag?
+    private var selectionTurning = false
+    private var selectedSpine: ReaderEPUBSpineSelection.Resolved?
+    private var verifiedSpineMarks: [String: VerifiedSpineMark] = [:]
     private var updateLocation: ((ReaderLocation, Bool, Bool) -> Void)?
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
+    @ObservationIgnored private var selectionTask: Task<Void, Never>?
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?) {
         self.library = library
@@ -106,12 +130,18 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
     var curlsPages: Bool { appearance.pageTurnEffect != .instant }
     var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
+    var supportsSpineSelection: Bool { package is ReaderEPUBPackage && !fixed }
+    var draggingSpineSelection: Bool { selectionDrag != nil }
     private func updateHighlights() {
         highlights = chapter.map { highlights(in: $0) } ?? []
     }
 
     func highlights(in chapter: ReaderEPUBChapter) -> [ReaderEPUBLayout.Highlight] {
         marks.compactMap { mark in
+            if mark.location.epubRangeEnd != nil {
+                guard let range = verifiedSpineMarks[mark.id]?.ranges[chapter.spineIndex] else { return nil }
+                return .init(range: range, color: mark.color)
+            }
             guard section(for: mark.location) == chapter.spineIndex,
                   let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
                   !range.isEmpty else { return nil }
@@ -234,6 +264,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         spineByPath.removeAll()
         spineByID.removeAll()
         highlights.removeAll()
+        marks.removeAll()
+        verifiedSpineMarks.removeAll()
         clearSelection()
     }
 
@@ -286,7 +318,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func turnWithArrow(_ right: Bool) {
-        if selection == nil { turnFromEdge(right) }
+        if selection == nil, selectionDrag == nil { turnFromEdge(right) }
     }
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
@@ -306,13 +338,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func pageScrolled(to index: Int) {
         guard ready, index != pageIndex, layout?.pages.indices.contains(index) == true else { return }
+        if selectionDrag != nil {
+            let advance = index > pageIndex
+            setPage(index, reading: false, programmatic: false, preservingSelection: true)
+            includePageBoundary(advance: advance)
+            return
+        }
         cancelNavigation()
         setPage(index, reading: true, programmatic: false)
     }
 
-    private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true) {
+    private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true, preservingSelection: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
-        clearSelection()
+        if !preservingSelection { clearSelection() }
         pageIndex = index
         let offset = layout.logicalRange(onPage: index)?.lowerBound ?? 0
         address = Address(section: layout.chapter.spineIndex, offset: offset)
@@ -347,11 +385,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @discardableResult
     private func move(to destination: Address, chapter loaded: ReaderEPUBChapter? = nil, token: UUID, recordHistory: Bool, reading: Bool,
-                      right: Bool? = nil) async throws -> ReaderLocation? {
+                      right: Bool? = nil, preservingSelection: Bool = false) async throws -> ReaderLocation? {
         guard let package else { throw CancellationError() }
         let chapter: ReaderEPUBChapter
         if let loaded { chapter = loaded }
         else { chapter = try await self.chapter(for: destination.section) }
+        if preservingSelection, chapter.isFixedPage { throw CancellationError() }
         let desired = spreadPlan(for: chapter)
         if let partner = desired?.sections.first(where: { $0 != chapter.spineIndex }), retainedChapter(for: partner) == nil {
             let loaded = try? await Self.readChapter(partner, package, lease: readingLease)
@@ -370,7 +409,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if back.count > 100 { back.removeFirst() }
             forward.removeAll()
         }
-        clearSelection()
+        if !preservingSelection { clearSelection() }
         companionTask?.cancel()
         zoomFocus = nil
         install(next, spread: spread, at: resolved, turnRight: right)
@@ -416,6 +455,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelNavigation()
         let token = navigationID
         do {
+            if location.epubRangeEnd != nil {
+                guard let span = try await resolveSpineSelection(location), token == navigationID else {
+                    if token == navigationID { showMissingPosition() }
+                    return nil
+                }
+                return try await move(to: Address(section: span.start.section, offset: span.start.offset), token: token,
+                                      recordHistory: true, reading: recordsReading)
+            }
             let chapter = try await chapter(for: index)
             try Task.checkCancellation()
             guard token == navigationID else { return nil }
@@ -699,6 +746,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let requestedRange = range, !requestedRange.isEmpty else { if page === layout { clearSelection() }; return }
         guard activate(page), let chapter, let package else { return }
         let range = chapter.expandingFormulas(in: requestedRange)
+        selectedSpine = nil
         selection = range
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
                                                       spineID: package.spine[chapter.spineIndex].resource.id,
@@ -712,7 +760,95 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
+    func beginSpineSelection(_ range: Range<Int>, on page: ReaderEPUBLayout) {
+        guard supportsSpineSelection, layout === page else { return }
+        cancelNavigation()
+        clearSelection()
+        let section = page.chapter.spineIndex
+        selectionDrag = SelectionDrag(section: section, initial: range, focus: .init(section: section, offset: range.upperBound))
+        updateSelectionPreview()
+    }
+
+    func extendSpineSelection(to offset: Int, on page: ReaderEPUBLayout) {
+        guard layout === page, selectionDrag?.finished == false, !selectionTurning else { return }
+        selectionDrag?.focus = .init(section: page.chapter.spineIndex, offset: offset)
+        updateSelectionPreview()
+    }
+
+    func turnDuringSelection(advance: Bool) {
+        guard let drag = selectionDrag, !drag.finished, !selectionTurning, let layout else { return }
+        let next = pageIndex + (advance ? 1 : -1)
+        if layout.pages.indices.contains(next) {
+            setPage(next, reading: false, preservingSelection: true)
+            includePageBoundary(advance: advance)
+        } else if let section = neighbor(forward: advance) {
+            selectionTurning = true
+            enqueue { session, token in
+                defer {
+                    if session.selectionDrag?.id == drag.id {
+                        session.selectionTurning = false
+                        if session.selectionDrag?.finished == true { session.finishSpineSelection() }
+                    }
+                }
+                try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max), token: token,
+                                       recordHistory: false, reading: false, preservingSelection: true)
+                session.includePageBoundary(advance: advance)
+            }
+        }
+    }
+
+    private func includePageBoundary(advance: Bool) {
+        guard let layout, let range = layout.logicalRange(onPage: pageIndex) else { return }
+        selectionDrag?.focus = .init(section: layout.chapter.spineIndex, offset: advance ? range.lowerBound : range.upperBound)
+        updateSelectionPreview()
+    }
+
+    private func updateSelectionPreview() {
+        guard let drag = selectionDrag, let chapter else { return }
+        selection = ReaderEPUBSpineSelection.visibleRange(from: drag.anchor, to: drag.focus, in: chapter)
+    }
+
+    func finishSpineSelection() {
+        guard let drag = selectionDrag else { return }
+        if selectionTurning { selectionDrag?.finished = true; return }
+        if drag.anchor.section == drag.focus.section {
+            selectionDrag = nil
+            if let layout { select(selection, on: layout) }
+            return
+        }
+        guard selectionTask == nil, let epub = package as? ReaderEPUBPackage else { return }
+        selectionDrag?.finished = true
+        selectionTask = Task { [weak self, revision, readingLease] in
+            do {
+                let resolved = try await Self.buildSpineSelection(from: drag.anchor, to: drag.focus, in: epub,
+                                                                  revision: revision, lease: readingLease)
+                guard let self, self.selectionDrag?.id == drag.id, !Task.isCancelled else { return }
+                self.selectionTask = nil
+                self.selectionDrag = nil
+                if let resolved {
+                    self.selectedLocation = resolved.location
+                    self.selectedSpine = resolved.content
+                    self.selection = self.chapter.flatMap { resolved.content.range(in: $0.spineIndex) }
+                } else { self.clearSelection() }
+            } catch {
+                guard let self, self.selectionDrag?.id == drag.id, !Task.isCancelled else { return }
+                self.clearSelection()
+                self.positionError = error.localizedDescription
+            }
+        }
+    }
+
+    func cancelSpineSelection() {
+        if selectionDrag != nil { clearSelection() }
+    }
+
     private func clearSelection() {
+        if selectionTurning { cancelNavigation() }
+        selectionTurning = false
+        selectionDrag = nil
+        selectionTask?.cancel()
+        selectionTask = nil
+        selectedSpine = nil
         selection = nil
         selectedLocation = nil
     }
@@ -752,6 +888,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func readAloud(selection: String? = nil) {
         guard let chapter, let address else { return }
         speechError = nil
+        if let selection, selection == selectedLocation?.selector, let selectedSpine {
+            let segments = selectedSpine.fragments.map { SpeechSynthesizer.ReadingSegment(text: $0.text, language: $0.language) }
+            do { try SpeechSynthesizer.shared.read(segments, for: speechID) }
+            catch { speechError = error.localizedDescription }
+            return
+        }
         let range = selection.flatMap { chapter.logicalRange(for: $0) } ?? (address.offset..<chapter.text.length)
         let text = chapter.text.string as NSString
         let segments = chapter.text.paragraphs.compactMap { paragraph -> SpeechSynthesizer.ReadingSegment? in
@@ -814,12 +956,23 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func reloadMarks() async {
         guard ready, let book else { return }
         let id = sessionID
+        let ticket = UUID()
+        markReloadID = ticket
         do {
             let updated = try await library.textMarks(for: book.id).sorted { $0.id < $1.id }
-            if id == sessionID, marks != updated {
-                marks = updated
-                updateHighlights()
+            guard id == sessionID, ticket == markReloadID, marks != updated else { return }
+            var verified: [String: VerifiedSpineMark] = [:]
+            for mark in updated where mark.location.epubRangeEnd != nil {
+                if let cached = verifiedSpineMarks[mark.id], cached.location == mark.location { verified[mark.id] = cached }
+                else if let result = try? await resolveSpineSelection(mark.location) {
+                    let ranges = Dictionary(uniqueKeysWithValues: result.fragments.map { ($0.section, $0.range) })
+                    verified[mark.id] = VerifiedSpineMark(location: mark.location, ranges: ranges)
+                }
+                guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
             }
+            marks = updated
+            verifiedSpineMarks = verified
+            updateHighlights()
         } catch {
             if id == sessionID { markError = error.localizedDescription }
         }
@@ -863,6 +1016,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func selectionText(_ selector: String) async -> String? {
+        if selector == selectedLocation?.selector, let selectedSpine { return selectedSpine.text }
         guard let chapter, let range = chapter.logicalRange(for: selector), !range.isEmpty else { return nil }
         return (chapter.text.string as NSString).substring(with: NSRange(range))
     }
@@ -874,7 +1028,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         for mark in marks.sorted(by: { ($0.createdAt, $0.id) < ($1.createdAt, $1.id) }) {
             try Task.checkCancellation()
             var quote: String?
-            if let index = section(for: mark.location) {
+            if mark.location.epubRangeEnd != nil {
+                quote = try? await resolveSpineSelection(mark.location)?.text
+            } else if let index = section(for: mark.location) {
                 let source: ReaderEPUBChapter?
                 if let cached, cached.spineIndex == index { source = cached }
                 else { source = try? await chapter(for: index); cached = source }
@@ -896,6 +1052,24 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func clearSpeechError() { speechError = nil }
     func clearMarkError() { markError = nil }
     func clearSearchNavigationError() { searchNavigationError = nil }
+
+    private func resolveSpineSelection(_ location: ReaderLocation) async throws -> ReaderEPUBSpineSelection.Resolved? {
+        guard let epub = package as? ReaderEPUBPackage else { return nil }
+        return try await Self.readSpineSelection(location, in: epub, revision: revision, lease: readingLease)
+    }
+
+    @concurrent
+    private static func buildSpineSelection(from start: ReaderEPUBSpineSelection.Point, to end: ReaderEPUBSpineSelection.Point,
+                                            in package: ReaderEPUBPackage, revision: String, lease: ReaderReadingLease?) async throws
+        -> (location: ReaderLocation, content: ReaderEPUBSpineSelection.Resolved)? {
+        try withExtendedLifetime(lease) { try ReaderEPUBSpineSelection.location(from: start, to: end, in: package, revision: revision) }
+    }
+
+    @concurrent
+    private static func readSpineSelection(_ location: ReaderLocation, in package: ReaderEPUBPackage, revision: String,
+                                           lease: ReaderReadingLease?) async throws -> ReaderEPUBSpineSelection.Resolved? {
+        try withExtendedLifetime(lease) { try ReaderEPUBSpineSelection.resolve(location, in: package, revision: revision) }
+    }
 
     @concurrent
     private static func readPackage(_ file: URL, format: ReaderFormat) async throws

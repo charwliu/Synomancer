@@ -74,6 +74,7 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var reachedPublicationEnd: Bool?
     var pagePoint: ReaderPagePoint?
     var kf8Source: ReaderKF8SourceRange?
+    var epubRangeEnd: ReaderEPUBRangeEnd?
 
     var mayHaveTruncatedQuote: Bool {
         guard let quote else { return false }
@@ -81,6 +82,13 @@ struct ReaderLocation: Codable, Equatable, Sendable {
         // Before quoteExtent, a selection stored at most 768 UTF-16 units.
         return quoteExtent.map { $0.length > count } ?? (count == 768)
     }
+}
+
+struct ReaderEPUBRangeEnd: Codable, Equatable, Sendable {
+    let selector: String
+    let resource: String
+    let spineID: String
+    let textDigest: String
 }
 
 struct ReaderKF8SourcePoint: Codable, Equatable, Sendable {

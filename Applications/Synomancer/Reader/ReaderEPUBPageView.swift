@@ -101,7 +101,7 @@ struct ReaderEPUBPageView: View {
         table == nil ? layout.formula(at: point, onPage: index) : layout.tableFormula(at: point, onPage: index)
     }
 
-    fileprivate func word(at point: CGPoint) -> Range<Int>? {
+    func word(at point: CGPoint) -> Range<Int>? {
         if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
         let text = layout.chapter.text.string as NSString

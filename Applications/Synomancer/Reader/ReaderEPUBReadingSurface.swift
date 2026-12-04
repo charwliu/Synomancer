@@ -1,6 +1,23 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 struct ReaderEPUBReadingSurface: View {
+    private static let selectionSpace = "EPUB selection viewport"
+
+    private struct PageAddress: Hashable, Sendable {
+        let layout: ObjectIdentifier
+        let page: Int
+    }
+
+    private struct PageFrames: PreferenceKey {
+        static let defaultValue: [PageAddress: CGRect] = [:]
+        static func reduce(value: inout [PageAddress: CGRect], nextValue: () -> [PageAddress: CGRect]) {
+            value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+        }
+    }
+
     let session: ReaderEPUBSession
     let acceptsArrows: Bool
     let pageMode: Bool
@@ -11,6 +28,12 @@ struct ReaderEPUBReadingSurface: View {
     @State private var fixedVisible = CGRect.zero
     @State private var userScrolling = false
     @State private var expandedFormula: ReaderEPUBFormulaDetail?
+    @State private var pageFrames: [PageAddress: CGRect] = [:]
+    @State private var surfaceSize = CGSize.zero
+    @State private var trackingDrag = false
+    @State private var edgeDirection: Bool?
+    @State private var edgeTask: Task<Void, Never>?
+    @GestureState private var gestureActive = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -30,10 +53,34 @@ struct ReaderEPUBReadingSurface: View {
             }
             .clipped()
         }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { session.setViewport($0) }
+        .coordinateSpace(name: Self.selectionSpace)
+        .onPreferenceChange(PageFrames.self) { pageFrames = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            surfaceSize = size
+            session.setViewport(size)
+        }
+        #if os(iOS)
+        .simultaneousGesture(spineSelectionGesture, including: acceptsArrows && session.supportsSpineSelection ? .all : .none)
+        .onChange(of: gestureActive) { _, active in
+            if !active, trackingDrag {
+                Task { @MainActor in
+                    await Task.yield()
+                    if !gestureActive, trackingDrag { finishDrag(cancelled: true) }
+                }
+            }
+        }
+        #endif
+        .onDisappear { finishDrag(cancelled: true) }
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
         .sheet(item: $expandedFormula) { $0 }
         #if os(macOS)
+        .background {
+            if acceptsArrows, session.supportsSpineSelection {
+                ReaderEPUBMouseSelection(changed: { start, current in updateDrag(from: start, to: current, beginsAtWord: false) },
+                                         finished: { finishDrag() }, cancelled: { finishDrag(cancelled: true) },
+                                         hasDraft: { session.draggingSpineSelection })
+            }
+        }
         .background {
             ReaderTrackpadPageInput(enabled: acceptsArrows && (session.fixed ? fixedFitsHorizontally : pageMode),
                                     canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
@@ -41,7 +88,7 @@ struct ReaderEPUBReadingSurface: View {
         #endif
     }
 
-    private func page(_ layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageView {
+    private func page(_ layout: ReaderEPUBLayout, index: Int) -> some View {
         var page = ReaderEPUBPageView(layout: layout, index: index)
         if layout === session.layout {
             page.selection = session.selection
@@ -53,13 +100,91 @@ struct ReaderEPUBReadingSurface: View {
         page.onImageHit = { session.tapImage(at: $0, on: layout) }
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
-        page.onSelection = { session.select($0, on: layout) }
+        page.onSelection = { if !session.draggingSpineSelection { session.select($0, on: layout) } }
         if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode,
            layout.pages[index].table?.needsHorizontalScroll != true {
             page.onSwipe = { session.turnWithArrow($0) }
         }
         if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
-        return page
+        return page.background {
+            if layout.pages[index].table == nil, !layout.chapter.isFixedPage {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: PageFrames.self, value: [
+                        PageAddress(layout: ObjectIdentifier(layout), page: index): geometry.frame(in: .named(Self.selectionSpace))
+                    ])
+                }
+            }
+        }
+    }
+
+    #if os(iOS)
+    private var spineSelectionGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.42, maximumDistance: 12)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.selectionSpace)))
+            .updating($gestureActive) { value, active, _ in
+                if case .second(true, _) = value { active = true }
+            }
+            .onChanged { value in
+                if case .second(true, let drag?) = value {
+                    updateDrag(from: drag.startLocation, to: drag.location, beginsAtWord: true)
+                }
+            }
+            .onEnded { _ in finishDrag() }
+    }
+    #endif
+
+    private func pagePoint(at position: CGPoint, in layout: ReaderEPUBLayout) -> (index: Int, point: CGPoint)? {
+        let identity = ObjectIdentifier(layout)
+        guard let (key, frame) = pageFrames.first(where: { $0.key.layout == identity && $0.value.contains(position) }) else { return nil }
+        return (key.page, CGPoint(x: position.x - frame.minX, y: position.y - frame.minY))
+    }
+
+    private func updateDrag(from origin: CGPoint, to current: CGPoint, beginsAtWord: Bool) {
+        guard let layout = session.layout else { return }
+        if !trackingDrag {
+            guard let start = pagePoint(at: origin, in: layout) else { return }
+            let initial: Range<Int>?
+            if beginsAtWord { initial = ReaderEPUBPageView(layout: layout, index: start.index).word(at: start.point) }
+            else { initial = layout.hit(at: start.point, onPage: start.index).map { $0.logicalOffset..<$0.logicalOffset } }
+            guard let initial else { return }
+            session.beginSpineSelection(initial, on: layout)
+            trackingDrag = session.draggingSpineSelection
+        }
+        guard trackingDrag else { return }
+        if let position = pagePoint(at: current, in: layout), let hit = layout.hit(at: position.point, onPage: position.index) {
+            session.extendSpineSelection(to: hit.logicalOffset, on: layout)
+        }
+        let horizontal = pageMode || layout.writingMode != .horizontal
+        let reversed = horizontal && (pageMode ? session.progress?.rightToLeft == true : layout.writingMode == .verticalRightToLeft)
+        let coordinate = horizontal ? current.x : current.y
+        let extent = horizontal ? surfaceSize.width : surfaceSize.height
+        let advance: Bool? = coordinate < 24 ? reversed : coordinate > extent - 24 ? !reversed : nil
+        trackEdge(advance)
+    }
+
+    private func trackEdge(_ advance: Bool?) {
+        guard edgeDirection != advance else { return }
+        edgeTask?.cancel()
+        edgeDirection = advance
+        guard let advance else { return }
+        edgeTask = Task { @MainActor in
+            while trackingDrag, !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(420)) }
+                catch { return }
+                session.turnDuringSelection(advance: advance)
+            }
+        }
+    }
+
+    private func finishDrag(cancelled: Bool = false) {
+        trackEdge(nil)
+        guard trackingDrag else {
+            if cancelled { session.cancelSpineSelection() }
+            return
+        }
+        trackingDrag = false
+        if cancelled { session.cancelSpineSelection() }
+        else { session.finishSpineSelection() }
     }
 
     private var currentTableScrolls: Bool {
@@ -190,3 +315,82 @@ private struct ReaderEPUBFormulaDetail: View, Identifiable {
 
     private func adjust(by amount: CGFloat) { scale = min(4, max(0.25, scale * amount)) }
 }
+
+#if os(macOS)
+/// The window-level monitor keeps a single mouse drag alive when a page's NSView is replaced.
+private struct ReaderEPUBMouseSelection: NSViewRepresentable {
+    let changed: (CGPoint, CGPoint) -> Void
+    let finished: () -> Void
+    let cancelled: () -> Void
+    let hasDraft: () -> Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> Surface {
+        let view = Surface(frame: .zero)
+        context.coordinator.view = view
+        context.coordinator.start()
+        return view
+    }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        context.coordinator.callbacks = self
+    }
+
+    static func dismantleNSView(_ view: Surface, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
+    final class Surface: NSView {
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    @MainActor
+    final class Coordinator {
+        weak var view: Surface?
+        var callbacks: ReaderEPUBMouseSelection?
+        private var monitor: Any?
+        private var origin: CGPoint?
+
+        func start() {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) {
+                [weak self] event in
+                guard let self else { return event }
+                return self.receive(event)
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            origin = nil
+        }
+
+        private func receive(_ event: NSEvent) -> NSEvent? {
+            guard let view, let callbacks, let window = view.window, event.window == window,
+                  !view.isHiddenOrHasHiddenAncestor else { return event }
+            let point = view.convert(event.locationInWindow, from: nil)
+            switch event.type {
+            case .leftMouseDown:
+                origin = view.bounds.contains(point) ? point : nil
+            case .leftMouseDragged:
+                if let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 {
+                    callbacks.changed(origin, point)
+                }
+            case .leftMouseUp:
+                let selected = callbacks.hasDraft()
+                if origin != nil { callbacks.finished() }
+                origin = nil
+                if selected { return nil }
+            case .keyDown where event.keyCode == 53 && callbacks.hasDraft():
+                callbacks.cancelled()
+                origin = nil
+                return nil
+            default: break
+            }
+            return event
+        }
+    }
+}
+#endif

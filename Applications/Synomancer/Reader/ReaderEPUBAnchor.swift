@@ -23,21 +23,28 @@ enum ReaderEPUBAnchor {
             result.sectionProgression = progress
             result.reachedPublicationEnd = reachedEnd
         } else {
-            let quote = normalize(text.substring(with: NSRange(range)))
-            let units = quote.utf16.count
-            guard units > 0 else { return nil }
-            result.quote = slice(quote as NSString, 0..<fullLimit)
-            if units > fullLimit || units == legacyLimit {
-                result.quoteExtent = .init(length: units, tail: slice(quote as NSString, max(0, units - 96)..<units),
-                                           checksum: checksum(quote.utf16))
-            }
+            guard setQuote(text.substring(with: NSRange(range)), on: &result) else { return nil }
             result.prefix = slice(text, max(0, offset - 72)..<offset)
             result.suffix = slice(text, range.upperBound..<min(length, range.upperBound + 72))
         }
         return result
     }
 
+    @discardableResult
+    static func setQuote(_ value: String, on location: inout ReaderLocation) -> Bool {
+        let quote = normalize(value)
+        let units = quote.utf16.count
+        guard units > 0 else { return false }
+        location.quote = slice(quote as NSString, 0..<fullLimit)
+        if units > fullLimit || units == legacyLimit {
+            location.quoteExtent = .init(length: units, tail: slice(quote as NSString, max(0, units - 96)..<units),
+                                         checksum: checksum(quote.utf16))
+        }
+        return true
+    }
+
     static func resolve(_ anchor: ReaderLocation, in chapter: ReaderEPUBChapter, revision: String) -> Range<Int>? {
+        guard anchor.epubRangeEnd == nil else { return nil }
         let original = anchor.publicationRevision == nil || anchor.publicationRevision == revision
         let quote = normalize(anchor.quote ?? "")
         let text = chapter.text.string as NSString

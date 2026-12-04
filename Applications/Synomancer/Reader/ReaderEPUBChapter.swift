@@ -154,11 +154,26 @@ struct ReaderEPUBChapter: Sendable {
         return ReaderEPUBCFI(package: packageSteps, start: start, end: endpoint(upper)).selector
     }
 
+    func pointSelector(at offset: Int, affinity: ReaderEPUBAffinity) -> String? {
+        guard text.isScalarBoundary(offset), let point = text.sourcePoint(at: offset, affinity: affinity) else { return nil }
+        let cfi = ReaderEPUBCFI(package: packageSteps, start: endpoint(point)).selector
+        return logicalPoint(for: cfi, affinity: affinity) == offset ? cfi : nil
+    }
+
+    func logicalPoint(for selector: String, affinity: ReaderEPUBAffinity) -> Int? {
+        guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil, matchesPackage(cfi) else { return nil }
+        return logicalOffset(of: cfi.start, affinity: affinity)
+    }
+
+    private func matchesPackage(_ cfi: ReaderEPUBCFI) -> Bool {
+        cfi.package.count == packageSteps.count && zip(cfi.package, packageSteps).allSatisfy { saved, actual in
+            saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
+        }
+    }
+
     func logicalRange(for selector: String) -> Range<Int>? {
-        guard let cfi = ReaderEPUBCFI(selector), cfi.package.count == packageSteps.count,
-              zip(cfi.package, packageSteps).allSatisfy({ saved, actual in
-                  saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
-              }), let start = logicalOffset(of: cfi.start, affinity: .after) else { return nil }
+        guard let cfi = ReaderEPUBCFI(selector), matchesPackage(cfi),
+              let start = logicalOffset(of: cfi.start, affinity: .after) else { return nil }
         guard let end = cfi.end else { return start..<start }
         guard let finish = logicalOffset(of: end, affinity: .before), start < finish else { return nil }
         return start..<finish
