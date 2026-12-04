@@ -381,7 +381,7 @@ struct ReaderEPUBTypography {
         let descent = -bounds.minY
         // Ignore tiny optical overshoots on round letters and keep the optical lift subtle.
         guard descent.isFinite, descent > em * 0.04 else { return 0 }
-        return min(descent * 0.65, em * 0.125)
+        return min(descent * 0.75, em * 0.15)
     }
 
     private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {

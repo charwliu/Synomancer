@@ -3206,7 +3206,7 @@ struct ReaderLibraryTests {
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
-        precondition(descenderLift.map { (22 * 0.105...22 * 0.125).contains($0.doubleValue) } == true)
+        precondition(descenderLift.map { (22 * 0.13...22 * 0.15).contains($0.doubleValue) } == true)
         precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
         precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
         let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
@@ -4645,12 +4645,12 @@ struct ReaderLibraryTests {
             let l = NSMaxRange(pair) - 1
             let descenderRect = layout.selectionRects(for: descender..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let area = descenderRect.union(descenderRect.offsetBy(dx: 0, dy: -4))
+            let lift = original.attributed.attribute(ReaderEPUBTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
+            let area = descenderRect.union(descenderRect.offsetBy(dx: 0, dy: -lift))
             let oldInk = ink(in: before, rect: area)
             let newInk = ink(in: after, rect: area)
             let oldL = ink(in: before, rect: lRect)
             precondition(!oldInk.isEmpty && !newInk.isEmpty && !oldL.isEmpty)
-            let lift = original.attributed.attribute(ReaderEPUBTypography.verticalDescenderLift, at: descender, effectiveRange: nil) as! CGFloat
             let top = (oldInk.map(\.y).min()! - newInk.map(\.y).min()!) / CGFloat(scale)
             let bottom = (oldInk.map(\.y).max()! - newInk.map(\.y).max()!) / CGFloat(scale)
             precondition(abs(top - lift) <= 0.5 && abs(bottom - lift) <= 0.5,
