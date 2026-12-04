@@ -18,7 +18,7 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 
 sources=(
-    ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
+    ReaderAIAnswer ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
     ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
@@ -35,7 +35,8 @@ for source in "${sources[@]}"; do
 done
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
-    Tests/ReaderLibraryTests.swift Applications/Synomancer/Services/SpeechReadingStream.swift \
+    Tests/ReaderLibraryTests.swift Applications/Synomancer/Services/AssistantMessageContent.swift \
+    Applications/Synomancer/Services/SpeechReadingStream.swift \
     "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
 
 if [[ "${1:-}" == "--full-volume" && "$#" -eq 1 ]]; then

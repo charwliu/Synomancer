@@ -2659,7 +2659,36 @@ struct ReaderLibraryTests {
         let next = try await continuation.load(first.end)!
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
+        try checkAIAnswerSource()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkAIAnswerSource() throws {
+        let markdown = "    code $literal$  \r\n\r\n## 结果 🚄 Cafe\u{0301}\r\n\r\n分数 $\\frac{x_i^2}{\\sqrt{y+1}}$。\r\n\r\n"
+            + "\\[\r\n\\begin{bmatrix}\r\nα & 2 \\\\\r\n3 & β\r\n\\end{bmatrix}\r\n\\]\r\n"
+        let frame = "<think>\r\n推理内容\r\n</think>\r\n"
+        let question = "求均值 <检查>\n解释结果"
+        let answer = ReaderAIAnswer(completedMessage: frame + markdown, question: question)!
+        precondition(answer.source == Data(markdown.utf8) && answer.document.source.utf8.elementsEqual(markdown.utf8))
+        precondition(answer.suggestedTitle.utf8.elementsEqual("结果 🚄 Cafe\u{0301}".utf8))
+        precondition(answer.document.blocks.flatMap(\.runs).filter { $0.formula?.expression != nil }.count == 2)
+        precondition(answer.document.text.contains("code $literal$") && !answer.document.text.contains("推理内容"))
+        let note = "现有公式 $x^2$。  \r\n\r\n"
+        let insertion = try answer.appending(to: note)
+        let bytes = Data(insertion.markdown.utf8)
+        precondition(bytes.prefix(note.utf8.count) == Data(note.utf8) && bytes.subdata(in: insertion.answerBytes) == answer.source)
+        let appended = ReaderMarkdownDocument(insertion.markdown)
+        precondition(appended.blocks.flatMap(\.runs).filter { $0.formula?.expression != nil }.count == 3)
+        precondition(appended.text.contains("求均值 <检查> 解释结果"))
+        do {
+            _ = try answer.appending(to: "旧段落\r\n\r\n  ```swift\r\nlet value = 1\r\n")
+            preconditionFailure("Appending inside an open code fence was permitted")
+        } catch ReaderAIAnswer.InsertionError.openCodeFence(let line) {
+            precondition(line == 3)
+        }
+        let closed = try answer.appending(to: "旧段落\n~~~\ncode\n~~~~ \n")
+        precondition(Data(closed.markdown.utf8).subdata(in: closed.answerBytes) == answer.source)
+        print("Reader AI answer preserved decoded Markdown bytes for preview, new notes and appended blocks")
     }
 
     @MainActor

@@ -36,10 +36,11 @@ struct ReaderMarkdownPreview: View {
             GeometryReader { size in
                 ReaderMarkdownTextView(document: document, bodySize: bodySize, width: size.size.width,
                                        colorScheme: colorScheme, viewport: viewport,
-                                       selectionChanged: { selection = $0 }) { [displayedSource = document.source] command in
+                                       selectionChanged: { selection = $0 },
+                                       perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }
+                })
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
@@ -105,6 +106,25 @@ struct ReaderMarkdownPreview: View {
     }
 }
 
+/// The surrounding conversation owns scrolling. A completed answer uses the
+/// same selectable text and equation attachments as the note preview.
+struct ReaderMarkdownAnswerView: View {
+    let document: ReaderMarkdownDocument
+
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var width: CGFloat = 320
+
+    var body: some View {
+        ReaderMarkdownTextView(document: document, bodySize: bodySize, width: width,
+                               colorScheme: colorScheme, viewport: nil, selectionChanged: nil, perform: nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self, of: { $0.size.width.rounded(.down) }) { width in
+                if width > 0 { self.width = width }
+            }
+    }
+}
+
 private enum ReaderMarkdownCommand {
     case translate(NSRange), readSelection(NSRange), readFromHere(Int)
 }
@@ -120,9 +140,9 @@ private struct ReaderMarkdownTextView {
     let bodySize: CGFloat
     let width: CGFloat
     let colorScheme: ColorScheme
-    let viewport: ReaderMarkdownViewport
-    let selectionChanged: (NSRange) -> Void
-    let perform: (ReaderMarkdownCommand) -> Void
+    let viewport: ReaderMarkdownViewport?
+    let selectionChanged: ((NSRange) -> Void)?
+    let perform: ((ReaderMarkdownCommand) -> Void)?
 
     private func renderedText() -> NSAttributedString {
         let result = NSMutableAttributedString(string: document.text)
@@ -230,9 +250,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var settings: ReaderMarkdownTextView?
         var source: Data?
+        var sizingContainer: NSTextContainer?
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            if let view = notification.object as? NSTextView { settings?.selectionChanged(view.selectedRange()) }
+            if let view = notification.object as? NSTextView { settings?.selectionChanged?(view.selectedRange()) }
         }
     }
 
@@ -247,6 +268,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
+            guard perform != nil else { return super.menu(for: event) }
             let position = convert(event.locationInWindow, from: nil)
             let range = selectedRange()
             let menu = super.menu(for: event) ?? NSMenu()
@@ -289,10 +311,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        scroll.drawsBackground = false
-        scroll.hasVerticalScroller = true
+    func makeNSView(context: Context) -> NSView {
         let view = TextView(frame: .zero)
         view.isEditable = false
         view.isSelectable = true
@@ -302,18 +321,42 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         view.textContainer?.widthTracksTextView = true
         view.delegate = context.coordinator
+        guard viewport != nil else {
+            view.textContainer?.lineFragmentPadding = 0
+            // SwiftUI may measure more than one candidate width. Keep those
+            // measurements off the layout manager that presents the answer.
+            let sizing = NSTextContainer()
+            sizing.lineFragmentPadding = 0
+            let manager = NSLayoutManager()
+            manager.addTextContainer(sizing)
+            view.textStorage?.addLayoutManager(manager)
+            context.coordinator.sizingContainer = sizing
+            return view
+        }
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
         scroll.documentView = view
         return scroll
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? TextView else { return }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0,
+              let container = context.coordinator.sizingContainer, let manager = container.layoutManager else { return nil }
+        let size = CGSize(width: width, height: .greatestFiniteMagnitude)
+        if container.containerSize != size { container.containerSize = size }
+        manager.ensureLayout(for: container)
+        return CGSize(width: width, height: ceil(manager.usedRect(for: container).maxY))
+    }
+
+    func updateNSView(_ root: NSView, context: Context) {
+        guard let view = (root as? NSScrollView)?.documentView as? TextView ?? root as? TextView else { return }
         let coordinator = context.coordinator
         let needsRerender = needsRerender(from: coordinator.settings)
         coordinator.settings = self
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
-        viewport.firstVisible = { [weak view] in
+        viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
             let rect = view.visibleRect
             return view.characterIndexForInsertion(at: CGPoint(x: rect.minX, y: rect.minY + view.textContainerInset.height))
@@ -335,21 +378,21 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var settings: ReaderMarkdownTextView?
         var source: Data?
 
-        func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged(textView.selectedRange) }
+        func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged?(textView.selectedRange) }
 
         func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard let settings, ranges.count == 1, let range = ranges.first?.rangeValue,
+            guard let settings, let perform = settings.perform, ranges.count == 1, let range = ranges.first?.rangeValue,
                   let selection = settings.document.validRange(range) else { return nil }
             let commands = [
                 UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
-                    settings.perform(.translate(range))
+                    perform(.translate(range))
                 },
                 UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) { _ in
-                    settings.perform(.readSelection(range))
+                    perform(.readSelection(range))
                 },
                 UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) { _ in
-                    settings.perform(.readFromHere(selection.lowerBound))
+                    perform(.readFromHere(selection.lowerBound))
                 }
             ]
             return UIMenu(children: withoutSystemTranslation(suggestedActions) + commands)
@@ -384,7 +427,18 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.isSelectable = true
         view.backgroundColor = .clear
         view.delegate = context.coordinator
+        if viewport == nil {
+            view.isScrollEnabled = false
+            view.textContainerInset = .zero
+            view.textContainer.lineFragmentPadding = 0
+        }
         return view
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard viewport == nil, let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let size = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: ceil(size.height))
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
@@ -392,7 +446,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         let needsRerender = needsRerender(from: coordinator.settings)
         coordinator.settings = self
         (view as? TextView)?.copyFormula = document.copyWithFormulas(in:)
-        viewport.firstVisible = { [weak view] in
+        viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
             let point = CGPoint(x: view.contentOffset.x + view.textContainerInset.left,
                                 y: view.contentOffset.y + view.textContainerInset.top)

@@ -34,6 +34,19 @@ struct AssistantMessageContentTests {
               reasoning: "Use `</think>` in code.\n```html\n</think>\n```\nDone.", answer: "Answer")
         // After the initial protocol block, literal examples belong to the answer.
         check("<think>analysis</think>Use `</think>`.", reasoning: "analysis", answer: "Use `</think>`.")
+        let markdown = "    code $literal$  \r\n\r\n🚄 Cafe\u{0301} $x_i^2$  \r\n"
+            + "\\[\r\n\\begin{bmatrix}α & 2 \\\\\r\n3 & β\\end{bmatrix}\r\n\\]\r\n"
+        for frame in ["", "<think>\r\nreason\r\n</think>\r\n", "reason\r\n</think>  \t\r\n"] {
+            let parsed = AssistantMessageContent(frame + markdown)
+            precondition(parsed.answerMarkdown.utf8.elementsEqual(markdown.utf8))
+        }
+        let beforeAnswer = "<think>\r\n~~~html\r\n</think>\r\n~~~\r\nanalysis\r\n</think>\r\n"
+        let withBlankLine = AssistantMessageContent(beforeAnswer + "\r\n" + markdown)
+        precondition(withBlankLine.reasoning == "~~~html\r\n</think>\r\n~~~\r\nanalysis")
+        precondition(withBlankLine.answerMarkdown.utf8.elementsEqual(("\r\n" + markdown).utf8))
+        precondition(AssistantMessageContent("<think>analysis</think>    code \n").answerMarkdown == "    code \n")
+        precondition(AssistantMessageContent("\t</think>\r\nLiteral").answerMarkdown == "\t</think>\r\nLiteral")
+        precondition(AssistantMessageContent("<think>missing terminator").answerMarkdown.isEmpty)
         let continuation = "分析问题。\n</think>\n\n正式答案。"
         let framed = AssistantMessageContent.framed(continuation, primed: true)
         check(framed, reasoning: "分析问题。", answer: "正式答案。")
@@ -48,6 +61,6 @@ struct AssistantMessageContentTests {
             precondition(!parsed.answer.contains("</think>"))
             if parsed.isThinking { precondition(parsed.answer.isEmpty) }
         }
-        print("PASS: paired/legacy reasoning, all delimiter splits, cancelled thinking, Markdown literals and answer-only text")
+        print("PASS: reasoning frames, streamed delimiters, Markdown literals and byte-exact answer source")
     }
 }
