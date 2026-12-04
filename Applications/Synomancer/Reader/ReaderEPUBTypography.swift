@@ -14,6 +14,8 @@ enum ReaderEPUBWritingMode: Equatable {
 }
 
 struct ReaderEPUBTypography {
+    static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
+
     private struct Style: Equatable {
         var size: CGFloat = 18
         var fontFamilies: [String] = []
@@ -148,8 +150,10 @@ struct ReaderEPUBTypography {
         // Core Text draws vertical forms upright. Keep common Latin, Hebrew and Arabic
         // runs sideways while leaving East Asian vertical variants and emoji upright.
         let key = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
-        let baseline = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
         let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
+        let contextColor = NSAttributedString.Key(kCTForegroundColorFromContextAttributeName as String)
+        let underlineColor = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
         var lifts: [LatinGlyph: CGFloat] = [:]
         var start: Int?
         var offset = 0
@@ -168,7 +172,11 @@ struct ReaderEPUBTypography {
                 let glyph = LatinGlyph(font: ObjectIdentifier(font), scalar: UInt16(scalar))
                 let lift = lifts[glyph] ?? Self.descenderLift(glyph.scalar, font: font)
                 lifts[glyph] = lift
-                if lift > 0 { text.addAttribute(baseline, value: lift, range: NSRange(location: offset, length: length)) }
+                if lift > 0, let color = text.attribute(foreground, at: offset, effectiveRange: nil) {
+                    // The frame draws decorations while the glyph is drawn separately using the context color.
+                    text.addAttributes([verticalDescenderLift: lift, contextColor: true, underlineColor: color],
+                                       range: NSRange(location: offset, length: length))
+                }
             }
             offset += length
         }

@@ -295,13 +295,44 @@ final class ReaderEPUBLayout {
         context.translateBy(x: 0, y: pageHeight)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
+        if writingMode != .horizontal { context.setFillColor(CGColor(gray: 0, alpha: 0)) }
         if let frame = column.frame {
             CTFrameDraw(frame, context)
         } else if let line = column.lines.first {
+            context.saveGState()
             context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
             if writingMode != .horizontal { context.rotate(by: -.pi / 2) }
             context.textPosition = .zero
             CTLineDraw(line.line, context)
+            context.restoreGState()
+        }
+        if writingMode != .horizontal {
+            for line in column.lines { drawLiftedDescenders(on: line, pageHeight: pageHeight, in: context) }
+        }
+    }
+
+    private func drawLiftedDescenders(on line: Line, pageHeight: CGFloat, in context: CGContext) {
+        let foreground = kCTForegroundColorAttributeName as String
+        let liftKey = ReaderEPUBTypography.verticalDescenderLift.rawValue
+        let runs = (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run -> (CTRun, CGFloat, CGColor)? in
+            let attributes = CTRunGetAttributes(run) as! [String: Any]
+            guard let lift = attributes[liftKey] as? CGFloat, let color = attributes[foreground] else { return nil }
+            return (run, lift, color as! CGColor)
+        }
+        guard !runs.isEmpty else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
+        context.rotate(by: -.pi / 2)
+        for (run, lift, color) in runs {
+            context.setFillColor(color)
+            context.textMatrix = .identity
+            // Negative inline displacement moves the rotated glyph toward the top of the page.
+            // At the column start the full glyph must stay inside the text clip.
+            let start = CTRunGetStringRange(run).location
+            let inline = CTLineGetOffsetForStringIndex(line.line, start, nil)
+            context.textPosition = CGPoint(x: -min(lift, max(0, inline)), y: 0)
+            CTRunDraw(run, context, CFRange())
         }
     }
 

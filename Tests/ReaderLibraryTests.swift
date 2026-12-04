@@ -2323,19 +2323,21 @@ struct ReaderLibraryTests {
         let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
         let plain = english + 2
         let spacing = NSAttributedString.Key(kCTKernAttributeName as String)
-        let baseline = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
+        let liftKey = ReaderEPUBTypography.verticalDescenderLift
         let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
         let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
-        let descenderLift = typography.attributed.attribute(baseline, at: plain, effectiveRange: nil) as? NSNumber
+        let descenderLift = typography.attributed.attribute(liftKey, at: plain, effectiveRange: nil) as? NSNumber
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
         precondition(descenderLift.map { $0.doubleValue > 0 && $0.doubleValue <= 22 * 0.055 } == true)
-        precondition(typography.attributed.attribute(baseline, at: plain + 1, effectiveRange: nil) == nil)
-        precondition(typography.attributed.attribute(baseline, at: word.location, effectiveRange: nil) == nil)
+        precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
+        precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
         let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
         let standardWord = NSMutableAttributedString(attributedString: raisedWord)
-        standardWord.removeAttribute(baseline, range: NSRange(location: 0, length: standardWord.length))
+        standardWord.removeAttribute(liftKey, range: NSRange(location: 0, length: standardWord.length))
+        standardWord.removeAttribute(.init(kCTForegroundColorFromContextAttributeName as String),
+                                     range: NSRange(location: 0, length: standardWord.length))
         let raisedLine = CTLineCreateWithAttributedString(raisedWord)
         let standardLine = CTLineCreateWithAttributedString(standardWord)
         precondition(abs(CTLineGetOffsetForStringIndex(raisedLine, 3, nil) - CTLineGetOffsetForStringIndex(standardLine, 3, nil)) < 0.01)
@@ -2355,7 +2357,71 @@ struct ReaderLibraryTests {
             }
         }
         precondition(blue, "The inline image should have been drawn from the EPUB")
+        try checkVerticalDescenderDrawing(in: root)
         print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+    }
+
+    private static func checkVerticalDescenderDrawing(in root: URL) throws {
+        let styles = "body { writing-mode: vertical-rl; font-size: 32px; }"
+        let markup = """
+        <html><head><style>\(styles)</style></head><body><p>甲 gl 乙</p></body></html>
+        """
+        let url = try makeEPUB(in: root, name: "Vertical Descenders", chapterMarkup: markup)
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        let size = CGSize(width: 320, height: 320)
+        let appearance = ReaderWebAppearance(columns: .single)
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                                         configuration: .init(viewport: size, appearance: appearance))
+        let original = try ReaderEPUBTypography(chapter: chapter, stylesheets: [styles], appearance: appearance)
+        let unshifted = NSMutableAttributedString(attributedString: original.attributed)
+        unshifted.removeAttribute(.init(kCTForegroundColorFromContextAttributeName as String),
+                                  range: NSRange(location: 0, length: unshifted.length))
+        let bounds = layout.pages[0].columns[0].bounds
+        let rect = CGRect(x: bounds.minX, y: size.height - bounds.maxY, width: bounds.width, height: bounds.height)
+        let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(unshifted), CFRange(),
+                                             CGPath(rect: rect, transform: nil),
+                                             [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary)
+        let scale = 4
+        func bitmap() -> CGContext {
+            let context = CGContext(data: nil, width: Int(size.width) * scale, height: Int(size.height) * scale,
+                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            context.setFillColor(ReaderEPUBTypography.background(appearance.theme))
+            context.fill(CGRect(origin: .zero, size: size))
+            return context
+        }
+        let before = bitmap()
+        CTFrameDraw(frame, before)
+        let after = bitmap()
+        after.translateBy(x: 0, y: size.height)
+        after.scaleBy(x: 1, y: -1)
+        layout.draw(page: 0, in: after)
+
+        func ink(in bitmap: CGContext, rect: CGRect) -> [CGPoint] {
+            let scaled = rect.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))).integral
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            var points: [CGPoint] = []
+            for y in Int(scaled.minY)..<Int(scaled.maxY) {
+                for x in Int(scaled.minX)..<Int(scaled.maxX) where bytes[y * bitmap.bytesPerRow + x * 4] < 120 {
+                    points.append(CGPoint(x: x, y: y))
+                }
+            }
+            return points
+        }
+        let g = (chapter.text.string as NSString).range(of: "gl").location
+        let gRect = layout.selectionRects(for: g..<(g + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
+        let lRect = layout.selectionRects(for: (g + 1)..<(g + 2), onPage: 0)[0].insetBy(dx: -2, dy: 0)
+        let gArea = gRect.union(gRect.offsetBy(dx: 0, dy: -3))
+        let oldG = ink(in: before, rect: gArea)
+        let newG = ink(in: after, rect: gArea)
+        let oldL = ink(in: before, rect: lRect)
+        precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
+        let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
+        precondition((0.75...2).contains(displacement), "Vertical g moved \(displacement) pt toward the top")
+        precondition(oldG.map(\.x).min() == newG.map(\.x).min())
+        precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
     }
 
     @MainActor
