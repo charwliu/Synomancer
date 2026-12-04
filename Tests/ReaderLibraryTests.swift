@@ -1062,19 +1062,48 @@ struct ReaderLibraryTests {
         }
         let secondLine = "码头传来汽笛。"
         let nextPageLine = "旅客有序登船。"
-        for breaksAtColumn in [true, false] {
+        let columnHeader = "跨栏样书页眉"
+        for (breaksAtColumn, pageNumber) in [(true, 31), (false, 33)] {
             pdf.beginPDFPage(nil)
+            chinese(columnHeader, x: 40, y: 680)
             chinese(breaksAtColumn ? "靠近码头的渔船已在水面等候。" : "码头还很安静。", x: 40, y: 640)
             chinese(outgoing, x: 40, y: 623)
             let right = breaksAtColumn ? 356.0 : 328.0
             chinese(incoming, x: right, y: 640)
             chinese(secondLine, x: right, y: 623)
+            chinese("第\(pageNumber)页", x: 270, y: 29)
             pdf.endPDFPage()
             pdf.beginPDFPage(nil)
+            chinese(columnHeader, x: 40, y: 680)
             chinese(nextPageLine, x: breaksAtColumn ? 40 : 68, y: 640)
             chinese("远处传来汽笛。", x: 40, y: 623)
             chinese("码头还很安静。", x: 328, y: 640)
             chinese("远处传来汽笛。", x: 328, y: 623)
+            chinese("第\(pageNumber + 1)页", x: 270, y: 29)
+            pdf.endPDFPage()
+        }
+        let runningHeader = "读书会简讯"
+        pdf.beginPDFPage(nil)
+        chinese(runningHeader, x: 40, y: 680)
+        chinese(runningHeader, x: 40, y: 630)
+        chinese("码头还很安静。", x: 40, y: 132)
+        chinese(outgoing, x: 40, y: 115)
+        draw("Page 21 of 44", x: 260, y: 29)
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        chinese(runningHeader, x: 485, y: 680)
+        chinese(incoming, x: 40, y: 630)
+        chinese("远处传来汽笛。", x: 40, y: 613)
+        chinese(runningHeader, x: 40, y: 554)
+        draw("Page 22 of 44", x: 40, y: 29)
+        pdf.endPDFPage()
+        for (heading, number) in [("上卷题记", "98"), ("下卷题记", "107")] {
+            pdf.beginPDFPage(nil)
+            chinese(heading, x: 40, y: 681)
+            chinese("相同的正文标题", x: 40, y: 646)
+            chinese("正文紧接标题。", x: 40, y: 629)
+            chinese("正文最后一行。", x: 40, y: 202)
+            draw(number, x: 280, y: 31)
             pdf.endPDFPage()
         }
         pdf.closePDF()
@@ -1150,6 +1179,36 @@ struct ReaderLibraryTests {
                       expected: outgoing + "\n" + incoming + secondLine + nextPageLine)
         checkBoundary([(14, outgoing), (14, incoming), (14, secondLine), (15, nextPageLine)],
                       expected: outgoing + incoming + secondLine + "\n" + nextPageLine)
+        for (start, number, columnBreak, pageBreak) in [(12, 31, "\n", ""), (14, 33, "", "\n")] {
+            checkBoundary([(start, columnHeader), (start, outgoing), (start, incoming), (start, secondLine),
+                           (start, "第\(number)页"), (start + 1, columnHeader), (start + 1, nextPageLine),
+                           (start + 1, "第\(number + 1)页")],
+                          expected: outgoing + columnBreak + incoming + secondLine + pageBreak + nextPageLine)
+        }
+
+        func selectPages(_ indices: [Int], region: CGRect? = nil) -> PDFSelection {
+            let selection = PDFSelection(document: document)
+            for index in indices {
+                let page = document.page(at: index)!
+                selection.add(page.selection(for: region ?? page.bounds(for: .cropBox))!)
+            }
+            return selection
+        }
+        let crossPage = selectPages([17, 16])
+        let rawCrossPage = crossPage.string
+        let translated = ReaderPDFTranslation.text(for: crossPage)
+        let expectedBody = runningHeader + "\n码头还很安静。" + outgoing + incoming + "远处传来汽笛。\n" + runningHeader
+        precondition(translated == expectedBody, "Cross-page translation retained margin text or lost body text: \(translated)")
+        precondition(crossPage.string == rawCrossPage && rawCrossPage?.contains("Page 21 of 44") == true)
+
+        let headersOnly = selectPages([17, 16], region: CGRect(x: 0, y: 660, width: 600, height: 40))
+        precondition(ReaderPDFTranslation.text(for: headersOnly) == runningHeader + "\n" + runningHeader)
+        let singlePage = ReaderPDFTranslation.text(for: selectPages([16]))
+        precondition(singlePage.contains("Page 21 of 44"))
+        let distinctMargins = ReaderPDFTranslation.text(for: selectPages([19, 18]))
+        precondition(distinctMargins.contains("上卷题记") && distinctMargins.contains("下卷题记"))
+        precondition(distinctMargins.contains("98") && distinctMargins.contains("107"))
+        precondition(distinctMargins.components(separatedBy: "相同的正文标题").count == 3)
 
         let line = { (text: String, x: CGFloat, y: CGFloat) in
             ReaderPDFTranslation.Line(text: text, page: 0, bounds: CGRect(x: x, y: y, width: 125, height: 12))
@@ -1182,7 +1241,7 @@ struct ReaderLibraryTests {
         if let selection = page.selection(for: page.bounds(for: .mediaBox)) {
             precondition(ReaderPDFTranslation.text(for: selection).isEmpty)
         }
-        print("PDF translation reflow, paragraphs, hyphens, bilingual columns and copy permissions passed")
+        print("PDF translation paragraphs, running headers, page numbers, hyphens and copy permissions passed")
     }
 
     @MainActor

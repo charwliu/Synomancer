@@ -64,11 +64,14 @@ enum ReaderPDFTranslation {
                 return Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
             }
         }
-        return lines.isEmpty ? textWithoutGeometry(raw) : text(from: lines) { pageIndex in
+        guard !lines.isEmpty else { return textWithoutGeometry(raw) }
+        var measuredPages: [Int: [Line]] = [:]
+        func measurePage(_ pageIndex: Int) -> [Line] {
+            if let cached = measuredPages[pageIndex] { return cached }
             guard let page = document.page(at: pageIndex),
                   let source = (pageTexts[pageIndex] ?? page.string.map { $0 as NSString }),
                   let wholePage = page.selection(for: page.bounds(for: .cropBox)) else { return [] }
-            return wholePage.selectionsByLine().flatMap { selection -> [Line] in
+            let measured = wholePage.selectionsByLine().flatMap { selection -> [Line] in
                 guard let bounds = displayed(selection.bounds(for: page), rotation: page.rotation),
                       let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return [] }
                 let pieces = fragments(in: selection, page: page, source: source, row: bounds)
@@ -76,7 +79,92 @@ enum ReaderPDFTranslation {
                     Line(text: $0.0, page: pageIndex, bounds: $0.1)
                 }
             }
+            measuredPages[pageIndex] = measured
+            return measured
         }
+        let pages = Set(lines.map(\.page)).sorted()
+        let runningMatter = repeatedMargins(on: pages, page: { index in
+            guard let page = document.page(at: index) else { return nil }
+            return displayed(page.bounds(for: .cropBox), rotation: page.rotation)
+        }, lines: measurePage)
+        func isRunningMatter(_ line: Line) -> Bool {
+            guard let row = line.bounds, let margins = runningMatter[line.page] else { return false }
+            return margins.contains { fragment in
+                abs(fragment.midY - row.midY) < fragment.height * 0.5
+                    && (fragment.minX...fragment.maxX).contains(row.midX)
+            }
+        }
+        let body = lines.filter { !isRunningMatter($0) }
+        // A selection confined to the margins can be intentional.
+        guard Set(body.map(\.page)).count > 1 else { return text(from: lines, pageLines: measurePage) }
+        return text(from: body) { pageIndex in
+            measurePage(pageIndex).filter { !isRunningMatter($0) }
+        }
+    }
+
+    private struct MarginLine {
+        let bounds: CGRect
+        let text: String
+        let isTop: Bool
+        let distance: CGFloat
+        let inset: CGFloat
+        let number: Int?
+
+        func repeats(_ other: MarginLine, pagesApart: Int) -> Bool {
+            guard isTop == other.isTop, abs(distance - other.distance) < 0.018,
+                  min(bounds.height, other.bounds.height) >= max(bounds.height, other.bounds.height) * 0.75 else { return false }
+            if let number, let otherNumber = other.number { return otherNumber - number == pagesApart }
+            return text == other.text && abs(inset - other.inset) < 0.04
+        }
+    }
+
+    private static func repeatedMargins(on pages: [Int], page: (Int) -> CGRect?, lines: (Int) -> [Line]) -> [Int: [CGRect]] {
+        guard pages.count > 1 else { return [:] }
+        let margin = 0.085
+        var candidates: [Int: [MarginLine]] = [:]
+        for index in pages {
+            guard let box = page(index) else { continue }
+            let rows = lines(index).compactMap { line -> (text: String, bounds: CGRect)? in line.bounds.map { (line.text, $0) } }
+            guard rows.contains(where: { (margin...(1 - margin)).contains(($0.bounds.midY - box.minY) / box.height) }) else { continue }
+            for (value, bounds) in rows {
+                let distanceFromTop = (bounds.midY - box.minY) / box.height
+                let isTop = distanceFromTop < 0.5
+                let distance = isTop ? distanceFromTop : 1 - distanceFromTop
+                guard (0...margin).contains(distance) else { continue }
+                // The nearest distinct baseline toward the body must leave a gap.
+                let inside = rows.compactMap { other -> (gap: CGFloat, height: CGFloat)? in
+                    let gap = isTop ? other.bounds.midY - bounds.midY : bounds.midY - other.bounds.midY
+                    return gap > min(bounds.height, other.bounds.height) * 0.5 ? (gap, other.bounds.height) : nil
+                }.min { $0.gap < $1.gap }
+                guard let (gap, height) = inside, gap >= max(bounds.height, height) * 1.4 else { continue }
+                let text = value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let inset = min(bounds.minX - box.minX, box.maxX - bounds.maxX) / box.width
+                candidates[index, default: []].append(MarginLine(bounds: bounds, text: text, isTop: isTop, distance: distance,
+                                                              inset: inset, number: pageNumber(in: text)))
+            }
+        }
+        var result: [Int: [CGRect]] = [:]
+        for index in pages {
+            for offset in [1, 2] {
+                for line in candidates[index, default: []] {
+                    for next in candidates[index + offset, default: []] where line.repeats(next, pagesApart: offset) {
+                        result[index, default: []].append(line.bounds)
+                        result[index + offset, default: []].append(next.bounds)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private static let pageNumberPattern = try! NSRegularExpression(
+        pattern: #"^(?:page\s+|第\s*)?[-–—(]?\s*([0-9]{1,9})\s*(?:[页頁)–—-]|(?:of|/)\s*[0-9]+)?\s*$"#,
+        options: .caseInsensitive)
+
+    private static func pageNumber(in text: String) -> Int? {
+        let source = text as NSString
+        guard let match = pageNumberPattern.firstMatch(in: text, range: NSRange(location: 0, length: source.length)) else { return nil }
+        return Int(source.substring(with: match.range(at: 1)))
     }
 
     private static func fragments(in selection: PDFSelection, page: PDFPage, source: NSString, row: CGRect)
