@@ -191,14 +191,16 @@ enum ReaderPDFRecognition {
         return !needle.isEmpty && normalized(line.text).contains(needle)
     }
 
+    static func sameLine(_ first: ReaderPDFRecognizedLine, _ second: ReaderPDFRecognizedLine) -> Bool {
+        first.pageID == second.pageID && normalized(first.text) == normalized(second.text)
+            && overlap(first.bounds, second.bounds) > 0.65
+    }
+
     static func merge(_ lines: [ReaderPDFRecognizedLine], adding updates: [ReaderPDFRecognizedLine],
                       includingNewLines: Bool = true) -> [ReaderPDFRecognizedLine] {
         var result = lines
         for candidate in updates {
-            if let existing = result.firstIndex(where: {
-                $0.pageID == candidate.pageID && normalized($0.text) == normalized(candidate.text)
-                    && overlap($0.bounds, candidate.bounds) > 0.65
-            }) {
+            if let existing = result.firstIndex(where: { sameLine($0, candidate) }) {
                 if result[existing].glyphs?.isEmpty != false, candidate.glyphs?.isEmpty == false,
                    result[existing].text.utf8.elementsEqual(candidate.text.utf8) {
                     result[existing].glyphs = candidate.glyphs

@@ -93,9 +93,11 @@ private typealias ReaderPDFOCRHighlightHost = UIView
 private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
     private var regions: [CGRect] = []
     private var selecting = false
+    private var handles: [CGRect] = []
 
-    func setRegions(_ regions: [CGRect], selecting: Bool) {
-        guard self.regions != regions || self.selecting != selecting else { return }
+    func setRegions(_ regions: [CGRect], selecting: Bool, handles: [CGRect]) {
+        guard self.regions != regions || self.selecting != selecting || self.handles != handles else { return }
+        self.handles = handles
         self.regions = regions
         self.selecting = selecting
         #if os(macOS)
@@ -125,6 +127,14 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
             context.fill(rect)
             context.stroke(rect, width: 1)
         }
+        context.setFillColor(stroke)
+        for handle in handles {
+            context.fill(handle)
+            let cap = handle.height > handle.width
+                ? CGPoint(x: handle.midX, y: handle.maxY)
+                : CGPoint(x: handle.maxX, y: handle.midY)
+            context.fillEllipse(in: CGRect(x: cap.x - 4, y: cap.y - 4, width: 8, height: 8))
+        }
     }
 }
 
@@ -146,9 +156,11 @@ final class ReaderPDFNavigationView: PDFView {
     var addSelectionToNote: (() -> Void)?
     var canFindRecognizedWord: ((PDFPage, CGPoint) -> Bool)?
     var findRecognizedWord: RecognizedWordFinder?
+    var ocrSelectionPage: ((Int) -> ReaderPDFOCRSelection.Page?)?
+    var loadOCRSelectionPages: (([Int]) async throws -> Void)?
     var highlightRecognizedWord: (() -> Void)?
     var selectsReaderWords = false {
-        didSet { if !selectsReaderWords { clearRecognizedWord() } }
+        didSet { if !selectsReaderWords { clearOCRSelection() } }
     }
     private var readerWord: ReaderPDFWordSelection?
     private var holdsReaderWord = false
@@ -161,7 +173,23 @@ final class ReaderPDFNavigationView: PDFView {
     private var pendingRestore: (() -> Void)?
     private var restoreScheduled = false
     private var ocrCitation: (page: PDFPage, regions: [CGRect])?
-    private var recognizedWord: (page: PDFPage, word: ReaderPDFOCRWordSelection)?
+    private struct OCRDrag {
+        let id = UUID()
+        let document: PDFDocument
+        var anchor: ReaderPDFOCRSelection.Endpoint
+        let anchorPoint: CGPoint?
+        let preview: ReaderPDFOCRSelection?
+        var point: CGPoint
+        var page: Int
+        var location: CGPoint
+        var endpoint: ReaderPDFOCRSelection.Endpoint?
+        var isTracking = true
+    }
+
+    private var ocrSelection: (document: PDFDocument, value: ReaderPDFOCRSelection)?
+    private var ocrDrag: OCRDrag?
+    private var ocrDragLoad: Task<Void, Never>?
+    private var ocrEdgeScroll: Task<Void, Never>?
     private var recognizedWordRequest: UUID?
     private lazy var ocrHighlightView: ReaderPDFOCRHighlightView = {
         let overlay = ReaderPDFOCRHighlightView(frame: .zero)
@@ -188,20 +216,22 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     var selectedReaderWord: String? {
-        if let selectedRecognizedWord { return selectedRecognizedWord.word.text }
+        if let selectedOCRText { return selectedOCRText.text }
         guard let document, !document.isLocked, document.allowsCopying,
               let readerWord, readerWord.matches(currentSelection) else { return nil }
         return readerWord.text
     }
 
-    var selectedRecognizedWord: (page: PDFPage, word: ReaderPDFOCRWordSelection)? {
+    var selectedOCRText: ReaderPDFOCRSelection? {
         guard let document, !document.isLocked, document.allowsCopying,
-              let recognizedWord, recognizedWord.page.document === document else { return nil }
-        return recognizedWord
+              ocrSelection?.document === document else { return nil }
+        return ocrSelection?.value
     }
 
+    var isSelectingOCR: Bool { ocrDrag != nil }
+
     private var wordNeedingMenuOverride: String? {
-        guard selectedRecognizedWord == nil, let word = selectedReaderWord, currentSelection?.string != word else { return nil }
+        guard selectedOCRText == nil, let word = selectedReaderWord, currentSelection?.string != word else { return nil }
         return word
     }
 
@@ -210,7 +240,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func selectReaderWord(at point: CGPoint, holding: Bool = false) -> Bool {
-        clearRecognizedWord()
+        clearOCRSelection()
         guard selectsReaderWords, !isInMarkupMode, let page = page(for: point, nearest: false) else { return false }
         let location = convert(point, to: page)
         if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
@@ -251,14 +281,10 @@ final class ReaderPDFNavigationView: PDFView {
             readerWord = nil
             clearSelection()
             ocrCitation = nil
-            recognizedWord = (page, word)
-            updateOCRCitation()
-            NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
-            #if os(iOS)
-            if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
-            let point = convert(location, from: page)
-            recognizedWordMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
-            #endif
+            guard let document = self.document else { return }
+            ocrSelection = (document, .init(word: word, page: document.index(for: page)))
+            ocrSelectionChanged()
+            presentOCREditMenu(at: convert(location, from: page))
         }
         if !accepted {
             recognizedWordRequest = nil
@@ -267,26 +293,236 @@ final class ReaderPDFNavigationView: PDFView {
         return accepted
     }
 
-    func clearRecognizedWord() {
+    func clearOCRSelection() {
         recognizedWordRequest = nil
-        guard recognizedWord != nil else { return }
-        recognizedWord = nil
+        ocrDragLoad?.cancel()
+        ocrDragLoad = nil
+        ocrEdgeScroll?.cancel()
+        ocrEdgeScroll = nil
+        let changed = ocrSelection != nil || ocrDrag != nil
+        ocrSelection = nil
+        ocrDrag = nil
         #if os(iOS)
-        recognizedWordMenu.dismissMenu()
+        if changed { recognizedWordMenu.dismissMenu() }
         #endif
+        if changed { ocrSelectionChanged() }
+    }
+
+    func ocrDragOrigin(at point: CGPoint) -> ReaderPDFOCRSelection.Endpoint? {
+        guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying,
+              let page = page(for: point, nearest: false) else { return nil }
+        let location = convert(point, to: page)
+        if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
+            return nil
+        }
+        let index = document.index(for: page)
+        return ocrSelectionPage?(index)?.endpoint(on: index, at: location, requiresGlyph: true)
+    }
+
+    func beginOCRDrag(anchor: ReaderPDFOCRSelection.Endpoint, at point: CGPoint, preservingSelection: Bool = false) {
+        guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying else { return }
+        let preview = preservingSelection ? selectedOCRText : nil
+        clearOCRSelection()
+        readerWord = nil
+        ocrCitation = nil
+        clearSelection()
+        let layout = ocrSelectionPage?(anchor.page)
+        let caret = layout?.caret(for: anchor, after: preview?.end == anchor)
+            ?? layout?.caret(for: anchor, after: true)
+        let anchorPoint = caret.map { CGPoint(x: $0.midX, y: $0.midY) }
+        ocrDrag = OCRDrag(document: document, anchor: anchor, anchorPoint: anchorPoint, preview: preview, point: point,
+                          page: anchor.page, location: .zero)
+        ocrSelectionChanged()
+        moveOCRDrag(to: point)
+        scheduleOCREdgeScroll()
+    }
+
+    func moveOCRDrag(to point: CGPoint) {
+        guard var drag = ocrDrag, drag.isTracking, drag.document === document else { return }
+        let clamped = CGPoint(x: max(bounds.minX + 1, min(point.x, bounds.maxX - 1)),
+                              y: max(bounds.minY + 1, min(point.y, bounds.maxY - 1)))
+        guard let page = page(for: clamped, nearest: true), page.document === drag.document else { return }
+        drag.point = point
+        drag.page = drag.document.index(for: page)
+        drag.location = convert(clamped, to: page)
+        ocrDrag = drag
+        updateOCRDrag()
+    }
+
+    func endOCRDrag() {
+        guard var drag = ocrDrag else { return }
+        drag.isTracking = false
+        ocrDrag = drag
+        ocrEdgeScroll?.cancel()
+        ocrEdgeScroll = nil
+        // If the release occurred while OCR was running, finish against that exact
+        // page and point after the reads complete.
+        if ocrDragLoad == nil { finishOCRDrag() }
+    }
+
+    private func updateOCRDrag() {
+        guard var drag = ocrDrag, drag.document === document, let ocrSelectionPage else { return }
+        let indices = min(drag.anchor.page, drag.page)...max(drag.anchor.page, drag.page)
+        let pages = Dictionary(uniqueKeysWithValues: indices.compactMap { index in
+            ocrSelectionPage(index).map { (index, $0) }
+        })
+        let missing = indices.filter { pages[$0]?.complete != true }
+        if !missing.isEmpty {
+            drag.endpoint = nil
+            ocrDrag = drag
+            if ocrSelection != nil {
+                ocrSelection = nil
+                ocrSelectionChanged()
+            }
+            guard ocrDragLoad == nil else { return }
+            guard let loadOCRSelectionPages else {
+                finishOCRDrag()
+                return
+            }
+            let id = drag.id
+            ocrDragLoad = Task { [weak self] in
+                do { try await loadOCRSelectionPages(missing) }
+                catch {
+                    guard let self, ocrDrag?.id == id, !Task.isCancelled else { return }
+                    ocrDragLoad = nil
+                    finishOCRDrag()
+                    return
+                }
+                guard let self, ocrDrag?.id == id, !Task.isCancelled else { return }
+                ocrDragLoad = nil
+                updateOCRDrag()
+            }
+            return
+        }
+        ocrDragLoad?.cancel()
+        ocrDragLoad = nil
+        let priorAnchor = drag.anchor
+        if let page = pages[priorAnchor.page], !page.lines.contains(where: { $0.id == priorAnchor.line }),
+           let point = drag.anchorPoint,
+           let updated = page.endpoint(on: priorAnchor.page, at: point, requiresGlyph: false) {
+            drag.anchor = updated
+        }
+        let endpoint = pages[drag.page]?.endpoint(on: drag.page, at: drag.location, requiresGlyph: false)
+        if drag.endpoint != endpoint || drag.anchor != priorAnchor {
+            drag.endpoint = endpoint
+            ocrDrag = drag
+            if let endpoint, let selection = ReaderPDFOCRSelection(from: drag.anchor, to: endpoint, pages: pages) {
+                ocrSelection = (drag.document, selection)
+            } else {
+                ocrSelection = nil
+            }
+            ocrSelectionChanged()
+        } else {
+            updateOCRCitation()
+        }
+        if !drag.isTracking { finishOCRDrag() }
+    }
+
+    private func finishOCRDrag() {
+        guard let drag = ocrDrag else { return }
+        ocrDrag = nil
+        ocrEdgeScroll?.cancel()
+        ocrEdgeScroll = nil
+        ocrSelectionChanged()
+        if selectedOCRText != nil { presentOCREditMenu(at: drag.point) }
+    }
+
+    private func ocrSelectionChanged() {
         updateOCRCitation()
         NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
+    }
+
+    private func presentOCREditMenu(at point: CGPoint) {
+        #if os(iOS)
+        if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
+        recognizedWordMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+        #endif
+    }
+
+    #if os(iOS)
+    private func ocrHandleRects(_ selection: ReaderPDFOCRSelection)
+        -> [(end: Bool, rect: CGRect)] {
+        guard let document else { return [] }
+        return [false, true].compactMap { after in
+            let endpoint = after ? selection.end : selection.start
+            guard let page = document.page(at: endpoint.page),
+                  let caret = ocrSelectionPage?(endpoint.page)?.caret(for: endpoint, after: after) else { return nil }
+            let rect = convert(caret, from: page).standardized
+            return (after, rect.insetBy(dx: rect.width < 2 ? -1 : 0, dy: rect.height < 2 ? -1 : 0))
+        }
+    }
+
+    func ocrHandle(at point: CGPoint) -> Bool? {
+        guard let selection = selectedOCRText else { return nil }
+        return ocrHandleRects(selection).filter { $0.rect.insetBy(dx: -17, dy: -17).contains(point) }.min {
+            hypot($0.rect.midX - point.x, $0.rect.midY - point.y) < hypot($1.rect.midX - point.x, $1.rect.midY - point.y)
+        }?.end
+    }
+
+    func dragOCRHandle(end: Bool, to point: CGPoint) {
+        guard let selection = selectedOCRText else { return }
+        beginOCRDrag(anchor: end ? selection.start : selection.end, at: point, preservingSelection: true)
+    }
+    #endif
+
+    private func scheduleOCREdgeScroll() {
+        guard ocrDrag?.isTracking == true else { return }
+        ocrEdgeScroll = Task { [weak self] in
+            var lastTurn = ContinuousClock.now
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+                guard let self, let drag = ocrDrag, drag.isTracking, drag.document === document else { return }
+                let orientation = displayDirection
+                let horizontal = orientation == .horizontal
+                #if os(macOS)
+                let inverted = !isFlipped
+                #else
+                let inverted = false
+                #endif
+                let value = horizontal ? drag.point.x - bounds.minX
+                    : (inverted ? bounds.maxY - drag.point.y : drag.point.y - bounds.minY)
+                let limit = horizontal ? bounds.width : bounds.height
+                let edge = min(28, limit * 0.12)
+                let direction: CGFloat = value < edge ? -1 : (value > limit - edge ? 1 : 0)
+                guard direction != 0 else { continue }
+                if displayMode == .singlePageContinuous || displayMode == .twoUpContinuous {
+                    scrollOCRSelection(by: direction * 18, horizontally: horizontal)
+                } else if lastTurn.duration(to: .now) >= .milliseconds(510) {
+                    lastTurn = .now
+                    if direction < 0 { goToPreviousPage(nil) }
+                    else { goToNextPage(nil) }
+                }
+                moveOCRDrag(to: drag.point)
+            }
+        }
+    }
+
+    private func scrollOCRSelection(by amount: CGFloat, horizontally: Bool) {
+        guard let scrollView else { return }
+        #if os(macOS)
+        let clip = scrollView.contentView
+        let dy = clip.isFlipped ? amount : -amount
+        let desired = clip.bounds.offsetBy(dx: horizontally ? amount : 0, dy: horizontally ? 0 : dy)
+        clip.scroll(to: clip.constrainBoundsRect(desired).origin)
+        scrollView.reflectScrolledClipView(clip)
+        #else
+        let inset = scrollView.adjustedContentInset
+        let origin = scrollView.contentOffset
+        let x = max(-inset.left, min(origin.x + amount, scrollView.contentSize.width - scrollView.bounds.width + inset.right))
+        let y = max(-inset.top, min(origin.y + amount, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom))
+        scrollView.setContentOffset(CGPoint(x: horizontally ? x : origin.x, y: horizontally ? origin.y : y), animated: false)
+        #endif
     }
 
     func releaseReaderWord() { holdsReaderWord = false }
 
     func updateReaderWord() {
         if currentSelection?.string?.isEmpty == false {
-            if holdsReaderWord, selectedRecognizedWord != nil {
+            if isSelectingOCR || (holdsReaderWord && selectedOCRText != nil) {
                 clearSelection()
                 return
             }
-            if recognizedWordRequest == nil || !holdsReaderWord { clearRecognizedWord() }
+            if recognizedWordRequest == nil || !holdsReaderWord { clearOCRSelection() }
         }
         guard let readerWord, !readerWord.matches(currentSelection) else { return }
         if holdsReaderWord, selectsReaderWords, readerWord.selection.pages.first?.document === document {
@@ -307,7 +543,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func showOCRCitation(regions: [CGRect], on page: PDFPage) {
-        clearRecognizedWord()
+        clearOCRSelection()
         ocrCitation = (page, regions)
         updateOCRCitation()
     }
@@ -319,15 +555,31 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func updateOCRCitation() {
-        let active = selectedRecognizedWord
-        let highlight = active.map { ($0.page, $0.word.regions) } ?? ocrCitation
-        guard let (page, regions) = highlight, let host = documentView, page.document === document else {
+        let active = selectedOCRText ?? ocrDrag?.preview
+        guard let host = documentView else { return }
+        let rects: [CGRect]
+        if let active {
+            rects = ocrRects(for: active, visibleOnly: true)
+        } else if let citation = ocrCitation, citation.page.document === document {
+            rects = citation.regions.map { convert($0, from: citation.page) }
+        } else {
             ocrHighlightView.removeFromSuperview()
             return
         }
-        let rects = regions.map { host.convert(convert($0, from: page), from: self) }
-        let frame = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1)
-        guard !frame.isEmpty, !frame.isInfinite else { return }
+        #if os(iOS)
+        let handles = selectedOCRText.map { selection in
+            ocrHandleRects(selection).map { $0.rect }.filter { $0.intersects(bounds) }
+        } ?? []
+        #else
+        let handles: [CGRect] = []
+        #endif
+        let hostRects = rects.map { host.convert($0, from: self) }
+        let hostHandles = handles.map { host.convert($0, from: self) }
+        let frame = (hostRects + hostHandles).reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -6, dy: -6)
+        guard !frame.isNull, !frame.isEmpty, !frame.isInfinite else {
+            ocrHighlightView.removeFromSuperview()
+            return
+        }
         let overlay = ocrHighlightView
         if overlay.frame != frame { overlay.frame = frame }
         if overlay.superview !== host {
@@ -338,12 +590,29 @@ final class ReaderPDFNavigationView: PDFView {
             host.addSubview(overlay)
             #endif
         }
-        overlay.setRegions(rects.map { overlay.convert($0, from: host) }, selecting: active != nil)
+        overlay.setRegions(hostRects.map { overlay.convert($0, from: host) }, selecting: active != nil,
+                           handles: hostHandles.map { overlay.convert($0, from: host) })
+    }
+
+    private func ocrRects(for selection: ReaderPDFOCRSelection, visibleOnly: Bool) -> [CGRect] {
+        guard let document else { return [] }
+        let visible = Set(visiblePages.map { document.index(for: $0) })
+        return selection.fragments.flatMap { fragment -> [CGRect] in
+            guard !visibleOnly || visible.contains(fragment.page) || currentPage.map({ document.index(for: $0) }) == fragment.page,
+                  let page = document.page(at: fragment.page) else { return [] }
+            return fragment.regions.map { convert($0, from: page) }
+        }
+    }
+
+    var visibleOCRSelectionBounds: CGRect? {
+        guard let selection = selectedOCRText else { return nil }
+        let visible = ocrRects(for: selection, visibleOnly: true).map { $0.intersection(bounds) }.filter { !$0.isEmpty }
+        return visible.first
     }
 
     private var offersSelectionTranslation: Bool {
         guard translateSelection != nil, let document, !document.isLocked, document.allowsCopying else { return false }
-        if selectedRecognizedWord != nil { return true }
+        if selectedOCRText != nil { return true }
         guard let text = currentSelection?.string else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
@@ -353,8 +622,9 @@ final class ReaderPDFNavigationView: PDFView {
         let point = convert(event.locationInWindow, from: nil)
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
-        if let active = selectedRecognizedWord, active.page === page,
-           let pagePoint, active.word.regions.contains(where: { $0.contains(pagePoint) }) {
+        if let active = selectedOCRText, let page, let pagePoint, let document,
+           let fragment = active.fragments.first(where: { $0.page == document.index(for: page) }),
+           fragment.regions.contains(where: { $0.contains(pagePoint) }) {
             let menu = NSMenu()
             menu.autoenablesItems = false
             func add(_ title: String, action: Selector) {
@@ -364,7 +634,9 @@ final class ReaderPDFNavigationView: PDFView {
             add(String(localized: "Look Up"), action: #selector(lookUpReaderWord))
             if offersSelectionTranslation { add(String(localized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
             if highlightRecognizedWord != nil { add(String(localized: "Highlight"), action: #selector(markRecognizedWord)) }
-            if addSelectionToNote != nil { add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote)) }
+            if addSelectionToNote != nil, active.fragments.count == 1 {
+                add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote))
+            }
             if readAloud != nil {
                 addReadingAction(String(localized: "Read Selection"), origin: .selection, to: menu)
                 addReadingAction(String(localized: "Read from Here"), origin: .fromSelection, to: menu)
@@ -418,8 +690,8 @@ final class ReaderPDFNavigationView: PDFView {
     @objc private func lookUpReaderWord() {
         guard let word = selectedReaderWord else { return }
         let rect: CGRect
-        if let active = selectedRecognizedWord {
-            rect = convert(active.word.regions.first ?? .null, from: active.page)
+        if let visibleOCRSelectionBounds {
+            rect = visibleOCRSelectionBounds
         } else if let selection = currentSelection, let page = selection.pages.first {
             rect = convert(selection.bounds(for: page), from: page)
         } else {
@@ -493,7 +765,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     @objc private func saveSelectionToNote() { addSelectionToNote?() }
     @objc private func markRecognizedWord() {
-        if selectedRecognizedWord != nil { highlightRecognizedWord?() }
+        if selectedOCRText != nil { highlightRecognizedWord?() }
     }
 
     func prepareNavigation(_ update: () -> Void) {
@@ -733,7 +1005,7 @@ final class ReaderPDFNavigationView: PDFView {
 extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate {
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard selectedRecognizedWord != nil else { return nil }
+        guard let selection = selectedOCRText else { return nil }
         var actions: [UIMenuElement] = [
             UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
             UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
@@ -750,7 +1022,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
                 [weak self] _ in self?.markRecognizedWord()
             })
         }
-        if addSelectionToNote != nil {
+        if addSelectionToNote != nil, selection.fragments.count == 1 {
             actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
                 [weak self] _ in self?.saveSelectionToNote()
             })
@@ -767,9 +1039,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
-        guard let active = selectedRecognizedWord else { return .null }
-        let rect = active.word.regions.reduce(CGRect.null) { $0.union($1) }
-        return convert(rect, from: active.page).intersection(bounds)
+        return visibleOCRSelectionBounds ?? .null
     }
 }
 #endif

@@ -91,18 +91,19 @@ enum ReaderPDFTranslation {
             guard let page = document.page(at: index) else { return nil }
             return displayed(page.bounds(for: .cropBox), rotation: page.rotation)
         }, lines: measurePage)
-        func isRunningMatter(_ line: Line) -> Bool {
-            guard let row = line.bounds, let margins = runningMatter[line.page] else { return false }
-            return margins.contains { fragment in
-                abs(fragment.midY - row.midY) < fragment.height * 0.5
-                    && (fragment.minX...fragment.maxX).contains(row.midX)
-            }
-        }
-        let body = lines.filter { !isRunningMatter($0) }
+        let body = lines.filter { !isRunningMatter($0, margins: runningMatter) }
         // A selection confined to the margins can be intentional.
         guard Set(body.map(\.page)).count > 1 else { return text(from: lines, pageLines: measurePage) }
         return text(from: body) { pageIndex in
-            measurePage(pageIndex).filter { !isRunningMatter($0) }
+            measurePage(pageIndex).filter { !isRunningMatter($0, margins: runningMatter) }
+        }
+    }
+
+    static func isRunningMatter(_ line: Line, margins: [Int: [CGRect]]) -> Bool {
+        guard let row = line.bounds, let fragments = margins[line.page] else { return false }
+        return fragments.contains { fragment in
+            abs(fragment.midY - row.midY) < fragment.height * 0.5
+                && (fragment.minX...fragment.maxX).contains(row.midX)
         }
     }
 
@@ -122,7 +123,7 @@ enum ReaderPDFTranslation {
         }
     }
 
-    private static func repeatedMargins(on pages: [Int], page: (Int) -> CGRect?, lines: (Int) -> [Line]) -> [Int: [CGRect]] {
+    static func repeatedMargins(on pages: [Int], page: (Int) -> CGRect?, lines: (Int) -> [Line]) -> [Int: [CGRect]] {
         guard pages.count > 1 else { return [:] }
         let margin = 0.085
         var candidates: [Int: [MarginLine]] = [:]
@@ -263,13 +264,17 @@ enum ReaderPDFTranslation {
     }
 
     static func recognitionParagraphs(_ lines: [ReaderPDFRecognizedLine], rotation: Int) -> [[ReaderPDFRecognizedLine]] {
-        let rendered = lines.compactMap { line -> Line? in
+        let rendered = recognitionLines(lines, page: 0, rotation: rotation)
+        return columns(in: rendered).flatMap(paragraphLines).map { $0.compactMap(\.recognition) }
+    }
+
+    static func recognitionLines(_ lines: [ReaderPDFRecognizedLine], page: Int, rotation: Int) -> [Line] {
+        lines.compactMap { line -> Line? in
             guard let bounds = displayed(line.bounds, rotation: rotation) else { return nil }
-            return Line(text: line.text, page: 0, bounds: bounds, recognition: line)
+            return Line(text: line.text, page: page, bounds: bounds, recognition: line)
         }.sorted {
             ($0.bounds?.midY ?? 0, $0.bounds?.midX ?? 0) < ($1.bounds?.midY ?? 0, $1.bounds?.midX ?? 0)
         }
-        return columns(in: rendered).flatMap(paragraphLines).map { $0.compactMap(\.recognition) }
     }
 
     static func readingParagraphs(_ lines: [Line]) -> [[Line]] {

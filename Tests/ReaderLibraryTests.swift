@@ -576,6 +576,7 @@ struct ReaderLibraryTests {
         let unchangedScan = try Data(contentsOf: scanFile)
         precondition(unchangedScan == scanBytes)
         print("OCR Chinese word selection retained Vision glyph ranges on the unchanged original scan and in the searchable export")
+        checkPDFOCRRanges()
         let originalIDs = [pageID]
         let loader = ReaderPDFSearchPages(file: scanFile)
         let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
@@ -619,6 +620,82 @@ struct ReaderLibraryTests {
             preconditionFailure("AI book search accepted an encrypted OCR cache")
         } catch ReaderFailure.missingBook {}
         print("Reader AI OCR found scanned text and restored original page regions without another OCR run")
+    }
+
+    private static func checkPDFOCRRanges() {
+        func line(_ text: String, page: Int, x: CGFloat, y: CGFloat, width: CGFloat) -> ReaderPDFRecognizedLine {
+            let bounds = CGRect(x: x, y: y, width: width, height: 11)
+            var offset = 0
+            let step = width / CGFloat(text.count)
+            let glyphs = text.enumerated().compactMap { index, character -> ReaderPDFRecognizedLine.Glyph? in
+                let next = offset + String(character).utf16.count
+                defer { offset = next }
+                guard !character.isWhitespace else { return nil }
+                return .init(range: offset..<next, bounds: .init(x: x + CGFloat(index) * step, y: y,
+                                                                width: step, height: bounds.height))
+            }
+            return .init(pageID: String(page), text: text, bounds: bounds, glyphs: glyphs)
+        }
+        let first = line("窗外春风", page: 0, x: 48, y: 625, width: 165)
+        let last = line("船已到港。", page: 2, x: 68, y: 692, width: 105)
+        let rows = [
+            [line("先前正文。", page: 0, x: 48, y: 655, width: 165), first],
+            [line("吹过", page: 1, x: 48, y: 692, width: 165),
+             line("河岸。", page: 1, x: 48, y: 677, width: 70)],
+            [last, line("下文无关。", page: 2, x: 48, y: 662, width: 165)],
+        ]
+        let crop = CGRect(x: 0, y: 0, width: 450, height: 800)
+        let pages = Dictionary(uniqueKeysWithValues: rows.enumerated().map { index, body in
+            let header = line("阅读试样", page: index, x: 48, y: 762, width: 75)
+            let footer = line(String(index + 1), page: index, x: 210, y: 28, width: 10)
+            return (index, ReaderPDFOCRSelection.Page(rotation: 0, bounds: crop,
+                                                       lines: [footer] + body.reversed() + [header], complete: true))
+        })
+        let from = ReaderPDFOCRSelection.Endpoint(page: 0, line: first.id, offset: 2)
+        let to = ReaderPDFOCRSelection.Endpoint(page: 2, line: last.id, offset: 4)
+        let forward = ReaderPDFOCRSelection(from: from, to: to, pages: pages)
+        let backward = ReaderPDFOCRSelection(from: to, to: from, pages: pages)
+        precondition(forward?.text == "春风吹过河岸。\n船已到港", forward?.text ?? "Missing OCR range")
+        precondition(forward?.text.utf8.elementsEqual(backward?.text.utf8 ?? "".utf8) == true)
+        precondition(forward?.start == from && backward?.start == from && backward?.end == to)
+        let fragments = backward?.fragments ?? []
+        precondition(fragments.map(\.page) == [0, 1, 2] && fragments.map { $0.regions.count } == [1, 2, 1])
+        precondition(fragments[0].regions.first?.minX == first.glyphs?[2].bounds.minX)
+        precondition(fragments[2].regions.first?.maxX == last.glyphs?[3].bounds.maxX)
+        let missing = pages.filter { $0.key != 1 }
+        precondition(ReaderPDFOCRSelection(from: from, to: to, pages: missing) == nil)
+        var incomplete = pages
+        incomplete[1] = .init(rotation: 0, bounds: crop, lines: rows[1], complete: false)
+        precondition(ReaderPDFOCRSelection(from: from, to: to, pages: incomplete) == nil)
+
+        let english1 = line("An English", page: 0, x: 48, y: 695, width: 94)
+        let english2 = line("sentence g\u{0308}l.", page: 0, x: 48, y: 680, width: 99)
+        let english3 = line("New paragraph.", page: 0, x: 68, y: 649, width: 121)
+        let page = ReaderPDFOCRSelection.Page(rotation: 0, bounds: crop, lines: [english3, english1, english2], complete: true)
+        let glyph = english1.glyphs![3]
+        let hit = CGPoint(x: glyph.bounds.minX + glyph.bounds.width * 0.1, y: glyph.bounds.midY)
+        let englishStart = page.endpoint(on: 0, at: hit, requiresGlyph: true)!
+        let englishEnd = ReaderPDFOCRSelection.Endpoint(page: 0, line: english3.id, offset: 3)
+        precondition(englishStart.line == english1.id && englishStart.offset == glyph.range.lowerBound)
+        let english = ReaderPDFOCRSelection(from: englishStart, to: englishEnd, pages: [0: page])
+        precondition(english?.text == "nglish sentence g\u{0308}l.\nNew", english?.text ?? "Missing English OCR range")
+        let combining = ReaderPDFOCRSelection.Endpoint(page: 0, line: english2.id, offset: 10)
+        precondition(ReaderPDFOCRSelection(from: englishStart, to: combining, pages: [0: page]) == nil)
+        let leftTop = line("之前的文字。", page: 0, x: 48, y: 692, width: 140)
+        let leftLast = line("晨雾散了。", page: 0, x: 48, y: 677, width: 140)
+        let rightNext = line("后续正文。", page: 0, x: 235, y: 677, width: 140)
+        let boundaries: [(CGFloat, String)] = [(0, ""), (22, "\n")]
+        for (indent, separator) in boundaries {
+            let rightFirst = line("船已靠岸。", page: 0, x: 235 + indent, y: 692, width: 118)
+            let columns = ReaderPDFOCRSelection.Page(rotation: 0, bounds: crop,
+                lines: [rightNext, leftTop, rightFirst, leftLast], complete: true)
+            let end = ReaderPDFOCRSelection.Endpoint(page: 0, line: rightFirst.id, offset: 5)
+            let start = ReaderPDFOCRSelection.Endpoint(page: 0, line: leftLast.id, offset: 0)
+            let range = ReaderPDFOCRSelection(from: end, to: start, pages: [0: columns])
+            precondition(range?.text == "晨雾散了。"+separator+"船已靠岸。", range?.text ?? "Missing selection across columns")
+            precondition(range?.fragments.first?.regions.count == 2)
+        }
+        print("PDF OCR ranges kept ordered endpoints, omitted running matter, and waited for complete pages")
     }
 
     private static func checkPDFRecognitionRaster(source: URL) throws {
