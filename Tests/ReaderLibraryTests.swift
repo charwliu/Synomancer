@@ -2151,6 +2151,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFloatingImages(in: root)
         try checkNativeEPUBFloatingFigures(in: root)
+        try checkNativeEPUBDelayedImageDimensions(in: root)
         try checkNativeEPUBSpanningImages(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try checkNativeEPUBFonts(in: root)
@@ -2682,6 +2683,66 @@ struct ReaderLibraryTests {
             precondition(!resized.selectionRects(for: range, onPage: newPage).isEmpty)
         }
         print("Native EPUB floating figure groups preserved wrap, page boundaries, captions, linked images and resized anchors")
+    }
+
+    private static func checkNativeEPUBDelayedImageDimensions(in root: URL) throws {
+        let before = (1...14).map { "<p>Introduction \($0). \(String(repeating: "The preceding text holds its place. ", count: 6))</p>" }.joined()
+        let after = (1...12).map { "<p id=\"target\($0)\">Unique navigation destination \($0). \(String(repeating: "Nearby text continues to the next page. ", count: 5))</p>" }.joined()
+        let url = try makeEPUB(in: root, name: "Delayed EPUB illustrations", chapterMarkup: """
+            <html><body>\(before)
+              <table><tr><th>Label</th><th>Value</th></tr><tr><td>Earlier table</td><td>47</td></tr></table>
+              <figure style="float:right;width:110px"><img src="cover.png"/><img src="cover.png"/>
+                <figcaption id="label">Delayed atlas caption.</figcaption>
+              </figure>\(after)
+            </body></html>
+            """, notesMarkup: """
+            <html><body><p><img src="cover.png" width="80" height="160" style="float:left" alt="Missing atlas"/>
+              A declared reserve holds the image space.</p></body></html>
+            """, notesLinear: true)
+        let package = try ReaderEPUBPackage(file: url)
+        let chapter = try package.chapter(at: 0)
+        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 400, height: 370), appearance: .init(columns: .single))
+        let images = ReaderEPUBLayout.reflowImages(in: chapter)
+        precondition(images.map(\.path) == ["cover.png"])
+        let pending = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config,
+                                           imageDimensions: ["cover.png": .pending])
+        let caption = chapter.element(withFragment: "label")!.range
+        let savedCaption = chapter.selector(for: caption)!
+        let beforePage = pending.pageIndex(forSelector: savedCaption)!
+        precondition(pending.pages.flatMap(\.floatingImages).isEmpty && beforePage > 2)
+        precondition(!pending.selectionRects(for: caption, onPage: beforePage).isEmpty)
+
+        let measured = try ReaderEPUBLayout.measureImages(images, in: package)
+        precondition(measured == ["cover.png": .measured(CGSize(width: 80, height: 160))])
+        let updated = try pending.updatingImageDimensions(measured)
+        let eager = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
+        precondition(updated.pages.map(\.layoutRange) == eager.pages.map(\.layoutRange))
+        precondition(updated.pages.map { $0.floatingImages.map(\.rect) } == eager.pages.map { $0.floatingImages.map(\.rect) })
+        precondition(updated.pages.filter { $0.table != nil }.count == 1)
+        precondition(updated.pages.prefix(beforePage - 1).map(\.layoutRange) == pending.pages.prefix(beforePage - 1).map(\.layoutRange))
+        let captionPage = updated.pageIndex(forSelector: savedCaption)!
+        precondition(updated.pages[captionPage].floatingImages.count == 2)
+        precondition(!updated.selectionRects(for: caption, onPage: captionPage).isEmpty)
+        precondition(chapter.logicalRange(for: savedCaption) == caption)
+        let later = (1...12).map { chapter.element(withFragment: "target\($0)")!.range.lowerBound }
+        let moved = later.filter { pending.pageIndex(forLogicalOffset: $0) != updated.pageIndex(forLogicalOffset: $0) }
+        precondition(!moved.isEmpty, "The late image must change the page of at least one subsequent destination")
+        for offset in moved {
+            let active = chapter.selector(for: offset..<offset)!
+            let destination = updated.pageIndex(forSelector: active)!
+            precondition(updated.logicalRange(onPage: destination)?.contains(offset) == true)
+        }
+
+        let notes = try package.chapter(at: 1)
+        let declared = try ReaderEPUBLayout(package: package, chapter: notes, configuration: config,
+                                            imageDimensions: ["cover.png": .pending])
+        let placed = declared.pages[0].floatingImages[0].rect
+        precondition(placed.size == CGSize(width: 80, height: 160))
+        let finished = try declared.updatingImageDimensions(measured)
+        precondition(finished.pages[0].floatingImages[0].rect == placed)
+        let missing = try declared.updatingImageDimensions(["cover.png": .unavailable])
+        precondition(missing.pages[0].floatingImages.isEmpty && missing.accessibilityText(onPage: 0).contains("Missing atlas"))
+        print("Native EPUB late dimensions retained the page prefix, repaginated image groups, and restored caption and chapter anchors")
     }
 
     private static func checkNativeEPUBSpanningImages(in root: URL) throws {

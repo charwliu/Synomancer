@@ -104,6 +104,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
+    @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?) {
         self.library = library
@@ -266,6 +267,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         savingAppearance = nil
         companionTask?.cancel()
         companionTask = nil
+        imageProbe?.task.cancel()
+        imageProbe = nil
         companionChapter = nil
         fixedSpread = nil
         fixedMagnification = 1
@@ -305,7 +308,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                let layout = spread.layouts[chapter.spineIndex] { return (layout, spread) }
         }
         if let layout, layout.chapter.spineIndex == chapter.spineIndex, layout.configuration == settings { return (layout, nil) }
-        return (try ReaderEPUBLayout(package: package, chapter: chapter, configuration: settings), nil)
+        let imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]
+        if let layout, layout.chapter.spineIndex == chapter.spineIndex {
+            imageDimensions = layout.imageDimensions
+        } else {
+            imageDimensions = Dictionary(uniqueKeysWithValues: ReaderEPUBLayout.reflowImages(in: chapter).map { ($0.path, .pending) })
+        }
+        return (try ReaderEPUBLayout(package: package, chapter: chapter, configuration: settings, imageDimensions: imageDimensions), nil)
     }
 
     private func loadCompanionIfNeeded(_ plan: ReaderEPUBSpread?, for section: Int, package: any ReaderReflowPublication) {
@@ -332,6 +341,29 @@ final class ReaderEPUBSession: ReaderReflowSession {
         pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
         presentation = UUID()
         error = nil
+        probeImages(in: layout)
+    }
+
+    private func probeImages(in layout: ReaderEPUBLayout) {
+        let section = layout.chapter.spineIndex
+        guard imageProbe?.section != section else { return }
+        imageProbe?.task.cancel()
+        imageProbe = nil
+        let images = ReaderEPUBLayout.reflowImages(in: layout.chapter).filter { layout.imageDimensions[$0.path] == .pending }
+        guard let package, !images.isEmpty else { return }
+        let id = sessionID
+        imageProbe = (section, Task { [weak self, readingLease] in
+            guard let dimensions = try? await Self.readImageDimensions(images, in: package, lease: readingLease),
+                  !Task.isCancelled, let self, id == self.sessionID, let current = self.layout,
+                  let address = self.address, address.section == section else { return }
+            self.imageProbe = nil
+            // Keep the loaded prose if a pathological image size prevents pagination.
+            let next = (try? current.updatingImageDimensions(dimensions))
+                ?? (try? current.updatingImageDimensions(dimensions.mapValues { _ in .unavailable }))
+            guard let next else { return }
+            self.install(next, spread: nil, at: address)
+            self.publish(reading: false, notifyingLocation: false)
+        })
     }
 
     func turnFromEdge(_ right: Bool) {
@@ -584,12 +616,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     @discardableResult
-    private func publish(reading: Bool) -> ReaderLocation? {
+    private func publish(reading: Bool, notifyingLocation: Bool = true) -> ReaderLocation? {
         guard let address, let package, let chapter, let layout else { return nil }
         let entry = navigationEntry(contentsEntries, in: chapter, offset: address.offset)
         let page = navigationEntry(pageEntries, in: chapter, offset: address.offset)
         let lastVisible = fixedSpread?.plan.sections.last ?? address.section
         let atEnd = lastVisible == package.spine.lastIndex(where: \.isLinear) && pageIndex == layout.pages.count - 1
+            && !layout.imageDimensions.values.contains(.pending)
         var location: ReaderLocation?
         if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
             let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
@@ -606,7 +639,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
-        if let location { updateLocation?(location, atEnd && reading, reading) }
+        if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
         return location
     }
 
@@ -1155,5 +1188,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private static func readChapter(_ index: Int, _ package: any ReaderReflowPublication,
                                     lease: ReaderReadingLease?) async throws -> ReaderEPUBChapter {
         try withExtendedLifetime(lease) { try package.chapter(at: index) }
+    }
+
+    @concurrent
+    private static func readImageDimensions(_ images: [ReaderEPUBReference], in package: any ReaderReflowPublication,
+                                            lease: ReaderReadingLease?) async throws -> [String: ReaderEPUBLayout.ImageDimensions] {
+        try withExtendedLifetime(lease) { try ReaderEPUBLayout.measureImages(images, in: package) }
     }
 }
