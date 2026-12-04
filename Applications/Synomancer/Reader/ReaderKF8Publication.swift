@@ -178,15 +178,76 @@ struct ReaderKF8Publication: Sendable {
     }
 
     func resource(for reference: String, limit: Int = 48 * 1024 * 1024) throws -> Data? {
-        let address = reference.prefix(while: { $0 != "?" && $0 != "#" }).split(separator: ":")
-        guard address.count == 3, address[0] == "kindle", let index = Self.base32(address[2]) else { return nil }
-        switch address[1] {
-        case "embed" where index > 0:
+        switch ResourceAddress(reference) {
+        case .embed(let index):
             return try file.resource(at: index - 1, limit: limit)
-        case "flow" where flows.indices.contains(index):
+        case .flow(let index) where flows.indices.contains(index):
             return try data(in: flows[index], limit: limit)
         default:
             return nil
+        }
+    }
+
+    static func styleResource(_ href: String) -> ReaderEPUBReference? {
+        switch ResourceAddress(href) {
+        case .embed(let index): return ReaderEPUBReference(path: "kindle:embed:" + String(index, radix: 32))
+        case .flow(let index): return ReaderEPUBReference(path: "kindle:flow:" + String(index, radix: 32))
+        case nil: return nil
+        }
+    }
+
+    func stylesheet(for reference: String, limit: Int) throws -> String? {
+        try resource(for: reference, limit: limit).map { file.encoding.decode($0) }
+    }
+
+    func fontData(for reference: String, limit: Int) throws -> Data? {
+        guard case .embed(let index) = ResourceAddress(reference) else { return nil }
+        let maximum = min(max(0, limit), Self.resourceLimit)
+        let record = try file.resource(at: index - 1, limit: maximum + 65_536)
+        return try Self.decodeFontRecord(record, limit: maximum)
+    }
+
+    static func decodeFontRecord(_ record: Data, limit: Int) throws -> Data? {
+        guard record.kindleMatches("FONT", at: 0) else { return nil }
+        guard record.count >= 24 else { throw ReaderFailure.damagedKindleBook }
+        let size = record.kindleUInt32(at: 4)
+        let flags = record.kindleUInt32(at: 8)
+        let start = record.kindleUInt32(at: 12)
+        guard flags & ~3 == 0, (24..<record.count).contains(start), size > 0 else { throw ReaderFailure.damagedKindleBook }
+        guard size <= min(limit, Self.resourceLimit) else { throw ReaderFailure.publicationResourceLimit }
+
+        var payload = record.subdata(in: start..<record.count)
+        if flags & 2 != 0 {
+            let length = record.kindleUInt32(at: 16)
+            let keyStart = record.kindleUInt32(at: 20)
+            guard (24..<start).contains(keyStart), (1...(start - keyStart)).contains(length) else {
+                throw ReaderFailure.damagedKindleBook
+            }
+            let prefixLength = length == 16 ? 1024 : 1040
+            for index in 0..<min(prefixLength, payload.count) { payload[index] ^= record[keyStart + index % length] }
+        }
+        if flags & 1 != 0 {
+            guard let font = try ReaderDeflate.inflate(payload, size: size, zlibHeader: true) else {
+                throw ReaderFailure.damagedKindleBook
+            }
+            return font
+        }
+        guard payload.count == size else { throw ReaderFailure.damagedKindleBook }
+        return payload
+    }
+
+    private enum ResourceAddress {
+        case embed(Int), flow(Int)
+
+        init?(_ reference: String) {
+            let address = reference.prefix(while: { $0 != "?" && $0 != "#" })
+                .split(separator: ":", omittingEmptySubsequences: false)
+            guard address.count == 3, address[0] == "kindle", let index = ReaderKF8Publication.base32(address[2]) else { return nil }
+            switch address[1] {
+            case "embed" where index > 0: self = .embed(index)
+            case "flow": self = .flow(index)
+            default: return nil
+            }
         }
     }
 

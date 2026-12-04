@@ -26,6 +26,18 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
         try book.resource(for: reference.path, limit: limit)
     }
 
+    func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data? {
+        try book.fontData(for: reference.path, limit: limit)
+    }
+
+    func styleResource(_ href: String, from source: String) -> ReaderEPUBReference? {
+        ReaderKF8Publication.styleResource(href)
+    }
+
+    func stylesheet(for reference: ReaderEPUBReference, limit: Int) throws -> String? {
+        try book.stylesheet(for: reference.path, limit: limit)
+    }
+
     func chapter(at index: Int) throws -> ReaderEPUBChapter {
         guard spine.indices.contains(index), let reference = spine[index].resource.reference else {
             throw ReaderFailure.damagedKindleBook
@@ -33,9 +45,7 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
         let raw = try book.chapter(at: index)
         var builder = ReaderEPUBChapterBuilder(reference: reference) { href in
             if let location = book.location(for: href) { return Self.reference(to: location) }
-            if href.hasPrefix("kindle:embed:") || href.hasPrefix("kindle:flow:") {
-                return ReaderEPUBReference(path: href)
-            }
+            if let resource = ReaderKF8Publication.styleResource(href) { return resource }
             return ReaderEPUBReference(href: href, from: reference.path)
         }
         let markup = try raw.markup()

@@ -147,20 +147,18 @@ final class ReaderEPUBLayout {
         self.chapter = chapter
         self.package = package
         self.configuration = configuration
-        let sources = Self.stylesheets(chapter, in: package)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
         var appearance = configuration.appearance
         if chapter.fixedMarkup {
             appearance.restorePublicationTypography()
             appearance.theme = .light
         }
-        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: sources.map(\.css), stylesheetPaths: sources.map(\.path),
-                                                  appearance: appearance, publication: package)
+        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: package)
         writingMode = typography.writingMode
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, mode: writingMode,
                                        maxAttachmentSize: bounds.first?.size ?? size, package: package)
         if chapter.fixedMarkup {
-            let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
             var imageSizes: [String: CGSize] = [:]
             let layoutText = text
             let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
@@ -180,7 +178,6 @@ final class ReaderEPUBLayout {
             if tables.isEmpty {
                 pages = try Self.paginate(text.attributed, bounds: bounds, mode: writingMode, viewport: size)
             } else {
-                let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
                 let frame = CGRect(origin: .zero, size: size).insetBy(dx: configuration.margin, dy: configuration.margin)
                 pages = try Self.paginate(tables, in: chapter, text: text, css: css, tableFrame: frame, bounds: bounds, viewport: size)
             }
@@ -1001,41 +998,8 @@ final class ReaderEPUBLayout {
     }
 
     static func supportsFixedMarkup(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> Bool {
-        let sources = stylesheets(chapter, in: package)
-        let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
+        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
         return ReaderEPUBFixedPage.supports(chapter, css: css)
-    }
-
-    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> [(css: String, path: String)] {
-        var sources: [(String, String)] = []
-        var remaining = 2 * 1024 * 1024
-        for stylesheet in chapter.stylesheets where remaining > 0 && !Task.isCancelled {
-            let source: String?
-            let path: String
-            switch stylesheet {
-            case let .embedded(value, media):
-                path = chapter.reference.path
-                source = isScreen(media) ? value : nil
-            case let .resource(reference, media):
-                path = reference.path
-                if isScreen(media), let data = try? package.data(for: reference, limit: min(remaining, 512 * 1024)) {
-                    source = String(data: data, encoding: .utf8)
-                } else { source = nil }
-            }
-            if let source, source.utf8.count <= min(remaining, 512 * 1024) {
-                sources.append((source, path))
-                remaining -= source.utf8.count
-            }
-        }
-        return sources
-    }
-
-    private static func isScreen(_ media: String?) -> Bool {
-        guard let media, !media.isEmpty else { return true }
-        return media.lowercased().split(separator: ",").contains { value in
-            let type = value.trimmingCharacters(in: .whitespaces)
-            return type == "all" || type == "screen"
-        }
     }
 
     fileprivate static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {

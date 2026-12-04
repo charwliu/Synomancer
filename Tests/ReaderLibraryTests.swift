@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFonts(in: root)
+        try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
         try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -2452,11 +2453,12 @@ struct ReaderLibraryTests {
         precondition(verticalStart.bar.width > verticalStart.bar.height && verticalStart.knob.x > verticalStart.bar.maxX)
         precondition(verticalEnd.knob.x < verticalEnd.bar.minX && verticalStart.knob.y < verticalEnd.knob.y)
 
-        let typography = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
+        let verticalCSS = ReaderEPUBCSS(sources: ["body { writing-mode: vertical-rl; font-size: 22px; }"], chapter: verticalChapter)
+        let typography = try ReaderEPUBTypography(chapter: verticalChapter, stylesheet: verticalCSS,
                                                   appearance: config.appearance)
         var tight = config.appearance
         tight.letterSpacing = .tight
-        let override = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
+        let override = try ReaderEPUBTypography(chapter: verticalChapter, stylesheet: verticalCSS,
                                                 appearance: tight)
         let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
         let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
@@ -2502,7 +2504,7 @@ struct ReaderLibraryTests {
 
     private static func checkNativeEPUBFonts(in root: URL) throws {
         let source = root.appending(path: "Embedded Font Sources")
-        for folder in ["META-INF", "OPS/styles", "OPS/fonts"] {
+        for folder in ["META-INF", "OPS/styles/nested", "OPS/fonts"] {
             try FileManager.default.createDirectory(at: source.appending(path: folder), withIntermediateDirectories: true)
         }
         func write(_ string: String, to path: String) throws { try Data(string.utf8).write(to: source.appending(path: path)) }
@@ -2523,6 +2525,8 @@ struct ReaderLibraryTests {
               <manifest>
                 <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
                 <item id="css" href="styles/book.css" media-type="text/css"/>
+                <item id="faces" href="styles/nested/font%3B%20faces.css" media-type="text/css"/>
+                <item id="print" href="styles/print.css" media-type="text/css"/>
                 <item id="broken" href="fonts/broken.ttf" media-type="font/ttf"/>
                 <item id="regular" href="fonts/regular%20face.ttf" media-type="font/ttf"/>
                 <item id="bold" href="fonts/bold.ttc" media-type="font/collection"/>
@@ -2536,12 +2540,23 @@ struct ReaderLibraryTests {
               <p><em id="italic">Italic text.</em></p></body></html>
             """, to: "OPS/chapter.xhtml")
         let stylesheet = """
-            @font-face { font-family: 'Novel, Body'; src: url(https://example.invalid/x.ttf), url('../fonts/broken.ttf'), url('../fonts/regular%20face.ttf') format('truetype'); }
-            @font-face { font-family: 'Novel, Body'; font-weight: 700; src: url('../fonts/bold.ttc'); }
-            @font-face { font-family: 'Novel, Body'; font-style: italic; src: url('../fonts/italic.ttc'); }
+            @charset "UTF-8";
+            @import url("https://example.invalid/remote.css");
+            @import url("../../../escape.css");
+            @import "nested/font; faces.css" only screen;
+            @import url("print.css") print;
             body { font-family: 'Novel, Body', serif; }
+            @import url("print.css");
             """
         try write(stylesheet, to: "OPS/styles/book.css")
+        try write("""
+            @import url("../book.css");
+            @font-face { font-family: 'Novel, Body'; src: url(https://example.invalid/x.ttf), url('../../fonts/broken.ttf'), url('../../fonts/regular%20face.ttf') format('truetype'); }
+            @font-face { font-family: 'Novel, Body'; font-weight: 700; src: url('../../fonts/bold.ttc'); }
+            @font-face { font-family: 'Novel, Body'; font-style: italic; src: url('../../fonts/italic.ttc'); }
+            body { font-family: Georgia; font-size: 20px; }
+            """, to: "OPS/styles/nested/font; faces.css")
+        try write("body { font-family: monospace !important; font-size: 40px !important; }", to: "OPS/styles/print.css")
         try write("Invalid font bytes", to: "OPS/fonts/broken.ttf")
         try write("""
             <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:x="http://www.w3.org/2001/04/xmlenc#">
@@ -2569,7 +2584,8 @@ struct ReaderLibraryTests {
         try store(italic, at: "OPS/fonts/italic.ttc", key: adobeKey, count: 1024)
         let file = root.appending(path: "Embedded Font Test.epub")
         try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "META-INF/encryption.xml", "OPS/book.opf",
-            "OPS/styles/book.css", "OPS/chapter.xhtml", "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc"])
+            "OPS/styles/book.css", "OPS/styles/nested/font; faces.css", "OPS/styles/print.css", "OPS/chapter.xhtml",
+            "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc"])
 
         let book = try ReaderEPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
@@ -2584,9 +2600,10 @@ struct ReaderLibraryTests {
             try ReaderEPUBLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
         }
         let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: book)
+        precondition(css.fontFaces.count == 3)
         func fonts() throws -> [CTFont] {
-            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: [stylesheet],
-                stylesheetPaths: ["OPS/styles/book.css"], appearance: appearance, publication: book)
+            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             return ["regular", "bold", "italic"].map { id in
                 let offset = chapter.element(withFragment: id)!.range.lowerBound
                 return typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
@@ -2600,6 +2617,7 @@ struct ReaderLibraryTests {
         func firstLineWidth(_ layout: ReaderEPUBLayout) -> CGFloat { layout.pages[0].columns[0].lines[0].bounds.width }
         let published = try fonts()
         precondition(families(published) == ["Monaco", "Menlo", "Courier"], "Embedded faces: \(families(published))")
+        precondition(CTFontGetSize(published[0]) == 20)
         precondition(CTFontGetSymbolicTraits(published[1]).contains(.boldTrait) && CTFontGetSymbolicTraits(published[2]).contains(.italicTrait))
         let publishedWidth = try firstLineWidth(layout(book, chapter))
         precondition(abs(publishedWidth - textWidth("Body text.", in: published[0])) < 0.1)
@@ -2618,7 +2636,92 @@ struct ReaderLibraryTests {
         let fallback = try firstLineWidth(layout(other, other.chapter(at: 0)))
         let georgia = CTFontCreateWithName("Georgia" as CFString, 18, nil)
         precondition(abs(fallback - textWidth("Fallback text.", in: georgia)) < 0.1)
-        print("Native EPUB embedded fonts, archive-relative CSS, IDPF and Adobe obfuscation, book isolation, and typography override passed")
+        print("Native EPUB embedded fonts, nested CSS imports, cascade order, print exclusion, IDPF and Adobe obfuscation passed")
+    }
+
+    private static func checkNativeKF8Fonts(in root: URL) throws {
+        let fontPath = URL(fileURLWithPath: "/System/Library/Fonts/Monaco.ttf")
+        let original = try Data(contentsOf: fontPath)
+        func record(key: [UInt8]) -> Data {
+            var record = Data("FONT".utf8)
+            for field in [original.count, key.isEmpty ? 0 : 2, 24 + key.count, key.count, 24] {
+                withUnsafeBytes(of: UInt32(field).bigEndian) { record.append(contentsOf: $0) }
+            }
+            record.append(contentsOf: key)
+            var payload = original
+            if !key.isEmpty {
+                let prefix = key.count == 16 ? 1024 : 1040
+                for index in 0..<prefix { payload[index] ^= key[index % key.count] }
+            }
+            record.append(payload)
+            return record
+        }
+        for key in [[], Array(UInt8(1)...16), Array(UInt8(1)...20)] {
+            let decoded = try ReaderKF8Publication.decodeFontRecord(record(key: key), limit: original.count)
+            precondition(decoded == original)
+        }
+        do {
+            _ = try ReaderKF8Publication.decodeFontRecord(record(key: []), limit: original.count - 1)
+            preconditionFailure("KF8 font ignored the expanded limit")
+        } catch ReaderFailure.publicationResourceLimit {}
+        var truncatedKey = record(key: Array(UInt8(1)...20))
+        truncatedKey[19] = 21
+        do {
+            _ = try ReaderKF8Publication.decodeFontRecord(truncatedKey, limit: original.count)
+            preconditionFailure("KF8 font key extended into the payload")
+        } catch ReaderFailure.damagedKindleBook {}
+        print("Native KF8 FONT plain records, both obfuscation prefixes, and resource bounds passed")
+
+        guard let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] else { return }
+        let name = "KF8 Font Source"
+        _ = try makeEPUB(in: root, name: name, chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="layout.css"/></head>
+              <body><p>Native embedded Kindle font.</p></body></html>
+            """, stylesheet: """
+            @font-face { font-family: 'Kindle Fixture'; src: url('book.ttf'); }
+            body { font-family: 'Kindle Fixture', serif; }
+            """)
+        let staging = root.appending(path: name)
+        let opf = staging.appending(path: "book.opf")
+        let manifest = try String(contentsOf: opf, encoding: .utf8).replacingOccurrences(of: "</manifest>", with:
+            #"<item id="font" href="book.ttf" media-type="font/ttf"/></manifest>"#)
+        try manifest.write(to: opf, atomically: true, encoding: .utf8)
+        try original.write(to: staging.appending(path: "book.ttf"))
+        let source = root.appending(path: "KF8 Font Fixture.epub")
+        try zipEPUB(source, source: staging, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "chapter.xhtml", "layout.css", "book.ttf"])
+
+        for (suffix, options) in [("azw3", []), ("mobi", ["--mobi-file-type", "both"])] {
+            let file = source.deletingPathExtension().appendingPathExtension(suffix)
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: converter)
+            process.arguments = [source.path, file.path] + options
+            process.standardOutput = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0)
+
+            let book = try ReaderKF8ReflowPublication(file: file)
+            let passage = "Native embedded Kindle font."
+            let chapters = try book.spine.indices.map { try book.chapter(at: $0) }
+            let chapter = chapters.first { $0.text.string.contains(passage) }!
+            let css = ReaderEPUBCSS(chapter: chapter, publication: book)
+            let reference = css.fontFaces.flatMap(\.sources).first!
+            let decoded = try book.fontData(for: reference, limit: original.count)
+            precondition(decoded == original && reference.path.hasPrefix("kindle:embed:"))
+            let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 430, height: 510), appearance: .init(columns: .single))
+            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: config.appearance, publication: book)
+            let offset = (chapter.text.string as NSString).range(of: passage).location
+            let attribute = NSAttributedString.Key(kCTFontAttributeName as String)
+            let selected = typography.attributed.attribute(attribute, at: offset, effectiveRange: nil) as! CTFont
+            precondition(CTFontCopyFamilyName(selected) as String == "Monaco")
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: passage, attributes: [attribute: selected]))
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            let destination = layout.pageIndex(forLogicalOffset: offset)!
+            let rect = layout.selectionRects(for: offset..<(offset + passage.utf16.count), onPage: destination).first!
+            precondition(abs(rect.width - width) < 0.1)
+        }
+        print("Calibre AZW3 and mixed MOBI decoded compressed FONT records and rendered the embedded face")
     }
 
     private static func checkNativeEPUBMath(in root: URL) throws {
@@ -3045,7 +3148,7 @@ struct ReaderLibraryTests {
         let appearance = ReaderWebAppearance(columns: .single)
         let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
                                          configuration: .init(viewport: size, appearance: appearance))
-        let original = try ReaderEPUBTypography(chapter: chapter, stylesheets: [styles], appearance: appearance)
+        let original = try ReaderEPUBTypography(chapter: chapter, stylesheet: .init(sources: [styles], chapter: chapter), appearance: appearance)
         let unshifted = NSMutableAttributedString(attributedString: original.attributed)
         unshifted.removeAttribute(.init(kCTForegroundColorFromContextAttributeName as String),
                                   range: NSRange(location: 0, length: unshifted.length))

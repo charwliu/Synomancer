@@ -82,8 +82,8 @@ struct ReaderEPUBArchive: Sendable {
             }
         }
         let input = try Self.read(handle, at: start, count: entry.compressed)
-        let output = entry.method == 0 ? input : try Self.inflate(input, size: entry.expanded)
-        guard output.count == entry.expanded, output.withUnsafeBytes({
+        let output = entry.method == 0 ? input : try ReaderDeflate.inflate(input, size: entry.expanded, zlibHeader: false)
+        guard let output, output.count == entry.expanded, output.withUnsafeBytes({
             crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, UInt32($0.count))
         }) == entry.checksum else {
             throw ReaderEPUBError.invalidArchive
@@ -222,17 +222,19 @@ struct ReaderEPUBArchive: Sendable {
         }
         return data
     }
+}
 
-    private static func inflate(_ input: Data, size: Int) throws -> Data {
-        guard !input.isEmpty else { throw ReaderEPUBError.invalidArchive }
+/// Inflates a size-checked ZIP entry or a zlib-wrapped Kindle resource.
+enum ReaderDeflate {
+    static func inflate(_ input: Data, size: Int, zlibHeader: Bool) throws -> Data? {
+        guard !input.isEmpty else { return nil }
         var stream = z_stream()
-        guard inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
-            throw ReaderEPUBError.invalidArchive
-        }
+        let windowBits = zlibHeader ? MAX_WBITS : -MAX_WBITS
+        guard inflateInit2_(&stream, windowBits, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else { return nil }
         defer { inflateEnd(&stream) }
         // One extra byte lets zlib consume the end marker and detects a false expanded size.
         var output = Data(count: size + 1)
-        try input.withUnsafeBytes { inputBuffer in
+        let complete = try input.withUnsafeBytes { inputBuffer in
             try output.withUnsafeMutableBytes { outputBuffer in
                 stream.next_in = UnsafeMutablePointer(mutating: inputBuffer.bindMemory(to: UInt8.self).baseAddress)
                 stream.avail_in = UInt32(inputBuffer.count)
@@ -243,12 +245,13 @@ struct ReaderEPUBArchive: Sendable {
                     stream.next_out = bytes.baseAddress?.advanced(by: offset)
                     stream.avail_out = UInt32(min(256 * 1024, bytes.count - offset))
                     let status = zlib.inflate(&stream, Z_NO_FLUSH)
-                    if status == Z_STREAM_END, stream.total_out == size, stream.avail_in == 0 { return }
+                    if status == Z_STREAM_END { return stream.total_out == size && stream.avail_in == 0 }
                     guard status == Z_OK else { break }
                 }
-                throw ReaderEPUBError.invalidArchive
+                return false
             }
         }
+        guard complete else { return nil }
         output.removeLast()
         return output
     }

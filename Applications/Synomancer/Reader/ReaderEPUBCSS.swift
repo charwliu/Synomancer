@@ -116,17 +116,25 @@ struct ReaderEPUBCSS {
         "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow"]
 
     private let chapter: ReaderEPUBChapter
+    private let publication: (any ReaderReflowPublication)?
     private let indexed: [String: [Rule]]
     let fontFaces: [FontFace]
 
-    init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = []) {
+    init(chapter: ReaderEPUBChapter, publication: any ReaderReflowPublication) {
+        var loader = Stylesheets(publication: publication)
+        let sheets = loader.read(chapter)
+        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), publication: publication)
+    }
+
+    init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = [], publication: (any ReaderReflowPublication)? = nil) {
         self.chapter = chapter
+        self.publication = publication
         var indexed: [String: [Rule]] = [:]
         var faces: [FontFace] = []
         var order = 0
         for (index, source) in sources.enumerated() {
             let path = index < paths.count ? paths[index] : chapter.reference.path
-            let css = source.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
+            let css = Self.withoutComments(source)
             var remainder = css[...]
             while order < 4096, let opening = remainder.firstIndex(of: "{") {
                 let selectors = remainder[..<opening].trimmingCharacters(in: .whitespacesAndNewlines)
@@ -137,7 +145,7 @@ struct ReaderEPUBCSS {
                 // An at-rule without a block (for example @charset) may precede a normal rule.
                 let selectorList = selectors.split(separator: ";").last ?? ""
                 if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
-                    if faces.count < 256, let face = Self.fontFace(declarations, path: path) { faces.append(face) }
+                    if faces.count < 256, let face = Self.fontFace(declarations, path: path, publication: publication) { faces.append(face) }
                     continue
                 }
                 guard !selectorList.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@") else { continue }
@@ -155,6 +163,83 @@ struct ReaderEPUBCSS {
         self.fontFaces = faces
     }
 
+    private struct Stylesheets {
+        let publication: any ReaderReflowPublication
+        private var sheets: [(css: String, path: String)] = []
+        private var active: Set<String> = []
+        private var remainingBytes = 2 * 1024 * 1024
+        private var remainingSheets = 128
+        private var available: Bool { remainingSheets > 0 && remainingBytes > 0 && !Task.isCancelled }
+        private var sheetLimit: Int { min(remainingBytes, 512 * 1024) }
+
+        init(publication: any ReaderReflowPublication) { self.publication = publication }
+
+        mutating func read(_ chapter: ReaderEPUBChapter) -> [(css: String, path: String)] {
+            for sheet in chapter.stylesheets where available {
+                switch sheet {
+                case let .embedded(css, media) where ReaderEPUBCSS.isScreen(media):
+                    remainingSheets -= 1
+                    add(css, path: chapter.reference.path, depth: 0)
+                case let .resource(reference, media) where ReaderEPUBCSS.isScreen(media):
+                    addResource(reference, depth: 0)
+                default: break
+                }
+            }
+            return sheets
+        }
+
+        private mutating func addResource(_ reference: ReaderEPUBReference, depth: Int) {
+            guard available, depth <= 16, active.insert(reference.path).inserted else { return }
+            defer { active.remove(reference.path) }
+            remainingSheets -= 1
+            guard let css = try? publication.stylesheet(for: reference, limit: sheetLimit) else { return }
+            add(css, path: reference.path, depth: depth)
+        }
+
+        private mutating func add(_ css: String, path: String, depth: Int) {
+            let size = css.utf8.count
+            guard size <= sheetLimit else { return }
+            remainingBytes -= size
+            let leading = ReaderEPUBCSS.imports(in: ReaderEPUBCSS.withoutComments(css))
+            for item in leading.references where available {
+                if let reference = publication.styleResource(item, from: path) { addResource(reference, depth: depth + 1) }
+            }
+            sheets.append((leading.body, path))
+        }
+    }
+
+    private static func imports(in css: String) -> (references: [String], body: String) {
+        var text = css.drop(while: { $0.isWhitespace || $0 == "\u{feff}" })
+        var references: [String] = []
+        while true {
+            let prefix = text.prefix(8).lowercased()
+            let keyword = prefix == "@charset" ? "@charset" : "@import"
+            guard prefix.hasPrefix(keyword) else { break }
+            let value = text.dropFirst(keyword.count)
+            guard let first = value.first, first.isWhitespace || first == "\"" || first == "'",
+                  let end = boundaries(in: value, for: [";", "{", "}"]).first(where: { _ in true }), value[end] == ";" else { break }
+            let statement = value[..<end]
+            text = value[value.index(after: end)...].drop(while: \.isWhitespace)
+            if keyword == "@import", references.count < 128, let address = address(in: statement, allowQuoted: true),
+               isScreen(String(address.rest).trimmingCharacters(in: .whitespacesAndNewlines)) {
+                references.append(address.url)
+            }
+        }
+        return (references, String(text))
+    }
+
+    private static func withoutComments(_ css: String) -> String {
+        css.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
+    }
+
+    private static func isScreen(_ media: String?) -> Bool {
+        guard let media, !media.isEmpty else { return true }
+        return media.lowercased().split(separator: ",").contains {
+            let type = $0.split(whereSeparator: \.isWhitespace)
+            return type == ["all"] || type == ["screen"] || type == ["only", "screen"] || type == ["only", "all"]
+        }
+    }
+
     func declarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
         resolved(for: element).mapValues(\.value)
     }
@@ -162,11 +247,9 @@ struct ReaderEPUBCSS {
     func background(for element: ReaderEPUBChapter.Element) -> ReaderEPUBReference? {
         let values = resolved(for: element)
         guard let declaration = values["background-image"] ?? values["background"],
-              let start = declaration.value.range(of: "url(", options: .caseInsensitive)?.upperBound,
-              let end = declaration.value[start...].firstIndex(of: ")") else { return nil }
-        let url = declaration.value[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "'\""))
-        return url.isEmpty ? nil : ReaderEPUBReference(href: url, from: declaration.path)
+              let start = declaration.value.range(of: "url(", options: .caseInsensitive)?.lowerBound,
+              let address = Self.address(in: declaration.value[start...]) else { return nil }
+        return Self.reference(address.url, from: declaration.path, publication: publication)
     }
 
     private func resolved(for element: ReaderEPUBChapter.Element) -> [String: Declaration] {
@@ -190,28 +273,42 @@ struct ReaderEPUBCSS {
         }.filter { !$0.isEmpty }
     }
 
-    private static func fontFace(_ source: Substring, path: String) -> FontFace? {
+    private static func fontFace(_ source: Substring, path: String, publication: (any ReaderReflowPublication)?) -> FontFace? {
         let declarations = parse(source, path: path, allowing: ["font-family", "font-style", "font-weight", "src"])
         guard let name = declarations["font-family"]?.value, let family = families(name).first,
               let src = declarations["src"]?.value else { return nil }
         let sources = components(src[...], separatedBy: ",").prefix(16).compactMap { component -> ReaderEPUBReference? in
-            let value = component.drop(while: \.isWhitespace)
-            guard value.prefix(4).lowercased() == "url(" else { return nil }
-            var argument = value.dropFirst(4).drop(while: \.isWhitespace)
-            let delimiter: Character
-            if let quote = argument.first, quote == "\"" || quote == "'" {
-                delimiter = quote
-                argument = argument.dropFirst()
-            } else { delimiter = ")" }
-            guard let end = argument.firstIndex(of: delimiter), end != argument.startIndex else { return nil }
-            let href = argument[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            return ReaderEPUBReference(href: href, from: path)
+            guard let address = address(in: component) else { return nil }
+            return reference(address.url, from: path, publication: publication)
         }
         guard !sources.isEmpty else { return nil }
         let weight = declarations["font-weight"]?.value.lowercased() ?? "normal"
         let slant = declarations["font-style"]?.value.lowercased() ?? "normal"
         return FontFace(family: family, bold: weight == "bold" || (Int(weight) ?? 400) >= 600,
                         italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources)
+    }
+
+    private static func reference(_ url: String, from path: String, publication: (any ReaderReflowPublication)?) -> ReaderEPUBReference? {
+        if let publication { return publication.styleResource(url, from: path) }
+        return ReaderEPUBReference(href: url, from: path)
+    }
+
+    private static func address(in source: Substring, allowQuoted: Bool = false) -> (url: String, rest: Substring)? {
+        var text = source.drop(while: \.isWhitespace)
+        let wrapped = text.prefix(4).lowercased() == "url("
+        if wrapped { text = text.dropFirst(4).drop(while: \.isWhitespace) }
+        let quoted = text.first == "\"" || text.first == "'"
+        guard wrapped || (allowQuoted && quoted) else { return nil }
+        let delimiter = quoted ? text.removeFirst() : ")"
+        guard let end = text.firstIndex(of: delimiter), end != text.startIndex else { return nil }
+        let url = text[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+        var rest = text[text.index(after: end)...]
+        if wrapped, quoted {
+            rest = rest.drop(while: \.isWhitespace)
+            guard rest.first == ")" else { return nil }
+            rest = rest.dropFirst()
+        }
+        return url.isEmpty ? nil : (url, rest)
     }
 
     private static func parse(_ source: Substring, path: String, allowing properties: Set<String> = properties) -> [String: Declaration] {
@@ -235,28 +332,38 @@ struct ReaderEPUBCSS {
     private static func components(_ source: Substring, separatedBy separator: Character) -> [Substring] {
         var start = source.startIndex
         var components: [Substring] = []
-        var depth = 0
-        var quote: Character?
-        var escaped = false
-        for index in source.indices {
-            let character = source[index]
-            if escaped { escaped = false; continue }
-            if character == "\\" { escaped = true; continue }
-            if let active = quote {
-                if character == active { quote = nil }
-            } else if character == "\"" || character == "'" {
-                quote = character
-            } else if character == "(" {
-                depth += 1
-            } else if character == ")" {
-                depth = max(0, depth - 1)
-            } else if character == separator, depth == 0 {
-                components.append(source[start..<index])
-                start = source.index(after: index)
-            }
+        for index in boundaries(in: source, for: [separator]) {
+            components.append(source[start..<index])
+            start = source.index(after: index)
         }
         components.append(source[start...])
         return components
+    }
+
+    private static func boundaries(in source: Substring, for separators: Set<Character>) -> some Sequence<String.Index> {
+        var depth = 0
+        var quote: Character?
+        var escaped = false
+        var iterator = source.indices.makeIterator()
+        return AnyIterator {
+            while let index = iterator.next() {
+                let character = source[index]
+                if escaped { escaped = false; continue }
+                if character == "\\" { escaped = true; continue }
+                if let active = quote {
+                    if character == active { quote = nil }
+                } else if character == "\"" || character == "'" {
+                    quote = character
+                } else if character == "(" {
+                    depth += 1
+                } else if character == ")" {
+                    depth = max(0, depth - 1)
+                } else if depth == 0, separators.contains(character) {
+                    return index
+                }
+            }
+            return nil
+        }
     }
 
     private static func preferred(_ first: Declaration, _ second: Declaration) -> Declaration {

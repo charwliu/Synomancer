@@ -52,12 +52,11 @@ struct ReaderEPUBTypography {
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
 
-    init(chapter: ReaderEPUBChapter, stylesheets: [String], stylesheetPaths: [String] = [], appearance: ReaderWebAppearance,
+    init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
          publication: (any ReaderReflowPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
         var initialStyle = Style()
         initialStyle.size = baseSize
-        let stylesheet = ReaderEPUBCSS(sources: stylesheets, chapter: chapter, paths: stylesheetPaths)
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
         var styles: [[Int]: Style] = [:]
         var elements: [StyledElement] = []

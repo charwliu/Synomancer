@@ -54,6 +54,8 @@ protocol ReaderReflowPublication: Sendable {
     func contentResource(for item: ReaderEPUBPackage.SpineItem) -> ReaderEPUBPackage.Resource?
     func data(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
     func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
+    func styleResource(_ href: String, from source: String) -> ReaderEPUBReference?
+    func stylesheet(for reference: ReaderEPUBReference, limit: Int) throws -> String?
     func chapter(at index: Int) throws -> ReaderEPUBChapter
     func navigation() throws -> ReaderEPUBPackage.Navigation
 }
@@ -64,6 +66,14 @@ extension ReaderReflowPublication {
     }
 
     func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data? { nil }
+
+    func styleResource(_ href: String, from source: String) -> ReaderEPUBReference? {
+        ReaderEPUBReference(href: href, from: source)
+    }
+
+    func stylesheet(for reference: ReaderEPUBReference, limit: Int) throws -> String? {
+        try data(for: reference, limit: limit).flatMap { String(data: $0, encoding: .utf8) }
+    }
 }
 
 struct ReaderEPUBPackage: ReaderReflowPublication {
