@@ -587,6 +587,10 @@ struct ReaderPDFView: View {
                                                           allowsCopying: canExtractText), readSelection: {
                 guard isTabActive, canExtractText, let selection = pdfView.currentSelection, let document else { return nil }
                 return ReaderAIPDFCitation.capture(selection, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs)
+            }, readCurrentText: {
+                guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
+                return ReaderAIPDFCitation.currentPage(in: document, index: document.index(for: page),
+                                                       fingerprint: documentFingerprint, pageIDs: pageIDs)
             }, openCitation: { target in
                 guard isTabActive, canExtractText, let document,
                       let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,

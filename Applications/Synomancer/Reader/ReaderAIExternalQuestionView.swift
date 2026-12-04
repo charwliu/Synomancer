@@ -54,6 +54,13 @@ struct ReaderAIExternalQuestionView: View {
             Text("Book title, author and format")
         case .selection(let characters):
             Text("Source details and selected text (\(characters) characters)")
+        case .currentText(let scope, let characters):
+            Text(scope.label)
+            if scope.isPartial {
+                Text("Source details and part of this page or section (\(characters) characters)")
+            } else {
+                Text("Source details and current text (\(characters) characters)")
+            }
         case .note(let characters):
             Text("Note title and the first \(characters) characters of the note")
         }

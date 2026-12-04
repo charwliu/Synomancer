@@ -1133,6 +1133,24 @@ struct ReaderLibraryTests {
             precondition(selection.string == raw)
         }
 
+        let visibleFingerprint = String(repeating: "f", count: 64)
+        let visiblePageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount)
+        let visiblePages = (0...1).map { index in
+            ReaderAIPDFCitation.currentPage(in: document, index: index, fingerprint: visibleFingerprint,
+                                            pageIDs: visiblePageIDs)!
+        }
+        for (index, context) in visiblePages.enumerated() {
+            precondition(!context.scope.isPartial && context.passage.text == expected[index])
+            guard let target = context.passage.citation, case .pdf(_, let saved) = target.anchor else {
+                preconditionFailure("Missing citation to the current PDF page")
+            }
+            precondition(saved.map(\.pageID) == [visiblePageIDs[index]])
+            let selected = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: visibleFingerprint, pageIDs: visiblePageIDs)!
+            precondition(ReaderPDFTranslation.text(for: selected) == expected[index])
+        }
+        precondition(ReaderAIPDFCitation.currentPage(in: document, index: NSNotFound, fingerprint: visibleFingerprint,
+                                                     pageIDs: visiblePageIDs) == nil)
+
         guard let parallelPage = document.page(at: 3), let source = parallelPage.string as NSString? else {
             preconditionFailure("Missing bilingual page")
         }
@@ -1252,6 +1270,8 @@ struct ReaderLibraryTests {
         guard let locked = PDFDocument(url: restrictedURL), locked.unlock(withPassword: "fixture-reader"),
               let page = locked.page(at: 0) else { preconditionFailure("Could not unlock copy-restricted fixture") }
         precondition(!locked.allowsCopying)
+        precondition(ReaderAIPDFCitation.currentPage(in: locked, index: 0, fingerprint: visibleFingerprint,
+                                                     pageIDs: [visiblePageIDs[0]]) == nil)
         if let selection = page.selection(for: page.bounds(for: .mediaBox)) {
             precondition(ReaderPDFTranslation.text(for: selection).isEmpty)
         }
@@ -2828,6 +2848,21 @@ struct ReaderLibraryTests {
         precondition(note.sourceText == .note(characters: 12_000) && note.excerpt == notePrefix
                      && !note.messages.last!.content.contains("截断"))
 
+        let current = ReaderAICurrentText(label: "Page 9", isPartial: true, passage: .init(text: "The current page says Friday."))
+        let book = ReaderAISource(title: "Test PDF", format: "PDF")
+        let aboutPage = ReaderAIQuestion(source: book, question: "What does this page say?", selection: nil,
+                                         history: history, currentText: current)!
+        precondition(aboutPage.currentScope == current.scope && aboutPage.excerpt == current.passage.text)
+        precondition(aboutPage.sourceText == .currentText(current.scope, characters: current.passage.text.count))
+        precondition(aboutPage.previousTurns == 4 && aboutPage.previousExcerpts == 0)
+        precondition(aboutPage.messages.last!.content.contains("Current reading scope: Page 9"))
+        precondition(aboutPage.messages[0].content.contains("State the limited coverage"))
+        precondition(!aboutPage.messages.contains { $0.content.contains("旧选区") })
+        let selected = ReaderAIQuestion(source: book, question: "Q", selection: "Selected body", history: [], currentText: current)!
+        precondition(selected.currentScope == nil && selected.excerpt == "Selected body")
+        let empty = ReaderAICurrentText(label: "Page 10", isPartial: false, passage: .init(text: "\n "))
+        precondition(ReaderAIQuestion(source: book, question: "Q", selection: nil, history: [], currentText: empty) == nil)
+
         precondition(ReaderAIPDFAccess(isEncrypted: nil, isLocked: false, allowsCopying: false) == .needsDocument)
         precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: true, allowsCopying: false) == .locked)
         precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: false, allowsCopying: false) == .copyingRestricted)
@@ -3135,6 +3170,25 @@ struct ReaderLibraryTests {
         }
         precondition(ReaderEPUBAnchor.resolve(current, in: chapter, revision: "original") == secondRange)
         let revision = String(repeating: "a", count: 64)
+        let subsection = chapter.text.paragraphs[1]
+        let currentText = ReaderAICurrentText.reflow(in: chapter, within: subsection, at: secondRange.lowerBound,
+                                                    revision: revision, spineID: "chapter", sectionCount: 1, label: "Second section")!
+        precondition(!currentText.scope.isPartial && currentText.passage.text == "Two \(passage) then.")
+        precondition(currentText.passage.citation?.reflowRange(in: chapter, revision: revision) == subsection)
+        let longText = String(repeating: "👩‍💻", count: 1_500)
+        let currentSectionFile = try makeEPUB(in: root, name: "Current section",
+                                              chapterMarkup: "<html><body><p>\(longText) Friday \(longText)</p></body></html>")
+        let longChapter = try ReaderEPUBPackage(file: currentSectionFile).chapter(at: 0)
+        let longScope = 0..<longChapter.text.length
+        let bounded = ReaderAICurrentText.reflow(in: longChapter, within: longScope, at: longText.utf16.count,
+                                                revision: revision, spineID: "chapter", sectionCount: 1, label: "Long section")!
+        precondition(bounded.scope.isPartial && bounded.passage.text.contains(" Friday "))
+        precondition(bounded.passage.text.utf16.count <= ReaderAICurrentText.maximumCharacters)
+        precondition(bounded.passage.text.first == "👩‍💻" && bounded.passage.text.last == "👩‍💻")
+        precondition(bounded.passage.citation?.reflowRange(in: longChapter, revision: revision) != nil)
+        let atEnd = ReaderAICurrentText.reflow(in: longChapter, within: longScope, at: longScope.upperBound,
+                                              revision: revision, spineID: "chapter", sectionCount: 1, label: "Long section")!
+        precondition(atEnd.scope.isPartial && atEnd.passage.text.last == "👩‍💻")
         let location = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: revision,
                                                  spineID: "chapter", sectionCount: 1)!
         let cite = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: passage)
@@ -3146,7 +3200,7 @@ struct ReaderLibraryTests {
         let review = ReaderAICitationReview(document: .init(answer), passage: .init(text: passage, citation: cite))
         let turn = ReaderAIRecordedTurn(id: UUID(), source: .book(.init(bookID: revision, number: 0), revision: nil),
                                         generation: 0, parentID: nil, createdAt: .now, question: "What appears in the chapter?",
-                                        answer: answer, citations: review)
+                                        answer: answer, citations: review, currentScope: currentText.scope)
         precondition(turn.citations?.verified == cite && turn.isValid)
         let encoded = try JSONEncoder().encode(turn)
         try ReaderCloudMerge.decode(.init(kind: .aiTurn, id: turn.recordID, version: "citation-fixture", payload: encoded))

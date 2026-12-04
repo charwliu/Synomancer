@@ -89,6 +89,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
                     guard isTabActive else { return nil }
                     return await session.aiSelectionPassage()
+                }, readCurrentText: {
+                    guard isTabActive else { return nil }
+                    return session.aiCurrentText()
                 }, openCitation: { target in
                     guard isTabActive else { return false }
                     return await session.openAICitation(target)

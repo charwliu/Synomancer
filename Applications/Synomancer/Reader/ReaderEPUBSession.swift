@@ -1182,6 +1182,25 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return ReaderAITextPassage(text: text, citation: target.isValid ? target : nil)
     }
 
+    func aiCurrentText() -> ReaderAICurrentText? {
+        guard ready, let chapter, let address, let package, chapter.spineIndex == address.section,
+              chapter.text.length > 0, package.spine.indices.contains(address.section) else { return nil }
+        let offset = min(address.offset, chapter.text.length - 1)
+        var lower = 0
+        var upper = chapter.text.length
+        for entry in contentsEntries {
+            guard let target = entry.target, target.path == chapter.reference.path,
+                  let start = chapter.offset(for: target), (0..<chapter.text.length).contains(start) else { continue }
+            if start <= offset { lower = max(lower, start) }
+            else { upper = min(upper, start) }
+        }
+        let label = navigationEntry(contentsEntries, in: chapter, offset: offset)?.label
+            ?? String(localized: "Section \(address.section + 1)")
+        return ReaderAICurrentText.reflow(in: chapter, within: lower..<upper, at: offset,
+                                          revision: revision, spineID: package.spine[address.section].resource.id,
+                                          sectionCount: package.spine.count, label: label)
+    }
+
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
         guard ready, target.isValid, case .reflow(let location) = target.anchor,
               location.publicationRevision == revision, let index = section(for: location) else { return false }

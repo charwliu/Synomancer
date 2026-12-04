@@ -77,6 +77,7 @@ protocol ReaderReflowSession: AnyObject {
     func relocateTextMark(_ mark: ReaderTextMark)
     func selectionText(_ selector: String) async -> String?
     func aiSelectionPassage() async -> ReaderAITextPassage?
+    func aiCurrentText() -> ReaderAICurrentText?
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes
     func clearAppearanceError()
@@ -98,4 +99,5 @@ extension ReaderReflowSession {
     }
 
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool { false }
+    func aiCurrentText() -> ReaderAICurrentText? { nil }
 }

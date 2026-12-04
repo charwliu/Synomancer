@@ -2,6 +2,21 @@ import Foundation
 import PDFKit
 
 enum ReaderAIPDFCitation {
+    static func currentPage(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String]) -> ReaderAICurrentText? {
+        guard !document.isLocked, document.allowsCopying, (0..<document.pageCount).contains(index),
+              let page = document.page(at: index),
+              let source = page.string, !source.isEmpty else { return nil }
+        let maximum = ReaderAICurrentText.maximumCharacters
+        let prefix = source.prefix(maximum)
+        let isPartial = prefix.endIndex != source.endIndex
+        let length = isPartial ? min(page.numberOfCharacters, prefix.utf16.count) : page.numberOfCharacters
+        guard length > 0, let selection = page.selection(for: NSRange(location: 0, length: length)),
+              let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
+              passage.text.count <= maximum else { return nil }
+        return ReaderAICurrentText(label: String(localized: "Page \(index + 1)"),
+                                   isPartial: isPartial, passage: passage)
+    }
+
     static func capture(_ selection: PDFSelection, in document: PDFDocument, fingerprint: String,
                         pageIDs: [String]) -> ReaderAITextPassage? {
         guard !document.isLocked, document.allowsCopying else { return nil }

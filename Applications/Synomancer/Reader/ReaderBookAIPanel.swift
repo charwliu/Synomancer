@@ -49,6 +49,7 @@ final class ReaderBookAIConversation {
         let excerpt: String?
         let answer: ReaderAIAnswer
         var citations: ReaderAICitationReview? = nil
+        var currentScope: ReaderAICurrentText.Scope? = nil
         var question: String { answer.question }
 
         var history: ReaderAIQuestion.PriorTurn { .init(question: question, excerpt: excerpt, answer: answer.markdown) }
@@ -83,6 +84,7 @@ final class ReaderBookAIConversation {
     private(set) var selectedTurnID: UUID?
     private(set) var pendingTurn: ReaderAIRecordedTurn?
     private(set) var clearing = false
+    private(set) var requestScope: ReaderAICurrentText.Scope?
     private var refreshID = UUID()
     private var requestID: UUID?
     @ObservationIgnored private var request: Task<Void, Never>?
@@ -159,15 +161,15 @@ final class ReaderBookAIConversation {
         turns = snapshot.branch(endingAt: selectedTurnID).compactMap { record in
             if let turn = previous[record.id] { return turn }
             guard let answer = ReaderAIAnswer(formalMarkdown: record.answer, question: record.question) else { return nil }
-            return Turn(id: record.id, excerpt: nil, answer: answer, citations: record.citations)
+            return Turn(id: record.id, excerpt: nil, answer: answer, citations: record.citations, currentScope: record.currentScope)
         }
     }
 
-    func prepareQuestion(source: ReaderAISource) -> Submission? {
+    func prepareQuestion(source: ReaderAISource, currentText: ReaderAICurrentText?) -> Submission? {
         guard canSend,
               let prepared = ReaderAIQuestion(source: source, question: question, selection: excerpt,
                                               history: turns.suffix(4).map(\.history),
-                                              citableSelection: selectedPassage) else { return nil }
+                                              citableSelection: selectedPassage, currentText: currentText) else { return nil }
         return Submission(owner: id, draftQuestion: question, draftSelection: selectedPassage,
                           generation: history?.generation, parentID: selectedTurnID, question: prepared)
     }
@@ -181,11 +183,13 @@ final class ReaderBookAIConversation {
         let messages = submitted.messages.map { LocalChatMessage(role: $0.role, content: $0.content) }
         let id = UUID()
         requestID = id
+        requestScope = submitted.currentScope
         feedback = nil
         let task = Task {
             defer {
                 if requestID == id {
                     requestID = nil
+                    requestScope = nil
                     request = nil
                 }
             }
@@ -218,11 +222,12 @@ final class ReaderBookAIConversation {
                 if let source, let generation = submission.generation {
                     let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: submission.parentID,
                                                       createdAt: .now, question: completed.question, answer: completed.markdown,
-                                                      citations: citations)
+                                                      citations: citations, currentScope: submitted.currentScope)
                     pendingTurn = record
                     try await save(record)
                 } else {
-                    turns.append(Turn(excerpt: submitted.excerpt, answer: completed, citations: citations))
+                    let excerpt = submitted.currentScope == nil ? submitted.excerpt : nil
+                    turns.append(Turn(excerpt: excerpt, answer: completed, citations: citations, currentScope: submitted.currentScope))
                 }
                 guard requestID == id, !Task.isCancelled else { return }
                 if question.utf8.elementsEqual(submission.draftQuestion.utf8) { question = "" }
@@ -289,6 +294,7 @@ final class ReaderBookAIConversation {
 
     func stop() {
         requestID = nil
+        requestScope = nil
         request?.cancel()
         request = nil
     }
@@ -314,6 +320,7 @@ struct ReaderBookAIPanel: View {
     var pdfAccess: ReaderAIPDFAccess? = nil
     var openBook: (() -> Void)? = nil
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
+    var readCurrentText: (() -> ReaderAICurrentText?)? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
 
     private var access: ReaderAIPDFAccess {
@@ -340,6 +347,7 @@ struct ReaderBookAIPanel: View {
                     source: .init(title: book.title, author: book.author, format: book.format.rawValue.uppercased()),
                     isPrivate: access == .localOnly,
                     readSelection: readSelection,
+                    readCurrentText: readCurrentText,
                     openCitation: openCitation
                 )
                 .accessibilityIdentifier("BookAI")
@@ -367,6 +375,7 @@ struct ReaderSourceAIPanel: View {
     let source: ReaderAISource
     var isPrivate = false
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
+    var readCurrentText: (() -> ReaderAICurrentText?)? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
     var appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)? = nil
 
@@ -380,8 +389,8 @@ struct ReaderSourceAIPanel: View {
     var body: some View {
         Group {
             if let active, active.id == conversationID {
-                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection, openCitation: openCitation,
-                                   appendToNote: appendToNote)
+                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
+                                   readCurrentText: readCurrentText, openCitation: openCitation, appendToNote: appendToNote)
                     .id(active.id)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -423,6 +432,7 @@ private struct ReaderSourceAIChat: View {
     let source: ReaderAISource
     @Bindable var conversation: ReaderBookAIConversation
     let readSelection: (() async -> ReaderAITextPassage?)?
+    let readCurrentText: (() -> ReaderAICurrentText?)?
     let openCitation: ((ReaderAICitationTarget) async -> Bool)?
     let appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
@@ -460,6 +470,7 @@ private struct ReaderSourceAIChat: View {
                             ForEach(conversation.turns) { turn in
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text(turn.question).font(.headline).textSelection(.enabled)
+                                    if let scope = turn.currentScope { scopeLabel(scope) }
                                     ReaderMarkdownAnswerView(document: turn.answer.document)
                                     if let review = turn.citations { sources(review) }
                                     saveMenu(turn.answer)
@@ -577,7 +588,16 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func sendQuestion() {
-        guard let model = selectedModel, let submission = conversation.prepareQuestion(source: source) else { return }
+        guard let model = selectedModel, conversation.canSend else { return }
+        var currentText: ReaderAICurrentText?
+        if conversation.selectedPassage == nil, let readCurrentText {
+            guard let text = readCurrentText() else {
+                conversation.feedback = String(localized: "No readable text in the current page or section. Choose another page or select text.")
+                return
+            }
+            currentText = text
+        }
+        guard let submission = conversation.prepareQuestion(source: source, currentText: currentText) else { return }
         if model.provider == .mlx {
             conversation.send(submission, to: .local(modelID: model.requestModelID))
             return
@@ -592,6 +612,14 @@ private struct ReaderSourceAIChat: View {
         } catch {
             conversation.feedback = error.localizedDescription
         }
+    }
+
+    private func scopeLabel(_ scope: ReaderAICurrentText.Scope) -> some View {
+        Group {
+            if scope.isPartial { Text("\(scope.label) · Partial text") }
+            else { Text(scope.label) }
+        }
+        .font(.caption).foregroundStyle(.secondary)
     }
 
     private var composer: some View {
@@ -612,7 +640,11 @@ private struct ReaderSourceAIChat: View {
                         .labelStyle(.iconOnly)
                 }
             } else {
-                if let sourceText = source.noteMarkdown {
+                if let scope = conversation.requestScope {
+                    scopeLabel(scope)
+                } else if readCurrentText != nil {
+                    Text("Uses the current page or section when sent").font(.caption).foregroundStyle(.secondary)
+                } else if let sourceText = source.noteMarkdown {
                     Text(sourceText.count > 12_000 ? "First 12,000 Characters of This Note" : "This Note as Context")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -695,7 +727,7 @@ private struct ReaderSourceAIChat: View {
                         conversation.feedback = String(localized: "Select text in the book first.")
                         return
                     }
-                    guard selected.text.count <= 6_000 else {
+                    guard selected.text.count <= ReaderAICurrentText.maximumCharacters else {
                         conversation.feedback = String(localized: "Select less text before asking a question.")
                         return
                     }
