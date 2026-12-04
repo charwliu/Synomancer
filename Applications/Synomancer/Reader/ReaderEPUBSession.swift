@@ -1000,28 +1000,29 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func readAloud(selection: String? = nil) {
-        guard let chapter, let address else { return }
+        guard let chapter, let address, let package, selectionDrag == nil else { return }
         speechError = nil
-        if let selection, selection == selectedLocation?.selector, let selectedSpine {
-            let segments = selectedSpine.fragments.map { SpeechSynthesizer.ReadingSegment(text: $0.text, language: $0.language) }
-            do { try SpeechSynthesizer.shared.read(segments, for: speechID) }
-            catch { speechError = error.localizedDescription }
-            return
+        let bounds = selectionBounds
+        let end: SpeechReadingStream.Position?
+        if let selection {
+            guard selectedLocation?.selector == selection, let bounds else { return }
+            end = .init(section: bounds.end.section, offset: bounds.end.offset)
+        } else {
+            end = nil
         }
-        let range = selection.flatMap { chapter.logicalRange(for: $0) } ?? (address.offset..<chapter.text.length)
-        let text = chapter.text.string as NSString
-        let segments = chapter.text.paragraphs.compactMap { paragraph -> SpeechSynthesizer.ReadingSegment? in
-            let start = max(range.lowerBound, paragraph.lowerBound)
-            let end = min(range.upperBound, paragraph.upperBound)
-            guard start < end else { return nil }
-            let language = chapter.elements.last { $0.range.contains(start) }?.language ?? package?.language
-            return .init(text: text.substring(with: NSRange(start..<end)), language: language)
+        let visibleStart = layout?.logicalRange(onPage: pageIndex)?.lowerBound ?? address.offset
+        let start = SpeechReadingStream.Position(section: bounds?.start.section ?? address.section,
+                                                 offset: bounds?.start.offset ?? visibleStart)
+        let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter) { [readingLease] index in
+            try await Self.readChapter(index, package, lease: readingLease)
         }
-        guard !segments.isEmpty else {
-            speechError = String(localized: "There is no readable text at this position.")
-            return
+        do {
+            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onEmpty: { [weak self] in
+                self?.speechError = String(localized: "There is no readable text at this position.")
+            }, onInterrupted: { [weak self] in
+                self?.speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            })
         }
-        do { try SpeechSynthesizer.shared.read(segments, for: speechID) }
         catch { speechError = error.localizedDescription }
     }
 

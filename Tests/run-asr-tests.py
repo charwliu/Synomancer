@@ -168,7 +168,7 @@ elif args.playback:
     command += [str(root / path) for path in [
         'Tests/SpeechPlaybackTests.swift', 'Applications/Synomancer/Services/AutomaticResponseSpeech.swift',
         'Applications/Synomancer/Services/AssistantMessageContent.swift', 'Applications/Synomancer/Services/SpeechPlaybackTail.swift',
-        'Applications/Synomancer/Services/SpeechService.swift',
+        'Applications/Synomancer/Services/SpeechService.swift', 'Applications/Synomancer/Services/SpeechReadingStream.swift',
         'Applications/Synomancer/Services/LocalTTSService.swift', 'Applications/Synomancer/Services/SpeechCacheAccess.swift']]
 else:
     command += [str(root / ('Tests/TTSCodecContinuityTests.swift' if args.tts_continuity else 'Tests/LocalTTSStreamingSmoke.swift' if args.tts_streaming else ('Tests/LocalTTSSmoke.swift' if args.tts else ('Tests/ASRCacheAndStreamingTests.swift' if args.components_only else 'Tests/LocalASRSmoke.swift'))))]

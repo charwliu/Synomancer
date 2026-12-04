@@ -2352,6 +2352,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBTranslation(in: root)
+        try await checkNativeEPUBSpeech(in: root)
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBMixedWritingModes(in: root)
@@ -2466,6 +2467,73 @@ struct ReaderLibraryTests {
             precondition(text.translationText(in: start..<end) == String(longParagraph.dropFirst()) + "\n丙在记")
         }
         print("Native EPUB translation kept selected paragraph boundaries across line breaks, columns and pages")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSpeech(in root: URL) async throws {
+        enum ReadError: Error { case unavailable }
+        let url = try makeEPUB(in: root, name: "Native Speech",
+                               chapterMarkup: "<html><body lang='zh-Hans'><p>甲一转身。二转身。</p></body></html>",
+                               notesMarkup: "<html><body lang='zh-Hans'><p>乙一靠岸。</p><p>乙二入城。</p></body></html>",
+                               notesLinear: true)
+        let publication = try ReaderEPUBPackage(file: url)
+        let first = try publication.chapter(at: 0)
+        let second = try publication.chapter(at: 1)
+        let offset = (first.text.string as NSString).range(of: "二").location
+        let start = SpeechReadingStream.Position(section: 0, offset: offset)
+        let end = SpeechReadingStream.Position(section: 1, offset: 3)
+        var loads: [Int] = []
+        let selected = ReaderEPUBSpeech(start: start, end: end, publication: publication, currentChapter: first) { index in
+            loads.append(index)
+            if loads.count == 1 { throw ReadError.unavailable }
+            return try publication.chapter(at: index)
+        }
+        var stream = selected.stream()
+        let firstRequest = stream.request()!
+        precondition(stream.request() == nil)
+        let firstSegment = try await stream.load(stream.position)!
+        precondition(firstSegment.text == "二转身。" && firstSegment.start == start && firstSegment.language == "zh-Hans")
+        precondition(stream.receive(firstSegment, for: firstRequest))
+        precondition(stream.position == start && loads.isEmpty)
+        precondition(stream.startSegment()?.text == "二转身。" && stream.startSegment() == nil)
+        precondition(stream.position == start)
+        stream.completeSegment()
+        let completed = stream.position
+        precondition(completed == firstSegment.end && loads.isEmpty)
+        stream.completeSegment()
+        precondition(stream.position == completed)
+
+        let failed = stream.request()!
+        do {
+            _ = try await stream.load(stream.position)
+            preconditionFailure("The first read of the second chapter must fail")
+        } catch ReadError.unavailable { precondition(stream.fail(failed)) }
+        precondition(stream.position == completed && stream.retry() && !stream.retry())
+        let retry = stream.request()!
+        precondition(retry != failed && stream.request() == nil)
+        precondition(!stream.receive(firstSegment, for: failed) && !stream.fail(failed))
+        let secondSegment = try await stream.load(stream.position)!
+        precondition(secondSegment.text == "乙一靠" && secondSegment.end == end && loads == [1, 1])
+        precondition(stream.receive(secondSegment, for: retry) && !stream.receive(secondSegment, for: retry))
+        precondition(stream.position == completed && stream.startSegment()?.text == "乙一靠")
+        stream.completeSegment()
+        let exhausted = try await stream.load(stream.position)
+        precondition(exhausted == nil && stream.position == end && loads == [1, 1])
+
+        let rest = ReaderEPUBSpeech(start: start, end: nil, publication: publication, currentChapter: first) {
+            try publication.chapter(at: $0)
+        }
+        var cursor = start
+        var spoken: [String] = []
+        while let segment = try await rest.segment(after: cursor) {
+            spoken.append(segment.text)
+            cursor = segment.end
+        }
+        precondition(spoken == ["二转身。", "乙一靠岸。", "乙二入城。"])
+        let lastCharacter = SpeechReadingStream.Position(section: 1, offset: second.text.length - 1)
+        let last = try await rest.segment(after: lastCharacter)
+        precondition(last?.text == "。" && last?.end.offset == second.text.length)
+        print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
     }
 
     private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {

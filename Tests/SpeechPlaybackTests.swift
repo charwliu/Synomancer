@@ -88,6 +88,7 @@ struct SpeechPlaybackTests {
         print("BENCH: complete playback underruns=\(speaker.lastPlaybackMetrics!.underruns), max queued PCM=\(speaker.lastPlaybackMetrics!.maximumBufferedSeconds)s")
         print("PASS: complete multi-segment answer drains PCM playback continuously and finishes once")
         try await checkReaderAudioFocus(speaker)
+        try await checkStreamingReaderAudio(speaker)
     }
 
     private static func checkReaderAudioFocus(_ speaker: SpeechSynthesizer) async throws {
@@ -121,5 +122,77 @@ struct SpeechPlaybackTests {
         precondition(speaker.isChatSpeaking)
         await speaker.stopSpeaking()
         print("PASS: muted system reading pauses and resumes without chat or another book taking its playback")
+    }
+
+    private static func checkStreamingReaderAudio(_ speech: SpeechSynthesizer) async throws {
+        typealias Position = SpeechReadingStream.Position
+        typealias Segment = SpeechReadingStream.Segment
+        enum ReadError: Error { case unavailable }
+        @MainActor final class Source {
+            var requests: [(Position, CheckedContinuation<Segment?, any Error>)] = []
+
+            func load(_ position: Position) async throws -> Segment? {
+                try await withCheckedThrowingContinuation { requests.append((position, $0)) }
+            }
+        }
+        func wait(_ description: String, until condition: () -> Bool) async throws {
+            for _ in 0..<400 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            preconditionFailure("Timed out waiting for " + description)
+        }
+
+        let owner = UUID()
+        let start = Position(section: 0, offset: 0)
+        let firstEnd = Position(section: 0, offset: 4)
+        let secondStart = Position(section: 1, offset: 0)
+        let secondEnd = Position(section: 1, offset: 3)
+        let first = Segment(text: "Yes.", language: "en-US", start: start, end: firstEnd)
+        let second = Segment(text: "Go.", language: "en-US", start: secondStart, end: secondEnd)
+        let source = Source()
+        func play(from position: Position) throws {
+            try speech.read(.init(start: position, load: source.load), for: owner,
+                            onEmpty: { preconditionFailure("The reader has text") },
+                            onInterrupted: { preconditionFailure("The system voice was interrupted") })
+        }
+
+        try play(from: start)
+        try await wait("the first source request") { source.requests.count == 1 }
+        precondition(source.requests[0].0 == start)
+        source.requests[0].1.resume(returning: first)
+        try await wait("the first utterance to finish") { source.requests.count == 2 }
+        precondition(source.requests[1].0 == firstEnd)
+        speech.pauseReading(for: owner)
+        source.requests[1].1.resume(throwing: ReadError.unavailable)
+        try await wait("a retryable text error") { speech.readingError(for: owner) != nil }
+        speech.retryReading(for: owner)
+        speech.retryReading(for: owner)
+        try await wait("a single retry") { source.requests.count == 3 }
+        precondition(source.requests[2].0 == firstEnd)
+        source.requests[2].1.resume(returning: second)
+        try await Task.sleep(for: .seconds(1))
+        precondition(source.requests.count == 3 && speech.isReaderPaused)
+        speech.continueReading(for: owner)
+        speech.continueReading(for: owner)
+        try await wait("the second utterance to finish exactly once") { source.requests.count == 4 }
+        precondition(source.requests[3].0 == secondEnd)
+        source.requests[3].1.resume(returning: nil)
+        try await wait("natural end of book") { !speech.isReading(for: owner) }
+
+        try play(from: start)
+        try await wait("the old session's pending request") { source.requests.count == 5 }
+        speech.stopReading(for: owner)
+        try play(from: secondStart)
+        try await wait("the new session's pending request") { source.requests.count == 6 }
+        source.requests[4].1.resume(returning: first)
+        try await Task.sleep(for: .milliseconds(700))
+        precondition(source.requests.count == 6 && speech.isReading(for: owner) && speech.readingError(for: owner) == nil)
+        source.requests[5].1.resume(returning: second)
+        try await wait("only the new utterance to finish") { source.requests.count == 7 }
+        precondition(source.requests[6].0 == secondEnd)
+        source.requests[6].1.resume(returning: nil)
+        try await wait("the replacement session to finish") { !speech.isReading(for: owner) }
+        print("PASS: mute system reading retried while paused, continued once and rejected the stopped session's result")
     }
 }

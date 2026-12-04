@@ -20,7 +20,7 @@ PLIST
 sources=(
     ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
-    ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
+    ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderMarkupScanner
     ReaderMOBI6Markup ReaderMOBI6Publication
@@ -35,7 +35,8 @@ for source in "${sources[@]}"; do
 done
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
-    Tests/ReaderLibraryTests.swift "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
+    Tests/ReaderLibraryTests.swift Applications/Synomancer/Services/SpeechReadingStream.swift \
+    "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
 
 if [[ "${1:-}" == "--full-volume" && "$#" -eq 1 ]]; then
     case_dir=$(mktemp -d "$PWD/$build_dir/full-volume.XXXXXX")

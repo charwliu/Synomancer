@@ -3030,6 +3030,22 @@
     "Reading Aloud" : {
 
     },
+    "Reading was interrupted. Choose a position and start reading again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗读已中断，请选择正文位置重新朗读。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "朗讀已中斷，請選擇正文位置重新朗讀。"
+          }
+        }
+      }
+    },
     "Reading Position" : {
 
     },
@@ -4076,6 +4092,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "令牌"
+          }
+        }
+      }
+    },
+    "Timed out loading the next reading passage." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "加载下一段朗读正文超时。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "載入下一段朗讀正文逾時。"
           }
         }
       }

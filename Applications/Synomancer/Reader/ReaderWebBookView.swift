@@ -34,6 +34,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var exportingNotes = false
     @State private var notesExport: ReaderMarkdownNotes?
     @State private var exportError: String?
+    @State private var readingRetryMessage: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerControls) private var controls
@@ -205,6 +206,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             if !active {
                 preparingNotes = false
                 showingAppearance = false
+                readingRetryMessage = nil
                 session.deactivate()
             }
         }
@@ -262,6 +264,16 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                                 set: { if !$0 { session.clearSpeechError() } })) {
             Button("OK", role: .cancel) { session.clearSpeechError() }
         } message: { Text(session.speechError ?? "") }
+        .onChange(of: speech.readingError(for: session.speechID)) { _, error in
+            if isTabActive { readingRetryMessage = error }
+        }
+        .alert("Read Aloud", isPresented: Binding(get: { readingRetryMessage != nil },
+                                                 set: { if !$0 { readingRetryMessage = nil } })) {
+            Button("Try Again") { speech.retryReading(for: session.speechID) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(readingRetryMessage ?? "")
+        }
         .alert("Could Not Export Notes", isPresented: Binding(get: { exportError != nil },
                                                               set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) { exportError = nil }
@@ -282,6 +294,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             .disabled(session.selectedLocation?.selector == nil)
             if playing {
                 Divider()
+                if speech.readingError(for: session.speechID) != nil {
+                    Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: session.speechID) }
+                }
                 if speech.isReaderPaused {
                     Button("Resume", systemImage: "play") { speech.continueReading(for: session.speechID) }
                 } else {

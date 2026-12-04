@@ -77,10 +77,16 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var utteranceID: ObjectIdentifier?
     private var completion: (() -> Void)?
     private var readingSegments: IndexingIterator<[ReadingSegment]>?
+    private var readingStream: SpeechReadingStream?
+    private var readingTask: Task<Void, Never>?
+    private var readingTimeout: Task<Void, Never>?
+    private var onEmptyReading: (() -> Void)?
+    private var onInterruptedReading: (() -> Void)?
     private var utteranceStarted = false
     private var pauseRequested = false
 
     @Published private var owner: PlaybackOwner?
+    @Published private var readingFailure: String?
     @Published private(set) var isReaderPaused = false
     @Published private(set) var isSpeaking = false
     @Published private(set) var isGenerating = false
@@ -112,10 +118,11 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
             case .finished:
                 self.utteranceID = nil
                 self.utteranceStarted = false
+                self.readingStream?.completeSegment()
                 if self.owner?.isReader == true { self.speakNextReadingSegment() }
                 else { self.finish() }
             case .cancelled:
-                self.finish()
+                self.finishInterruptedReading()
             }
         }
         fetchVoices()
@@ -241,14 +248,39 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
 
     func isReading(for sessionID: UUID) -> Bool { owner == .reader(sessionID) }
 
+    func readingError(for sessionID: UUID) -> String? {
+        isReading(for: sessionID) ? readingFailure : nil
+    }
+
     func read(_ segments: [ReadingSegment], for sessionID: UUID) throws {
         guard !segments.isEmpty else { return }
+        try startReading(for: sessionID)
+        readingSegments = segments.makeIterator()
+        speakNextReadingSegment()
+    }
+
+    func read(_ stream: SpeechReadingStream, for sessionID: UUID, onEmpty: @escaping () -> Void,
+              onInterrupted: @escaping () -> Void) throws {
+        try startReading(for: sessionID)
+        readingStream = stream
+        onEmptyReading = onEmpty
+        onInterruptedReading = onInterrupted
+        speakNextReadingSegment()
+    }
+
+    private func startReading(for sessionID: UUID) throws {
         stopCurrentPlayback()
         try activateAudioSession()
         owner = .reader(sessionID)
         isSpeaking = true
-        readingSegments = segments.makeIterator()
-        speakNextReadingSegment()
+    }
+
+    func retryReading(for sessionID: UUID) {
+        guard isReading(for: sessionID), readingStream?.retry() == true else { return }
+        readingFailure = nil
+        // A retry can prepare text while paused. Submitting the utterance still
+        // requires the user to continue.
+        loadNextReadingSegment()
     }
 
     func pauseReading(for sessionID: UUID) {
@@ -267,6 +299,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         } else if synthesizer.continueSpeaking() {
             pauseRequested = false
             isReaderPaused = false
+        } else if !synthesizer.isPaused, !synthesizer.isSpeaking {
+            finishInterruptedReading()
         }
     }
 
@@ -275,8 +309,65 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     private func speakNextReadingSegment() {
+        guard utteranceID == nil else { return }
         if pauseRequested { isReaderPaused = true; return }
-        guard let segment = readingSegments?.next() else { finish(); return }
+        if let stream = readingStream {
+            switch stream.state {
+            case .idle: loadNextReadingSegment()
+            case .ready(nil):
+                let onEmpty = stream.hasCompletedSegment ? nil : onEmptyReading
+                finish()
+                onEmpty?()
+            case .ready:
+                if let segment = readingStream?.startSegment() {
+                    speakReadingSegment(.init(text: segment.text, language: segment.language))
+                }
+            case .loading, .speaking, .failed: break
+            }
+        } else if let segment = readingSegments?.next() {
+            speakReadingSegment(segment)
+        } else {
+            finish()
+        }
+    }
+
+    private func loadNextReadingSegment() {
+        guard let stream = readingStream, let request = readingStream?.request() else { return }
+        readingTask = Task { [weak self] in
+            do {
+                let segment = try await stream.load(stream.position)
+                guard !Task.isCancelled, let self, self.readingStream?.receive(segment, for: request) == true else { return }
+                self.readingTask = nil
+                self.readingTimeout?.cancel()
+                self.readingTimeout = nil
+                self.speakNextReadingSegment()
+            } catch {
+                if !Task.isCancelled { self?.failReadingRequest(request, message: error.localizedDescription) }
+            }
+        }
+        readingTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(20)) }
+            catch { return }
+            self?.failReadingRequest(request, message: String(localized: "Timed out loading the next reading passage."))
+        }
+    }
+
+    private func failReadingRequest(_ request: UUID, message: String) {
+        guard readingStream?.fail(request) == true else { return }
+        readingTask?.cancel()
+        readingTask = nil
+        readingTimeout?.cancel()
+        readingTimeout = nil
+        readingFailure = message
+    }
+
+    private func finishInterruptedReading() {
+        let interrupted = owner?.isReader == true ? onInterruptedReading : nil
+        finish()
+        interrupted?()
+    }
+
+    private func speakReadingSegment(_ segment: ReadingSegment) {
         let utterance = AVSpeechUtterance(string: segment.text)
         if let language = segment.language {
             let requested = Locale.Language(identifier: language)
@@ -401,6 +492,14 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         utteranceStarted = false
         pauseRequested = false
         readingSegments = nil
+        readingStream = nil
+        readingTask?.cancel()
+        readingTask = nil
+        readingTimeout?.cancel()
+        readingTimeout = nil
+        readingFailure = nil
+        onEmptyReading = nil
+        onInterruptedReading = nil
         generationTask = nil
         isSpeaking = false
         isGenerating = false
