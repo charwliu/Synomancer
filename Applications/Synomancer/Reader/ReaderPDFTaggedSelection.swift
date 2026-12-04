@@ -1,0 +1,386 @@
+import Foundation
+import PDFKit
+
+enum ReaderPDFTaggedSelection {
+    private struct Key: Hashable {
+        let page: OpaquePointer
+        let mcid: Int
+    }
+
+    private struct Reference {
+        let key: Key
+        let paragraph: Int
+    }
+
+    private struct Piece {
+        let text: String
+        let range: Range<Int>
+        let baseline: CGFloat
+        let order: Int
+    }
+
+    static func text(for selection: PDFSelection, joining join: (String, inout String) -> Void) -> String? {
+        let pages = selection.pages
+        guard let document = pages.first?.document?.documentRef, let catalog = document.catalog,
+              let root = dictionary(catalog, "StructTreeRoot") else { return nil }
+        defer { withExtendedLifetime(document) {} }
+        let tree = Structure(root: root)
+        guard tree.read(), !tree.references.isEmpty else { return nil }
+        var byKey: [Key: [Piece]] = [:]
+        for page in pages {
+            guard let pageRef = page.pageRef, let source = page.string as NSString?,
+                  let pageID = pageRef.dictionary?.rawValue else { return nil }
+            let ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
+            guard !ranges.isEmpty, ranges.allSatisfy({
+                $0.location >= 0 && $0.location <= source.length && $0.length <= source.length - $0.location
+            }), let atoms = TextAnchors.scan(pageRef) else { return nil }
+            var positioned: [(anchor: TextAnchors.Anchor, offset: Int, order: Int)] = []
+            for (order, anchor) in atoms.enumerated() {
+                guard let offset = offset(for: anchor, on: page, source: source) else { return nil }
+                positioned.append((anchor, offset, order))
+            }
+            positioned.sort { $0.offset < $1.offset }
+            guard let first = positioned.first,
+                  source.substring(to: first.offset).allSatisfy(\.isWhitespace) else { return nil }
+            for i in positioned.indices {
+                let current = positioned[i]
+                let end = i + 1 < positioned.count ? positioned[i + 1].offset : source.length
+                guard current.offset < end else { return nil }
+                let extent = NSRange(current.offset..<end)
+                for range in ranges {
+                    let clipped = NSIntersectionRange(range, extent)
+                    guard clipped.length > 0 else { continue }
+                    let text = source.substring(with: clipped)
+                    guard !text.allSatisfy(\.isWhitespace) else { continue }
+                    switch current.anchor.owner {
+                    case .artifact: continue
+                    case .unmarked: return nil
+                    case .marked(let mcid):
+                        let key = Key(page: pageID, mcid: mcid)
+                        byKey[key, default: []].append(Piece(text: text, range: clipped.location..<NSMaxRange(clipped),
+                                                            baseline: current.anchor.point.y, order: current.order))
+                    }
+                }
+            }
+        }
+        var result: [String] = []
+        var previous: (key: Key, paragraph: Int, piece: Piece)?
+        for reference in tree.references {
+            guard let pieces = byKey.removeValue(forKey: reference.key) else { continue }
+            for piece in pieces.sorted(by: { ($0.order, $0.range.lowerBound) < ($1.order, $1.range.lowerBound) }) {
+                let text = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { continue }
+                if let previous, previous.paragraph == reference.paragraph {
+                    let adjacent = previous.key.page == reference.key.page && previous.piece.range.upperBound == piece.range.lowerBound
+                        && abs(previous.piece.baseline - piece.baseline) < 1
+                    if adjacent, previous.piece.text.last?.isWhitespace == false, piece.text.first?.isWhitespace == false {
+                        result[result.count - 1].append(text)
+                    } else {
+                        join(text, &result[result.count - 1])
+                    }
+                } else {
+                    result.append(text)
+                }
+                previous = (reference.key, reference.paragraph, piece)
+            }
+        }
+        // Incomplete mappings must not omit selected characters or reorder only part of a selection.
+        guard byKey.isEmpty, !result.isEmpty else { return nil }
+        return result.joined(separator: "\n")
+    }
+
+    private static func offset(for anchor: TextAnchors.Anchor, on page: PDFPage, source: NSString) -> Int? {
+        // Resolve the content-stream anchor against PDFKit's Unicode text ranges.
+        // The PDF font encoding never supplies the selected text itself.
+        let point = anchor.point
+        let em = anchor.em
+        let probe = CGRect(x: point.x - em * 0.15, y: point.y - em * 0.4, width: em * 1.25, height: em * 1.4)
+        guard let selection = page.selection(for: probe) else { return nil }
+        var nearest: (offset: Int, distance: CGFloat)?
+        for i in 0..<selection.numberOfTextRanges(on: page) {
+            let range = selection.range(at: i, on: page)
+            guard range.location >= 0, range.location < source.length, range.length <= source.length - range.location else { return nil }
+            let first = source.rangeOfComposedCharacterSequence(at: range.location)
+            guard let glyph = page.selection(for: first), glyph.string == source.substring(with: first) else { continue }
+            let bounds = glyph.bounds(for: page)
+            let distance = abs(bounds.minX - point.x)
+            guard distance < em * 0.2, bounds.minY <= point.y + em * 0.12, bounds.maxY >= point.y else { continue }
+            if distance < (nearest?.distance ?? .infinity) { nearest = (first.location, distance) }
+        }
+        return nearest?.offset
+    }
+
+    private static func dictionary(_ source: CGPDFDictionaryRef?, _ key: String) -> CGPDFDictionaryRef? {
+        guard let source else { return nil }
+        var value: CGPDFDictionaryRef?
+        return CGPDFDictionaryGetDictionary(source, key, &value) ? value : nil
+    }
+
+    private static func name(_ source: CGPDFDictionaryRef?, _ key: String) -> String? {
+        var value: UnsafePointer<CChar>?
+        guard let source, CGPDFDictionaryGetName(source, key, &value), let value else { return nil }
+        return String(validatingCString: value)
+    }
+
+    private final class Structure {
+        let root: CGPDFDictionaryRef
+        var references: [Reference] = []
+        private var seen: Set<Key> = []
+        private var nextParagraph = 0
+        private var remaining = 100_000
+
+        init(root: CGPDFDictionaryRef) { self.root = root }
+
+        func read() -> Bool { children(of: root, page: nil, paragraph: nil, depth: 0) }
+
+        private func children(of node: CGPDFDictionaryRef, page: OpaquePointer?, paragraph: Int?, depth: Int) -> Bool {
+            var kids: CGPDFObjectRef?
+            guard CGPDFDictionaryGetObject(node, "K", &kids), let kids else { return true }
+            return visit(kids, page: page, paragraph: paragraph, depth: depth + 1)
+        }
+
+        private func visit(_ object: CGPDFObjectRef, page: OpaquePointer?, paragraph: Int?, depth: Int) -> Bool {
+            remaining -= 1
+            guard remaining >= 0, depth < 64 else { return false }
+            switch CGPDFObjectGetType(object) {
+            case .integer:
+                var id: CGPDFInteger = 0
+                return CGPDFObjectGetValue(object, .integer, &id) && record(id, page: page, paragraph: paragraph)
+            case .array:
+                var array: CGPDFArrayRef?
+                guard CGPDFObjectGetValue(object, .array, &array), let array else { return false }
+                for index in 0..<CGPDFArrayGetCount(array) {
+                    var child: CGPDFObjectRef?
+                    guard CGPDFArrayGetObject(array, index, &child), let child,
+                          visit(child, page: page, paragraph: paragraph, depth: depth + 1) else { return false }
+                }
+                return true
+            case .dictionary:
+                var node: CGPDFDictionaryRef?
+                guard CGPDFObjectGetValue(object, .dictionary, &node), let node else { return false }
+                let containingPage = dictionary(node, "Pg")?.rawValue ?? page
+                let type = name(node, "Type")
+                if type == "OBJR" { return true }
+                if type == "MCR" {
+                    var stream: CGPDFObjectRef?
+                    guard !CGPDFDictionaryGetObject(node, "Stm", &stream) else { return true }
+                    var id: CGPDFInteger = 0
+                    return CGPDFDictionaryGetInteger(node, "MCID", &id) && record(id, page: containingPage, paragraph: paragraph)
+                }
+                var role = name(node, "S") ?? ""
+                if let mapped = name(dictionary(root, "RoleMap"), role) { role = mapped }
+                let startsParagraph = Self.paragraphRoles.contains(role)
+                return children(of: node, page: containingPage, paragraph: startsParagraph ? allocateParagraph() : paragraph, depth: depth)
+            case .null: return true
+            default: return false
+            }
+        }
+
+        private static let paragraphRoles: Set<String> = [
+            "P", "H", "H1", "H2", "H3", "H4", "H5", "H6", "Title", "Caption", "BlockQuote", "LBody", "TD", "TH"
+        ]
+
+        private func record(_ id: Int, page: OpaquePointer?, paragraph: Int?) -> Bool {
+            guard let page, id >= 0 else { return false }
+            let key = Key(page: page, mcid: id)
+            guard seen.insert(key).inserted else { return false }
+            references.append(Reference(key: key, paragraph: paragraph ?? allocateParagraph()))
+            return true
+        }
+
+        private func allocateParagraph() -> Int {
+            defer { nextParagraph += 1 }
+            return nextParagraph
+        }
+    }
+
+    private final class TextAnchors {
+        enum Owner: Equatable { case unmarked, artifact, marked(Int) }
+
+        struct Anchor {
+            let owner: Owner
+            let point: CGPoint
+            let em: CGFloat
+        }
+
+        private struct Graphics {
+            var transform = CGAffineTransform.identity
+            var fontSize: CGFloat = 0
+            var leading: CGFloat = 0
+            var rise: CGFloat = 0
+        }
+
+        private var graphics = Graphics()
+        private var saved: [Graphics] = []
+        private var line = CGAffineTransform.identity
+        private var fresh = false
+        private var valid = true
+        private var owners: [Owner] = []
+        private var anchors: [Anchor] = []
+
+        static func scan(_ page: CGPDFPage) -> [Anchor]? {
+            let state = TextAnchors()
+            guard let table = CGPDFOperatorTableCreate() else { return nil }
+            CGPDFOperatorTableSetCallback(table, "q") { _, info in TextAnchors.stateAt(info).save() }
+            CGPDFOperatorTableSetCallback(table, "Q") { _, info in TextAnchors.stateAt(info).restore() }
+            CGPDFOperatorTableSetCallback(table, "cm") { scanner, info in TextAnchors.stateAt(info).matrix(scanner, text: false) }
+            CGPDFOperatorTableSetCallback(table, "BT") { _, info in TextAnchors.stateAt(info).beginText() }
+            CGPDFOperatorTableSetCallback(table, "Tf") { scanner, info in TextAnchors.stateAt(info).font(scanner) }
+            CGPDFOperatorTableSetCallback(table, "Tm") { scanner, info in TextAnchors.stateAt(info).matrix(scanner, text: true) }
+            CGPDFOperatorTableSetCallback(table, "Td") { scanner, info in TextAnchors.stateAt(info).move(scanner, setsLeading: false) }
+            CGPDFOperatorTableSetCallback(table, "TD") { scanner, info in TextAnchors.stateAt(info).move(scanner, setsLeading: true) }
+            CGPDFOperatorTableSetCallback(table, "TL") { scanner, info in TextAnchors.stateAt(info).setVertical(scanner, rise: false) }
+            CGPDFOperatorTableSetCallback(table, "Ts") { scanner, info in TextAnchors.stateAt(info).setVertical(scanner, rise: true) }
+            CGPDFOperatorTableSetCallback(table, "T*") { _, info in TextAnchors.stateAt(info).nextLine() }
+            CGPDFOperatorTableSetCallback(table, "BMC") { scanner, info in TextAnchors.stateAt(info).mark(scanner, properties: false) }
+            CGPDFOperatorTableSetCallback(table, "BDC") { scanner, info in TextAnchors.stateAt(info).mark(scanner, properties: true) }
+            CGPDFOperatorTableSetCallback(table, "EMC") { _, info in TextAnchors.stateAt(info).endMark() }
+            CGPDFOperatorTableSetCallback(table, "Tj") { scanner, info in TextAnchors.stateAt(info).showString(scanner) }
+            CGPDFOperatorTableSetCallback(table, "TJ") { scanner, info in TextAnchors.stateAt(info).showArray(scanner) }
+            CGPDFOperatorTableSetCallback(table, "'") { scanner, info in
+                let state = TextAnchors.stateAt(info)
+                state.nextLine()
+                state.showString(scanner)
+            }
+            CGPDFOperatorTableSetCallback(table, "\"") { scanner, info in
+                let state = TextAnchors.stateAt(info)
+                state.nextLine()
+                state.showString(scanner)
+            }
+            CGPDFOperatorTableSetCallback(table, "Do") { scanner, info in TextAnchors.stateAt(info).externalObject(scanner) }
+            let stream = CGPDFContentStreamCreateWithPage(page)
+            let scanner = CGPDFScannerCreate(stream, table, Unmanaged.passUnretained(state).toOpaque())
+            defer {
+                CGPDFScannerRelease(scanner)
+                CGPDFContentStreamRelease(stream)
+                CGPDFOperatorTableRelease(table)
+            }
+            guard CGPDFScannerScan(scanner), state.valid, state.owners.isEmpty, state.saved.isEmpty else { return nil }
+            return state.anchors
+        }
+
+        private static func stateAt(_ info: UnsafeMutableRawPointer?) -> TextAnchors {
+            Unmanaged<TextAnchors>.fromOpaque(info!).takeUnretainedValue()
+        }
+
+        private func save() {
+            guard saved.count < 64 else { valid = false; return }
+            saved.append(graphics)
+        }
+
+        private func restore() {
+            if let previous = saved.popLast() { graphics = previous }
+            else { valid = false }
+        }
+
+        private func beginText() { line = .identity; fresh = true }
+
+        private func font(_ scanner: CGPDFScannerRef) {
+            var font: UnsafePointer<CChar>?
+            if !CGPDFScannerPopNumber(scanner, &graphics.fontSize) || !CGPDFScannerPopName(scanner, &font) { valid = false }
+        }
+
+        private func matrix(_ scanner: CGPDFScannerRef, text: Bool) {
+            var values = [CGFloat](repeating: 0, count: 6)
+            for index in values.indices.reversed() {
+                guard CGPDFScannerPopNumber(scanner, &values[index]) else { valid = false; return }
+            }
+            let matrix = CGAffineTransform(a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
+            if text { line = matrix; fresh = true }
+            else { graphics.transform = matrix.concatenating(graphics.transform) }
+        }
+
+        private func move(_ scanner: CGPDFScannerRef, setsLeading: Bool) {
+            var x: CGFloat = 0
+            var y: CGFloat = 0
+            guard CGPDFScannerPopNumber(scanner, &y), CGPDFScannerPopNumber(scanner, &x) else { valid = false; return }
+            if setsLeading { graphics.leading = -y }
+            translate(x, y)
+        }
+
+        private func translate(_ x: CGFloat, _ y: CGFloat) {
+            line = CGAffineTransform(translationX: x, y: y).concatenating(line)
+            fresh = true
+        }
+
+        private func nextLine() { translate(0, -graphics.leading) }
+
+        private func setVertical(_ scanner: CGPDFScannerRef, rise: Bool) {
+            var value: CGFloat = 0
+            guard CGPDFScannerPopNumber(scanner, &value) else { valid = false; return }
+            if rise { graphics.rise = value } else { graphics.leading = value }
+        }
+
+        private func mark(_ scanner: CGPDFScannerRef, properties: Bool) {
+            var values: CGPDFDictionaryRef?
+            if properties {
+                var object: CGPDFObjectRef?
+                guard CGPDFScannerPopObject(scanner, &object), let object else { valid = false; return }
+                var property: UnsafePointer<CChar>?
+                if CGPDFObjectGetValue(object, .name, &property), let property,
+                   let resource = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "Properties", property) {
+                    _ = CGPDFObjectGetValue(resource, .dictionary, &values)
+                } else {
+                    _ = CGPDFObjectGetValue(object, .dictionary, &values)
+                }
+                guard values != nil else { valid = false; return }
+            }
+            var tag: UnsafePointer<CChar>?
+            guard CGPDFScannerPopName(scanner, &tag), let tag, owners.count < 64 else { valid = false; return }
+            var id: CGPDFInteger = 0
+            if owners.last == .artifact || String(validatingCString: tag) == "Artifact" { owners.append(.artifact) }
+            else if let values, CGPDFDictionaryGetInteger(values, "MCID", &id), id >= 0 { owners.append(.marked(id)) }
+            else { owners.append(owners.last ?? .unmarked) }
+        }
+
+        private func endMark() { if owners.popLast() == nil { valid = false } }
+
+        private func externalObject(_ scanner: CGPDFScannerRef) {
+            var key: UnsafePointer<CChar>?
+            var stream: CGPDFStreamRef?
+            guard CGPDFScannerPopName(scanner, &key), let key,
+                  let object = CGPDFContentStreamGetResource(CGPDFScannerGetContentStream(scanner), "XObject", key),
+                  CGPDFObjectGetValue(object, .stream, &stream), let stream,
+                  name(CGPDFStreamGetDictionary(stream), "Subtype") == "Image" else { valid = false; return }
+        }
+
+        private func showString(_ scanner: CGPDFScannerRef) {
+            var string: CGPDFStringRef?
+            guard CGPDFScannerPopString(scanner, &string), let string else { valid = false; return }
+            if CGPDFStringGetLength(string) > 0 { show() }
+        }
+
+        private func showArray(_ scanner: CGPDFScannerRef) {
+            var array: CGPDFArrayRef?
+            guard CGPDFScannerPopArray(scanner, &array), let array else { valid = false; return }
+            for index in 0..<CGPDFArrayGetCount(array) {
+                var string: CGPDFStringRef?
+                if CGPDFArrayGetString(array, index, &string), let string, CGPDFStringGetLength(string) > 0 {
+                    show()
+                    return
+                }
+                var shift: CGFloat = 0
+                if fresh, CGPDFArrayGetNumber(array, index, &shift), shift != 0 { valid = false; return }
+            }
+        }
+
+        private func show() {
+            guard valid else { return }
+            let owner = owners.last ?? .unmarked
+            if !fresh {
+                // An implicit text advance can extend the same run. A new owner
+                // needs a fresh position before we can assign its characters.
+                if anchors.last?.owner != owner { valid = false }
+                return
+            }
+            let transform = line.concatenating(graphics.transform)
+            let point = CGPoint(x: 0, y: graphics.rise).applying(transform)
+            let em = graphics.fontSize * transform.d
+            guard anchors.count < 50_000, point.x.isFinite, point.y.isFinite, (1...500).contains(em),
+                  graphics.fontSize > 0, transform.a > 0, transform.d > 0,
+                  abs(transform.b) < 0.01, abs(transform.c) < 0.01 else { valid = false; return }
+            anchors.append(Anchor(owner: owner, point: point, em: em))
+            fresh = false
+        }
+    }
+}

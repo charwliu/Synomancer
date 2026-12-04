@@ -25,6 +25,7 @@ enum ReaderPDFTranslation {
 
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
+        if let tagged = ReaderPDFTaggedSelection.text(for: selection, joining: append) { return tagged }
         let raw = normalizedBreaks(selection.string ?? "")
         var cursor = raw.startIndex
         var pageTexts: [Int: NSString] = [:]

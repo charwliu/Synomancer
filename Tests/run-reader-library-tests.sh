@@ -26,7 +26,7 @@ sources=(
     ReaderMOBI6Markup ReaderMOBI6Publication
     ReaderLibrary ReaderMarkdownNotes ReaderModels
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
-    ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
+    ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderWebAppearance ReaderWebResources
 )
 reader_files=()

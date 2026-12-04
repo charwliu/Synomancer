@@ -104,6 +104,7 @@ struct ReaderLibraryTests {
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
         try checkPDFTranslation(in: temporary)
+        try checkPDFTaggedTranslation(in: temporary)
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
@@ -1242,6 +1243,82 @@ struct ReaderLibraryTests {
             precondition(ReaderPDFTranslation.text(for: selection).isEmpty)
         }
         print("PDF translation paragraphs, running headers, page numbers, hyphens and copy permissions passed")
+    }
+
+    private static func checkPDFTaggedTranslation(in directory: URL) throws {
+        func stream(_ text: String) -> String { "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream" }
+        let firstPage = """
+        /Artifact BMC BT /F1 15 Tf 1 0 0 1 42 676 Tm (Archived document) Tj ET EMC
+        /P << /MCID 0 >> BDC BT /F1 15 Tf 1 0 0 1 40 630 Tm (Read the caption separately.) Tj ET EMC
+        /ChapterText /TextTag BDC q 1 0 0 1 300 0 cm BT /F1 15 Tf 26 590 Td [(The author placed the)] TJ ET Q EMC
+        """
+        let secondPage = "/P << /MCID 0 >> BDC BT /F1 15 Tf 1 0 0 1 40 605 Tm (continuation on another page.) Tj ET EMC"
+        let paragraph = "<< /Type /StructElem /S /ChapterText /P 7 0 R /Pg 3 0 R /K [1 << /Type /MCR /Pg 4 0 R /MCID 0 >>] >>"
+        var objects = [
+            "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+            "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 700] /Contents 9 0 R /StructParents 0 /Resources << /Font << /F1 5 0 R >> /Properties << /TextTag << /MCID 1 >> >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 700] /Contents 10 0 R /StructParents 1 /Resources << /Font << /F1 5 0 R >> >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /StructTreeRoot /K 7 0 R /ParentTree 11 0 R /RoleMap << /ChapterText /P >> >>",
+            "<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 12 0 R] >>",
+            paragraph, stream(firstPage), stream(secondPage),
+            "<< /Nums [0 [12 0 R 8 0 R] 1 [8 0 R]] >>",
+            "<< /Type /StructElem /S /P /P 7 0 R /Pg 3 0 R /K 0 >>",
+        ]
+        let document = PDFDocument(data: makeClassicPDF(objects))!
+        let full = document.selectionForEntireDocument!
+        let original = full.string
+        precondition(ReaderPDFTranslation.text(for: full) == "The author placed the continuation on another page.\nRead the caption separately.")
+        precondition(full.string == original && original?.contains("Archived document") == true)
+
+        let partial = PDFSelection(document: document)
+        for (index, phrase) in [(1, "continuation on another"), (0, "author placed"), (0, "the caption")] {
+            let page = document.page(at: index)!
+            partial.add(page.selection(for: (page.string! as NSString).range(of: phrase))!)
+        }
+        precondition(ReaderPDFTranslation.text(for: partial) == "author placed continuation on another\nthe caption")
+        let page = document.page(at: 0)!
+        let artifactOnly = page.selection(for: (page.string! as NSString).range(of: "Archived document"))!
+        precondition(ReaderPDFTranslation.text(for: artifactOnly) == "Archived document")
+
+        // A selected run may not be omitted if the tag tree is incomplete or contradictory.
+        for invalid in [paragraph.replacingOccurrences(of: "/K [1", with: "/K [99"),
+                        paragraph.replacingOccurrences(of: "/K [1", with: "/K [1 0")] {
+            objects[7] = invalid
+            let damaged = PDFDocument(data: makeClassicPDF(objects))!
+            let selection = damaged.selectionForEntireDocument!
+            precondition(ReaderPDFTaggedSelection.text(for: selection, joining: { $1 += $0 }) == nil)
+            let fallback = ReaderPDFTranslation.text(for: selection)
+            precondition(fallback.contains("Read the caption") && fallback.contains("The author placed the")
+                         && fallback.contains("continuation on another page."))
+        }
+
+        let url = directory.appending(path: "TaggedChinese.pdf")
+        var mediaBox = CGRect(x: 0, y: 0, width: 600, height: 700)
+        let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 15, nil)
+        func draw(_ value: String, x: CGFloat, y: CGFloat) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
+                .init(kCTFontAttributeName as String): font,
+            ]))
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, context)
+        }
+        context.beginPDFPage(nil)
+        CGPDFContextBeginTag(context, .paragraph, [:] as CFDictionary)
+        draw("我们乘坐火车，又", x: 40, y: 620)
+        draw("看见火车进站。", x: 326, y: 648)
+        CGPDFContextEndTag(context)
+        CGPDFContextBeginTag(context, .paragraph, [:] as CFDictionary)
+        draw("明天继续旅行。", x: 40, y: 570)
+        CGPDFContextEndTag(context)
+        context.endPDFPage()
+        context.closePDF()
+        let cjk = PDFDocument(url: url)!
+        let cjkSelection = cjk.selectionForEntireDocument!
+        precondition(ReaderPDFTranslation.text(for: cjkSelection) == "我们乘坐火车，又看见火车进站。\n明天继续旅行。")
+        print("Tagged PDF translation preserved author order, cross-page paragraphs, partial selections and safe fallback")
     }
 
     @MainActor
