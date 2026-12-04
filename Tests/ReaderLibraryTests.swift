@@ -9585,8 +9585,19 @@ struct ReaderLibraryTests {
         let peer = ReaderLibrary(root: root)
         try await peer.stageCloudChanges([remote(book, kind: .book, id: book.id, version: "first-download")])
         _ = try await peer.advanceCloudCheckpoint("owner", to: Data([1]))
+        func makeCheckpoint() async throws -> URL {
+            let checkpoint = try await peer.bookDownloadCheckpoint(for: book.generation)
+            defer { withExtendedLifetime(checkpoint.lease) {} }
+            let partial = checkpoint.directory.appending(path: "Partial asset")
+            try FileManager.default.createDirectory(at: partial, withIntermediateDirectories: true)
+            return checkpoint.directory
+        }
+        let checkpoint = try await makeCheckpoint()
         let cloudOnly = try await peer.snapshot()
         precondition(cloudOnly.books.map(\.id) == [book.id] && cloudOnly.localBooks.isEmpty)
+        precondition(cloudOnly.booksWithRemovableFiles == [book.id])
+        try await peer.removeDownloadedFile(book)
+        precondition(!FileManager.default.fileExists(atPath: checkpoint.path))
         do {
             _ = try await peer.installCloudFile(mismatched, for: book)
             preconditionFailure("An asset with a mismatched digest was accepted")
@@ -9597,6 +9608,16 @@ struct ReaderLibraryTests {
         try await peer.removeDownloadedFile(book)
         let evicted = try await peer.snapshot()
         precondition(evicted.books.map(\.id) == [book.id] && evicted.localBooks.isEmpty)
+
+        _ = try await makeCheckpoint()
+        let next = ReaderBookGeneration(bookID: book.id, number: book.generation.number + 1)
+        let nextCheckpoint = ReaderCloudDownloadCache.bookDirectory(in: root, scope: next)
+        try FileManager.default.createDirectory(at: nextCheckpoint, withIntermediateDirectories: true)
+        try await peer.setRemoved(true, for: book.id)
+        try await peer.closeDeletedBook(book.generation)
+        try await peer.drainClosedFileCleanup()
+        precondition(!FileManager.default.fileExists(atPath: checkpoint.path))
+        precondition(FileManager.default.fileExists(atPath: nextCheckpoint.path))
     }
 
     private static func checkCatalogBeforeOriginalUpload(in root: URL, source: URL) async throws {

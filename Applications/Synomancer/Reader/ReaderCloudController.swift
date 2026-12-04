@@ -231,10 +231,15 @@ final class ReaderCloudController {
             return try await download(session)
         }
         fileDownloads[key] = task
-        defer { if generation == token { fileDownloads.removeValue(forKey: key) } }
+        defer {
+            if generation == token {
+                fileDownloads.removeValue(forKey: key)
+                // An interrupted transfer may leave a removable download checkpoint.
+                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            }
+        }
         let file = try await task.value
         try checkDownload(token, account: key.account)
-        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         return file
     }
 

@@ -1,6 +1,7 @@
 import CloudKit
 import CryptoKit
 import Foundation
+import Synchronization
 
 struct ReaderCloudAssets: Sendable {
     static let zone = CKRecordZone.ID(zoneName: "ReaderFilesV1", ownerName: CKCurrentUserDefaultName)
@@ -108,8 +109,85 @@ struct ReaderCloudAssets: Sendable {
 
 }
 
+struct ReaderCloudDownloadCache: Sendable {
+    static let directoryName = "Cloud Downloads"
+    private static let active = Mutex<Set<URL>>([])
+
+    let directory: URL
+
+    static func bookDirectory(in root: URL, scope: ReaderBookGeneration) -> URL {
+        bookDirectory(in: root, originalStem: scope.originalFilenameStem)
+    }
+
+    static func bookDirectory(in root: URL, originalStem: String) -> URL {
+        root.appending(path: directoryName, directoryHint: .isDirectory)
+            .appending(path: originalStem, directoryHint: .isDirectory)
+    }
+
+    var payload: URL { directory.appending(path: "Payload") }
+    private var checkpoint: URL { directory.appending(path: "VerifiedChunks.json") }
+
+    func claim() -> Bool { Self.active.withLock { $0.insert(directory).inserted } }
+
+    func release() {
+        Self.active.withLock { _ = $0.remove(directory) }
+    }
+
+    func openPayload() throws -> FileHandle {
+        let files = FileManager.default
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        var excludedDirectory = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excludedDirectory.setResourceValues(values)
+        if !files.fileExists(atPath: payload.path), !files.createFile(atPath: payload.path, contents: nil) {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return try FileHandle(forUpdating: payload)
+    }
+
+    func verifiedChunks(maximum: Int) -> [String] {
+        guard let handle = try? FileHandle(forReadingFrom: checkpoint) else { return [] }
+        defer { try? handle.close() }
+        let limit = maximum * 70 + 4
+        guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit,
+              let digests = try? JSONDecoder().decode([String].self, from: data),
+              digests.count <= maximum, digests.allSatisfy(ReaderCloudMerge.isFingerprint) else { return [] }
+        return digests
+    }
+
+    func saveVerifiedChunks(_ digests: [String]) throws {
+        try JSONEncoder().encode(digests).write(to: checkpoint, options: .atomic)
+    }
+
+    func discard() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    func deliver(to destination: URL) throws {
+        let files = FileManager.default
+        do { try files.linkItem(at: payload, to: destination) }
+        catch {
+            guard !files.fileExists(atPath: destination.path) else { throw error }
+            do { try files.copyItem(at: payload, to: destination) }
+            catch {
+                try? files.removeItem(at: destination)
+                throw error
+            }
+        }
+        do {
+            try Task.checkCancellation()
+            try files.removeItem(at: payload)
+        } catch {
+            try? files.removeItem(at: destination)
+            throw error
+        }
+        discard()
+    }
+}
+
 struct ReaderCloudAssetTransfer: Sendable {
-    enum DownloadSource: Sendable { case scoped, legacy }
+    enum DownloadSource: String, Sendable { case scoped, legacy }
 
     private static let chunkSize = ReaderCloudAssetJournal.chunkSize
     let journal: ReaderCloudAssetJournal
@@ -215,8 +293,8 @@ struct ReaderCloudAssetTransfer: Sendable {
         try checkManifest(try await save(manifest), file)
     }
 
-    func download(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, to destination: URL) async throws
-        -> DownloadSource {
+    func download(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, to destination: URL,
+                  cacheDirectory: URL? = nil) async throws -> DownloadSource {
         try validate(file)
         try await journal.ensureReadable(scope)
         let scopedID = journal.fileRecordID(file, scope: scope, suffix: "manifest")
@@ -228,13 +306,18 @@ struct ReaderCloudAssetTransfer: Sendable {
         } else {
             throw ReaderFailure.cloudFileNotReady
         }
-        try await readFile(file, for: scope, source: source, to: destination)
+        let cache = cacheDirectory.map { directory in
+            ReaderCloudDownloadCache(directory: directory.appending(
+                path: "\(file.fingerprint).\(source.rawValue)", directoryHint: .isDirectory
+            ))
+        }
+        try await readFile(file, for: scope, source: source, to: destination, cache: cache)
         return source
     }
 
     private func readFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
-                          source: DownloadSource, to destination: URL) async throws {
-        try await readFile(file, to: destination,
+                          source: DownloadSource, to destination: URL, cache: ReaderCloudDownloadCache? = nil) async throws {
+        try await readFile(file, to: destination, cache: cache,
                            recordID: { suffix in source == .legacy ? legacyRecordID(file, suffix: suffix)
                                : journal.fileRecordID(file, scope: scope, suffix: suffix) },
                            confirm: { try await journal.ensureReadable(scope) })
@@ -250,30 +333,88 @@ struct ReaderCloudAssetTransfer: Sendable {
         return try await hasManifest(attachment.file, id: noteRecordID(attachment, suffix: "manifest"))
     }
 
-    private func readFile(_ file: ReaderFileIdentity, to destination: URL, recordID: (String) -> CKRecord.ID,
-                          confirm: () async throws -> Void = {}) async throws {
-        guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-            throw CocoaError(.fileWriteUnknown)
+    private func readFile(_ file: ReaderFileIdentity, to destination: URL, cache: ReaderCloudDownloadCache? = nil,
+                          recordID: (String) -> CKRecord.ID, confirm: () async throws -> Void = {}) async throws {
+        let claimed = cache.flatMap { $0.claim() ? $0 : nil }
+        defer { claimed?.release() }
+        let result: (verified: Bool, resumed: Bool)
+        do {
+            result = try await assemble(file, to: destination, cache: claimed, recordID: recordID, confirm: confirm)
+        } catch ReaderFailure.cloudBookGenerationClosed {
+            claimed?.discard()
+            throw ReaderFailure.cloudBookGenerationClosed
         }
-        var complete = false
-        defer { if !complete { try? FileManager.default.removeItem(at: destination) } }
-        let output = try FileHandle(forWritingTo: destination)
-        defer { try? output.close() }
-        var aggregate = SHA256()
-        for index in 0..<parts(file) {
-            try Task.checkCancellation()
-            let id = recordID(String(index))
-            let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
-            aggregate.update(data: chunk)
-            try output.write(contentsOf: chunk)
+        if result.verified { return }
+        claimed?.discard()
+        if result.resumed {
+            // The full-file digest is authoritative even if a saved prefix matches its local checkpoint.
+            let retry = try await assemble(file, to: destination, cache: nil, recordID: recordID, confirm: confirm)
+            if retry.verified { return }
         }
-        guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
-        try await confirm()
-        try output.synchronize()
-        complete = true
+        throw ReaderFailure.invalidCloudData
     }
 
-    private func verifiedChunk(id: CKRecord.ID, length: Int) async throws -> Data {
+    private func assemble(_ file: ReaderFileIdentity, to destination: URL, cache: ReaderCloudDownloadCache?,
+                          recordID: (String) -> CKRecord.ID, confirm: () async throws -> Void) async throws
+        -> (verified: Bool, resumed: Bool) {
+        try Task.checkCancellation()
+        let output: FileHandle
+        if let cache {
+            output = try cache.openPayload()
+        } else {
+            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            output = try FileHandle(forWritingTo: destination)
+        }
+        var complete = false
+        defer {
+            try? output.close()
+            if !complete && cache == nil { try? FileManager.default.removeItem(at: destination) }
+        }
+        var aggregate = SHA256()
+        var digests: [String] = []
+        if let cache {
+            let recorded = cache.verifiedChunks(maximum: parts(file))
+            var offset: UInt64 = 0
+            for (index, fingerprint) in recorded.enumerated() {
+                try Task.checkCancellation()
+                let length = expectedLength(file, index: index)
+                guard let bytes = try output.read(upToCount: length), bytes.count == length,
+                      hex(SHA256.hash(data: bytes)) == fingerprint else { break }
+                aggregate.update(data: bytes)
+                digests.append(fingerprint)
+                offset += UInt64(length)
+            }
+            // Bytes written before an interruption count only after their checkpoint was committed.
+            try output.truncate(atOffset: offset)
+            try output.seek(toOffset: offset)
+            if recorded != digests { try cache.saveVerifiedChunks(digests) }
+        }
+        let resumed = !digests.isEmpty
+        for index in digests.count..<parts(file) {
+            try Task.checkCancellation()
+            let chunk = try await verifiedChunk(id: recordID(String(index)), length: expectedLength(file, index: index))
+            try Task.checkCancellation()
+            aggregate.update(data: chunk.bytes)
+            try output.write(contentsOf: chunk.bytes)
+            if let cache {
+                try output.synchronize()
+                digests.append(chunk.fingerprint)
+                try cache.saveVerifiedChunks(digests)
+            }
+        }
+        guard hex(aggregate.finalize()) == file.fingerprint else { return (false, resumed) }
+        try await confirm()
+        try Task.checkCancellation()
+        try output.synchronize()
+        try output.close()
+        if let cache { try cache.deliver(to: destination) }
+        complete = true
+        return (true, resumed)
+    }
+
+    private func verifiedChunk(id: CKRecord.ID, length: Int) async throws -> (bytes: Data, fingerprint: String) {
         guard let record = try await journal.records.fetch(id, ["fingerprint", "length", "asset"]),
               let url = (record["asset"] as? CKAsset)?.fileURL
         else { throw ReaderFailure.cloudFileNotReady }
@@ -281,8 +422,9 @@ struct ReaderCloudAssetTransfer: Sendable {
         defer { try? stream.close() }
         let bytes = try stream.read(upToCount: length + 1) ?? Data()
         guard bytes.count == length else { throw ReaderFailure.invalidCloudData }
-        try checkChunk(record, length: length, fingerprint: hex(SHA256.hash(data: bytes)))
-        return bytes
+        let fingerprint = hex(SHA256.hash(data: bytes))
+        try checkChunk(record, length: length, fingerprint: fingerprint)
+        return (bytes, fingerprint)
     }
 
     private func hasManifest(_ file: ReaderFileIdentity, id: CKRecord.ID) async throws -> Bool {

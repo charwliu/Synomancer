@@ -132,6 +132,16 @@ actor ReaderLibrary {
         return lease
     }
 
+    func bookDownloadCheckpoint(for scope: ReaderBookGeneration) throws
+        -> (directory: URL, lease: ReaderReadingLease) {
+        try Task.checkCancellation()
+        guard scope.isValid else { throw ReaderFailure.invalidCloudData }
+        let libraryRoot = try root().standardizedFileURL
+        let lease = ReaderReadingLease(root: libraryRoot, scope: scope, library: ReaderLibrary(root: libraryRoot))
+        guard try !store().isClosed(scope) else { throw ReaderFailure.cloudBookGenerationClosed }
+        return (ReaderCloudDownloadCache.bookDirectory(in: libraryRoot, scope: scope), lease)
+    }
+
     func indexedSearchUnits(for document: ReaderSearchDocument) throws -> Set<Int> {
         try Task.checkCancellation()
         return try store().indexedSearchUnits(for: document)
@@ -220,6 +230,14 @@ actor ReaderLibrary {
             }
             for revision in revisions where generations[revision.scope.bookID] == revision.scope.number {
                 localRevisions[revision.scope, default: []].insert(revision.id)
+            }
+        }
+        let downloadRoot = root.appending(path: ReaderCloudDownloadCache.directoryName, directoryHint: .isDirectory)
+        let cachedScopes = Set((try? FileManager.default.contentsOfDirectory(atPath: downloadRoot.path)) ?? [])
+        for book in books where cachedScopes.contains(book.generation.originalFilenameStem) {
+            let directory = ReaderCloudDownloadCache.bookDirectory(in: root, scope: book.generation)
+            if let contents = try? FileManager.default.contentsOfDirectory(atPath: directory.path), !contents.isEmpty {
+                booksWithRemovableFiles.insert(book.id)
             }
         }
         var localOriginals = Set<String>()
@@ -1268,7 +1286,8 @@ actor ReaderLibrary {
                     targets.insert(url)
                 }
                 let original = Self.fileURL(current, in: root.appending(path: "Books", directoryHint: .isDirectory))
-                for url in Array(targets) + [original] {
+                let checkpoint = ReaderCloudDownloadCache.bookDirectory(in: root, scope: book.generation)
+                for url in Array(targets) + [original, checkpoint] {
                     do { try files.removeItem(at: url) }
                     catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
                 }
@@ -1498,8 +1517,15 @@ actor ReaderLibrary {
             try database.drainClosedFiles(protecting: readers) { file in
                 let folder = libraryRoot.appending(path: file.directory, directoryHint: .isDirectory)
                 let url = folder.appending(path: file.filename)
-                do { try FileManager.default.removeItem(at: url) }
-                catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+                var targets = [url]
+                if file.kind == .original {
+                    targets.append(ReaderCloudDownloadCache.bookDirectory(
+                        in: libraryRoot, originalStem: url.deletingPathExtension().lastPathComponent))
+                }
+                for target in targets {
+                    do { try FileManager.default.removeItem(at: target) }
+                    catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+                }
             }
         }
     }

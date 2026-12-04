@@ -273,7 +273,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staged) }
         let file = ReaderFileIdentity(book)
-        let source = try await assets.transfer.download(file, for: book.generation, to: staged)
+        let checkpoint = try await library.bookDownloadCheckpoint(for: book.generation)
+        defer { withExtendedLifetime(checkpoint.lease) {} }
+        let source = try await assets.transfer.download(file, for: book.generation, to: staged,
+                                                        cacheDirectory: checkpoint.directory)
         try await assets.validateAccount()
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         let url = try await library.installCloudFile(staged, for: book)
@@ -287,7 +290,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         if let existing = try? await library.file(for: edition) { return existing }
         let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staged) }
-        _ = try await assets.transfer.download(edition.file, for: edition.generation, to: staged)
+        let checkpoint = try await library.bookDownloadCheckpoint(for: edition.generation)
+        defer { withExtendedLifetime(checkpoint.lease) {} }
+        _ = try await assets.transfer.download(edition.file, for: edition.generation, to: staged,
+                                               cacheDirectory: checkpoint.directory)
         try await assets.validateAccount()
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         return try await library.installCloudEdition(staged, for: edition)
@@ -299,7 +305,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staged) }
         let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
-        let source = try await assets.transfer.download(revision.file, for: scope, to: staged)
+        let checkpoint = try await library.bookDownloadCheckpoint(for: scope)
+        defer { withExtendedLifetime(checkpoint.lease) {} }
+        let source = try await assets.transfer.download(revision.file, for: scope, to: staged,
+                                                        cacheDirectory: checkpoint.directory)
         try await assets.validateAccount()
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         let url = try await library.installCloudRevision(staged, for: revision)
@@ -313,7 +322,10 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         var seen = Set<ReaderBookGeneration>()
         for scope in scopes where seen.insert(scope).inserted {
             do {
-                let source = try await assets.transfer.download(identity, for: scope, to: destination)
+                let checkpoint = try await library.bookDownloadCheckpoint(for: scope)
+                defer { withExtendedLifetime(checkpoint.lease) {} }
+                let source = try await assets.transfer.download(identity, for: scope, to: destination,
+                                                                cacheDirectory: checkpoint.directory)
                 try await assets.validateAccount()
                 guard !stopped else { throw ReaderFailure.cloudAccountChanged }
                 if source == .legacy { await queueLegacyAsset(identity, for: scope) }

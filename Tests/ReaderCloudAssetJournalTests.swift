@@ -78,7 +78,67 @@ struct ReaderCloudAssetJournalTests {
         try await checkLegacyMigration(root: filesRoot.directory, server: server, journal: journal)
         try await checkCatalogBeforeOriginal(root: filesRoot.directory, server: server, journal: journal)
         try await checkNoteAttachmentTransfer(root: filesRoot.directory, server: server, journal: journal)
+        try await checkDownloadResumption(root: filesRoot.directory, server: server, journal: journal)
         print("Cloud asset checks passed for catalog-first publication, interrupted transfers, legacy migration, and scope isolation")
+    }
+
+    private static func checkDownloadResumption(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
+        async throws {
+        let chunkSize = ReaderCloudAssetJournal.chunkSize
+        var bytes = Data(repeating: 0xa7, count: chunkSize)
+        bytes.append(contentsOf: [0x17, 0xc5, 0x6a])
+        let file = ReaderFileIdentity(fingerprint: digest(bytes), bytes: Int64(bytes.count))
+        let scope = ReaderBookGeneration(bookID: file.fingerprint, number: 2)
+        let source = root.appending(path: "Download checkpoint input")
+        try bytes.write(to: source)
+        let transfer = ReaderCloudAssetTransfer(journal: journal)
+        try await transfer.ensureFile(file, for: scope, source: source)
+        let first = journal.fileRecordID(file, scope: scope, suffix: "0")
+        let last = journal.fileRecordID(file, scope: scope, suffix: "1")
+        let files = FileManager.default
+
+        enum Interruption {
+            case uncommittedTail, damagedPayload, forgedCheckpoint
+        }
+        for (index, scenario) in [Interruption.uncommittedTail, .damagedPayload, .forgedCheckpoint].enumerated() {
+            let accountRoot = root.appending(path: "Download account \(index)")
+            let directory = ReaderCloudDownloadCache.bookDirectory(in: accountRoot, scope: scope)
+            let cache = ReaderCloudDownloadCache(directory: directory.appending(path: "\(file.fingerprint).scoped"))
+            let destination = root.appending(path: "Resumed output \(index)")
+            let initialFetches = await server.bodyFetchCount(first)
+            await server.failNextBodyFetch(last)
+            do {
+                _ = try await transfer.download(file, for: scope, to: destination, cacheDirectory: directory)
+                preconditionFailure("The interrupted transfer reported success")
+            } catch SimulatedAssetServer.Failure.interrupted {}
+            precondition(!files.fileExists(atPath: destination.path))
+            let saved = try Data(contentsOf: cache.payload)
+            precondition(saved == bytes.prefix(chunkSize))
+            precondition(cache.verifiedChunks(maximum: 2) == [digest(saved)])
+            switch scenario {
+            case .uncommittedTail:
+                let payload = try FileHandle(forWritingTo: cache.payload)
+                try payload.seekToEnd()
+                try payload.write(contentsOf: Data(repeating: 0xff, count: 512))
+                try payload.close()
+            case .damagedPayload, .forgedCheckpoint:
+                var damaged = saved
+                damaged[damaged.startIndex] ^= 0xff
+                try damaged.write(to: cache.payload)
+                if scenario == .forgedCheckpoint {
+                    try cache.saveVerifiedChunks([digest(damaged)])
+                }
+            }
+
+            let reopened = ReaderCloudAssetTransfer(journal: journal)
+            _ = try await reopened.download(file, for: scope, to: destination, cacheDirectory: directory)
+            let actual = try Data(contentsOf: destination)
+            let firstFetches = await server.bodyFetchCount(first) - initialFetches
+            precondition(actual == bytes)
+            precondition(firstFetches == (scenario == .uncommittedTail ? 1 : 2))
+            precondition(!files.fileExists(atPath: cache.directory.path))
+        }
+        print("Book download checkpoints reused verified chunks, dropped uncommitted bytes and recovered from payload and digest corruption")
     }
 
     private static func checkNoteAttachmentTransfer(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
@@ -308,12 +368,14 @@ private actor SimulatedAssetServer {
     private var version = 0
     private var records: [CKRecord.ID: CKRecord] = [:]
     private var interruptDeletion = false
+    private var interruptedBodyFetch: CKRecord.ID?
+    private var bodyFetches: [CKRecord.ID: Int] = [:]
     private var race: (@Sendable () async throws -> Void)?
 
     init(assets: URL) { self.assets = assets }
 
     nonisolated var access: ReaderCloudRecordAccess {
-        .init(fetch: { id, _ in await self.fetch(id) },
+        .init(fetch: { id, fields in try await self.fetch(id, fields: fields) },
               save: { records, deleting in try await self.atomicSave(records, deleting: deleting) },
               delete: { ids in try await self.delete(ids) })
     }
@@ -322,7 +384,19 @@ private actor SimulatedAssetServer {
     func failNextDeletion() { interruptDeletion = true }
     func beforeNextChunkSave(_ action: @escaping @Sendable () async throws -> Void) { race = action }
 
-    private func fetch(_ id: CKRecord.ID) -> CKRecord? { records[id].map(copy) }
+    func failNextBodyFetch(_ id: CKRecord.ID) { interruptedBodyFetch = id }
+    func bodyFetchCount(_ id: CKRecord.ID) -> Int { bodyFetches[id, default: 0] }
+
+    private func fetch(_ id: CKRecord.ID, fields: [String]?) throws -> CKRecord? {
+        if fields?.contains("asset") == true {
+            bodyFetches[id, default: 0] += 1
+            if interruptedBodyFetch == id {
+                interruptedBodyFetch = nil
+                throw Failure.interrupted
+            }
+        }
+        return records[id].map(copy)
+    }
 
     private func atomicSave(_ saving: [CKRecord], deleting: [CKRecord.ID]) async throws -> [CKRecord.ID: CKRecord] {
         if let race, saving.contains(where: { $0.recordType == "ReaderFileChunkV1" }) {
