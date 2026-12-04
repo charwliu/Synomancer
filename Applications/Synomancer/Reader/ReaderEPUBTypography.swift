@@ -171,7 +171,8 @@ struct ReaderEPUBTypography {
                 text.addAttribute(key, value: false, range: NSRange(lower..<offset))
                 start = nil
             }
-            if length == 1, (0x61...0x024f).contains(scalar), character.isLowercase,
+            // Move the whole grapheme so a decomposed accent follows its base glyph.
+            if (0x61...0x024f).contains(scalar), character.isLowercase,
                let value = text.attribute(fontKey, at: offset, effectiveRange: nil) {
                 let font = value as! CTFont
                 let glyph = LatinGlyph(font: ObjectIdentifier(font), scalar: UInt16(scalar))

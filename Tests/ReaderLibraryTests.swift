@@ -2889,11 +2889,16 @@ struct ReaderLibraryTests {
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {
-        let styles = "body { writing-mode: vertical-rl; font-size: 32px; }"
+        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-rl", progression: .rightToLeft)
+        try checkVerticalDescenderDrawing(in: root, writingMode: "vertical-lr", progression: .leftToRight)
+    }
+
+    private static func checkVerticalDescenderDrawing(in root: URL, writingMode: String, progression: CTFrameProgression) throws {
+        let styles = "body { writing-mode: \(writingMode); font-size: 32px; }"
         let markup = """
-        <html><head><style>\(styles)</style></head><body><p>gl 甲 gl 乙</p></body></html>
+        <html><head><style>\(styles)</style></head><body><p>gl 甲 gl 乙 g\u{0308}l</p></body></html>
         """
-        let url = try makeEPUB(in: root, name: "Vertical Descenders", chapterMarkup: markup)
+        let url = try makeEPUB(in: root, name: "Vertical Descenders \(writingMode)", chapterMarkup: markup)
         let book = try ReaderEPUBPackage(file: url)
         let chapter = try book.chapter(at: 0)
         let size = CGSize(width: 320, height: 320)
@@ -2908,7 +2913,7 @@ struct ReaderLibraryTests {
         let rect = CGRect(x: bounds.minX, y: size.height - bounds.maxY, width: bounds.width, height: bounds.height)
         let frame = CTFramesetterCreateFrame(CTFramesetterCreateWithAttributedString(unshifted), CFRange(),
                                              CGPath(rect: rect, transform: nil),
-                                             [kCTFrameProgressionAttributeName: CTFrameProgression.rightToLeft.rawValue] as CFDictionary)
+                                             [kCTFrameProgressionAttributeName: progression.rawValue] as CFDictionary)
         let scale = 4
         func bitmap() -> CGContext {
             let context = CGContext(data: nil, width: Int(size.width) * scale, height: Int(size.height) * scale,
@@ -2938,17 +2943,19 @@ struct ReaderLibraryTests {
             return points
         }
         let text = chapter.text.string as NSString
-        for pair in [text.range(of: "gl"), text.range(of: "gl", options: .backwards)] {
+        let pairs = [text.range(of: "gl"), text.range(of: "gl", options: .backwards), text.range(of: "g\u{0308}l")]
+        for pair in pairs {
             let g = pair.location
-            let gRect = layout.selectionRects(for: g..<(g + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
-            let lRect = layout.selectionRects(for: (g + 1)..<(g + 2), onPage: 0)[0].insetBy(dx: -2, dy: 0)
+            let l = NSMaxRange(pair) - 1
+            let gRect = layout.selectionRects(for: g..<l, onPage: 0)[0].insetBy(dx: -2, dy: 0)
+            let lRect = layout.selectionRects(for: l..<(l + 1), onPage: 0)[0].insetBy(dx: -2, dy: 0)
             let gArea = gRect.union(gRect.offsetBy(dx: 0, dy: -3))
             let oldG = ink(in: before, rect: gArea)
             let newG = ink(in: after, rect: gArea)
             let oldL = ink(in: before, rect: lRect)
             precondition(!oldG.isEmpty && !newG.isEmpty && !oldL.isEmpty)
             let displacement = (oldG.map(\.y).min()! - newG.map(\.y).min()!) / CGFloat(scale)
-            precondition((0.75...2).contains(displacement), "Vertical g at offset \(g) moved \(displacement) pt toward the top")
+            precondition((0.75...2).contains(displacement), "\(writingMode) g at offset \(g) moved \(displacement) pt toward the top")
             precondition(oldG.map(\.x).min() == newG.map(\.x).min())
             precondition(oldL == ink(in: after, rect: lRect), "Vertical l should stay in place")
         }
