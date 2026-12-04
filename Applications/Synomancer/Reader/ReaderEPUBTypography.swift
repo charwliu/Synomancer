@@ -73,10 +73,26 @@ struct ReaderEPUBTypography {
         var descent: CGFloat { em / 2 }
     }
 
+    struct HorizontalBlock {
+        let element: ReaderEPUBChapter.Element
+        let width: String?
+        let minWidth: String?
+        let maxWidth: String?
+        let em: CGFloat
+
+        func fittedWidth(natural: CGFloat, available: CGFloat) -> CGFloat {
+            let requested = ReaderEPUBFixedPage.length(width, relative: available, em: em) ?? natural
+            let lower = ReaderEPUBFixedPage.length(minWidth, relative: available, em: em) ?? 0
+            let upper = ReaderEPUBFixedPage.length(maxWidth, relative: available, em: em) ?? available
+            return min(available, max(1, lower, min(requested, upper)))
+        }
+    }
+
     let attributed: NSAttributedString
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
+    let horizontalBlocks: [HorizontalBlock]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
@@ -87,6 +103,8 @@ struct ReaderEPUBTypography {
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
         var styles: [[Int]: Style] = [:]
         var combinationScopes: [[Int]: [Int]] = [:]
+        var horizontalCandidates: [HorizontalBlock] = []
+        var documentMode = initialStyle.mode
         var elements: [StyledElement] = []
         for element in chapter.elements {
             try Task.checkCancellation()
@@ -95,16 +113,32 @@ struct ReaderEPUBTypography {
             var style = Self.defaultStyle(for: element, inherited: inherited)
             let declarations = stylesheet.declarations(for: element)
             Self.apply(declarations, to: &style, inherited: inherited, baseSize: baseSize)
+            if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
             if chapter.fixedMarkup, let color = declarations["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
             styles[element.path] = style
             if style.combination != nil {
                 combinationScopes[element.path] = style.combination == inherited.combination
                     ? combinationScopes[parent] ?? element.path : element.path
             }
+            let display = declarations["display"]?.lowercased()
+            if !chapter.fixedMarkup, documentMode != .horizontal, !element.range.isEmpty, style.mode == .horizontal,
+               display == "block" || (display == nil && element.isBlock) {
+                let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+                horizontalCandidates.append(.init(element: element, width: declarations["width"], minWidth: declarations["min-width"],
+                                                   maxWidth: declarations["max-width"], em: style.size * scale))
+            }
             elements.append(.init(element: element, style: style))
         }
         let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
         writingMode = documentStyle.mode
+        var blocks: [HorizontalBlock] = []
+        if !chapter.fixedMarkup, writingMode != .horizontal {
+            for item in horizontalCandidates where blocks.last.map({ $0.element.range.upperBound <= item.element.range.lowerBound }) ?? true {
+                blocks.append(item)
+            }
+        }
+        horizontalBlocks = blocks
+        let horizontalRanges = blocks.map(\.element.range)
         var stylesByRange: [[Int]: Style] = [:]
         var fontCache: [FontKey: CTFont] = [:]
         let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
@@ -140,29 +174,30 @@ struct ReaderEPUBTypography {
                 let annotation = NSAttributedString(string: reading.string, attributes: [
                     .init(kCTFontAttributeName as String): font,
                     .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
-                    .init(kCTVerticalFormsAttributeName as String): writingMode != .horizontal
+                    .init(kCTVerticalFormsAttributeName as String): writingMode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
                 ])
                 rubyGroups.append(Ruby(base: start..<end, reading: reading, line: CTLineCreateWithAttributedString(annotation),
                                        baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize))
                 rubyCursor[ruby.path] = end
             }
         }
-        if writingMode != .horizontal { Self.orientVerticalRuns(in: output) }
+        if writingMode != .horizontal { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
         combinedText = if writingMode != .horizontal, !chapter.fixedMarkup, !combinationScopes.isEmpty {
-            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes)
+            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
         self.rubyGroups = rubyGroups
     }
 
-    func imageAlternative(_ value: String, at offset: Int) -> NSMutableAttributedString {
+    func imageAlternative(_ value: String, at offset: Int, mode: ReaderEPUBWritingMode? = nil) -> NSMutableAttributedString {
         var style = attributed.length == 0 ? defaultAttributes
             : attributed.attributes(at: min(offset, attributed.length - 1), effectiveRange: nil)
         style.removeValue(forKey: Self.verticalDescenderLift)
         style.removeValue(forKey: .init(kCTForegroundColorFromContextAttributeName as String))
-        style[.init(kCTVerticalFormsAttributeName as String)] = writingMode != .horizontal
+        let vertical = (mode ?? writingMode) != .horizontal
+        style[.init(kCTVerticalFormsAttributeName as String)] = vertical
         let text = NSMutableAttributedString(string: value, attributes: style)
-        if writingMode != .horizontal { Self.orientVerticalRuns(in: text) }
+        if vertical { Self.orientVerticalRuns(in: text) }
         return text
     }
 
@@ -218,7 +253,7 @@ struct ReaderEPUBTypography {
         }
     }
 
-    private static let paragraphNames: Set<String> = ["body", "p", "div", "li", "dt", "dd", "td", "th", "pre",
+    private static let paragraphNames: Set<String> = ["body", "p", "div", "aside", "li", "dt", "dd", "td", "th", "pre",
         "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article"]
 
     private static func paragraphStyle(for element: ReaderEPUBChapter.Element, in styles: [[Int]: Style],
@@ -246,17 +281,20 @@ struct ReaderEPUBTypography {
     }
 
     private static func combineText(in attributed: NSAttributedString, source: ReaderEPUBText,
-                                    styles: [[Int]: Style], scopes: [[Int]: [Int]]) throws -> [CombinedText] {
+                                    styles: [[Int]: Style], scopes: [[Int]: [Int]], excluding horizontal: [Range<Int>]) throws -> [CombinedText] {
         let text = source.string as NSString
         let runs = source.plainTextRuns()
         let owners = runs.map { Array($0.path.dropLast()) }
         func isDigit(_ offset: Int) -> Bool { (0x30...0x39).contains(text.character(at: offset)) }
         var groups: [CombinedText] = []
+        var excluded = 0
         for index in runs.indices {
             try Task.checkCancellation()
             let owner = owners[index]
             guard let rule = styles[owner]?.combination, let scope = scopes[owner] else { continue }
             let range = runs[index].range
+            while excluded < horizontal.count, horizontal[excluded].upperBound <= range.lowerBound { excluded += 1 }
+            if excluded < horizontal.count, horizontal[excluded].overlaps(range) { continue }
             let joinedBefore = index > 0 && runs[index - 1].range.upperBound == range.lowerBound && scopes[owners[index - 1]] == scope
             let joinedAfter = index + 1 < runs.count && runs[index + 1].range.lowerBound == range.upperBound && scopes[owners[index + 1]] == scope
             switch rule {
@@ -311,7 +349,7 @@ struct ReaderEPUBTypography {
         return .init(source: range, line: line, em: em, origin: origin, scale: scale)
     }
 
-    private static func orientVerticalRuns(in text: NSMutableAttributedString) {
+    private static func orientVerticalRuns(in text: NSMutableAttributedString, excluding horizontal: [Range<Int>] = []) {
         // Core Text draws vertical forms upright. Keep common Latin, Hebrew and Arabic
         // runs sideways while leaving East Asian vertical variants and emoji upright.
         let key = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
@@ -322,17 +360,20 @@ struct ReaderEPUBTypography {
         var lifts: [LatinGlyph: CGFloat] = [:]
         var start: Int?
         var offset = 0
+        var excluded = 0
         for character in text.string {
             let scalar = character.unicodeScalars.first?.value ?? 0
             let length = character.utf16.count
-            let sideways = character != "\n" && ((0x20...0x024f).contains(scalar) || (0x0590...0x08ff).contains(scalar))
+            while excluded < horizontal.count, horizontal[excluded].upperBound <= offset { excluded += 1 }
+            let isHorizontal = excluded < horizontal.count && horizontal[excluded].contains(offset)
+            let sideways = !isHorizontal && character != "\n" && ((0x20...0x024f).contains(scalar) || (0x0590...0x08ff).contains(scalar))
             if sideways, start == nil { start = offset }
             else if !sideways, let lower = start {
                 text.addAttribute(key, value: false, range: NSRange(lower..<offset))
                 start = nil
             }
             // Move the whole grapheme so a decomposed accent follows its base glyph.
-            if (0x61...0x024f).contains(scalar), character.isLowercase,
+            if !isHorizontal, (0x61...0x024f).contains(scalar), character.isLowercase,
                let value = text.attribute(fontKey, at: offset, effectiveRange: nil) {
                 let font = value as! CTFont
                 let glyph = LatinGlyph(font: ObjectIdentifier(font), scalar: UInt16(scalar))
@@ -347,6 +388,7 @@ struct ReaderEPUBTypography {
             offset += length
         }
         if let start { text.addAttribute(key, value: false, range: NSRange(start..<offset)) }
+        for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
     private static func descenderLift(_ scalar: UInt16, font: CTFont) -> CGFloat {

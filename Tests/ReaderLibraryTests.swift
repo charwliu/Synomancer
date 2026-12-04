@@ -2151,6 +2151,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
+        try checkNativeEPUBMixedWritingModes(in: root)
         try checkNativeEPUBFloatingImages(in: root)
         try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBDelayedImageDimensions(in: root)
@@ -3783,6 +3784,81 @@ struct ReaderLibraryTests {
         }
         precondition(results[0] == results[1])
         print("Native EPUB vertical line breaks preserved punctuation, explicit breaks, reading order and selection anchors")
+    }
+
+    private static func checkNativeEPUBMixedWritingModes(in root: URL) throws {
+        let longNote = (1...32).map { "<p>Entry \($0). This horizontal annotation keeps reading order when it crosses a page boundary.</p>" }.joined()
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let url = try makeEPUB(in: root, name: "EPUB mixed writing modes \(mode)", chapterMarkup: """
+                <html xmlns:epub="http://www.idpf.org/2007/ops" lang="zh"><head><style>
+                body { writing-mode: \(mode); font-size: 22px; }
+                aside { writing-mode: horizontal-tb; font-size: 16px; }
+                #note { width: 156px; }
+                #long { width: 100%; }
+                </style></head><body>
+                <p id="source">竖排正文<a epub:type="noteref" id="callout" href="#note">注一</a>。</p>
+                <aside epub:type="footnote" id="note"><p>Wide horizontal note.</p>
+                  <p><a id="return" href="#source">Back to source</a></p><p>插图<img src="cover.png"/></p>
+                </aside>
+                <p id="after">竖排正文继续。</p>
+                <aside id="long">\(longNote)</aside>
+                <p id="tail">回到竖排结尾。</p>
+                </body></html>
+                """, pageDirection: mode == "vertical-rl" ? "rtl" : "ltr")
+            let book = try ReaderEPUBPackage(file: url)
+            let chapter = try book.chapter(at: 0)
+            let appearance = ReaderWebAppearance(columns: .single)
+            let viewport = CGSize(width: 490, height: 390)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let source = chapter.element(withFragment: "source")!.range
+            let note = chapter.element(withFragment: "note")!.range
+            let after = chapter.element(withFragment: "after")!.range
+            let back = chapter.element(withFragment: "return")!.range
+            let saved = chapter.selector(for: back)!
+            let page = layout.pageIndex(forSelector: saved)!
+            precondition(page == layout.pageIndex(forLogicalOffset: source.lowerBound) && page == layout.pageIndex(forLogicalOffset: after.lowerBound))
+            let fields = layout.pages[page].columns
+            let noteField = fields.first { $0.lines.first?.mode == .horizontal }!
+            precondition(abs(noteField.bounds.width - 156) < 0.1 && noteField.lines.count >= 3)
+            let sourceX = layout.selectionRects(for: source, onPage: page)[0].midX
+            let afterX = layout.selectionRects(for: after, onPage: page)[0].midX
+            if mode == "vertical-rl" {
+                precondition(sourceX > noteField.bounds.maxX && afterX < noteField.bounds.minX)
+            } else {
+                precondition(sourceX < noteField.bounds.minX && afterX > noteField.bounds.maxX)
+            }
+            let noteCaret = layout.selectionCaret(at: note.lowerBound, edge: .start, onPage: page)!
+            let bodyCaret = layout.selectionCaret(at: source.lowerBound, edge: .start, onPage: page)!
+            precondition(noteCaret.bar.height > noteCaret.bar.width && bodyCaret.bar.width > bodyCaret.bar.height)
+            let selection = layout.selectionRects(for: back, onPage: page)[0]
+            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: page)!
+            precondition(back.contains(hit.logicalOffset))
+            precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: "chapter.xhtml", fragment: "source")))
+            let callout = chapter.element(withFragment: "callout")!
+            guard case .book(let destination) = callout.link else { preconditionFailure("Missing footnote link") }
+            precondition(chapter.offset(for: destination) == note.lowerBound)
+
+            let long = chapter.element(withFragment: "long")!.range
+            let firstLong = layout.pageIndex(forLogicalOffset: long.lowerBound)!
+            let lastLong = layout.pageIndex(forLogicalOffset: long.upperBound - 1)!
+            precondition(firstLong < lastLong && firstLong > page)
+            precondition(layout.pages[(firstLong + 1)..<lastLong].flatMap(\.columns).flatMap(\.lines).allSatisfy { $0.mode == .horizontal })
+            let tail = chapter.element(withFragment: "tail")!.range
+            let end = layout.pageIndex(forLogicalOffset: tail.lowerBound)!
+            precondition(layout.selectionCaret(at: tail.lowerBound, edge: .start, onPage: end)!.bar.width > 2)
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+
+            var reading = appearance
+            reading.textSize = 150
+            reading.flow = .scrolled
+            let narrow = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 280, height: 300), appearance: reading))
+            let restored = narrow.pageIndex(forSelector: saved)!
+            precondition(chapter.logicalRange(for: saved) == back && !narrow.selectionRects(for: back, onPage: restored).isEmpty)
+            precondition(narrow.selectionCaret(at: back.lowerBound, edge: .start, onPage: restored)!.bar.height > 2)
+            precondition(narrow.pages.indices.map { narrow.visibleText(onPage: $0) }.joined() == chapter.text.string)
+        }
+        print("Native EPUB mixed writing modes preserved horizontal footnotes, vertical continuation, note links and resized anchors")
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {

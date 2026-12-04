@@ -24,6 +24,7 @@ struct ReaderEPUBChapter: Sendable {
         var range: Range<Int>
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
+        var isBlock: Bool { ReaderEPUBChapterBuilder.isBlock(name) }
         var isFormula: Bool {
             name == "math" || (name == "img" && attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true)
         }
@@ -268,6 +269,7 @@ struct ReaderEPUBChapterBuilder {
         "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
         "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"
     ]
+    fileprivate static func isBlock(_ name: String) -> Bool { blocks.contains(name) }
     private static let ignored: Set<String> = [
         "applet", "audio", "base", "button", "embed", "foreignobject", "form", "frame", "frameset", "iframe", "input",
         "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
@@ -293,7 +295,7 @@ struct ReaderEPUBChapterBuilder {
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
-        let block = Self.blocks.contains(name) || (math && node.attributes["display"] == "block")
+        let block = Self.isBlock(name) || (math && node.attributes["display"] == "block")
         if block { text.finishParagraph() }
         let start = text.length
         let elementIndex = elements.count

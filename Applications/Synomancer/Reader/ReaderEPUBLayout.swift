@@ -34,12 +34,13 @@ final class ReaderEPUBLayout {
         let bounds: CGRect
         let baseline: CGPoint
         let layoutRange: Range<Int>
+        let mode: ReaderEPUBWritingMode
         fileprivate let line: CTLine
         fileprivate var isFloatingCaption = false
 
         func translated(x: CGFloat, y: CGFloat) -> Line {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
-                 layoutRange: layoutRange, line: line, isFloatingCaption: isFloatingCaption)
+                 layoutRange: layoutRange, mode: mode, line: line, isFloatingCaption: isFloatingCaption)
         }
     }
 
@@ -204,7 +205,7 @@ final class ReaderEPUBLayout {
             let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
-                                                     alternativeText: typography.imageAlternative) { reference in
+                                                     alternativeText: { typography.imageAlternative($0, at: $1) }) { reference in
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
                 imageSizes[reference.path] = result ?? .zero
@@ -219,7 +220,10 @@ final class ReaderEPUBLayout {
             let start = prefix.last?.layoutRange.upperBound ?? 0
             let continuation = prefix.last?.continuedCaption
             let tables = writingMode == .horizontal ? ReaderEPUBTable.read(chapter) : []
-            if tables.isEmpty {
+            if !text.horizontalBlocks.isEmpty {
+                pages = prefix + (try Self.paginateMixedWritingModes(text, bounds: bounds, mode: writingMode,
+                                                                     viewport: size, startingAt: start))
+            } else if tables.isEmpty {
                 pages = prefix + (try Self.paginate(text, bounds: bounds, mode: writingMode, viewport: size,
                                                     range: start..<text.attributed.length, continuedCaption: continuation))
             } else {
@@ -270,7 +274,9 @@ final class ReaderEPUBLayout {
             }
             firstImage = min(firstImage, offset)
         }
-        let paragraph = chapter.text.paragraphs.last { $0.lowerBound <= firstImage }
+        let orthogonal = text.horizontalBlocks.first { $0.style.element.range.contains(firstImage) || $0.style.element.range.upperBound == firstImage }
+        let affected = orthogonal?.style.element.range.lowerBound ?? firstImage
+        let paragraph = chapter.text.paragraphs.last { $0.lowerBound <= affected }
         let restart = paragraph?.lowerBound ?? 0
         let limit = text.layoutOffset(forSource: restart, affinity: .before)
         guard limit == updatedText.layoutOffset(forSource: restart, affinity: .before) else { return [] }
@@ -364,7 +370,7 @@ final class ReaderEPUBLayout {
         for column in columns where column.bounds.contains(point) {
             for line in column.lines where line.bounds.contains(point) {
                 if let formula = formulaPlacements(on: line).first(where: { $0.rect.contains(point) }) {
-                    let along = writingMode == .horizontal ? point.x >= formula.rect.midX : point.y >= formula.rect.midY
+                    let along = line.mode == .horizontal ? point.x >= formula.rect.midX : point.y >= formula.rect.midY
                     let affinity: ReaderEPUBAffinity = along ? .before : .after
                     let offset = along ? formula.item.formula.range.upperBound : formula.item.formula.range.lowerBound
                     if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
@@ -374,7 +380,7 @@ final class ReaderEPUBLayout {
             }
             for line in column.lines where line.bounds.contains(point) {
                 for note in rubyPlacements(on: line) where note.bounds.contains(point) {
-                    let along = writingMode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
+                    let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
                     let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
                     if offset != kCFNotFound, let source = note.group.reading.sourcePoint(at: offset, affinity: .after) {
                         return Hit(logicalOffset: note.group.base.lowerBound, source: source, affinity: .after, isRuby: true)
@@ -540,20 +546,20 @@ final class ReaderEPUBLayout {
                     let range = CTRunGetStringRange(candidate)
                     return range.location <= character && character < range.location + range.length
                 }
-                let visual = run.flatMap { writingMode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: line.line) }
+                let visual = run.flatMap { line.mode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: line.line) }
                 let inline = visual.map { Self.caret(on: line.line, at: target, inside: $0) }
                     ?? CTLineGetOffsetForStringIndex(line.line, target, nil)
                 guard inline.isFinite else { return nil }
                 let visible = line.bounds.intersection(column.bounds)
                 guard !visible.isEmpty else { return nil }
-                if writingMode == .horizontal {
+                if line.mode == .horizontal {
                     let x = min(max(column.bounds.minX, line.baseline.x + inline), column.bounds.maxX)
                     let y = edge == .start ? visible.minY - 3 : visible.maxY + 3
                     return SelectionCaret(bar: CGRect(x: x - 1, y: visible.minY, width: 2, height: visible.height),
                                           knob: CGPoint(x: x, y: y))
                 }
                 let y = min(max(column.bounds.minY, line.baseline.y + inline), column.bounds.maxY)
-                let right = (edge == .start) == (writingMode == .verticalRightToLeft)
+                let right = (edge == .start) == (line.mode == .verticalRightToLeft)
                 let x = right ? visible.maxX + 3 : visible.minX - 3
                 return SelectionCaret(bar: CGRect(x: visible.minX, y: y - 1, width: visible.width, height: 2),
                                       knob: CGPoint(x: x, y: y))
@@ -591,7 +597,7 @@ final class ReaderEPUBLayout {
                     let lower = max(range.location, start)
                     let upper = min(range.location + range.length, end)
                     guard lower < upper else { continue }
-                    let visual = writingMode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
+                    let visual = line.mode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
                     if let visual {
                         let a = Self.caret(on: line.line, at: lower, inside: visual)
                         let b = Self.caret(on: line.line, at: upper, inside: visual)
@@ -684,10 +690,10 @@ final class ReaderEPUBLayout {
         context.clip(to: column.bounds)
         for line in column.lines {
             for placement in combinedPlacements(on: line) { drawCombinedText(placement, in: context) }
-            for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
+            for note in rubyPlacements(on: line) { drawRuby(note, mode: line.mode, in: context) }
             for placement in formulaPlacements(on: line) {
                 context.saveGState()
-                if writingMode == .horizontal {
+                if line.mode == .horizontal {
                     context.translateBy(x: placement.rect.minX, y: placement.rect.minY)
                 } else {
                     context.translateBy(x: placement.rect.maxX, y: placement.rect.minY)
@@ -701,7 +707,7 @@ final class ReaderEPUBLayout {
                 let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
                 let inline = min(a, b)
                 let rect: CGRect
-                if writingMode == .horizontal {
+                if line.mode == .horizontal {
                     rect = CGRect(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height,
                                   width: attachment.size.width, height: attachment.size.height)
                 } else {
@@ -739,7 +745,7 @@ final class ReaderEPUBLayout {
             let start = min(a, b)
             let scale = item.pageScale
             let rect: CGRect
-            if writingMode == .horizontal {
+            if line.mode == .horizontal {
                 rect = CGRect(x: line.baseline.x + start, y: line.baseline.y - item.ascent * scale,
                               width: item.width * scale, height: item.size.height * scale)
             } else {
@@ -816,7 +822,7 @@ final class ReaderEPUBLayout {
             let scale = min(1, max(0.55, abs(b - a) / width))
             let along = (a + b - width * scale) / 2
             let separation = group.baseAscent + (descent + 1) * scale
-            if writingMode == .horizontal {
+            if line.mode == .horizontal {
                 let baseline = CGPoint(x: line.baseline.x + along, y: line.baseline.y - separation)
                 let bounds = CGRect(x: baseline.x, y: baseline.y - ascent * scale, width: width * scale, height: (ascent + descent) * scale)
                 return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
@@ -867,18 +873,19 @@ final class ReaderEPUBLayout {
         CTLineDraw(group.line, context)
     }
 
-    private func drawRuby(_ note: RubyPlacement, in context: CGContext) {
+    private func drawRuby(_ note: RubyPlacement, mode: ReaderEPUBWritingMode, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: note.baseline.x, y: note.baseline.y)
         context.scaleBy(x: note.scale, y: -note.scale)
-        if writingMode != .horizontal { context.rotate(by: -.pi / 2) }
+        if mode != .horizontal { context.rotate(by: -.pi / 2) }
         context.textMatrix = .identity
         context.textPosition = .zero
         CTLineDraw(note.group.line, context)
     }
 
     private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
+        let vertical = column.lines.first.map { $0.mode != .horizontal } ?? false
         context.saveGState()
         defer { context.restoreGState() }
         context.translateBy(x: 0, y: pageHeight)
@@ -888,19 +895,19 @@ final class ReaderEPUBLayout {
         context.saveGState()
         context.clip(to: textBounds)
         context.textMatrix = .identity
-        if writingMode != .horizontal { context.setFillColor(CGColor(gray: 0, alpha: 0)) }
+        if vertical { context.setFillColor(CGColor(gray: 0, alpha: 0)) }
         if let frame = column.frame {
             CTFrameDraw(frame, context)
         } else if let line = column.lines.first {
             context.saveGState()
             context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
-            if writingMode != .horizontal { context.rotate(by: -.pi / 2) }
+            if vertical { context.rotate(by: -.pi / 2) }
             context.textPosition = .zero
             CTLineDraw(line.line, context)
             context.restoreGState()
         }
         context.restoreGState()
-        if writingMode != .horizontal {
+        if vertical {
             // The top margin gives shifted glyphs at the start of a column room to draw.
             context.clip(to: CGRect(x: textBounds.minX, y: textBounds.minY, width: textBounds.width,
                                     height: pageHeight - textBounds.minY))
@@ -962,11 +969,11 @@ final class ReaderEPUBLayout {
     }
 
     private func inlineCoordinate(_ point: CGPoint, on line: Line) -> CGFloat {
-        writingMode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
+        line.mode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
     }
 
     private func inlineRect(on line: Line, start: CGFloat, length: CGFloat) -> CGRect {
-        if writingMode == .horizontal {
+        if line.mode == .horizontal {
             return CGRect(x: line.baseline.x + start, y: line.bounds.minY, width: length, height: line.bounds.height)
         }
         return CGRect(x: line.bounds.minX, y: line.baseline.y + start, width: line.bounds.width, height: length)
@@ -1069,6 +1076,82 @@ final class ReaderEPUBLayout {
         }
         pages += try pagesOfText(endingAt: text.attributed.length)
         return pages.isEmpty ? [Page(size: viewport, columns: [], layoutRange: 0..<0)] : pages
+    }
+
+    private static func paginateMixedWritingModes(_ text: ReaderEPUBLayoutText, bounds: [CGRect], mode: ReaderEPUBWritingMode,
+                                                   viewport: CGSize, startingAt start: Int) throws -> [Page] {
+        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
+        let string = text.attributed.string as NSString
+        let end = string.length
+        let rightToLeft = mode == .verticalRightToLeft
+        var widths: [Int: CGFloat] = [:]
+        var offset = start
+        var blockIndex = lowerBound(text.horizontalBlocks.count) { text.horizontalBlocks[$0].range.upperBound > start }
+        var lineCount = 0
+        var pages: [Page] = []
+
+        func advance(_ rect: CGRect, past used: CGRect) -> CGRect {
+            let gap = min(8, rect.height * 0.025)
+            if rightToLeft {
+                return CGRect(x: rect.minX, y: rect.minY, width: max(0, used.minX - gap - rect.minX), height: rect.height)
+            }
+            let left = min(rect.maxX, used.maxX + gap)
+            return CGRect(x: left, y: rect.minY, width: max(0, rect.maxX - left), height: rect.height)
+        }
+
+        while offset < end {
+            try Task.checkCancellation()
+            let pageStart = offset
+            var rendered: [Column] = []
+            for rect in bounds where offset < end {
+                var remaining = rect
+                while offset < end, remaining.width > 0.5 {
+                    try Task.checkCancellation()
+                    let block = text.horizontalBlocks.indices.contains(blockIndex) ? text.horizontalBlocks[blockIndex] : nil
+                    let isHorizontal = block?.range.contains(offset) == true
+                    var limit = block?.range.lowerBound ?? end
+                    var field = remaining
+                    if let block, isHorizontal {
+                        limit = block.range.upperBound
+                        let width: CGFloat
+                        if let cached = widths[block.range.lowerBound] {
+                            width = cached
+                        } else {
+                            let intrinsic = CTFramesetterSuggestFrameSizeWithConstraints(setter,
+                                CFRange(location: block.range.lowerBound, length: block.range.count), nil,
+                                CGSize(width: rect.width, height: CGFloat.greatestFiniteMagnitude), nil).width
+                            width = block.style.fittedWidth(natural: ceil(intrinsic) + 2, available: rect.width)
+                            widths[block.range.lowerBound] = width
+                        }
+                        guard width <= remaining.width + 0.01 else { break }
+                        let x = rightToLeft ? remaining.maxX - width : remaining.minX
+                        field = CGRect(x: x, y: remaining.minY, width: width, height: remaining.height)
+                    }
+
+                    let fragment = try fillColumns(setter, captionSetter: setter, layoutText: text, string: string,
+                        range: offset..<limit, bounds: [field], mode: isHorizontal ? .horizontal : mode,
+                        pageHeight: viewport.height, allowClippedLine: remaining == rect)
+                    guard fragment.end > offset else { break }
+                    rendered += fragment.columns
+                    lineCount += fragment.columns.reduce(0) { $0 + $1.lines.count }
+                    guard lineCount <= 120_000 else { throw ReaderEPUBError.resourceLimit }
+                    offset = fragment.end
+
+                    if isHorizontal {
+                        if offset == limit { blockIndex += 1 }
+                        remaining = advance(remaining, past: field)
+                    } else {
+                        guard offset == limit, block != nil else { break }
+                        let used = fragment.columns.lazy.flatMap(\.lines).reduce(CGRect.null) { $0.union($1.bounds.intersection(remaining)) }
+                        guard !used.isNull else { break }
+                        remaining = advance(remaining, past: used)
+                    }
+                }
+            }
+            guard offset > pageStart else { throw ReaderEPUBError.resourceLimit }
+            pages.append(Page(size: viewport, columns: rendered, layoutRange: pageStart..<offset))
+        }
+        return pages
     }
 
     private static func paginate(_ layoutText: ReaderEPUBLayoutText, bounds: [CGRect], mode: ReaderEPUBWritingMode,
@@ -1497,7 +1580,7 @@ final class ReaderEPUBLayout {
             bounds = CGRect(x: baseline.x - descent, y: baseline.y, width: ascent + descent, height: max(1, measure))
         }
         let range = CTLineGetStringRange(line)
-        return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, line: line)
+        return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, mode: mode, line: line)
     }
 
     private static func imagePage(_ reference: ReaderEPUBReference, imageSize: CGSize, configuration: Configuration) -> Page {
@@ -1641,6 +1724,11 @@ private struct ReaderEPUBLayoutText {
         let text: String
     }
 
+    struct HorizontalBlock {
+        let style: ReaderEPUBTypography.HorizontalBlock
+        let range: Range<Int>
+    }
+
     private enum Insertion {
         case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
@@ -1652,6 +1740,7 @@ private struct ReaderEPUBLayoutText {
     private struct Edit {
         let sourceOffset: Int
         let value: Insertion
+        var mode: ReaderEPUBWritingMode? = nil
 
         var sourceRange: Range<Int> {
             if case .combined(let group) = value { return group.source }
@@ -1667,6 +1756,7 @@ private struct ReaderEPUBLayoutText {
 
     let attributed: NSAttributedString
     let flowText: NSAttributedString
+    let horizontalBlocks: [HorizontalBlock]
     private let attachments: [Attachment]
     private let floatingImages: [FloatAttachment]
     private let concealedCaptions: [Range<Int>]
@@ -1684,6 +1774,25 @@ private struct ReaderEPUBLayoutText {
          imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
+        let authoredBlocks = typography.horizontalBlocks
+        func horizontalBlock(at offset: Int, path: [Int]? = nil) -> ReaderEPUBTypography.HorizontalBlock? {
+            let index = ReaderEPUBLayout.lowerBound(authoredBlocks.count) { item in
+                let upper = authoredBlocks[item].element.range.upperBound
+                return path == nil ? upper > offset : upper >= offset
+            }
+            for item in authoredBlocks.dropFirst(index).prefix(2) {
+                let range = item.element.range
+                if let path {
+                    if offset >= range.lowerBound, offset <= range.upperBound, path.starts(with: item.element.path) { return item }
+                } else if range.contains(offset) { return item }
+            }
+            return nil
+        }
+        func attachmentLimit(in block: ReaderEPUBTypography.HorizontalBlock?) -> CGSize {
+            guard let block else { return maxAttachmentSize }
+            return CGSize(width: block.fittedWidth(natural: maxAttachmentSize.width, available: maxAttachmentSize.width),
+                          height: maxAttachmentSize.height)
+        }
         var sizes: [String: CGSize] = [:]
         func dimensions(_ element: ReaderEPUBChapter.Element) -> CGSize {
             guard let reference = element.image else { return .zero }
@@ -1746,6 +1855,9 @@ private struct ReaderEPUBLayoutText {
                   element.image != nil || (element.name == "img" && element.attributes["alt"] != nil) else { continue }
             let original = dimensions(element)
             let sourceOffset = element.range.lowerBound
+            let horizontal = horizontalBlock(at: sourceOffset, path: element.path)
+            let localMode: ReaderEPUBWritingMode? = horizontal != nil ? .horizontal : nil
+            let limit = attachmentLimit(in: horizontal)
             let parent = chapter.element(at: Array(element.path.dropLast()))
             var block = parent.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
             let insertion: Insertion
@@ -1769,7 +1881,7 @@ private struct ReaderEPUBLayoutText {
                         continue
                     }
                 }
-                let scale = min(1, maxAttachmentSize.width / original.width, maxAttachmentSize.height / original.height)
+                let scale = min(1, limit.width / original.width, limit.height / original.height)
                 let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
                 insertion = .image(reference, size)
             } else {
@@ -1783,20 +1895,22 @@ private struct ReaderEPUBLayoutText {
                 let after = block && sourceOffset < originalText.length && originalText.character(at: sourceOffset) != 0x0a
                 let display = (before ? "\n" : "") + value + (after ? "\n" : "")
                 edits.append(Edit(sourceOffset: sourceOffset,
-                                  value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter))))
+                                  value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter)), mode: localMode))
                 continue
             }
             if block, sourceOffset > 0, originalText.character(at: sourceOffset - 1) != 0x0a {
-                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
+                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak, mode: localMode))
             }
-            edits.append(Edit(sourceOffset: sourceOffset, value: insertion))
+            edits.append(Edit(sourceOffset: sourceOffset, value: insertion, mode: localMode))
             if block, sourceOffset < originalText.length, originalText.character(at: sourceOffset) != 0x0a {
-                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
+                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak, mode: localMode))
             }
         }
         for formula in chapter.formulas where !chapter.fixedMarkup {
             try Task.checkCancellation()
-            let item = Self.formula(formula, in: attributed, mode: mode, limit: maxAttachmentSize, package: package)
+            let horizontal = horizontalBlock(at: formula.range.lowerBound)
+            let item = Self.formula(formula, in: attributed, mode: horizontal == nil ? mode : .horizontal,
+                                    limit: attachmentLimit(in: horizontal), package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
         edits += typography.combinedText.map { Edit(sourceOffset: $0.source.lowerBound, value: .combined($0)) }
@@ -1810,10 +1924,13 @@ private struct ReaderEPUBLayoutText {
         var combinedMarks: [CombinedMark] = []
         var formulaMarks: [ReaderEPUBLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
+        let blockEnds = Set(authoredBlocks.map(\.element.range.upperBound))
+        var trailingImages: [Int: Int] = [:]
         var offset = 0
         for edit in ordered where edit.sourceOffset >= offset {
             output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
             let start = output.length
+            let localMode = edit.mode ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
             switch edit.value {
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
@@ -1822,9 +1939,9 @@ private struct ReaderEPUBLayoutText {
                 output.append(NSAttributedString(string: isJoiner ? "\u{2060}" : "\n", attributes: style))
             case let .image(reference, size):
                 attachments.append(.init(reference: reference, layoutOffset: output.length, size: size))
-                let ascent = mode == .horizontal ? size.height : size.width
-                let advance = mode == .horizontal ? size.width : size.height
-                output.append(Self.marker(ascent: ascent, advance: advance, mode: mode))
+                let ascent = localMode == .horizontal ? size.height : size.width
+                let advance = localMode == .horizontal ? size.width : size.height
+                output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode))
             case .floatingImage(var item):
                 item.offset = output.length
                 floatingImages.append(item)
@@ -1840,13 +1957,13 @@ private struct ReaderEPUBLayoutText {
                 let trailing = inline && edit.sourceOffset < originalText.length
                     && Self.needsSpace(nextTo: originalText.character(at: edit.sourceOffset))
                 let display = (leading ? " " : "") + value + (trailing ? " " : "")
-                let replacement = typography.imageAlternative(display, at: edit.sourceOffset)
+                let replacement = typography.imageAlternative(display, at: edit.sourceOffset, mode: localMode)
                 replacement.addAttribute(Self.imageAlternativeKey, value: true, range: NSRange(location: 0, length: replacement.length))
                 output.append(replacement)
                 imageAlternatives.append(ImageAlternative(layoutRange: start..<output.length, link: link, text: display))
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
-                output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: mode))
+                output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: localMode))
             case .combined(let group):
                 combinedMarks.append(.init(group: group, layoutOffset: start))
                 var style = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
@@ -1858,9 +1975,10 @@ private struct ReaderEPUBLayoutText {
                 formulaMarks.append(item)
                 let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
                 output.append(Self.marker(ascent: item.ascent * item.pageScale, descent: item.descent * item.pageScale,
-                                          advance: item.width * item.pageScale, mode: mode, attributes: attributes))
+                                          advance: item.width * item.pageScale, mode: localMode, attributes: attributes))
             }
             offsets.append(OffsetEdit(source: edit.sourceRange, layout: start..<output.length))
+            if edit.mode == .horizontal, blockEnds.contains(edit.sourceOffset) { trailingImages[edit.sourceOffset] = output.length }
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
@@ -1890,6 +2008,16 @@ private struct ReaderEPUBLayoutText {
         self.combinedMarks = combinedMarks
         self.formulaMarks = formulaMarks
         self.offsets = offsets
+        var blocks: [HorizontalBlock] = []
+        for style in authoredBlocks {
+            let source = style.element.range
+            let lower = Self.layoutOffset(forSource: source.lowerBound, affinity: .before, edits: offsets)
+            var upper = trailingImages[source.upperBound] ?? Self.layoutOffset(forSource: source.upperBound, affinity: .before, edits: offsets)
+            if upper < output.length, output.mutableString.character(at: upper) == 0x0a { upper += 1 }
+            let start = max(lower, blocks.last?.range.upperBound ?? 0)
+            if start < upper { blocks.append(.init(style: style, range: start..<upper)) }
+        }
+        horizontalBlocks = blocks
         self.attributed = NSAttributedString(attributedString: output)
         flowText = flowing.map { NSAttributedString(attributedString: $0) } ?? self.attributed
     }
