@@ -2370,6 +2370,12 @@ struct ReaderLibraryTests {
             _ = try await peer.installCloudEdition(original, for: edition)
             preconditionFailure("Mismatched derived file accepted")
         } catch ReaderFailure.invalidEdition {}
+        let editionOnly = try await peer.installCloudEdition(epub, for: edition)
+        let partial = try await peer.snapshot()
+        precondition(partial.booksWithRemovableFiles == [kindle.id] && partial.localBooks.isEmpty)
+        try await peer.removeDownloadedFile(selected)
+        precondition(!FileManager.default.fileExists(atPath: editionOnly.path))
+
         _ = try await peer.installCloudFile(original, for: selected)
         let peerFile = try await peer.installCloudEdition(epub, for: edition)
         let peerBytes = try Data(contentsOf: peerFile)
@@ -2909,9 +2915,16 @@ struct ReaderLibraryTests {
         let peer = ReaderLibrary(root: directory.appending(path: "PeerPDFLibrary"))
         var remoteBook = book
         remoteBook.pdfRevisionID = revision.id
+        let bookmark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 0, pdfPageID: second),
+                                      title: "Reordered page")
+        let annotation = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: second,
+                                       bounds: CGRect(x: 10, y: 20, width: 20, height: 20),
+                                       kind: .note, contents: "Keep this with the book")
         try await peer.stageCloudChanges([
             remote(remoteBook, kind: .book, id: book.id, version: "current-revision"),
             remote(revision, kind: .pdfRevision, id: revision.id, version: "revision-asset"),
+            remote(bookmark, kind: .bookmark, id: bookmark.id, version: "saved-bookmark"),
+            remote(annotation, kind: .pdfMark, id: annotation.id, version: "saved-annotation"),
         ])
         _ = try await peer.advanceCloudCheckpoint("owner", to: Data([1]))
         _ = try await peer.installCloudFile(original, for: remoteBook)
@@ -2925,6 +2938,72 @@ struct ReaderLibraryTests {
         _ = try await peer.installCloudRevision(revisionURL, for: revision)
         let ready = try await peer.snapshot()
         precondition(ready.localBooks == [book.id])
+
+        let historical = try await peer.savePDFRevision(from: secondOutput, bookID: book.id,
+                                                        expectedParent: revision.id, pages: removed)
+        try await peer.choosePDFRevision(revision.id, for: book.id, expected: historical.id)
+        for change in try await peer.pendingCloudChanges(batch: .catalog) {
+            _ = try await peer.prepareCloudUpload(for: change)
+            try await peer.acknowledgeCloudChange(change, systemFields: Data([2]))
+        }
+        let peerOriginal = try await peer.file(for: remoteBook)
+        let peerRevision = try await peer.file(for: revision)
+        let peerHistory = try await peer.file(for: historical)
+        do {
+            try await peer.removeDownloadedFile(remoteBook)
+            preconditionFailure("Removed an unconfirmed historical revision")
+        } catch ReaderFailure.cloudFileNotReady {}
+        precondition([peerOriginal, peerRevision, peerHistory].allSatisfy {
+            FileManager.default.isReadableFile(atPath: $0.path)
+        })
+        for change in try await peer.pendingCloudChanges(batch: .revisions) {
+            _ = try await peer.prepareCloudUpload(for: change)
+            try await peer.acknowledgeCloudChange(change, systemFields: Data([3]))
+        }
+
+        var other = try await library.importBook(from: inserting)
+        let shared = ReaderPDFRevision(id: UUID().uuidString, bookID: other.id, parentID: nil, file: historical.file,
+                                       pages: historical.pages, createdAt: .now)
+        other.pdfRevisionID = shared.id
+        try await peer.stageCloudChanges([
+            remote(other, kind: .book, id: other.id, version: "second-book"),
+            remote(shared, kind: .pdfRevision, id: shared.id, version: "shared-revision"),
+        ])
+        _ = try await peer.advanceCloudCheckpoint("owner", to: Data([4]))
+        _ = try await peer.installCloudFile(inserting, for: other)
+        do {
+            let lease = try await peer.acquireReadingLease(for: book.generation)
+            do {
+                try await peer.removeDownloadedFile(remoteBook)
+                preconditionFailure("Removed the files of an open book")
+            } catch ReaderFailure.bookOpenForReading {}
+            withExtendedLifetime(lease) {}
+        }
+        try await peer.removeDownloadedFile(remoteBook)
+        let reopenedPeer = ReaderLibrary(root: directory.appending(path: "PeerPDFLibrary"))
+        let evicted = try await reopenedPeer.snapshot()
+        precondition(evicted.cloudBooks == [book.id, other.id] && evicted.localBooks == [other.id])
+        precondition(evicted.booksWithRemovableFiles == [other.id])
+        let annotations = try await reopenedPeer.pdfMarks(for: book.id)
+        precondition(evicted.bookmarks == [bookmark] && annotations == [annotation])
+        precondition(!FileManager.default.fileExists(atPath: peerOriginal.path)
+                     && !FileManager.default.fileExists(atPath: peerRevision.path))
+        let otherRevision = try await peer.file(for: shared)
+        precondition(otherRevision == peerHistory && FileManager.default.isReadableFile(atPath: revisionURL.path))
+        let outbox = try await peer.pendingCloudChanges()
+        precondition(outbox.isEmpty)
+
+        _ = try await peer.installCloudRevision(revisionURL, for: revision)
+        let revisionOnly = try await peer.snapshot()
+        precondition(!revisionOnly.localBooks.contains(book.id) && !revisionOnly.localOriginals.contains(book.id)
+                     && revisionOnly.booksWithRemovableFiles.contains(book.id))
+        try await peer.removeDownloadedFile(remoteBook)
+        precondition(!FileManager.default.fileExists(atPath: peerRevision.path))
+        _ = try await peer.installCloudFile(original, for: remoteBook)
+        let redownloaded = try await peer.installCloudRevision(revisionURL, for: revision)
+        let redownloadedBytes = try Data(contentsOf: redownloaded)
+        let originalRevisionBytes = try Data(contentsOf: revisionURL)
+        precondition(redownloadedBytes == originalRevisionBytes)
     }
 
     @MainActor

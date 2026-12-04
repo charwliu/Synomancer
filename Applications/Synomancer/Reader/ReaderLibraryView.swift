@@ -684,10 +684,12 @@ struct ReaderLibraryView: View {
                         perform(sync: false) { try await cloud.downloadForOfflineReading(book) }
                     }.disabled(isDownloading(book))
                 }
-                if snapshot.localOriginals.contains(book.id) && snapshot.cloudBooks.contains(book.id) {
+                if snapshot.booksWithRemovableFiles.contains(book.id), snapshot.cloudBooks.contains(book.id),
+                   let library = snapshotLibrary, let revision = snapshotRevision {
                     Button("Remove Download", systemImage: "icloud.slash") {
                         perform(sync: false) {
-                            try await ReaderLibrary.shared.removeDownloadedFile(book)
+                            guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                            try await library.removeDownloadedFile(book)
                         }
                     }.disabled(isDownloading(book))
                 }

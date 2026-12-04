@@ -143,23 +143,30 @@ actor ReaderLibrary {
         }.map(\.id))
         let root = try root()
         let originals = root.appending(path: "Books", directoryHint: .isDirectory)
-        let revisions = root.appending(path: "PDF Revisions", directoryHint: .isDirectory)
         let generations = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0.generation.number) })
         let collections = try database.read(.collection, as: ReaderCollection.self)
         let collectionIDs = Set(collections.map(\.id))
+        let revisionsByFile = Dictionary(grouping: try database.readingFileRevisions()) {
+            Self.localRevisionURL($0, in: root)
+        }
+        var booksWithRemovableFiles = Set<String>()
+        var localRevisions: [ReaderBookGeneration: Set<String>] = [:]
+        for (url, revisions) in revisionsByFile where FileManager.default.isReadableFile(atPath: url.path) {
+            let scopes = Set(revisions.map(\.scope))
+            if scopes.count == 1, let scope = scopes.first, generations[scope.bookID] == scope.number {
+                booksWithRemovableFiles.insert(scope.bookID)
+            }
+            for revision in revisions where generations[revision.scope.bookID] == revision.scope.number {
+                localRevisions[revision.scope, default: []].insert(revision.id)
+            }
+        }
         var localOriginals = Set<String>()
         var localBooks = Set<String>()
         for book in books where FileManager.default.isReadableFile(atPath: Self.fileURL(book, in: originals).path) {
             localOriginals.insert(book.id)
-            if let id = book.pdfRevisionID {
-                guard let revision = try pdfRevision(id, for: book.id), revision.file.isValid,
-                      FileManager.default.isReadableFile(atPath: revisions.appending(path: "\(revision.file.fingerprint).pdf").path)
-                else { continue }
-            }
-            if let id = book.epubRevisionID {
-                guard let edition = try derivedEPUB(id, for: book.generation),
-                      FileManager.default.isReadableFile(atPath: try derivedFile(edition.file).path) else { continue }
-            }
+            let downloaded = localRevisions[book.generation] ?? []
+            guard (book.pdfRevisionID.map(downloaded.contains) ?? true),
+                  (book.epubRevisionID.map(downloaded.contains) ?? true) else { continue }
             localBooks.insert(book.id)
         }
         return try ReaderLibrarySnapshot(
@@ -173,6 +180,7 @@ actor ReaderLibrary {
             },
             localBooks: localBooks,
             localOriginals: localOriginals,
+            booksWithRemovableFiles: booksWithRemovableFiles.union(localOriginals),
             cloudBooks: cloudBooks,
             hasRecoveredNotes: database.hasRecoveredMarks())
     }
@@ -999,23 +1007,43 @@ actor ReaderLibrary {
 
     func removeDownloadedFile(_ book: ReaderBook) throws {
         let database = try store()
-        let url = try file(for: book)
-        try database.transaction {
-            guard let current = try database.read(.book, id: book.id, as: ReaderBook.self),
-                  current.generation == book.generation, try database.canEvictBook(current.id)
-            else { throw ReaderFailure.cloudFileNotReady }
-            let editions = try database.read(.epubRevision, as: ReaderDerivedEPUB.self)
-            let others = Set(editions.filter { $0.generation != book.generation }.map(\.file.fingerprint))
-            let owned = editions.filter { $0.generation == book.generation }
-            for edition in owned where !others.contains(edition.file.fingerprint) {
-                guard try isEPUBRevisionOnCloud(edition.id) else { throw ReaderFailure.cloudFileNotReady }
-            }
-            try FileManager.default.removeItem(at: url)
-            for edition in owned where !others.contains(edition.file.fingerprint) {
-                let derived = try derivedFile(edition.file)
-                if FileManager.default.fileExists(atPath: derived.path) { try FileManager.default.removeItem(at: derived) }
+        let root = try root().standardizedFileURL
+        let files = FileManager.default
+        try ReaderReadingLease.withOpenBooks(in: root) { readers in
+            guard !readers.contains(book.generation) else { throw ReaderFailure.bookOpenForReading }
+            try database.transaction {
+                guard let current = try database.read(.book, id: book.id, as: ReaderBook.self),
+                      current.generation == book.generation, current.removedAt == nil
+                else { throw ReaderFailure.missingBook }
+                guard try database.canEvictBook(current.id) else { throw ReaderFailure.cloudFileNotReady }
+                guard try database.pendingPDFEdits(for: book.id).isEmpty else { throw ReaderFailure.pdfEditPending }
+
+                let revisions = try database.readingFileRevisions()
+                let shared = Set(revisions.lazy.filter { $0.scope != book.generation }.map {
+                    Self.localRevisionURL($0, in: root)
+                })
+                var targets = Set<URL>()
+                for revision in revisions where revision.scope == book.generation {
+                    let url = Self.localRevisionURL(revision, in: root)
+                    guard !shared.contains(url), files.fileExists(atPath: url.path) else { continue }
+                    guard try database.cloudSystemFields(kind: revision.kind, id: revision.id)?.isEmpty == false
+                    else { throw ReaderFailure.cloudFileNotReady }
+                    targets.insert(url)
+                }
+                let original = Self.fileURL(current, in: root.appending(path: "Books", directoryHint: .isDirectory))
+                for url in Array(targets) + [original] {
+                    do { try files.removeItem(at: url) }
+                    catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+                }
             }
         }
+    }
+
+    private static func localRevisionURL(_ revision: ReaderDatabase.ReadingFileRevision, in root: URL) -> URL {
+        let pdf = revision.kind == .pdfRevision
+        let folder = pdf ? "PDF Revisions" : ReaderDerivedEPUB.directory
+        return root.appending(path: folder, directoryHint: .isDirectory)
+            .appending(path: revision.fingerprint).appendingPathExtension(pdf ? "pdf" : "epub")
     }
 
     func pendingCloudChanges(limit: Int = 100, batch: ReaderCloudChangeBatch = .all) throws -> [ReaderPendingChange] {

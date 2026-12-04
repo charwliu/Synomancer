@@ -516,6 +516,7 @@ struct ReaderLibrarySnapshot: Sendable {
     var bookmarks: [ReaderBookmark] = []
     var localBooks: Set<String> = []
     var localOriginals: Set<String> = []
+    var booksWithRemovableFiles: Set<String> = []
     var cloudBooks: Set<String> = []
     var hasRecoveredNotes = false
 }
@@ -539,6 +540,7 @@ enum ReaderFailure: LocalizedError {
     case invalidCloudData
     case unavailableCloudAccount
     case cloudFileNotReady
+    case bookOpenForReading
     case cloudBookGenerationClosed
     case cloudAccountChanged
     case recoveredNoteLocationUnavailable
@@ -594,6 +596,8 @@ enum ReaderFailure: LocalizedError {
             String(localized: "Sign in to iCloud on this device to sync your library.")
         case .cloudFileNotReady:
             String(localized: "This book has not finished uploading to iCloud.")
+        case .bookOpenForReading:
+            String(localized: "Close every reading tab or pane showing this book before removing its download.")
         case .cloudBookGenerationClosed:
             String(localized: "This copy of the book has been permanently deleted.")
         case .cloudAccountChanged:

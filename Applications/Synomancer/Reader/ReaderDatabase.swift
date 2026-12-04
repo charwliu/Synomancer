@@ -382,6 +382,38 @@ final class ReaderDatabase {
         }
     }
 
+    struct ReadingFileRevision {
+        let kind: ReaderRecordKind
+        let id: String
+        let scope: ReaderBookGeneration
+        let fingerprint: String
+    }
+
+    func readingFileRevisions() throws -> [ReadingFileRevision] {
+        try withStatement("""
+            SELECT kind, id, json_extract(CAST(payload AS TEXT), '$.bookID'),
+                   COALESCE(json_extract(CAST(payload AS TEXT), '$.libraryGeneration'), 0),
+                   json_extract(CAST(payload AS TEXT), '$.file.fingerprint')
+            FROM reader_records WHERE kind IN ('pdfRevision', 'epubRevision')
+            """) { statement in
+            var revisions: [ReadingFileRevision] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return revisions
+                case SQLITE_ROW:
+                    guard let name = text(statement, 0), let kind = ReaderRecordKind(rawValue: name),
+                          let id = text(statement, 1), let bookID = text(statement, 2),
+                          let hash = text(statement, 4), ReaderCloudMerge.isFingerprint(hash)
+                    else { throw ReaderFailure.invalidCloudData }
+                    let scope = ReaderBookGeneration(bookID: bookID, number: Int(sqlite3_column_int64(statement, 3)))
+                    guard scope.isValid else { throw ReaderFailure.invalidCloudData }
+                    revisions.append(.init(kind: kind, id: id, scope: scope, fingerprint: hash))
+                default: throw failure
+                }
+            }
+        }
+    }
+
     func booksAwaitingOriginalUpload(includeUnpublished: Bool) throws -> [ReaderBook] {
         try withStatement("""
             SELECT book.payload FROM reader_records book
