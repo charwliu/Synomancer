@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBFloatingImages(in: root)
         try checkNativeEPUBFonts(in: root)
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
@@ -2500,6 +2501,117 @@ struct ReaderLibraryTests {
         precondition(blue, "The inline image should have been drawn from the EPUB")
         try checkVerticalDescenderDrawing(in: root)
         print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+    }
+
+    private static func checkNativeEPUBFloatingImages(in root: URL) throws {
+        let prose = String(repeating: "Short words wrap beside the image and continue below. ", count: 16)
+        let title = "The caption stays anchored."
+        let left = """
+            <html xmlns="http://www.w3.org/1999/xhtml">
+            <head><link rel="stylesheet" href="layout.css"/></head><body>
+              <figure><a href="#next"><img src="cover.png" class="left" alt="Sample illustration"/></a>
+                <figcaption id="caption">\(title)</figcaption>
+              </figure><p id="next">\(prose)</p>
+            </body></html>
+            """
+        let right = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+              <p><img src="cover.png" style="float: right; width: 22%" alt="Illustration"/>\(prose)</p>
+            </body></html>
+            """
+        let url = try makeEPUB(in: root, name: "Native floating illustrations", chapterMarkup: left, notesMarkup: right,
+                               notesLinear: true, stylesheet: ".left { float: left; width: 80px; }")
+        let book = try ReaderEPUBPackage(file: url)
+        let viewport = CGSize(width: 360, height: 420)
+        var appearance = ReaderWebAppearance(columns: .single)
+        for section in 0...1 {
+            let chapter = try book.chapter(at: section)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            let first = layout.pages[0]
+            precondition(first.floatingImages.count == 1)
+            let float = first.floatingImages[0]
+            let column = first.columns[0]
+            precondition(abs(float.rect.height / float.rect.width - 2) < 0.001)
+            let expectedWidth = section == 0 ? 80 : column.bounds.width * 0.22
+            precondition(abs(float.rect.width - expectedWidth) < 0.1)
+            precondition(section == 0 ? float.rect.minX == column.bounds.minX : float.rect.maxX == column.bounds.maxX)
+            let beside = column.lines.filter {
+                $0.baseline.y > float.rect.minY && $0.baseline.y < float.rect.maxY && $0.bounds.width > 2
+            }
+            precondition(beside.count > 2)
+            precondition(beside.allSatisfy {
+                section == 0 ? $0.bounds.minX >= float.exclusion.maxX - 0.5 : $0.bounds.maxX <= float.exclusion.minX + 0.5
+            })
+            precondition(column.lines.contains { $0.bounds.minY >= float.exclusion.maxY && $0.bounds.width > column.bounds.width * 0.8 })
+            precondition(layout.pages.flatMap(\.floatingImages).count == 1)
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+            let center = CGPoint(x: float.rect.midX, y: float.rect.midY)
+            precondition(layout.hit(at: center, onPage: 0) == nil)
+            if section == 0 {
+                precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
+                let caption = chapter.element(withFragment: "caption")!.range
+                let selector = chapter.selector(for: caption)!
+                let marked = layout.selectionRects(for: caption, onPage: 0)
+                precondition(!marked.isEmpty && marked.allSatisfy { !$0.intersects(float.rect) })
+                appearance.textSize = 140
+                let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 275, height: 285), appearance: appearance))
+                let page = resized.pageIndex(forSelector: selector)!
+                precondition(resized.visibleText(onPage: page).contains("The caption"))
+                precondition(chapter.logicalRange(for: selector) == caption)
+                appearance.textSize = 100
+            }
+
+            let bitmap = CGContext(data: nil, width: Int(viewport.width), height: Int(viewport.height), bitsPerComponent: 8,
+                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.translateBy(x: 0, y: viewport.height)
+            bitmap.scaleBy(x: 1, y: -1)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let pixel = Int(center.y) * bitmap.bytesPerRow + Int(center.x) * 4
+            precondition(bytes[pixel] > 170 && bytes[pixel + 1] > 125 && bytes[pixel + 2] < 100)
+        }
+
+        let introduction = (1...6).map { "<p>Line \($0) before the image.</p>" }.joined()
+        let boundaryURL = try makeEPUB(in: root, name: "Float at a page boundary", chapterMarkup: """
+            <html><body>\(introduction)
+              <p><img style="float:left" src="cover.png"/>Text after the postponed illustration.</p>
+              <p>\(prose)</p>
+            </body></html>
+            """)
+        let boundaryBook = try ReaderEPUBPackage(file: boundaryURL)
+        let chapter = try boundaryBook.chapter(at: 0)
+        let boundary = try ReaderEPUBLayout(package: boundaryBook, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 350, height: 260), appearance: appearance))
+        precondition(boundary.pages[0].floatingImages.isEmpty)
+        precondition(boundary.pages[1].floatingImages.count == 1)
+        precondition(boundary.visibleText(onPage: 1).contains("Text after the postponed illustration."))
+        precondition(boundary.pages.indices.map { boundary.visibleText(onPage: $0) }.joined() == chapter.text.string)
+
+        let spreadURL = try makeEPUB(in: root, name: "Opposite floats in columns", chapterMarkup: """
+            <html><body><p><img style="float:left;width:62px" src="cover.png"/>
+            <img style="float:right;width:58px" src="cover.png"/>\(prose)</p></body></html>
+            """)
+        let spreadBook = try ReaderEPUBPackage(file: spreadURL)
+        let spreadChapter = try spreadBook.chapter(at: 0)
+        appearance.columns = .double
+        let spread = try ReaderEPUBLayout(package: spreadBook, chapter: spreadChapter,
+            configuration: .init(viewport: CGSize(width: 660, height: 330), appearance: appearance))
+        let first = spread.pages[0]
+        precondition(first.columns.count == 2 && first.floatingImages.count == 2)
+        let leftImage = first.floatingImages[0]
+        let rightImage = first.floatingImages[1]
+        precondition(first.columns[0].bounds.contains(leftImage.rect) && first.columns[0].bounds.contains(rightImage.rect))
+        let between = first.columns[0].lines.filter {
+            (max(leftImage.rect.minY, rightImage.rect.minY)..<min(leftImage.rect.maxY, rightImage.rect.maxY)).contains($0.baseline.y)
+                && $0.bounds.width > 2
+        }
+        precondition(!between.isEmpty && between.allSatisfy {
+            $0.bounds.minX >= leftImage.exclusion.maxX - 0.5 && $0.bounds.maxX <= rightImage.rect.minX + 0.5
+        })
+        precondition(first.columns[1].lines.contains { $0.bounds.width > first.columns[1].bounds.width * 0.8 })
+        precondition(spread.pages.indices.map { spread.visibleText(onPage: $0) }.joined() == spreadChapter.text.string)
+        print("Native EPUB left and right image wraps, double columns, bitmap drawing, caption anchors, and deferred pagination passed")
     }
 
     private static func checkNativeEPUBFonts(in root: URL) throws {

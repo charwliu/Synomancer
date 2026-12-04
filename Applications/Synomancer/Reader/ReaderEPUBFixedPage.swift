@@ -117,7 +117,7 @@ struct ReaderEPUBFixedPage {
         return CGColor(srgbRed: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
     }
 
-    private static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
+    static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
         guard let source else { return nil }
         let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let units: [(String, CGFloat)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", relative / 100)]
