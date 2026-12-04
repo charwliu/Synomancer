@@ -103,6 +103,18 @@ enum ReaderCloudMerge {
             let placement = try decoder.decode(ReaderNotePlacement.self, from: payload)
             guard placement.revision.sequence > 0 else { throw ReaderFailure.invalidCloudData }
             id = placement.noteID.uuidString
+        case .noteTag:
+            let tag = try decoder.decode(ReaderNoteTag.self, from: payload)
+            guard tag.isValid else { throw ReaderFailure.invalidCloudData }
+            id = tag.id.uuidString
+        case .noteTagLink:
+            let link = try decoder.decode(ReaderNoteTagLink.self, from: payload)
+            guard link.revision.sequence > 0 else { throw ReaderFailure.invalidCloudData }
+            id = link.recordID
+        case .notePin:
+            let pin = try decoder.decode(ReaderNotePin.self, from: payload)
+            guard pin.revision.sequence > 0 else { throw ReaderFailure.invalidCloudData }
+            id = pin.noteID.uuidString
         case .aiTurn:
             let turn = try decoder.decode(ReaderAIRecordedTurn.self, from: payload)
             guard turn.isValid else { throw ReaderFailure.invalidCloudData }
@@ -237,6 +249,19 @@ enum ReaderCloudMerge {
         case .notePlacement:
             ours = try decoder.decode(ReaderNotePlacement.self, from: local).revision
             theirs = try decoder.decode(ReaderNotePlacement.self, from: remote).revision
+        case .noteTag:
+            let left = try decoder.decode(ReaderNoteTag.self, from: local)
+            let right = try decoder.decode(ReaderNoteTag.self, from: remote)
+            guard left.revision != right.revision else { throw ReaderFailure.invalidCloudData }
+            if left.deleted != right.deleted { return left.deleted ? local : remote }
+            ours = left.revision
+            theirs = right.revision
+        case .noteTagLink:
+            ours = try decoder.decode(ReaderNoteTagLink.self, from: local).revision
+            theirs = try decoder.decode(ReaderNoteTagLink.self, from: remote).revision
+        case .notePin:
+            ours = try decoder.decode(ReaderNotePin.self, from: local).revision
+            theirs = try decoder.decode(ReaderNotePin.self, from: remote).revision
         default:
             throw ReaderFailure.invalidCloudData
         }

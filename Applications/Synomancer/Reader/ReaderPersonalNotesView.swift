@@ -22,6 +22,7 @@ struct ReaderPersonalNotesView: View {
     }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @AppStorage("reader.notes.sort") private var sort = ReaderNoteSort.modified
     @State private var scope: Scope? = .all
     @State private var compactColumn: NavigationSplitViewColumn = .content
     @State private var cloud = ReaderCloudController.shared
@@ -29,6 +30,9 @@ struct ReaderPersonalNotesView: View {
     @State private var notes: [ReaderPersonalNote] = []
     @State private var notebooks = [ReaderNotebook.defaultNotebook]
     @State private var notebookRequest: ReaderNotebookEditor.Request?
+    @State private var tags: [ReaderNoteTag] = []
+    @State private var selectedTagID: UUID?
+    @State private var tagRequest: ReaderNoteTagEditor.Request?
     @State private var selection: UUID?
     @State private var query = ""
     @State private var showsAI = false
@@ -63,11 +67,19 @@ struct ReaderPersonalNotesView: View {
                 changeSelection(nil)
             }
         }
+        .onChange(of: selectedTagID) { _, _ in
+            if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
+                changeSelection(nil)
+            }
+        }
         .onChange(of: requestedNote) { _, id in
             if let id { openRequestedNote(id) }
         }
         .sheet(item: $notebookRequest) { request in
             ReaderNotebookEditor(request: request, notebooks: notebooks, apply: updateNotebook)
+        }
+        .sheet(item: $tagRequest) { request in
+            ReaderNoteTagEditor(request: request, apply: updateTag)
         }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
@@ -88,9 +100,9 @@ struct ReaderPersonalNotesView: View {
         let notes: [ReaderPersonalNote]
     }
 
-    private var noteMonths: [NoteMonth] {
+    private func noteMonths(_ notes: [ReaderPersonalNote]) -> [NoteMonth] {
         let calendar = Calendar.current
-        let groups = Dictionary(grouping: visibleNotes) { note in
+        let groups = Dictionary(grouping: notes) { note in
             calendar.dateInterval(of: .month, for: note.current.modifiedAt)?.start ?? note.current.modifiedAt
         }
         return groups.keys.sorted(by: >).compactMap { month in
@@ -139,6 +151,29 @@ struct ReaderPersonalNotesView: View {
                         .disabled(library == nil)
                 }
             }
+            Section {
+                ForEach(tags) { tag in
+                    Button {
+                        selectedTagID = selectedTagID == tag.id ? nil : tag.id
+                        compactColumn = .content
+                    } label: {
+                        Label(tag.name, systemImage: selectedTagID == tag.id ? "checkmark" : "tag")
+                    }
+                    .buttonStyle(.plain)
+                    .contextMenu {
+                        Button("Edit Tag") { tagRequest = .init(tag: tag) }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Tags")
+                    Spacer()
+                    Button("New Tag", systemImage: "plus") { tagRequest = .init() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .disabled(library == nil)
+                }
+            }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             Button { createNote() } label: {
@@ -168,10 +203,24 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var noteList: some View {
-        VStack(spacing: 0) {
+        let shown = sort.ordered(visibleNotes)
+        let pinned = shown.filter(\.isPinned)
+        let unpinned = shown.filter { !$0.isPinned }
+        return VStack(spacing: 0) {
             HStack(spacing: 10) {
                 TextField("Search Notes", text: $query)
                     .textFieldStyle(.roundedBorder)
+                Menu("Filter and Sort", systemImage: "line.3.horizontal.decrease") {
+                    Picker("Sort Notes", selection: $sort) {
+                        Text("Date Modified").tag(ReaderNoteSort.modified)
+                        Text("Title").tag(ReaderNoteSort.title)
+                    }
+                    Picker("Filter by Tag", selection: $selectedTagID) {
+                        Text("All Tags").tag(nil as UUID?)
+                        ForEach(tags) { tag in Text(tag.name).tag(Optional(tag.id)) }
+                    }
+                }
+                .labelStyle(.iconOnly)
                 if horizontalSizeClass == .compact {
                     Button { createNote() } label: {
                         Label("New Note", systemImage: "square.and.pencil").labelStyle(.iconOnly)
@@ -180,10 +229,22 @@ struct ReaderPersonalNotesView: View {
                 }
             }
             .padding(12)
+            if let selectedTagID, let tag = tags.first(where: { $0.id == selectedTagID }) {
+                HStack {
+                    Label(tag.name, systemImage: "tag").lineLimit(1)
+                    Button("Clear Tag Filter", systemImage: "xmark.circle.fill") { self.selectedTagID = nil }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                    Spacer()
+                }
+                .font(.caption)
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
             Divider()
             if library == nil && error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if visibleNotes.isEmpty {
+            } else if shown.isEmpty {
                 if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ContentUnavailableView.search(text: query)
                 } else {
@@ -192,29 +253,24 @@ struct ReaderPersonalNotesView: View {
                 }
             } else {
                 List(selection: Binding(get: { selection }, set: changeSelection)) {
-                    ForEach(noteMonths) { month in
-                        Section {
-                            ForEach(month.notes) { note in
-                                NavigationLink(value: note.id) { noteRow(note) }
-                                    .contextMenu {
-                                        Menu("Move to Notebook", systemImage: "folder") {
-                                            ForEach(notebooks) { notebook in
-                                                Button { moveNote(note.id, to: notebook.id) } label: {
-                                                    Label(notebook.name, systemImage: note.notebookID == notebook.id ? "checkmark" : "folder")
-                                                }
-                                                .disabled(note.notebookID == notebook.id)
-                                            }
-                                        }
-                                    }
+                    if !pinned.isEmpty {
+                        Section("Pinned Notes") { ForEach(pinned) { noteLink($0) } }
+                    }
+                    if sort == .modified {
+                        ForEach(noteMonths(unpinned)) { month in
+                            Section {
+                                ForEach(month.notes) { noteLink($0) }
+                            } header: {
+                                HStack {
+                                    Text(month.id, format: .dateTime.month(.wide).year())
+                                    Spacer()
+                                    Text(month.notes.count, format: .number)
+                                }
+                                .font(.caption.weight(.semibold))
                             }
-                        } header: {
-                            HStack {
-                                Text(month.id, format: .dateTime.month(.wide).year())
-                                Spacer()
-                                Text(month.notes.count, format: .number)
-                            }
-                            .font(.caption.weight(.semibold))
                         }
+                    } else {
+                        ForEach(unpinned) { noteLink($0) }
                     }
                 }
                 .listStyle(.plain)
@@ -222,11 +278,41 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private func noteLink(_ note: ReaderPersonalNote) -> some View {
+        NavigationLink(value: note.id) { noteRow(note) }
+            .contextMenu {
+                Button(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin") {
+                    editOrganization { try await $0.setNotePinned(note.id, pinned: !note.isPinned) }
+                }
+                Menu("Tags", systemImage: "tag") {
+                    ForEach(tags) { tag in
+                        let attached = note.tagIDs.contains(tag.id)
+                        Button {
+                            editOrganization { try await $0.setNoteTag(tag.id, on: note.id, attached: !attached) }
+                        } label: {
+                            Label(tag.name, systemImage: attached ? "checkmark" : "tag")
+                        }
+                    }
+                    Button("New Tag", systemImage: "plus") { tagRequest = .init(noteID: note.id) }
+                }
+                Menu("Move to Notebook", systemImage: "folder") {
+                    ForEach(notebooks) { notebook in
+                        Button {
+                            editOrganization { try await $0.moveNote(note.id, to: notebook.id) }
+                        } label: {
+                            Label(notebook.name, systemImage: note.notebookID == notebook.id ? "checkmark" : "folder")
+                        }
+                        .disabled(note.notebookID == notebook.id)
+                    }
+                }
+            }
+    }
+
     private func noteRow(_ note: ReaderPersonalNote) -> some View {
-        let title = note.current.title.isEmpty ? String(localized: "Untitled Note") : note.current.title
         let excerpt = note.current.markdown.prefix(240).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        let tagNames = tags.filter { note.tagIDs.contains($0.id) }.map(\.name).joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 5) {
-            Text(title).font(.headline).lineLimit(2)
+            Text(note.displayTitle).font(.headline).lineLimit(2)
             if !excerpt.isEmpty {
                 Text(excerpt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
@@ -238,6 +324,9 @@ struct ReaderPersonalNotesView: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            if !tagNames.isEmpty {
+                Label(tagNames, systemImage: "tag").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
         }
         .padding(.vertical, 5)
     }
@@ -259,9 +348,7 @@ struct ReaderPersonalNotesView: View {
             case .all, nil: guard !note.current.isPrivate else { return false }
             case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
             }
-            return search.isEmpty || note.versions.contains {
-                $0.title.localizedStandardContains(search) || $0.markdown.localizedStandardContains(search)
-            }
+            return note.matches(search: search, tagID: selectedTagID)
         }
     }
 
@@ -305,16 +392,29 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private func moveNote(_ noteID: UUID, to notebookID: UUID) {
+    private func updateTag(_ action: ReaderNoteTagEditor.Action) async throws {
+        guard let library else { throw ReaderNoteTagError.unavailable }
+        let account = cloud.libraryRevision
+        switch action {
+        case .create(let name, let noteID): _ = try await library.createNoteTag(name, attachingTo: noteID)
+        case .rename(let id, let name): try await library.renameNoteTag(id, title: name)
+        case .delete(let id): try await library.deleteNoteTag(id)
+        }
+        guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        ReaderNoteEditing.didSave()
+        await refresh()
+    }
+
+    private func editOrganization(_ change: @escaping @MainActor (ReaderLibrary) async throws -> Void) {
         guard let library else { return }
         let account = cloud.libraryRevision
         Task {
             do {
-                try await library.moveNote(noteID, to: notebookID)
+                try await change(library)
                 guard account == cloud.libraryRevision else { return }
                 ReaderNoteEditing.didSave()
                 await refresh()
-                if selection == noteID, !visibleNotes.contains(where: { $0.id == noteID }) { changeSelection(nil) }
+                if let selection, !visibleNotes.contains(where: { $0.id == selection }) { changeSelection(nil) }
             } catch {
                 if account == cloud.libraryRevision { self.error = error.localizedDescription }
             }
@@ -355,7 +455,9 @@ struct ReaderPersonalNotesView: View {
             guard !Task.isCancelled, request == readRequest, account == cloud.libraryRevision else { return }
             notes = shelf.notes
             notebooks = shelf.notebooks
+            tags = shelf.tags
             if let selectedNotebook, !notebooks.contains(where: { $0.id == selectedNotebook }) { scope = .all }
+            if let selectedTagID, !tags.contains(where: { $0.id == selectedTagID }) { self.selectedTagID = nil }
             pendingSync = pending
             for note in notes { drafts.editors[note.id]?.receive(note) }
             if let requestedNote { openRequestedNote(requestedNote) }
@@ -378,6 +480,7 @@ struct ReaderPersonalNotesView: View {
     private func openRequestedNote(_ id: UUID) {
         guard let note = notes.first(where: { $0.id == id }) else { return }
         query = ""
+        if let selectedTagID, !note.tagIDs.contains(selectedTagID) { self.selectedTagID = nil }
         scope = note.current.isPrivate ? .privateNotes : .all
         changeSelection(id)
         compactColumn = .detail
@@ -388,16 +491,19 @@ struct ReaderPersonalNotesView: View {
         guard let library, !creating else { return }
         let isPrivate = privateNote ?? (scope == .privateNotes)
         let notebookID = selectedNotebook ?? ReaderNotebook.defaultID
+        let tagID = selectedTagID
         let account = cloud.libraryRevision
         creating = true
         Task {
             defer { creating = false }
             do {
                 let revision = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
-                                                                  title: title, source: source, privateNote: isPrivate, notebookID: notebookID)
+                                                                  title: title, source: source, privateNote: isPrivate,
+                                                                  notebookID: notebookID, tagID: tagID)
                 ReaderNoteEditing.didSave()
                 guard account == cloud.libraryRevision else { return }
-                let note = ReaderPersonalNote(id: revision.noteID, versions: [revision], notebookID: notebookID)
+                let note = ReaderPersonalNote(id: revision.noteID, versions: [revision], notebookID: notebookID,
+                                              tagIDs: Set(tagID.map { [$0] } ?? []))
                 if !notes.contains(where: { $0.id == note.id }) { notes.insert(note, at: 0) }
                 if isPrivate { scope = .privateNotes }
                 else if selectedNotebook != notebookID { scope = .all }

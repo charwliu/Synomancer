@@ -247,8 +247,22 @@ struct ReaderPersonalNote: Identifiable, Sendable {
     let id: UUID
     let versions: [ReaderNoteRevision]
     var notebookID = ReaderNotebook.defaultID
+    var tagIDs: Set<UUID> = []
+    var isPinned = false
 
     var current: ReaderNoteRevision { versions[0] }
+
+    var displayTitle: String {
+        current.title.isEmpty ? String(localized: "Untitled Note") : current.title
+    }
+
+    func matches(search: String, tagID: UUID?) -> Bool {
+        guard tagID.map(tagIDs.contains) ?? true else { return false }
+        return search.isEmpty || versions.contains { revision in
+            revision.title.localizedStandardContains(search) || revision.markdown.localizedStandardContains(search)
+                || (revision.excerpts ?? []).contains { $0.draft.quote.localizedStandardContains(search) }
+        }
+    }
 
     static func grouped(_ revisions: [ReaderNoteRevision]) throws -> [Self] {
         try Dictionary(grouping: revisions, by: \.noteID).compactMap { noteID, revisions in
@@ -260,6 +274,21 @@ struct ReaderPersonalNote: Identifiable, Sendable {
         }.sorted {
             if $0.current.modifiedAt != $1.current.modifiedAt { return $0.current.modifiedAt > $1.current.modifiedAt }
             return $0.id.uuidString < $1.id.uuidString
+        }
+    }
+}
+
+enum ReaderNoteSort: String, CaseIterable {
+    case modified, title
+
+    func ordered(_ notes: [ReaderPersonalNote]) -> [ReaderPersonalNote] {
+        notes.sorted { left, right in
+            if self == .title {
+                let order = left.displayTitle.localizedStandardCompare(right.displayTitle)
+                if order != .orderedSame { return order == .orderedAscending }
+            }
+            if left.current.modifiedAt != right.current.modifiedAt { return left.current.modifiedAt > right.current.modifiedAt }
+            return left.id.uuidString < right.id.uuidString
         }
     }
 }

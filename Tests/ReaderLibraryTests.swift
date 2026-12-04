@@ -2048,8 +2048,93 @@ struct ReaderLibraryTests {
         print("Notebook organization survives out-of-order catalog replay and backup restoration")
     }
 
+    private static func checkNoteTags(in root: URL) async throws {
+        let macRoot = root.appending(path: "Tags Mac")
+        let mac = ReaderLibrary(root: macRoot)
+        let pad = ReaderLibrary(root: root.appending(path: "Tags iPad"))
+        let notebook = try await mac.createNotebook("Reading Group")
+        let initial = try await mac.createNoteTag("读书会")
+        let second = try await mac.createNoteTag("摘录")
+        let third = try await mac.createNoteTag("讨论")
+        let note = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Zulu",
+                                                   source: Data("第一段的读书会记录。\n".utf8),
+                                                   notebookID: notebook.id, tagID: initial.id)
+        let other = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Alpha",
+                                                    source: Data("另一份读书会记录。".utf8))
+        _ = try await mac.createNoteTag("书目", attachingTo: other.noteID)
+        try await mac.setNotePinned(note.noteID, pinned: true)
+
+        func deliver(_ changes: [ReaderPendingChange], to target: ReaderLibrary, cursor: UInt8) async throws {
+            let records = changes.map { ReaderRemoteRecord(change: $0, systemFields: Data([cursor])) }
+            _ = try await target.applyCloudCatalogPage(records, account: "note-tags", checkpoint: Data([cursor]))
+        }
+        func confirmUploads(_ changes: [ReaderPendingChange], on source: ReaderLibrary) async throws {
+            for change in changes {
+                let upload = try await source.prepareCloudUpload(for: change)
+                precondition(upload != nil)
+                try await source.acknowledgeCloudChange(change, systemFields: Data([1]))
+            }
+        }
+
+        let sent = try await mac.pendingCloudChanges()
+        let early = sent.filter { $0.kind == .noteTagLink || $0.kind == .notePin }
+        precondition(early.count == 3)
+        try await deliver(early, to: pad, cursor: 1)
+        let partial = try await pad.freezeBackup()
+        precondition(partial.catalog.records.isEmpty)
+        try await deliver(sent.filter { $0.kind != .noteTagLink && $0.kind != .notePin }, to: pad, cursor: 2)
+        try await confirmUploads(sent, on: mac)
+        let arrived = try await pad.personalNoteShelf()
+        let matches = arrived.notes.filter {
+            $0.notebookID == notebook.id && $0.matches(search: "读书", tagID: initial.id)
+        }
+        precondition(matches.map(\.id) == [note.noteID])
+        precondition(matches.first?.tagIDs == [initial.id] && matches.first?.isPinned == true)
+        precondition(ReaderNoteSort.title.ordered(arrived.notes).map(\.id) == [other.noteID, note.noteID])
+
+        try await mac.setNoteTag(initial.id, on: note.noteID, attached: false)
+        try await mac.setNoteTag(third.id, on: note.noteID, attached: true)
+        try await pad.setNoteTag(second.id, on: note.noteID, attached: true)
+        try await pad.setNotePinned(note.noteID, pinned: false)
+        let macChanges = try await mac.pendingCloudChanges()
+        let padChanges = try await pad.pendingCloudChanges()
+        precondition(macChanges.count == 2 && padChanges.count == 2)
+        try await deliver(macChanges, to: pad, cursor: 3)
+        try await deliver(padChanges, to: mac, cursor: 1)
+        try await confirmUploads(macChanges, on: mac)
+        try await confirmUploads(padChanges, on: pad)
+        for library in [mac, pad] {
+            let organized = try await library.personalNotes().first { $0.id == note.noteID }
+            precondition(organized?.tagIDs == [second.id, third.id] && organized?.isPinned == false)
+            precondition(organized?.versions == [note])
+        }
+
+        try await pad.renameNoteTag(second.id, title: "摘录一")
+        try await pad.renameNoteTag(second.id, title: "摘录二")
+        let staleRename = try await pad.pendingCloudChanges()
+        try await mac.deleteNoteTag(second.id)
+        let deletion = try await mac.pendingCloudChanges()
+        precondition(deletion.map(\.kind) == [.noteTag] && staleRename.map(\.kind) == [.noteTag])
+        try await confirmUploads(deletion, on: mac)
+        try await deliver(staleRename, to: mac, cursor: 2)
+        try await deliver(deletion, to: pad, cursor: 4)
+        try await deliver(early, to: pad, cursor: 5)
+        let archive = try await ReaderBackupArchive.create(from: mac.freezeBackup())
+        let restored = ReaderLibrary(root: root.appending(path: "Tags Restored"))
+        let preview = try await restored.previewRestore(ReaderBackupArchive.read(archive.url))
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        for library in [ReaderLibrary(root: macRoot), pad, restored] {
+            let shelf = try await library.personalNoteShelf()
+            let surviving = shelf.notes.first { $0.id == note.noteID }
+            precondition(shelf.tags.allSatisfy { $0.id != second.id })
+            precondition(surviving?.tagIDs == [third.id] && surviving?.isPinned == false && surviving?.versions == [note])
+        }
+        print("Note tags, short search, pinning, independent offline edits and backup restoration passed")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
         try await checkNotebookOrganization(in: root)
+        try await checkNoteTags(in: root)
         let macRoot = root.appending(path: "Mac Notes")
         let mac = ReaderLibrary(root: macRoot)
         let pad = ReaderLibrary(root: root.appending(path: "iPad Notes"))

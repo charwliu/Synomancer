@@ -21,8 +21,10 @@ struct ReaderNotebook: Codable, Equatable, Identifiable, Sendable {
     static func validName(_ name: String) -> Bool {
         !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && name.utf8.count <= 256 && !name.contains(where: \.isNewline)
     }
+}
 
-    static func nextRevision(after previous: ReaderManualStatusRevision? = nil) throws -> ReaderManualStatusRevision {
+extension ReaderManualStatusRevision {
+    static func advancing(after previous: Self? = nil) throws -> Self {
         let sequence = previous?.sequence ?? 0
         guard sequence < Int64.max else { throw ReaderFailure.invalidCloudData }
         return .init(sequence: sequence + 1, id: UUID())
@@ -38,16 +40,28 @@ struct ReaderNotePlacement: Codable, Equatable, Sendable {
 struct ReaderNoteShelf: Sendable {
     let notes: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
+    let tags: [ReaderNoteTag]
 
-    init(notes: [ReaderPersonalNote], notebooks: [ReaderNotebook], placements: [ReaderNotePlacement]) {
+    init(notes: [ReaderPersonalNote], notebooks: [ReaderNotebook], placements: [ReaderNotePlacement],
+         tags: [ReaderNoteTag], links: [ReaderNoteTagLink], pins: [ReaderNotePin]) {
         let records = Dictionary(uniqueKeysWithValues: notebooks.map { ($0.id, $0) })
         let memberships = Dictionary(uniqueKeysWithValues: placements.map { ($0.noteID, $0.notebookID) })
+        let active = tags.filter { !$0.deleted }
+        let activeIDs = Set(active.map(\.id))
+        let noteTags = Dictionary(grouping: links.filter { $0.attached && activeIDs.contains($0.tagID) }, by: \.noteID)
+        let pinned = Set(pins.lazy.filter(\.pinned).map(\.noteID))
         self.notes = notes.map { note in
             var note = note
             note.notebookID = Self.destination(of: memberships[note.id] ?? ReaderNotebook.defaultID, in: records)
+            note.tagIDs = Set((noteTags[note.id] ?? []).map(\.tagID))
+            note.isPinned = pinned.contains(note.id)
             return note
         }
         self.notebooks = [ReaderNotebook.defaultNotebook] + notebooks.filter { $0.redirect == nil }.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+        }
+        self.tags = active.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
         }

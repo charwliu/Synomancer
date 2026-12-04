@@ -20,6 +20,18 @@ struct ReaderBackupRecord: Codable, Sendable {
     func scope() throws -> ReaderBookGeneration? {
         try ReaderPendingChange(kind: kind, id: id, version: "backup", payload: payload).scope()
     }
+
+    func noteOrganizationOwner() throws -> (noteID: UUID, tagID: UUID?)? {
+        let decoder = JSONDecoder()
+        switch kind {
+        case .notePlacement: return (try decoder.decode(ReaderNotePlacement.self, from: payload).noteID, nil)
+        case .notePin: return (try decoder.decode(ReaderNotePin.self, from: payload).noteID, nil)
+        case .noteTagLink:
+            let link = try decoder.decode(ReaderNoteTagLink.self, from: payload)
+            return (link.noteID, link.tagID)
+        default: return nil
+        }
+    }
 }
 
 struct ReaderBackupCatalog: Sendable {
@@ -48,7 +60,9 @@ struct ReaderBackupCatalog: Sendable {
         var scopes = Set<ReaderBookGeneration>()
         var aiNotes = Set<UUID>()
         var notes = Set<UUID>()
-        var placedNotes = Set<UUID>()
+        var organizedNotes = Set<UUID>()
+        var tags = Set<String>()
+        var linkedTags = Set<String>()
         var fileSizes: [String: Int64] = [:]
         var labels: [String: String] = [:]
         var keys = Set<ReaderBackupRecord.Key>()
@@ -90,8 +104,13 @@ struct ReaderBackupCatalog: Sendable {
                 let source = try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup",
                                                      payload: record.payload).aiHistorySource()
                 if case .note(let id) = source { aiNotes.insert(id) }
-            case .notePlacement:
-                placedNotes.insert(try decoder.decode(ReaderNotePlacement.self, from: record.payload).noteID)
+            case .noteTag:
+                tags.insert(record.id)
+            case .notePlacement, .noteTagLink, .notePin:
+                if let owner = try record.noteOrganizationOwner() {
+                    organizedNotes.insert(owner.noteID)
+                    if let tagID = owner.tagID { linkedTags.insert(tagID.uuidString) }
+                }
             case .bookmark, .pdfMark, .textMark, .noteRevision, .notebook:
                 break
             }
@@ -99,7 +118,7 @@ struct ReaderBackupCatalog: Sendable {
         let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
         guard scopes.isSubset(of: Set(books.map(\.generation))),
-              aiNotes.isSubset(of: notes), placedNotes.isSubset(of: notes),
+              aiNotes.isSubset(of: notes), organizedNotes.isSubset(of: notes), linkedTags.isSubset(of: tags),
               membership.allSatisfy({ collections.contains($0.collectionID) })
         else { throw ReaderBackupError.invalidArchive }
         let editionsByID = Dictionary(uniqueKeysWithValues: editions.map { ($0.id, $0) })
@@ -208,7 +227,8 @@ struct ReaderBackupCatalog: Sendable {
                         return result
                     }
                 }
-            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement:
+            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement,
+                 .noteTag, .noteTagLink, .notePin:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

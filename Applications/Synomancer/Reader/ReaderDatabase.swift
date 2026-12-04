@@ -5,11 +5,12 @@ enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
     case noteRevision
-    case notebook, notePlacement
+    case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
-    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement }
+    var isNoteTagOrPin: Bool { self == .noteTag || self == .noteTagLink || self == .notePin }
+    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement || isNoteTagOrPin }
 }
 
 enum ReaderCloudChangeBatch: Int32, Sendable {
@@ -701,9 +702,10 @@ final class ReaderDatabase {
         let books = Set(try records.filter { $0.kind == .book }.compactMap { try $0.scope() })
         let notes = Set(try records.filter { $0.kind.rawValue == "noteRevision" }
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
+        let tags = Set(records.filter { $0.kind == .noteTag }.map(\.id))
         let publishable = try records.filter { record in
-            if record.kind == .notePlacement {
-                return try notes.contains(JSONDecoder().decode(ReaderNotePlacement.self, from: record.payload).noteID)
+            if let owner = try record.noteOrganizationOwner() {
+                return notes.contains(owner.noteID) && (owner.tagID.map { tags.contains($0.uuidString) } ?? true)
             }
             switch try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup", payload: record.payload).aiHistorySource() {
             case .book(let scope, _): return books.contains(scope)
@@ -801,7 +803,10 @@ final class ReaderDatabase {
     }
 
     func hasPendingPersonalNoteChanges() throws -> Bool {
-        try withStatement("SELECT 1 FROM reader_outbox WHERE kind IN ('noteRevision', 'notebook', 'notePlacement') LIMIT 1") {
+        try withStatement("""
+            SELECT 1 FROM reader_outbox
+            WHERE kind IN ('noteRevision', 'notebook', 'notePlacement', 'noteTag', 'noteTagLink', 'notePin') LIMIT 1
+            """) {
             switch sqlite3_step($0) {
             case SQLITE_ROW: return true
             case SQLITE_DONE: return false

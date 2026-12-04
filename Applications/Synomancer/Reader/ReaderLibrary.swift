@@ -1765,7 +1765,10 @@ actor ReaderLibrary {
         let database = try store()
         let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
         return try ReaderNoteShelf(notes: notes, notebooks: database.read(.notebook, as: ReaderNotebook.self),
-                                   placements: database.read(.notePlacement, as: ReaderNotePlacement.self))
+                                   placements: database.read(.notePlacement, as: ReaderNotePlacement.self),
+                                   tags: database.read(.noteTag, as: ReaderNoteTag.self),
+                                   links: database.read(.noteTagLink, as: ReaderNoteTagLink.self),
+                                   pins: database.read(.notePin, as: ReaderNotePin.self))
     }
 
     func createNotebook(_ title: String) throws -> ReaderNotebook {
@@ -1773,7 +1776,7 @@ actor ReaderLibrary {
         guard ReaderNotebook.validName(name) else { throw ReaderNotebookError.invalidName }
         let database = try store()
         return try database.transaction {
-            let notebook = ReaderNotebook(id: UUID(), name: name, redirect: nil, revision: try ReaderNotebook.nextRevision())
+            let notebook = ReaderNotebook(id: UUID(), name: name, redirect: nil, revision: try .advancing())
             try database.save(notebook, kind: .notebook, id: notebook.id.uuidString)
             return notebook
         }
@@ -1788,7 +1791,7 @@ actor ReaderLibrary {
             guard !notebook.isDefault else { return }
             if name != notebook.name {
                 notebook.name = name
-                notebook.revision = try ReaderNotebook.nextRevision(after: notebook.revision)
+                notebook.revision = try .advancing(after: notebook.revision)
                 try database.save(notebook, kind: .notebook, id: id.uuidString)
             }
         }
@@ -1802,7 +1805,7 @@ actor ReaderLibrary {
             var notebook = try activeNotebook(id, in: database)
             _ = try activeNotebook(destination, in: database)
             notebook.redirect = destination
-            notebook.revision = try ReaderNotebook.nextRevision(after: notebook.revision)
+            notebook.revision = try .advancing(after: notebook.revision)
             try database.save(notebook, kind: .notebook, id: id.uuidString)
         }
     }
@@ -1828,13 +1831,86 @@ actor ReaderLibrary {
         let old = try database.read(.notePlacement, id: id, as: ReaderNotePlacement.self)
         guard (old?.notebookID ?? ReaderNotebook.defaultID) != notebookID else { return }
         let placement = ReaderNotePlacement(noteID: noteID, notebookID: notebookID,
-                                             revision: try ReaderNotebook.nextRevision(after: old?.revision))
+                                             revision: try .advancing(after: old?.revision))
         try database.save(placement, kind: .notePlacement, id: id)
+    }
+
+    func createNoteTag(_ title: String, attachingTo noteID: UUID? = nil) throws -> ReaderNoteTag {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderNotebook.validName(name) else { throw ReaderNoteTagError.invalidName }
+        let database = try store()
+        return try database.transaction {
+            let tag = ReaderNoteTag(id: UUID(), name: name, deleted: false, revision: try .advancing())
+            try database.save(tag, kind: .noteTag, id: tag.id.uuidString)
+            if let noteID { try setNoteTagLink(tag.id, on: noteID, attached: true, in: database) }
+            return tag
+        }
+    }
+
+    func renameNoteTag(_ id: UUID, title: String) throws {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderNotebook.validName(name) else { throw ReaderNoteTagError.invalidName }
+        let database = try store()
+        try database.transaction {
+            var tag = try activeNoteTag(id, in: database)
+            guard name != tag.name else { return }
+            tag.name = name
+            tag.revision = try .advancing(after: tag.revision)
+            try database.save(tag, kind: .noteTag, id: id.uuidString)
+        }
+    }
+
+    func deleteNoteTag(_ id: UUID) throws {
+        let database = try store()
+        try database.transaction {
+            var tag = try activeNoteTag(id, in: database)
+            tag.deleted = true
+            tag.revision = try .advancing(after: tag.revision)
+            try database.save(tag, kind: .noteTag, id: id.uuidString)
+        }
+    }
+
+    func setNoteTag(_ tagID: UUID, on noteID: UUID, attached: Bool) throws {
+        let database = try store()
+        try database.transaction {
+            _ = try activeNoteTag(tagID, in: database)
+            try setNoteTagLink(tagID, on: noteID, attached: attached, in: database)
+        }
+    }
+
+    func setNotePinned(_ noteID: UUID, pinned: Bool) throws {
+        let database = try store()
+        try database.transaction {
+            guard try database.hasAINoteSource(noteID) else { throw ReaderNoteError.unavailable }
+            let id = noteID.uuidString
+            let old = try database.read(.notePin, id: id, as: ReaderNotePin.self)
+            guard (old?.pinned ?? false) != pinned else { return }
+            let pin = ReaderNotePin(noteID: noteID, pinned: pinned, revision: try .advancing(after: old?.revision))
+            try database.save(pin, kind: .notePin, id: id)
+        }
+    }
+
+    private func activeNoteTag(_ id: UUID, in database: ReaderDatabase) throws -> ReaderNoteTag {
+        guard let tag = try database.read(.noteTag, id: id.uuidString, as: ReaderNoteTag.self), !tag.deleted else {
+            throw ReaderNoteTagError.unavailable
+        }
+        return tag
+    }
+
+    private func setNoteTagLink(_ tagID: UUID, on noteID: UUID, attached: Bool, in database: ReaderDatabase) throws {
+        guard try database.hasAINoteSource(noteID) else { throw ReaderNoteError.unavailable }
+        let id = ReaderNoteTagLink.recordID(noteID: noteID, tagID: tagID)
+        let old = try database.read(.noteTagLink, id: id, as: ReaderNoteTagLink.self)
+        guard (old?.attached ?? false) != attached else { return }
+        let link = ReaderNoteTagLink(noteID: noteID, tagID: tagID, attached: attached,
+                                     revision: try .advancing(after: old?.revision))
+        try database.save(link, kind: .noteTagLink, id: id)
     }
 
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
-                          aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil) throws -> ReaderNoteRevision {
+                          aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
+                          tagID: UUID? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
@@ -1861,7 +1937,13 @@ actor ReaderLibrary {
             let revision = try ReaderNoteRevision(id: revisionID, noteID: noteID, parents: parents,
                                                   title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer)
             try saveNoteRevision(revision, in: database)
-            if parents.isEmpty, let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
+            if parents.isEmpty {
+                if let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
+                if let tagID {
+                    _ = try activeNoteTag(tagID, in: database)
+                    try setNoteTagLink(tagID, on: noteID, attached: true, in: database)
+                }
+            }
             return revision
         }
     }
