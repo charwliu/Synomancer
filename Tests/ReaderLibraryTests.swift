@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFixedPages(in: root)
+        try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
         try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
@@ -2455,6 +2456,111 @@ struct ReaderLibraryTests {
             if page.height > size.height { precondition(abs(pan.y + size.height / 2 - marker.y) < 0.01) }
         }
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
+    }
+
+    private static func checkNativeEPUBFixedSpreads(in root: URL) throws {
+        let source = root.appending(path: "Fixed EPUB spread source")
+        let target = root.appending(path: "Fixed EPUB spread.epub")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        func write(_ value: String, _ path: String) throws { try Data(value.utf8).write(to: source.appending(path: path)) }
+        try write("application/epub+zip", "mimetype")
+        try write("""
+        <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>
+        <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
+        """, "META-INF/container.xml")
+        try write("""
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="id">fixture.fixed.spread</dc:identifier><dc:title>Spread</dc:title><dc:language>en</dc:language>
+                <meta property="rendition:layout">pre-paginated</meta><meta property="rendition:spread">auto</meta>
+            </metadata>
+            <manifest>
+                <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+                <item id="left" href="left.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+                <item id="right" href="right.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+            </manifest>
+            <spine page-progression-direction="ltr">
+                <itemref idref="cover" properties="rendition:page-spread-center"/>
+                <itemref idref="left" properties="rendition:page-spread-left"/>
+                <itemref idref="right" properties="page-spread-right"/>
+                <itemref idref="right" properties="rendition:spread-none"/>
+            </spine>
+        </package>
+        """, "book.opf")
+        try makePublicationCover(source.appending(path: "cover.png"))
+        for (name, height, other) in [("left", 1600, "right"), ("right", 1500, "left")] {
+            try write("""
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=1000, height=\(height)"/>
+            <style>body { margin: 0; background-image: url(cover.png); background-size: 100% 100%; }
+            p { position: absolute; left: 100px; top: 200px; font-size: 40px; } svg { position: absolute; }</style></head>
+            <body><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="\(height)" viewBox="0 0 1000 \(height)">
+                <a href="\(other).xhtml#caption"><circle cx="250" cy="\(height * 3 / 5)" r="24" fill="red"/></a>
+            </svg><p id="caption">\(name) page text</p></body></html>
+            """, "\(name).xhtml")
+        }
+        try zipEPUB(target, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.png", "left.xhtml", "right.xhtml"])
+        let book = try ReaderEPUBPackage(file: target)
+        let landscape = CGSize(width: 960, height: 680)
+        let portrait = CGSize(width: 680, height: 960)
+        let plans = book.fixedSpreads(viewport: landscape, columns: .automatic)
+        guard let plan = plans[1] else { preconditionFailure("Expected the authored pair") }
+        precondition(plan == plans[2] && plan.left == 1 && plan.right == 2 && plan.joinsArtwork)
+        precondition(plans[0] == nil && plans[3] == nil, "Cover and spread-none must be single pages")
+        precondition(book.fixedSpreads(viewport: portrait, columns: .automatic).isEmpty)
+        precondition(book.fixedSpreads(viewport: landscape, columns: .single).isEmpty)
+        precondition(book.fixedSpreads(viewport: portrait, columns: .double)[2] == plan)
+        let rtl = ReaderEPUBSpread.plan([.init(section: 1, side: .right), .init(section: 2, side: .left),
+                                        .init(section: 3, fixed: false), .init(section: 4, side: .left)], rightToLeft: true)
+        precondition(rtl[1]?.left == 2 && rtl[1]?.right == 1 && rtl[1]?.sections == [1, 2])
+        precondition(rtl[3] == nil && rtl[4]?.left == 4 && rtl[4]?.right == nil)
+        let chapters = try [book.chapter(at: 1), book.chapter(at: 2)]
+        let focus = ReaderPagePoint(x: 0.25, y: 0.60)
+        for (zoom, magnification) in [(ReaderWebAppearance.FixedZoom.fitPage, 1.0), (.actualSize, 1.0), (.fitWidth, 1.8)] {
+            let settings = ReaderEPUBLayout.Configuration(viewport: landscape, appearance: .init(fixedZoom: zoom),
+                                                          fixedMagnification: magnification)
+            let spread = try ReaderEPUBFixedSpread(plan: plan, chapters: chapters, package: book, configuration: settings)!
+            let canvas = spread.geometry
+            let left = canvas.rect(for: 1)!
+            let right = canvas.rect(for: 2)!
+            precondition(abs(left.height / right.height - 1600.0 / 1500.0) < 0.0001)
+            precondition(left.maxX == right.minX && canvas.page(at: CGPoint(x: right.minX, y: right.midY)) == nil)
+            precondition(canvas.page(at: CGPoint(x: right.midX, y: (left.maxY + right.maxY) / 2)) == nil)
+            for (section, destination) in [(1, "right.xhtml"), (2, "left.xhtml")] {
+                let layout = spread.layouts[section]!
+                let rect = canvas.rect(for: section)!
+                let marker = CGPoint(x: rect.minX + rect.width * focus.x, y: rect.minY + rect.height * focus.y)
+                let page = canvas.page(at: marker)!
+                precondition(page.section == section)
+                precondition(abs(page.point.x - focus.x) * rect.width < 0.5 && abs(page.point.y - focus.y) * rect.height < 0.5)
+                let local = CGPoint(x: marker.x - rect.minX, y: marker.y - rect.minY)
+                precondition(layout.graphicalLink(at: local, onPage: 0) == .book(.init(path: destination, fragment: "caption")))
+                let excerpt = layout.chapter.element(withFragment: "caption")!.range
+                let text = layout.selectionRects(for: excerpt, onPage: 0)[0]
+                let hit = layout.hit(at: CGPoint(x: text.midX, y: text.midY), onPage: 0)!
+                precondition(excerpt.contains(hit.logicalOffset))
+                let center = CGPoint(x: landscape.width / 2, y: landscape.height / 2)
+                let pan = canvas.panOffset(for: section, point: page.point, at: center)!
+                precondition(CGRect(origin: pan, size: landscape).contains(marker))
+            }
+            if zoom == .fitPage { precondition(canvas.page(at: CGPoint(x: 4, y: 4)) == nil) }
+        }
+        let synthetic = ReaderEPUBSpread.plan([.init(section: 1), .init(section: 2)], rightToLeft: false)[1]!
+        let gutter = ReaderEPUBSpreadGeometry(spread: synthetic, dimensions: [1: .init(width: 1000, height: 1600),
+                                                     2: .init(width: 1000, height: 1500)], viewport: landscape, zoom: .fitPage)!
+        precondition(gutter.page(at: CGPoint(x: gutter.rect(for: 1)!.maxX + 6, y: gutter.rect(for: 2)!.midY)) == nil)
+        let location = ReaderLocation(resource: "right.xhtml", spineID: book.spine[2].fixedLocationID,
+                                      selectorVersion: 1, publicationRevision: "fixture", pagePoint: focus)
+        let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(location))
+        precondition(book.fixedSection(for: decoded, revision: "fixture") == 2 && book.fixedSection(for: decoded, revision: "different") == nil)
+        precondition(book.spine[2].fixedLocationID != book.spine[3].fixedLocationID)
+        let single = try ReaderEPUBLayout(package: book, chapter: chapters[1],
+            configuration: .init(viewport: portrait, appearance: .init(columns: .single, fixedZoom: .actualSize)))
+        let canvas = single.fixedPageBounds(onPage: 0)!
+        let marker = CGPoint(x: canvas.minX + canvas.width * focus.x, y: canvas.minY + canvas.height * focus.y)
+        let pan = single.imagePanOffset(for: decoded.pagePoint!, onPage: 0, viewport: portrait)!
+        precondition(CGRect(origin: pan, size: portrait).contains(marker))
+        precondition(single.graphicalLink(at: marker, onPage: 0) == .book(.init(path: "left.xhtml", fragment: "caption")))
+        print("Fixed EPUB spreads preserved cover, authored sides, gutter, links, text and the right page across zoom and single-page restore")
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {

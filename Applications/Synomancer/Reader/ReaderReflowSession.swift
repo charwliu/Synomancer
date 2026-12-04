@@ -35,6 +35,7 @@ protocol ReaderReflowSession: AnyObject {
     var pages: [ReaderReflowOutlineItem] { get }
     var progress: ReaderReflowProgress? { get }
     var fixed: Bool { get }
+    var supportsFixedSpreads: Bool { get }
     var ready: Bool { get }
     var canGoBack: Bool { get }
     var canGoForward: Bool { get }
@@ -84,6 +85,7 @@ protocol ReaderReflowSession: AnyObject {
 }
 
 extension ReaderReflowSession {
+    var supportsFixedSpreads: Bool { false }
     func navigate(_ direction: String) { navigate(direction, "") }
     func readAloud() { readAloud(selection: nil) }
 }

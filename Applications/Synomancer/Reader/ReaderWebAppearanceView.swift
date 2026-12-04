@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderWebAppearanceView: View {
     @Binding var appearance: ReaderWebAppearance
     let fixed: Bool
+    let showsFixedSpreads: Bool
     let resetMagnification: () -> Void
 
     var body: some View {
@@ -20,6 +21,13 @@ struct ReaderWebAppearanceView: View {
             }
             #endif
             if fixed {
+                if showsFixedSpreads {
+                    Picker("Page Layout", selection: $appearance.columns) {
+                        Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)
+                        Text("Single Page").tag(ReaderWebAppearance.Columns.single)
+                        Text("Two Pages").tag(ReaderWebAppearance.Columns.double)
+                    }
+                }
                 Picker("Page Zoom", selection: $appearance.fixedZoom) {
                     Text("Fit Page").tag(ReaderWebAppearance.FixedZoom.fitPage)
                     Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)

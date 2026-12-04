@@ -68,6 +68,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let reference: ReaderEPUBReference?
         let mediaType: String
         let properties: Set<String>
+
         let fallbackID: String?
     }
 
@@ -77,6 +78,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let cfiSteps: [ReaderEPUBCFI.Step]
         let isLinear: Bool
         let properties: Set<String>
+
+        var fixedLocationID: String { "epub-spine:" + cfiSteps.map { String($0.index) }.joined(separator: "/") }
 
         static func kindle(index: Int, id: String, mediaType: String, isLinear: Bool) -> SpineItem {
             let resource = Resource(id: id, reference: ReaderEPUBReference(path: String(index)),
@@ -102,6 +105,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     let spine: [SpineItem]
     let readingDirection: String?
     let layout: String?
+    let spread: String?
     let cover: ReaderEPUBReference?
 
     private let archive: ReaderEPUBArchive
@@ -148,6 +152,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
             .compactMap(\.label) ?? []
         self.language = metadata?.child("language", namespace: Self.dublinCore)?.label
         self.layout = metadata?.children.first { $0.name == "meta" && $0.attributes["property"] == "rendition:layout" }?.label
+        self.spread = metadata?.children.first { $0.name == "meta" && $0.attributes["property"] == "rendition:spread" }?.label
         self.legacyFixedLayout = ["com.apple.ibooks.display-options.xml", "com.kobobooks.display-options.xml"].contains { name in
             guard let options = try? Self.xml("META-INF/\(name)", in: archive) else { return false }
             return options.firstDescendant { node in

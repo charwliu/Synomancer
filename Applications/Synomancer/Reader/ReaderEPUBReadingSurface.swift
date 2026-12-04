@@ -4,9 +4,11 @@ struct ReaderEPUBReadingSurface: View {
     let session: ReaderEPUBSession
     let acceptsArrows: Bool
     let pageMode: Bool
+    @Environment(\.displayScale) private var displayScale
+    @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: Int.self)
     @State private var pan = ScrollPosition()
-    @State private var visibleCenter = CGPoint.zero
+    @State private var fixedVisible = CGRect.zero
     @State private var userScrolling = false
 
     var body: some View {
@@ -31,7 +33,7 @@ struct ReaderEPUBReadingSurface: View {
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
         #if os(macOS)
         .background {
-            ReaderTrackpadPageInput(enabled: acceptsArrows && pageMode && !session.fixed,
+            ReaderTrackpadPageInput(enabled: acceptsArrows && (session.fixed ? fixedFitsHorizontally : pageMode),
                                     canTurn: { session.selectedLocation == nil }, turn: session.turnWithArrow)
         }
         #endif
@@ -39,17 +41,19 @@ struct ReaderEPUBReadingSurface: View {
 
     private func page(_ layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageView {
         var page = ReaderEPUBPageView(layout: layout, index: index)
-        page.selection = session.selection
-        page.highlights = session.highlights
-        page.onTextHit = { session.tap($0, onPage: $1) }
-        page.onGraphicalLink = { session.tapLink($0) }
-        page.onImageHit = { session.tapImage(at: $0) }
+        if layout === session.layout {
+            page.selection = session.selection
+            page.highlights = session.highlights
+        } else { page.highlights = session.highlights(in: layout.chapter) }
+        page.onTextHit = { session.tap($0, on: layout, point: $1) }
+        page.onGraphicalLink = { session.tapLink($0, on: layout, point: $1) }
+        page.onImageHit = { session.tapImage(at: $0, on: layout) }
         page.onBlankHit = { session.tapBlank() }
-        page.onSelection = { session.select($0) }
-        if pageMode, !session.fixed {
-            if acceptsArrows { page.onSwipe = { session.turnWithArrow($0) } }
-            if session.curlsPages { page.curlRight = session.pageTurnRight }
+        page.onSelection = { session.select($0, on: layout) }
+        if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode {
+            page.onSwipe = { session.turnWithArrow($0) }
         }
+        if pageMode, !session.fixed, session.curlsPages { page.curlRight = session.pageTurnRight }
         return page
     }
 
@@ -84,24 +88,59 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
-        ScrollView([.horizontal, .vertical]) {
-            page(layout, index: session.pageIndex)
-                .frame(minWidth: viewport.width, minHeight: viewport.height)
+        let spread = session.fixedSpread
+        let canvas = spread?.geometry.canvas ?? layout.pages[session.pageIndex].size
+        let axes: Axis.Set = canvas.width > viewport.width + 0.5 ? [.horizontal, .vertical] : .vertical
+        return ScrollView(axes) {
+            ZStack(alignment: .topLeading) {
+                Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
+                    .onTapGesture { session.tapBlank() }
+                if let spread {
+                    ForEach(spread.geometry.slots, id: \.section) { slot in
+                        if let pageLayout = spread.layouts[slot.section] {
+                            page(pageLayout, index: 0).position(x: slot.rect.midX, y: slot.rect.midY)
+                        }
+                    }
+                    if let seam = spread.geometry.seam {
+                        Color.clear.contentShape(Rectangle())
+                            .frame(width: 1 / max(1, displayScale), height: canvas.height)
+                            .position(x: seam, y: canvas.height / 2)
+                            .onTapGesture { session.tapBlank() }
+                            .accessibilityHidden(true)
+                    }
+                } else {
+                    page(layout, index: session.pageIndex).position(x: canvas.width / 2, y: canvas.height / 2)
+                }
+            }
+            .frame(width: canvas.width, height: canvas.height)
         }
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
-            let point = session.fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
-            if let offset = layout.imagePanOffset(for: point, onPage: session.pageIndex, viewport: viewport) {
-                pan.scrollTo(point: offset)
-            }
+            if let offset = session.fixedPanOffset() { pan.scrollTo(point: offset) }
         }
-        .onScrollGeometryChange(for: CGPoint.self) { geometry in
-            CGPoint(x: geometry.visibleRect.midX, y: geometry.visibleRect.midY)
-        } action: { _, center in visibleCenter = center }
+        .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, visible in fixedVisible = visible }
         .onScrollPhaseChange { old, phase in
             if phase == .idle, old == .interacting || old == .decelerating, acceptsArrows {
-                session.imagePanned(to: visibleCenter)
+                session.imagePanned(in: fixedVisible)
             }
         }
+        .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
+        .simultaneousGesture(MagnifyGesture().updating($magnification) { value, state, _ in
+            state = value
+        }.onEnded { value in
+            guard acceptsArrows else { return }
+            let target = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
+            session.magnifyFixedPage(by: value.magnification, at: target, in: fixedVisible)
+        })
+    }
+
+    private var fixedFitsHorizontally: Bool {
+        if let spread = session.fixedSpread {
+            return spread.geometry.canvas.width <= spread.geometry.viewport.width + 0.5
+        }
+        if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
+            return layout.pages[session.pageIndex].size.width <= layout.configuration.viewport.width + 0.5
+        }
+        return false
     }
 }

@@ -7,6 +7,9 @@ final class ReaderEPUBLayout {
     struct Configuration: Equatable {
         var viewport: CGSize
         var appearance: ReaderWebAppearance
+        var fixedMagnification: CGFloat = 1
+        var fixedScale: CGFloat? = nil
+        var fixedDocumentViewport: CGSize? = nil
 
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
@@ -114,7 +117,8 @@ final class ReaderEPUBLayout {
             let css = ReaderEPUBCSS(sources: sources.map(\.css), chapter: chapter, paths: sources.map(\.path))
             var imageSizes: [String: CGSize] = [:]
             let layoutText = text
-            let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed, viewport: size,
+            let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
+                                                     viewport: configuration.fixedDocumentViewport ?? size,
                                                      layoutRange: layoutText.inclusiveLayoutRange) { reference in
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
@@ -200,11 +204,10 @@ final class ReaderEPUBLayout {
         return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
-    func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize) -> CGPoint? {
+    func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
         guard let rect = fixedPageBounds(onPage: index) else { return nil }
-        let page = pages[index].size
-        return CGPoint(x: min(max(0, page.width - viewport.width), max(0, rect.minX + rect.width * point.x - viewport.width / 2)),
-                       y: min(max(0, page.height - viewport.height), max(0, rect.minY + rect.height * point.y - viewport.height / 2)))
+        return ReaderEPUBSpreadGeometry.panOffset(for: rect, point: point, canvas: pages[index].size, viewport: viewport,
+                                                 at: viewportPoint ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
     }
 
     func fixedPageBounds(onPage index: Int) -> CGRect? {
@@ -657,11 +660,12 @@ final class ReaderEPUBLayout {
 
     private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
         let viewport = configuration.viewport
-        let zoom: CGFloat = switch configuration.appearance.fixedZoom {
+        let preset: CGFloat = switch configuration.appearance.fixedZoom {
         case .fitPage: min(viewport.width / imageSize.width, viewport.height / imageSize.height)
         case .fitWidth: viewport.width / imageSize.width
         case .actualSize: 1
         }
+        let zoom = configuration.fixedScale ?? preset * configuration.fixedMagnification
         let size = CGSize(width: imageSize.width * zoom, height: imageSize.height * zoom)
         let canvas = CGSize(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
         let rect = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
@@ -676,6 +680,11 @@ final class ReaderEPUBLayout {
               (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 32_000_000 else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
+    static func fixedDimensions(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication, viewport: CGSize) throws -> CGSize? {
+        if let image = chapter.imagePage { return try imageSize(image, in: package) }
+        return chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: viewport) : nil
     }
 
     private static func imageSource(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGImageSource? {

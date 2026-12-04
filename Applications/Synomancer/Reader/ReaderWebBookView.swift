@@ -156,6 +156,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             .disabled(!session.ready)
             .popover(isPresented: $showingAppearance) {
                 ReaderWebAppearanceView(appearance: $appearance, fixed: session.fixed,
+                                        showsFixedSpreads: session.supportsFixedSpreads,
                                         resetMagnification: session.resetMagnification)
             }
         Menu("Jump History", systemImage: "arrow.turn.up.left") {

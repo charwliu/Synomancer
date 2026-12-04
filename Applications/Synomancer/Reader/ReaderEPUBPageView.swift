@@ -8,7 +8,7 @@ struct ReaderEPUBPageView: View {
     var selection: Range<Int>?
     var highlights: [ReaderEPUBLayout.Highlight] = []
     var onTextHit: ((ReaderEPUBLayout.Hit, ReaderPagePoint?) -> Void)?
-    var onGraphicalLink: ((ReaderEPUBChapter.Link) -> Void)?
+    var onGraphicalLink: ((ReaderEPUBChapter.Link, ReaderPagePoint?) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
     var onBlankHit: (() -> Void)?
     var onSelection: ((Range<Int>?) -> Void)?
@@ -28,9 +28,10 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func hit(_ point: CGPoint) {
-        if let hit = textHit(point) { onTextHit?(hit, layout.imagePoint(at: point, onPage: index)) }
-        else if let link = layout.graphicalLink(at: point, onPage: index) { onGraphicalLink?(link) }
-        else if let point = layout.imagePoint(at: point, onPage: index) { onImageHit?(point) }
+        let pagePoint = layout.imagePoint(at: point, onPage: index)
+        if let hit = textHit(point) { onTextHit?(hit, pagePoint) }
+        else if let link = layout.graphicalLink(at: point, onPage: index) { onGraphicalLink?(link, pagePoint) }
+        else if let pagePoint { onImageHit?(pagePoint) }
         else { onBlankHit?() }
     }
 
@@ -159,6 +160,9 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         func configure(_ next: ReaderEPUBPageView) {
             let previous = page
             page = next
+            for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
+                gesture.isEnabled = next.onSwipe != nil
+            }
             guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
             curl?.finish()
             guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
