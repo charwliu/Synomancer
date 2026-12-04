@@ -22,6 +22,7 @@ enum ReaderPDFTranslation {
         let bounds: CGRect?
         var startsParagraph = false
         var sourceRange: Range<Int>?
+        var recognition: ReaderPDFRecognizedLine?
     }
 
     static func text(for selection: PDFSelection) -> String {
@@ -261,6 +262,16 @@ enum ReaderPDFTranslation {
         columns(in: lines).flatMap { $0 }
     }
 
+    static func recognitionParagraphs(_ lines: [ReaderPDFRecognizedLine], rotation: Int) -> [[ReaderPDFRecognizedLine]] {
+        let rendered = lines.compactMap { line -> Line? in
+            guard let bounds = displayed(line.bounds, rotation: rotation) else { return nil }
+            return Line(text: line.text, page: 0, bounds: bounds, recognition: line)
+        }.sorted {
+            ($0.bounds?.midY ?? 0, $0.bounds?.midX ?? 0) < ($1.bounds?.midY ?? 0, $1.bounds?.midX ?? 0)
+        }
+        return columns(in: rendered).flatMap(paragraphLines).map { $0.compactMap(\.recognition) }
+    }
+
     static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
         let pages = Dictionary(grouping: lines, by: \.page)
         var pageColumns: [Int: [[Line]]] = [:]
@@ -357,6 +368,16 @@ enum ReaderPDFTranslation {
     }
 
     private static func paragraphs(in lines: [Line]) -> [String] {
+        paragraphLines(lines).map { lines in
+            var text = lines[0].text.trimmingCharacters(in: .whitespacesAndNewlines)
+            for line in lines.dropFirst() {
+                ReaderTranslationText.append(line.text.trimmingCharacters(in: .whitespacesAndNewlines), to: &text)
+            }
+            return text
+        }
+    }
+
+    private static func paragraphLines(_ lines: [Line]) -> [[Line]] {
         let advances = zip(lines, lines.dropFirst()).compactMap { before, after -> CGFloat? in
             guard !after.startsParagraph, let a = before.bounds, let b = after.bounds else { return nil }
             let height = max(a.height, b.height)
@@ -365,15 +386,14 @@ enum ReaderPDFTranslation {
                 ? advance : nil
         }.sorted()
         let normalAdvance = advances.count >= 2 ? advances[(advances.count - 1) / 2] : 0
-        var result: [String] = []
+        var result: [[Line]] = []
         var previous: Line?
         for line in lines {
-            let value = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty else { previous = nil; continue }
+            guard !line.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { previous = nil; continue }
             if let previous, !line.startsParagraph, continues(previous, line, normalAdvance: normalAdvance) {
-                ReaderTranslationText.append(value, to: &result[result.count - 1])
+                result[result.count - 1].append(line)
             } else {
-                result.append(value)
+                result.append([line])
             }
             previous = line
         }

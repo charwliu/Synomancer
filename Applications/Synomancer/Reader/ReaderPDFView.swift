@@ -101,6 +101,7 @@ struct ReaderPDFView: View {
     @Environment(\.locale) private var locale
     @State private var recognizedPages: [String: [ReaderPDFRecognizedLine]] = [:]
     @State private var latestRecognition: [Int: [ReaderPDFRecognizedLine]] = [:]
+    @State private var searchPages: ReaderPDFSearchPages?
     @State private var privateRecognition: Task<ReaderPDFSessionRecognition, Error>?
     @State private var preparingSearchablePDF = false
     @State private var ocrTask: Task<Void, Never>?
@@ -324,8 +325,12 @@ struct ReaderPDFView: View {
             storeCurrentPage()
             pdfView.requestFitUpdate()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
+            pdfView.updateOCRCitation()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             selectedText = !(pdfView.currentSelection?.string?.isEmpty ?? true)
+            if selectedText { pdfView.clearOCRCitation() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFMarksChanged)) { event in
             if event.object as? String == book.id { Task { await loadMarks() } }
@@ -576,46 +581,85 @@ struct ReaderPDFView: View {
     }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
-        guard isTabActive, canExtractText, let document, !document.isEncrypted else {
+        guard isTabActive, canExtractText, let document, !document.isEncrypted, let searchPages else {
             throw ReaderAIBookSearch.Failure.unavailable
         }
         let fingerprint = documentFingerprint
-        let hits = try await textIndex.aiBookHits(for: question)
+        let profile = recognitionProfile
+        let ids = pageIDs
+        let cache = try await library.cachedPDFRecognition(fingerprint, profile: profile)
+        let recognized = try await searchPages.recognizedPassages(cache, pageIDs: ids)
+        let hits = try await textIndex.aiBookHits(for: question, recognizedPDFText: recognized.mapValues { $0.map(\.text) })
         try Task.checkCancellation()
-        guard isTabActive, canExtractText, self.document === document, fingerprint == documentFingerprint else {
+        guard isTabActive, canExtractText, self.document === document,
+              fingerprint == documentFingerprint, profile == recognitionProfile else {
             throw CancellationError()
         }
-        let passages = hits.compactMap { hit in
-            ReaderAIPDFCitation.bookPassage(for: hit, in: document, fingerprint: fingerprint, pageIDs: pageIDs)
+        let passages = hits.compactMap { hit -> ReaderAITextPassage? in
+            if hit.passage == 0 {
+                return ReaderAIPDFCitation.bookPassage(for: hit, in: document, fingerprint: fingerprint, pageIDs: ids)
+            }
+            guard let options = recognized[hit.unit], options.indices.contains(hit.passage - 1) else { return nil }
+            return ReaderAIPDFCitation.recognizedText([options[hit.passage - 1]], in: document, index: hit.unit,
+                                                       fingerprint: fingerprint, pageIDs: ids)
         }
         guard !passages.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
         return Array(passages.prefix(ReaderAIBookSearch.maximumPassages))
     }
 
-    private var aiPanel: ReaderBookAIPanel {
+    private var aiPanel: some View {
         var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
                           pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
                                                       allowsCopying: canExtractText), readSelection: {
             guard isTabActive, canExtractText, let selection = pdfView.currentSelection, let document else { return nil }
             return ReaderAIPDFCitation.capture(selection, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs)
-        }, readCurrentText: {
-            guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
-            return ReaderAIPDFCitation.currentPage(in: document, index: document.index(for: page),
-                                                   fingerprint: documentFingerprint, pageIDs: pageIDs)
-        }, openCitation: { target in
-            guard isTabActive, canExtractText, let document,
-                  let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
-                                                             pageIDs: pageIDs) else { return false }
+        }, readCurrentText: { aiCurrentText() }, openCitation: { target in openAICitation(target) })
+        if document?.isEncrypted == false {
+            panel.readBookPassages = { question in try await aiBookPassages(for: question) }
+        }
+        return VStack(spacing: 0) {
+            panel
+            if canRecognize, let activePageID, pdfView.currentPage?.numberOfCharacters == 0,
+               recognizedPages[activePageID]?.isEmpty != false {
+                Divider()
+                Button("Recognize This Page", systemImage: "text.viewfinder") { recognize([activePageID]) }
+                    .disabled(ocrTask != nil)
+                    .padding(10)
+            }
+        }
+    }
+
+    private func aiCurrentText() -> ReaderAICurrentText? {
+        guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
+        let index = document.index(for: page)
+        if let native = ReaderAIPDFCitation.currentPage(in: document, index: index,
+                                                        fingerprint: documentFingerprint, pageIDs: pageIDs) { return native }
+        guard pageIDs.indices.contains(index), let lines = recognizedPages[pageIDs[index]] else { return nil }
+        let recognized = ReaderAIPDFCitation.recognizedPassages(lines, on: page, pageID: pageIDs[index])
+        guard let passage = ReaderAIPDFCitation.recognizedText(recognized, in: document, index: index,
+                                                               fingerprint: documentFingerprint, pageIDs: pageIDs),
+              let label = passage.citation?.label else { return nil }
+        return ReaderAICurrentText(label: label, isPartial: true, passage: passage)
+    }
+
+    private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
+        guard isTabActive, canExtractText, let document else { return false }
+        if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
             navigate(recordingJump: true, recordsReading: false) {
                 pdfView.setCurrentSelection(selection, animate: false)
                 pdfView.go(to: selection)
             }
             return true
-        })
-        if document?.isEncrypted == false {
-            panel.readBookPassages = { question in try await aiBookPassages(for: question) }
         }
-        return panel
+        guard let match = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: documentFingerprint,
+                                                         pageIDs: pageIDs) else { return false }
+        let bounds = match.regions.reduce(CGRect.null) { $0.union($1) }
+        navigate(recordingJump: true, recordsReading: false) {
+            pdfView.setCurrentSelection(nil, animate: false)
+            pdfView.go(to: bounds, on: match.page)
+        }
+        pdfView.showOCRCitation(regions: match.regions, on: match.page)
+        return true
     }
 
     @ViewBuilder
@@ -1114,6 +1158,7 @@ struct ReaderPDFView: View {
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
+        pdfView.clearOCRCitation()
         self.document?.cancelFindString()
         self.revision = revision
         self.document = document
@@ -1129,12 +1174,14 @@ struct ReaderPDFView: View {
         isSearching = false
         if !document.isEncrypted && document.allowsCopying {
             let pages = ReaderPDFSearchPages(file: source, readingLease: readingLease)
+            searchPages = pages
             let corpus = ReaderSearchDocument(bookID: book.id, fingerprint: documentFingerprint, format: .pdf,
                                               generation: book.generation.number)
             textIndex.open(.init(document: corpus, unitCount: document.pageCount, library: library) { index in
                 try await pages.passages(on: index)
             })
         } else {
+            searchPages = nil
             textIndex.stop()
         }
         ocrTask?.cancel()
@@ -1218,6 +1265,7 @@ struct ReaderPDFView: View {
     }
 
     private func navigate(recordingJump: Bool = false, recordsReading: Bool = true, _ action: () -> Void) {
+        pdfView.clearOCRCitation()
         let origin = recordingJump && !restoring ? currentViewport() : nil
         if !restoring { navigationInput.lastAction = recordsReading ? .now : nil }
         pdfView.prepareNavigation(action)

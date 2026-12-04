@@ -1,7 +1,79 @@
 import Foundation
 import PDFKit
 
+struct ReaderAIPDFOCRPassage: Sendable {
+    let text: String
+    let regions: [CGRect]
+}
+
 enum ReaderAIPDFCitation {
+    static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage,
+                                   pageID: String) -> [ReaderAIPDFOCRPassage] {
+        let crop = page.bounds(for: .cropBox)
+        let valid = lines.filter { $0.pageID == pageID && !$0.bounds.isEmpty && crop.contains($0.bounds) }
+        var passages: [ReaderAIPDFOCRPassage] = []
+        let limit = ReaderAIBookSearch.passageCharacters
+        for paragraph in ReaderPDFTranslation.recognitionParagraphs(valid, rotation: page.rotation) {
+            var text = ""
+            var regions: [CGRect] = []
+            for line in paragraph {
+                let clipped = String(line.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
+                guard !clipped.isEmpty else { continue }
+                var joined = text
+                ReaderTranslationText.append(clipped, to: &joined)
+                if text.isEmpty {
+                    text = clipped
+                } else if joined.count <= limit && regions.count < ReaderAICitationTarget.maximumOCRRegions {
+                    text = joined
+                } else {
+                    passages.append(.init(text: text, regions: regions))
+                    text = clipped
+                    regions.removeAll()
+                }
+                regions.append(line.bounds)
+            }
+            if !text.isEmpty { passages.append(.init(text: text, regions: regions)) }
+        }
+        return passages
+    }
+
+    static func recognizedText(_ recognized: [ReaderAIPDFOCRPassage], in document: PDFDocument, index: Int,
+                               fingerprint: String, pageIDs: [String]) -> ReaderAITextPassage? {
+        guard !document.isLocked, document.allowsCopying, pageIDs.indices.contains(index),
+              (0..<document.pageCount).contains(index), let page = document.page(at: index),
+              !recognized.isEmpty else { return nil }
+        let crop = page.bounds(for: .cropBox)
+        var texts: [String] = []
+        var regions: [CGRect] = []
+        var characters = 0
+        for passage in recognized {
+            guard !passage.regions.isEmpty, passage.regions.allSatisfy({ !$0.isEmpty && crop.contains($0) }) else { return nil }
+            let nextCount = characters + passage.text.count + (texts.isEmpty ? 0 : 1)
+            guard nextCount <= ReaderAICurrentText.maximumCharacters,
+                  regions.count + passage.regions.count <= ReaderAICitationTarget.maximumOCRRegions else { break }
+            texts.append(passage.text)
+            regions.append(contentsOf: passage.regions)
+            characters = nextCount
+        }
+        let text = texts.joined(separator: "\n")
+        guard !text.isEmpty else { return nil }
+        let label = String(localized: "OCR · Page \(index + 1)")
+        let target = ReaderAICitationTarget(label: label, anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[index],
+                                                                       regions: regions), text: text)
+        return target.isValid ? ReaderAITextPassage(text: text, citation: target) : nil
+    }
+
+    static func resolveOCR(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
+                           pageIDs: [String]) -> (page: PDFPage, regions: [CGRect])? {
+        guard !document.isLocked, document.allowsCopying, target.isValid,
+              case .pdfOCR(let version, let pageID, let regions) = target.anchor, version == fingerprint,
+              let index = pageIDs.firstIndex(of: pageID), (0..<document.pageCount).contains(index),
+              let page = document.page(at: index),
+              regions.allSatisfy(page.bounds(for: .cropBox).contains) else { return nil }
+        // The file fingerprint identifies the original scan, independent of any local OCR cache.
+        return (page, regions)
+    }
+
     static func bookPassage(for hit: ReaderSearchHit, in document: PDFDocument, fingerprint: String,
                             pageIDs: [String]) -> ReaderAITextPassage? {
         guard !document.isLocked, !document.isEncrypted, document.allowsCopying, hit.passage == 0,

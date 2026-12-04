@@ -12,8 +12,11 @@ struct ReaderAIPDFPageRanges: Codable, Equatable, Sendable {
 }
 
 struct ReaderAICitationTarget: Codable, Equatable, Sendable {
+    static let maximumOCRRegions = 64
+
     enum Anchor: Codable, Equatable, Sendable {
         case pdf(fingerprint: String, pages: [ReaderAIPDFPageRanges])
+        case pdfOCR(fingerprint: String, pageID: String, regions: [CGRect])
         case reflow(ReaderLocation)
     }
 
@@ -33,6 +36,11 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
         case .pdf(let fingerprint, let pages):
             return ReaderCloudMerge.isFingerprint(fingerprint) && (1...16).contains(pages.count)
                 && pages.allSatisfy(\.isValid) && Set(pages.map(\.pageID)).count == pages.count
+        case .pdfOCR(let fingerprint, let pageID, let regions):
+            return ReaderCloudMerge.isFingerprint(fingerprint) && ReaderPDFAnchor.valid(pageID)
+                && (1...Self.maximumOCRRegions).contains(regions.count) && regions.allSatisfy {
+                    !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite)
+                }
         case .reflow(let location):
             return location.publicationRevision.map(ReaderCloudMerge.isFingerprint) == true
                 && location.selector.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true

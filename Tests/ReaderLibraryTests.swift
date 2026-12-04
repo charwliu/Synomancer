@@ -471,14 +471,15 @@ struct ReaderLibraryTests {
         CTLineDraw(chineseLine, bitmap)
         guard let image = bitmap.makeImage() else { preconditionFailure("Could not render OCR fixture") }
 
-        func fixture(_ name: String, permissions: CGPDFAccessPermissions) -> URL {
+        func fixture(_ name: String, permissions: CGPDFAccessPermissions?) -> URL {
             let url = root.appending(path: name + ".pdf")
             var box = CGRect(x: 0, y: 0, width: 400, height: 200)
-            let attributes: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
-                                               kCGPDFContextUserPassword: password,
-                                               kCGPDFContextAccessPermissions: permissions.rawValue]
-            guard let pdf = CGContext(url as CFURL, mediaBox: &box, attributes as CFDictionary) else {
-                preconditionFailure("Could not create encrypted OCR fixture")
+            let attributes: CFDictionary? = permissions.map { permissions in
+                [kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: password,
+                 kCGPDFContextAccessPermissions: permissions.rawValue] as CFDictionary
+            }
+            guard let pdf = CGContext(url as CFURL, mediaBox: &box, attributes) else {
+                preconditionFailure("Could not create OCR fixture")
             }
             pdf.beginPDFPage(nil)
             pdf.draw(image, in: box)
@@ -519,6 +520,47 @@ struct ReaderLibraryTests {
         let afterOCR = try Data(contentsOf: original)
         let cached = try await library.cachedPDFRecognition(book.id)
         precondition(afterOCR == encryptedBytes && cached.isEmpty)
+
+        let scan = try await library.importBook(from: fixture("Searchable OCR evidence", permissions: nil))
+        let scanFile = try await library.file(for: scan)
+        let profile = ReaderPDFRecognition.profile(for: ["en-US"])
+        let recognized = try ReaderPDFRecognition.recognize(source: scanFile, target: target, profile: profile)
+        _ = try await library.savePDFRecognitionResult(recognized, key: .init(fingerprint: scan.id, target: target, profile: profile),
+                                                       for: scan.generation)
+        let reopenedCache = try await library.cachedPDFRecognition(scan.id, profile: profile)
+        let originalIDs = [pageID]
+        let loader = ReaderPDFSearchPages(file: scanFile)
+        let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
+        let pdfCorpus = ReaderSearchDocument(bookID: scan.id, fingerprint: scan.id, format: .pdf)
+        try await library.indexSearchUnit(0, passages: loader.passages(on: 0), in: pdfCorpus)
+        let withoutOCR = try await ReaderAIBookSearch.hits(for: phrase, in: pdfCorpus, library: library)
+        let withOCR = try await ReaderAIBookSearch.hits(for: phrase, in: pdfCorpus, library: library,
+                                                      recognizedPDFText: recognizedPassages.mapValues { $0.map(\.text) })
+        precondition(withoutOCR.isEmpty && withOCR.first?.unit == 0)
+        guard let hit = withOCR.first, hit.passage > 0, let pdf = PDFDocument(url: scanFile),
+              let ocr = recognizedPassages[0]?[hit.passage - 1],
+              let passage = ReaderAIPDFCitation.recognizedText([ocr], in: pdf, index: 0, fingerprint: scan.id, pageIDs: originalIDs),
+              let citation = passage.citation else { preconditionFailure("Scanned search hit did not produce an OCR citation") }
+        precondition(passage.text.localizedCaseInsensitiveContains(phrase) && citation.label.contains("OCR"))
+        let question = ReaderAIQuestion(source: .init(title: "Scan", format: "PDF"), question: "What does the scan say?",
+                                        selection: nil, history: [], bookPassages: [passage])!
+        precondition(question.messages[0].content.contains("recognized from scanned page images"))
+        let review = ReaderAICitationReview(document: .init("The scan reads “\(phrase)” [[S1]]."), passages: [passage])
+        precondition(review.verifiedReferences.first?.target == citation)
+        let record = try JSONDecoder().decode(ReaderAICitationTarget.self, from: JSONEncoder().encode(citation))
+        let cleanViewer = PDFDocument(url: scanFile)!
+        let resolved = ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: scan.id, pageIDs: originalIDs)
+        precondition(resolved?.page === cleanViewer.page(at: 0) && resolved?.regions == ocr.regions)
+        precondition(ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: book.id, pageIDs: originalIDs) == nil)
+        precondition(ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: scan.id, pageIDs: ["original:2"]) == nil)
+        let invalid = ReaderAICitationTarget(label: "OCR", anchor: .pdfOCR(fingerprint: scan.id, pageID: pageID,
+                                           regions: [CGRect(x: -200, y: -200, width: 5, height: 5)]), text: passage.text)
+        precondition(ReaderAIPDFCitation.resolveOCR(invalid, in: cleanViewer, fingerprint: scan.id, pageIDs: originalIDs) == nil)
+        do {
+            _ = try await ReaderPDFSearchPages(file: original).recognizedPassages([pageID: result], pageIDs: originalIDs)
+            preconditionFailure("AI book search accepted an encrypted OCR cache")
+        } catch ReaderFailure.missingBook {}
+        print("Reader AI OCR found scanned text and restored original page regions without another OCR run")
     }
 
     private static func checkPDFRecognitionRaster(source: URL) throws {

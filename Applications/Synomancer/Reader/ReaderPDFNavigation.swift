@@ -83,6 +83,45 @@ struct ReaderPDFJumpHistory {
     }
 }
 
+#if os(macOS)
+private typealias ReaderPDFOCRHighlightHost = NSView
+#else
+private typealias ReaderPDFOCRHighlightHost = UIView
+#endif
+
+@MainActor
+private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
+    private var regions: [CGRect] = []
+
+    func setRegions(_ regions: [CGRect]) {
+        guard self.regions != regions else { return }
+        self.regions = regions
+        #if os(macOS)
+        needsDisplay = true
+        #else
+        setNeedsDisplay()
+        #endif
+    }
+
+    #if os(macOS)
+    override func hitTest(_ point: CGPoint) -> NSView? { nil }
+    #endif
+
+    override func draw(_ dirtyRect: CGRect) {
+        #if os(macOS)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        #else
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        #endif
+        context.setFillColor(CGColor(red: 1, green: 0.77, blue: 0.12, alpha: 0.23))
+        context.setStrokeColor(CGColor(red: 0.8, green: 0.55, blue: 0, alpha: 0.9))
+        for rect in regions {
+            context.fill(rect)
+            context.stroke(rect, width: 1)
+        }
+    }
+}
+
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
     private final class LinkDelegate: NSObject, PDFViewDelegate {
@@ -104,6 +143,15 @@ final class ReaderPDFNavigationView: PDFView {
     private var isAppNavigation = false
     private var pendingRestore: (() -> Void)?
     private var restoreScheduled = false
+    private var ocrCitation: (page: PDFPage, regions: [CGRect])?
+    private lazy var ocrHighlightView: ReaderPDFOCRHighlightView = {
+        let overlay = ReaderPDFOCRHighlightView(frame: .zero)
+        #if os(iOS)
+        overlay.isUserInteractionEnabled = false
+        overlay.backgroundColor = .clear
+        #endif
+        return overlay
+    }()
     #if os(iOS)
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
@@ -117,6 +165,35 @@ final class ReaderPDFNavigationView: PDFView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         delegate = linkDelegate
+    }
+
+    func showOCRCitation(regions: [CGRect], on page: PDFPage) {
+        ocrCitation = (page, regions)
+        updateOCRCitation()
+    }
+
+    func clearOCRCitation() {
+        guard ocrCitation != nil else { return }
+        ocrCitation = nil
+        ocrHighlightView.removeFromSuperview()
+    }
+
+    func updateOCRCitation() {
+        guard let ocrCitation, let host = documentView, ocrCitation.page.document === document else { return }
+        let rects = ocrCitation.regions.map { host.convert(convert($0, from: ocrCitation.page), from: self) }
+        let frame = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1)
+        guard !frame.isEmpty, !frame.isInfinite else { return }
+        let overlay = ocrHighlightView
+        if overlay.frame != frame { overlay.frame = frame }
+        if overlay.superview !== host {
+            overlay.removeFromSuperview()
+            #if os(macOS)
+            host.addSubview(overlay, positioned: .above, relativeTo: nil)
+            #else
+            host.addSubview(overlay)
+            #endif
+        }
+        overlay.setRegions(rects.map { overlay.convert($0, from: host) })
     }
 
     private var offersSelectionTranslation: Bool {
@@ -358,6 +435,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layout() {
         super.layout()
+        updateOCRCitation()
         scheduleRestoreIfLaidOut()
         requestFitUpdate()
     }
@@ -366,6 +444,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateOCRCitation()
         scheduleRestoreIfLaidOut()
         requestFitUpdate()
         let pinch = scrollView?.pinchGestureRecognizer

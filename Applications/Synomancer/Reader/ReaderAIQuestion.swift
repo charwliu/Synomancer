@@ -123,6 +123,12 @@ struct ReaderAIQuestion {
         if searchesBook {
             system += "\nUse the retrieved passages as the evidence. They represent selected matches only. Do not claim exhaustive coverage."
         }
+        if citationPassages.contains(where: { passage in
+            if case .pdfOCR? = passage.citation?.anchor { return true }
+            return false
+        }) {
+            system += "\nSources labeled OCR were recognized from scanned page images. Attribute those passages to OCR and preserve any uncertainty in the reading."
+        }
         if let currentScope {
             system += "\nFor questions about the current page or section, use the current source text as evidence. Earlier answers may discuss other pages."
             if currentScope.isPartial { system += " The current passage covers only part of the page or section. State the limited coverage." }

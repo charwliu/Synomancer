@@ -164,13 +164,15 @@ enum ReaderAIBookSearch {
         return terms
     }
 
-    static func hits(for question: String, in document: ReaderSearchDocument, library: ReaderLibrary) async throws -> [ReaderSearchHit] {
+    static func hits(for question: String, in document: ReaderSearchDocument, library: ReaderLibrary,
+                     recognizedPDFText: [Int: [String]] = [:]) async throws -> [ReaderSearchHit] {
         struct Candidate {
             let hit: ReaderSearchHit
             var score: Int
         }
         var byPassage: [Int: [Int: Candidate]] = [:]
-        for term in terms(in: question) {
+        let terms = terms(in: question)
+        for term in terms {
             try Task.checkCancellation()
             let matches = try await library.searchIndexedText(term, in: document, unit: nil, limit: 80, firstInPassage: true)
             for hit in matches {
@@ -178,6 +180,20 @@ enum ReaderAIBookSearch {
                     byPassage[hit.unit]?[hit.passage]?.score += 1
                 } else {
                     byPassage[hit.unit, default: [:]][hit.passage] = Candidate(hit: hit, score: 1)
+                }
+            }
+        }
+        if document.format == .pdf {
+            // Passage zero is the native text of the page. OCR passages live only in this request.
+            for (unit, texts) in recognizedPDFText {
+                try Task.checkCancellation()
+                for (offset, text) in texts.enumerated() {
+                    let normalized = ReaderSearchText.normalize(text)
+                    let matching = terms.filter { normalized.contains($0) }
+                    guard let term = matching.first,
+                          let hit = ReaderSearchText.hits(in: text, normalizedQuery: term, unit: unit, passage: offset + 1,
+                                                          limit: 1).first else { continue }
+                    byPassage[unit, default: [:]][hit.passage] = Candidate(hit: hit, score: matching.count)
                 }
             }
         }
@@ -259,7 +275,7 @@ final class ReaderSearchSession {
         error = nil
     }
 
-    func aiBookHits(for question: String) async throws -> [ReaderSearchHit] {
+    func aiBookHits(for question: String, recognizedPDFText: [Int: [String]] = [:]) async throws -> [ReaderSearchHit] {
         guard let source, source.unitCount > 0 else { throw ReaderAIBookSearch.Failure.unavailable }
         let ticket = generation
         let indexed = try await source.library.indexedSearchUnits(for: source.document)
@@ -270,7 +286,8 @@ final class ReaderSearchSession {
             if !isWorking { run() }
             throw ReaderAIBookSearch.Failure.preparing(indexed: count, total: source.unitCount)
         }
-        let hits = try await ReaderAIBookSearch.hits(for: question, in: source.document, library: source.library)
+        let hits = try await ReaderAIBookSearch.hits(for: question, in: source.document, library: source.library,
+                                                    recognizedPDFText: recognizedPDFText)
         try Task.checkCancellation()
         guard ticket == generation else { throw CancellationError() }
         guard !hits.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
