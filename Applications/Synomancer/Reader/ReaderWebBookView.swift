@@ -87,6 +87,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         })
         if session is ReaderEPUBSession {
             panel.readBookPassages = { question in try await aiBookPassages(for: question) }
+            panel.readSummarySource = {
+                guard isTabActive, let source = session.aiSummarySource() else { throw ReaderAIBookSummary.Failure.noReadableText }
+                return source
+            }
         }
         return panel
     }

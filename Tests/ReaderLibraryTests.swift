@@ -551,6 +551,16 @@ struct ReaderLibraryTests {
         let cleanViewer = PDFDocument(url: scanFile)!
         let resolved = ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: scan.id, pageIDs: originalIDs)
         precondition(resolved?.page === cleanViewer.page(at: 0) && resolved?.regions == ocr.regions)
+        let summaryCache = try await library.pdfRecognitionForSummary(scan.id, profile: profile)
+        let complete = try await loader.summaryContents(on: 0, fingerprint: scan.id, pageIDs: originalIDs,
+                                                         recognized: summaryCache.pages[pageID] ?? [],
+                                                         completedOCR: summaryCache.completed.contains(pageID))
+        let partial = try await loader.summaryContents(on: 0, fingerprint: scan.id, pageIDs: originalIDs,
+                                                        recognized: summaryCache.pages[pageID] ?? [], completedOCR: false)
+        let unavailable = try await loader.summaryContents(on: 0, fingerprint: scan.id, pageIDs: originalIDs,
+                                                            recognized: [], completedOCR: false)
+        precondition(complete.coverage == .complete && complete.passages.contains(passage))
+        precondition(partial.coverage == .partial && unavailable.coverage == .missing)
         precondition(ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: book.id, pageIDs: originalIDs) == nil)
         precondition(ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: scan.id, pageIDs: ["original:2"]) == nil)
         let invalid = ReaderAICitationTarget(label: "OCR", anchor: .pdfOCR(fingerprint: scan.id, pageID: pageID,
@@ -2863,8 +2873,88 @@ struct ReaderLibraryTests {
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
         checkAIAnswerCitations()
+        try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    @MainActor
+    private static func checkAIBookSummary() async throws {
+        let sample = String(repeating: "👩‍💻", count: 900) as NSString
+        let partitions = ReaderAIBookSummary.partitions(in: sample)
+        precondition(partitions.count > 2 && partitions.map { sample.substring(with: NSRange($0)) }.joined() == sample as String)
+        precondition(partitions.allSatisfy { $0.count <= ReaderAIBookSummary.passageUnits })
+
+        let fingerprint = String(repeating: "e", count: 64)
+        let ids = ReaderPDFAnchor.originalPages(count: 5)
+        let chapters = (0..<5).map { ReaderAIBookSummary.Unit(label: "Chapter \($0 + 1)", group: $0 < 4 ? 0 : 1) }
+        func passage(page: Int, paragraph: Int) -> ReaderAITextPassage {
+            let text = "Page \(page + 1) paragraph \(paragraph) says Friday."
+            let offsets = ReaderAIPDFPageRanges(pageID: ids[page], ranges: [0..<text.utf16.count])
+            let citation = ReaderAICitationTarget(label: chapters[page].label, anchor: .pdf(fingerprint: fingerprint, pages: [offsets]),
+                                                  text: text)
+            return .init(text: text, citation: citation)
+        }
+        var states: [ReaderAIBookSummary.Coverage] = [.complete, .partial, .missing, .complete, .complete]
+        var changedText = false
+        var reads: [Int] = []
+        let source = ReaderAIBookSummary.Source(title: "Book fixture", fingerprint: fingerprint, kind: .pages, units: chapters) { page in
+            reads.append(page)
+            let state = states[page]
+            if changedText && page == 0 {
+                return .init(coverage: state, passages: [.init(text: "A different readable page")])
+            }
+            return .init(coverage: state, passages: state == .missing ? [] : (1...2).map { passage(page: page, paragraph: $0) })
+        }
+        let prepared = try await ReaderAIBookSummary.prepare(source)
+        precondition(reads == [0, 1, 2, 3, 4] && prepared.hasText && !prepared.isComplete)
+        precondition(prepared.ranges(.complete) == "1, 4–5" && prepared.ranges(.partial) == "2" && prepared.ranges(.missing) == "3")
+
+        do {
+            _ = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: false, question: "Summary",
+                                                       progress: { _, _ in }, generate: { _, _ in
+                preconditionFailure("Dispatched text before approving partial coverage")
+            })
+            preconditionFailure("Summarized missing pages without opting in")
+        } catch ReaderAIBookSummary.Failure.incompleteCoverage {}
+        reads.removeAll()
+        let expression = try NSRegularExpression(pattern: #"\[\[S[0-9]+\]\]"#)
+        var requests: [String] = []
+        var updates: [Int] = []
+        let result = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: true, question: "Summary",
+                                                           progress: { completed, _ in updates.append(completed) }) { input, _ in
+            let message = input[1].content
+            requests.append(message)
+            let text = message as NSString
+            let markers = expression.matches(in: message, range: NSRange(location: 0, length: text.length)).map {
+                text.substring(with: $0.range)
+            }
+            return "The passage concerns Friday \(markers.last!)."
+        }
+        precondition(reads == [0, 1, 3, 4] && updates == [1, 2, 3, 4, 5])
+        precondition(requests.count == 5 && requests.filter { $0.contains("paragraph 1 says") }.count == 3)
+        precondition(result.answer.markdown.contains("1, 4–5") && result.answer.markdown.contains("[[S8]]"))
+        let latest = result.citations.verifiedReferences
+        precondition(latest.map(\.number) == [8] && latest.first?.target == passage(page: 4, paragraph: 2).citation)
+        precondition(result.citations.isValid(for: result.answer.markdown))
+        changedText = true
+        do {
+            _ = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: true, question: "Summary",
+                                                       progress: { _, _ in }, generate: { _, _ in
+                preconditionFailure("Dispatched changed text under the previously approved coverage")
+            })
+            preconditionFailure("Accepted changed text under an unchanged coverage label")
+        } catch ReaderAIBookSummary.Failure.sourceChanged {}
+        changedText = false
+        states[0] = .missing
+        do {
+            _ = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: true, question: "Summary",
+                                                       progress: { _, _ in }, generate: { _, _ in
+                preconditionFailure("Dispatched text after a reviewed page went missing")
+            })
+            preconditionFailure("A changed summary source was accepted")
+        } catch ReaderAIBookSummary.Failure.sourceChanged {}
+        print("Reader AI book summary covered ordered batches, retained original numbered citations, and required exact available coverage")
     }
 
     private static func checkAIAnswerCitations() {

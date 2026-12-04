@@ -1234,6 +1234,33 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return passages
     }
 
+    func aiSummarySource() -> ReaderAIBookSummary.Source? {
+        guard ready, let book, let package, ReaderCloudMerge.isFingerprint(revision) else { return nil }
+        let revision = revision
+        let lease = readingLease
+        let labels = package.spine.enumerated().map { index, item in
+            contentsEntries.first { $0.target?.path == item.resource.reference?.path }?.item.label
+                ?? String(localized: "Section \(index + 1)")
+        }
+        let units = labels.enumerated().map { ReaderAIBookSummary.Unit(label: $0.element, group: $0.offset) }
+        return .init(title: book.title, fingerprint: revision, kind: .sections, units: units) { index in
+            let chapter: ReaderEPUBChapter
+            do { chapter = try await Self.readChapter(index, package, lease: lease) }
+            catch is CancellationError { throw CancellationError() }
+            catch { return .missing }
+            let text = chapter.text.string as NSString
+            let ranges = ReaderAIBookSummary.partitions(in: text, paragraphEnds: chapter.text.paragraphs.map(\.upperBound))
+            let body = ranges.filter { !text.substring(with: NSRange($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            let passages = body.compactMap {
+                ReaderAICurrentText.reflow(in: chapter, within: $0, at: $0.lowerBound,
+                                            revision: revision, spineID: package.spine[index].resource.id,
+                                            sectionCount: package.spine.count, label: labels[index])?.passage
+            }
+            guard !passages.isEmpty else { return .missing }
+            return .init(coverage: passages.count == body.count ? .complete : .partial, passages: passages)
+        }
+    }
+
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
         guard ready, target.isValid, case .reflow(let location) = target.anchor,
               location.publicationRevision == revision, let index = section(for: location) else { return false }

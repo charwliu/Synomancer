@@ -970,6 +970,15 @@ actor ReaderLibrary {
         return results.merging(legacy) { current, old in ReaderPDFRecognition.merge(current, adding: old) }
     }
 
+    func pdfRecognitionForSummary(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
+        throws -> (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>) {
+        let database = try store()
+        return try database.transaction {
+            let pages = try cachedPDFRecognition(fingerprint, profile: profile)
+            return (pages, try database.completedPDFRecognitionPages(fingerprint, profile: profile))
+        }
+    }
+
     func cachedPDFRecognitionResult(_ key: ReaderPDFRecognitionCacheKey, for generation: ReaderBookGeneration)
         throws -> [ReaderPDFRecognizedLine]? {
         guard try canDownload(generation) else { throw ReaderFailure.missingBook }

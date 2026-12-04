@@ -280,6 +280,25 @@ final class ReaderDatabase {
         }
     }
 
+    func completedPDFRecognitionPages(_ fingerprint: String, profile: ReaderPDFRecognitionProfile) throws -> Set<String> {
+        try withStatement("""
+            SELECT page_id FROM reader_pdf_recognition_requests WHERE fingerprint = ?1 AND profile = ?2 AND region = ''
+            """) { statement in
+            try bind(fingerprint, at: 1, statement)
+            try bind(profile.cacheIdentifier, at: 2, statement)
+            var pages: Set<String> = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pages
+                case SQLITE_ROW:
+                    guard let page = text(statement, 0) else { throw failure }
+                    pages.insert(page)
+                default: throw failure
+                }
+            }
+        }
+    }
+
     func pdfRecognitionResult(_ key: ReaderPDFRecognitionCacheKey) throws -> [ReaderPDFRecognizedLine]? {
         try withStatement("""
             SELECT payload FROM reader_pdf_recognition_requests

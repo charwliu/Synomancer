@@ -35,6 +35,13 @@ actor ReaderPDFSearchPages {
         return result
     }
 
+    func summaryContents(on index: Int, fingerprint: String, pageIDs: [String],
+                         recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
+        defer { withExtendedLifetime(readingLease) {} }
+        return try ReaderAIPDFCitation.summaryContents(in: openDocument(), index: index, fingerprint: fingerprint,
+                                                        pageIDs: pageIDs, recognized: recognized, completedOCR: completedOCR)
+    }
+
     private func openDocument() throws -> PDFDocument {
         if let document { return document }
         guard let opened = PDFDocument(url: file), !opened.isEncrypted, opened.allowsCopying else {

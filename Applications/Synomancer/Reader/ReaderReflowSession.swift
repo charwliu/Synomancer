@@ -79,6 +79,7 @@ protocol ReaderReflowSession: AnyObject {
     func aiSelectionPassage() async -> ReaderAITextPassage?
     func aiCurrentText() -> ReaderAICurrentText?
     func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage]
+    func aiSummarySource() -> ReaderAIBookSummary.Source?
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes
     func clearAppearanceError()
@@ -104,4 +105,5 @@ extension ReaderReflowSession {
     func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
         throw ReaderAIBookSearch.Failure.unavailable
     }
+    func aiSummarySource() -> ReaderAIBookSummary.Source? { nil }
 }

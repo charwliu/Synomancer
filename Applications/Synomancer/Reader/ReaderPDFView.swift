@@ -617,6 +617,7 @@ struct ReaderPDFView: View {
         if document?.isEncrypted == false {
             panel.readBookPassages = { question in try await aiBookPassages(for: question) }
         }
+        panel.readSummarySource = { try await aiSummarySource() }
         return VStack(spacing: 0) {
             panel
             if canRecognize, let activePageID, pdfView.currentPage?.numberOfCharacters == 0,
@@ -640,6 +641,59 @@ struct ReaderPDFView: View {
                                                                fingerprint: documentFingerprint, pageIDs: pageIDs),
               let label = passage.citation?.label else { return nil }
         return ReaderAICurrentText(label: label, isPartial: true, passage: passage)
+    }
+
+    private func aiSummarySource() async throws -> ReaderAIBookSummary.Source {
+        guard isTabActive, canExtractText, let document else { throw ReaderAIBookSummary.Failure.noReadableText }
+        let fingerprint = documentFingerprint
+        let profile = recognitionProfile
+        let ids = pageIDs
+        let searchPages = searchPages
+        let cache: [String: [ReaderPDFRecognizedLine]]
+        let completed: Set<String>
+        if document.isEncrypted {
+            cache = recognizedPages
+            completed = []
+        } else {
+            guard searchPages != nil else { throw ReaderAIBookSummary.Failure.noReadableText }
+            (cache, completed) = try await library.pdfRecognitionForSummary(fingerprint, profile: profile)
+        }
+        try Task.checkCancellation()
+        guard self.document === document, fingerprint == documentFingerprint,
+              ids.count == document.pageCount else { throw ReaderAIBookSummary.Failure.sourceChanged }
+        var headings: [Int: String] = [:]
+        if let root = document.outlineRoot {
+            for index in 0..<root.numberOfChildren {
+                guard let item = root.child(at: index), let title = item.label,
+                      let page = item.destination?.page, page.document === document else { continue }
+                let position = document.index(for: page)
+                if ids.indices.contains(position), headings[position] == nil { headings[position] = title }
+            }
+        }
+        var group = 0
+        var heading: String?
+        let units = ids.indices.map { index in
+            if let title = headings[index] {
+                group = index + 1
+                heading = title
+            }
+            let label = heading.map { String(localized: "\($0) · Page \(index + 1)") } ?? String(localized: "Page \(index + 1)")
+            return ReaderAIBookSummary.Unit(label: label, group: headings.isEmpty ? index / 8 : group)
+        }
+        return .init(title: book.title, fingerprint: fingerprint, kind: .pages, units: units) { index in
+            let id = ids[index]
+            let lines = cache[id] ?? []
+            if let searchPages {
+                do {
+                    return try await searchPages.summaryContents(on: index, fingerprint: fingerprint, pageIDs: ids,
+                                                                 recognized: lines, completedOCR: completed.contains(id))
+                } catch ReaderFailure.missingBook {
+                    return .missing
+                }
+            }
+            return try ReaderAIPDFCitation.summaryContents(in: document, index: index, fingerprint: fingerprint,
+                                                            pageIDs: ids, recognized: lines, completedOCR: false)
+        }
     }
 
     private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {

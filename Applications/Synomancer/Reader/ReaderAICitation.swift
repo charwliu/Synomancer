@@ -63,7 +63,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     }
 }
 
-struct ReaderAITextPassage: Equatable {
+struct ReaderAITextPassage: Equatable, Sendable {
     let text: String
     var citation: ReaderAICitationTarget? = nil
 }
@@ -136,7 +136,9 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
 
     static func marker(for number: Int) -> String { "[[S\(number)]]" }
 
-    private static let references = try! NSRegularExpression(pattern: #"\[\[S([0-9]{1,5})\]\]"#)
+    private static let references = try! NSRegularExpression(pattern: #"\[\[S([0-9]{1,9})\]\]"#)
+    private static let maximumReferences = 24
+    private static let maximumReferenceNumber = 999_999_999
     private static let precedingQuote = try! NSRegularExpression(pattern: #"(?:“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)")\s*[.!?。！？]?\s*$"#)
 
     let verified: ReaderAICitationTarget?
@@ -153,11 +155,18 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
     }
 
     init(document: ReaderMarkdownDocument, passages: [ReaderAITextPassage]) {
+        let numbered = Dictionary(uniqueKeysWithValues: passages.prefix(ReaderAIBookSearch.maximumPassages).enumerated().map {
+            ($0.offset + 1, $0.element)
+        })
+        self.init(document: document, numberedPassages: numbered)
+    }
+
+    init(document: ReaderMarkdownDocument, numberedPassages: [Int: ReaderAITextPassage]) {
         let text = document.text as NSString
         var sources: [Int: (ReaderAICitationTarget, String)] = [:]
-        for (index, passage) in passages.prefix(ReaderAIBookSearch.maximumPassages).enumerated() {
+        for (number, passage) in numberedPassages where (1...Self.maximumReferenceNumber).contains(number) {
             if let target = passage.citation, target.isValid, target.matches(passage.text) {
-                sources[index + 1] = (target, ReaderEPUBAnchor.normalize(passage.text))
+                sources[number] = (target, ReaderEPUBAnchor.normalize(passage.text))
             }
         }
         var supported: Set<Int> = []
@@ -190,7 +199,8 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
                 }
             }
         }
-        let accepted = supported.subtracting(mismatched).sorted().compactMap { number in
+        let valid = supported.subtracting(mismatched)
+        let accepted = valid.sorted().prefix(Self.maximumReferences).compactMap { number in
             sources[number].map { Reference(number: number, target: $0.0) }
         }
         // Older builds validate the first reference with the aggregate mismatch flag.
@@ -198,16 +208,16 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
         verified = first?.target
         let rest = first == nil ? accepted : Array(accepted.dropFirst())
         additional = rest.isEmpty ? nil : rest
-        hasUnsupportedText = unsupported || accepted.isEmpty
+        hasUnsupportedText = unsupported || accepted.isEmpty || valid.count > accepted.count
         hasMismatchedQuote = !mismatched.isEmpty
     }
 
     func isValid(for markdown: String) -> Bool {
         let citations = verifiedReferences
         let numbers = citations.map(\.number)
-        return (verified == nil || !hasMismatchedQuote) && numbers.count <= ReaderAIBookSearch.maximumPassages
+        return (verified == nil || !hasMismatchedQuote) && numbers.count <= Self.maximumReferences
             && Set(numbers).count == numbers.count && citations.allSatisfy { reference in
-                (1...ReaderAIBookSearch.maximumPassages).contains(reference.number)
+                (1...Self.maximumReferenceNumber).contains(reference.number)
                     && reference.target.isValid && markdown.contains(Self.marker(for: reference.number))
             }
     }

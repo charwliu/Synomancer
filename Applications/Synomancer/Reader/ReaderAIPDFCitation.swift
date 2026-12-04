@@ -7,6 +7,35 @@ struct ReaderAIPDFOCRPassage: Sendable {
 }
 
 enum ReaderAIPDFCitation {
+    static func summaryContents(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String],
+                                recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
+        try Task.checkCancellation()
+        guard !document.isLocked, document.allowsCopying, pageIDs.indices.contains(index),
+              (0..<document.pageCount).contains(index), let page = document.page(at: index) else { return .missing }
+        let raw = (page.string ?? "") as NSString
+        let ranges = ReaderAIBookSummary.partitions(in: raw).filter {
+            !raw.substring(with: NSRange($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        var passages: [ReaderAITextPassage] = []
+        for range in ranges {
+            try Task.checkCancellation()
+            if range.upperBound <= page.numberOfCharacters, let selection = page.selection(for: NSRange(range)),
+               let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs) {
+                passages.append(passage)
+            }
+        }
+        let nativeComplete = passages.count == ranges.count
+        let ocr = recognizedPassages(recognized, on: page, pageID: pageIDs[index])
+        let ocrPassages = ocr.compactMap {
+            recognizedText([$0], in: document, index: index, fingerprint: fingerprint, pageIDs: pageIDs)
+        }
+        passages += ocrPassages
+        if nativeComplete && ((completedOCR && ocrPassages.count == ocr.count) || (!ranges.isEmpty && ocr.isEmpty)) {
+            return .init(coverage: .complete, passages: passages)
+        }
+        return passages.isEmpty ? .missing : .init(coverage: .partial, passages: passages)
+    }
+
     static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage,
                                    pageID: String) -> [ReaderAIPDFOCRPassage] {
         let crop = page.bounds(for: .cropBox)

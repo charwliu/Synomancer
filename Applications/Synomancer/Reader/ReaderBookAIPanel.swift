@@ -5,6 +5,91 @@ extension EnvironmentValues {
     @Entry var readerBookAI: ReaderBookAIWorkspace? = nil
 }
 
+private struct ReaderAISummaryPreview: View {
+    @State var prepared: ReaderAIBookSummary.Prepared
+    let modelName: String
+    let destination: ReaderBookAIConversation.Destination
+    let refresh: @MainActor () async throws -> ReaderAIBookSummary.Prepared
+    let submit: (ReaderAIBookSummary.Prepared, Bool) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var allowingPartial = false
+    @State private var refreshTask: Task<Void, Never>?
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Summarize Book").font(.headline)
+                    Text(prepared.source.title).textSelection(.enabled)
+                    Text(modelName).font(.subheadline)
+                    if case .external(let model) = destination {
+                        Text(model.endpoint.absoluteString).font(.caption).textSelection(.enabled)
+                        Text("The covered text will be sent to this address in batches.")
+                    }
+                    Divider()
+                    Text(prepared.source.kind.label).font(.subheadline.weight(.semibold))
+                    coverage("Read in full", .complete)
+                    coverage("Read in part", .partial)
+                    coverage("Unavailable", .missing)
+                    if !prepared.isComplete {
+                        Toggle("Summarize the available text", isOn: $allowingPartial)
+                        Button("Check Coverage Again") { checkCoverage() }
+                            .disabled(refreshTask != nil)
+                    }
+                    if refreshTask != nil { ProgressView("Checking text") }
+                    if !prepared.hasText {
+                        Text(ReaderAIBookSummary.Failure.noReadableText.localizedDescription)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let error { Text(error).font(.caption).foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+            }
+            .frame(minHeight: 180, idealHeight: 360)
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                Button("Summarize") {
+                    submit(prepared, allowingPartial)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!prepared.hasText || (!prepared.isComplete && !allowingPartial) || refreshTask != nil)
+            }
+            .padding(16)
+        }
+        .frame(idealWidth: 490)
+        .onDisappear { refreshTask?.cancel() }
+    }
+
+    private func coverage(_ title: LocalizedStringKey, _ status: ReaderAIBookSummary.Coverage) -> some View {
+        let ranges = prepared.ranges(status)
+        return HStack(alignment: .top, spacing: 8) {
+            Text(title)
+            Text(ranges.isEmpty ? String(localized: "None") : ranges).textSelection(.enabled)
+        }
+    }
+
+    private func checkCoverage() {
+        error = nil
+        refreshTask = Task {
+            defer { refreshTask = nil }
+            do {
+                let refreshed = try await refresh()
+                try Task.checkCancellation()
+                prepared = refreshed
+                allowingPartial = false
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+        }
+    }
+}
+
 @MainActor
 final class ReaderBookAIWorkspace {
     typealias Key = ReaderAIConversationSource
@@ -55,13 +140,28 @@ final class ReaderBookAIConversation {
         var history: ReaderAIQuestion.PriorTurn { .init(question: question, excerpt: excerpt, answer: answer.markdown) }
     }
 
+    fileprivate struct RequestContext {
+        let owner: UUID
+        let draftQuestion: String
+        let draftSelection: ReaderAITextPassage?
+        let generation: Int?
+        let parentID: UUID?
+    }
+
     struct Submission {
-        fileprivate let owner: UUID
-        fileprivate let draftQuestion: String
-        fileprivate let draftSelection: ReaderAITextPassage?
-        fileprivate let generation: Int?
-        fileprivate let parentID: UUID?
+        fileprivate let context: RequestContext
         let question: ReaderAIQuestion
+    }
+
+    struct SummarySubmission {
+        fileprivate let context: RequestContext
+        let prepared: ReaderAIBookSummary.Prepared
+    }
+
+    private struct Response {
+        let answer: ReaderAIAnswer
+        let citations: ReaderAICitationReview
+        var excerpt: String? = nil
     }
 
     enum Destination {
@@ -85,6 +185,7 @@ final class ReaderBookAIConversation {
     private(set) var pendingTurn: ReaderAIRecordedTurn?
     private(set) var clearing = false
     private(set) var requestScope: ReaderAICurrentText.Scope?
+    private(set) var summaryProgress: (completed: Int, total: Int)?
     private var refreshID = UUID()
     private var requestID: UUID?
     @ObservationIgnored private var request: Task<Void, Never>?
@@ -172,68 +273,97 @@ final class ReaderBookAIConversation {
                                               history: turns.suffix(4).map(\.history),
                                               citableSelection: selectedPassage, currentText: currentText,
                                               bookPassages: bookPassages) else { return nil }
-        return Submission(owner: id, draftQuestion: question, draftSelection: selectedPassage,
-                          generation: history?.generation, parentID: selectedTurnID, question: prepared)
+        return Submission(context: requestContext(), question: prepared)
+    }
+
+    func prepareSummary(_ prepared: ReaderAIBookSummary.Prepared) -> SummarySubmission? {
+        guard canSend else { return nil }
+        return SummarySubmission(context: requestContext(), prepared: prepared)
+    }
+
+    private func requestContext() -> RequestContext {
+        RequestContext(owner: id, draftQuestion: question, draftSelection: selectedPassage,
+                       generation: history?.generation, parentID: selectedTurnID)
     }
 
     @discardableResult
     func send(_ submission: Submission, to destination: Destination) -> Task<Void, Never>? {
-        guard submission.owner == id, canSend, submission.generation == history?.generation,
-              submission.parentID == selectedTurnID else { return nil }
-        if case .external = destination, isPrivate { return nil }
         let submitted = submission.question
-        let messages = submitted.messages.map { LocalChatMessage(role: $0.role, content: $0.content) }
+        return run(submission.context, to: destination, scope: submitted.currentScope, consumesDraft: true) { generate in
+            let text = try await generate(submitted.messages, 2_048)
+            guard let answer = ReaderAIAnswer(completedMessage: text, question: submitted.question) else { return nil }
+            let citations = ReaderAICitationReview(document: answer.document, passages: submitted.citationPassages)
+            return Response(answer: answer, citations: citations, excerpt: submitted.currentScope == nil ? submitted.excerpt : nil)
+        }
+    }
+
+    @discardableResult
+    func summarize(_ submission: SummarySubmission, to destination: Destination, allowingPartial: Bool) -> Task<Void, Never>? {
+        let prepared = submission.prepared
+        let question = String(localized: "Summarize This Book")
+        let scope = ReaderAICurrentText.Scope(label: String(localized: "Book Summary"), isPartial: !prepared.isComplete)
+        let task = run(submission.context, to: destination, scope: scope, consumesDraft: false) { generate in
+            let result = try await ReaderAIBookSummary.summarize(prepared, allowingPartial: allowingPartial, question: question,
+                progress: { completed, total in self.summaryProgress = (completed, total) }, generate: generate)
+            return Response(answer: result.answer, citations: result.citations)
+        }
+        if task != nil { summaryProgress = (0, prepared.source.units.count) }
+        return task
+    }
+
+    private func run(_ context: RequestContext, to destination: Destination, scope: ReaderAICurrentText.Scope?,
+                     consumesDraft: Bool,
+                     operation: @escaping @MainActor (ReaderAIBookSummary.Generate) async throws -> Response?) -> Task<Void, Never>? {
+        guard context.owner == id, canSend, context.generation == history?.generation,
+              context.parentID == selectedTurnID else { return nil }
+        if case .external = destination, isPrivate { return nil }
         let id = UUID()
         requestID = id
-        requestScope = submitted.currentScope
+        requestScope = scope
         feedback = nil
         let task = Task {
             defer {
                 if requestID == id {
                     requestID = nil
                     requestScope = nil
+                    summaryProgress = nil
                     request = nil
                 }
             }
             do {
-                try Task.checkCancellation()
-                if let source, let generation = submission.generation {
-                    guard let library, accountRevision == ReaderCloudController.shared.libraryRevision,
-                          try await library.aiConversationGeneration(source) == generation else {
-                        throw ReaderAIConversationError.changed
+                let response = try await operation { input, limit in
+                    try await self.validateRequest(id, generation: context.generation)
+                    let messages = input.map { LocalChatMessage(role: $0.role, content: $0.content) }
+                    let result: LocalChatResult
+                    switch destination {
+                    case .local(let modelID):
+                        result = try await ChatGenerationService.generate(modelID: modelID, provider: .mlx, messages: messages,
+                                                                          maxLocalTokens: limit, reuseLocalPromptCache: !self.isPrivate,
+                                                                          onUpdate: { _, _ in })
+                    case .external(let model):
+                        result = try await model.generate(messages: messages)
                     }
                     try Task.checkCancellation()
-                    guard requestID == id, accountRevision == ReaderCloudController.shared.libraryRevision else { return }
+                    if !consumesDraft && result.finishReason == "length" { throw ReaderAIBookSummary.Failure.incompleteOutput }
+                    return result.text
                 }
-                let answer: LocalChatResult
-                switch destination {
-                case .local(let modelID):
-                    answer = try await ChatGenerationService.generate(modelID: modelID, provider: .mlx, messages: messages,
-                                                                     reuseLocalPromptCache: !isPrivate,
-                                                                     onUpdate: { _, _ in })
-                case .external(let model):
-                    answer = try await model.generate(messages: messages)
-                }
-                try Task.checkCancellation()
-                guard requestID == id else { return }
-                guard let completed = ReaderAIAnswer(completedMessage: answer.text, question: submitted.question) else {
+                try await validateRequest(id, generation: context.generation)
+                guard let response else {
                     feedback = String(localized: "The model did not produce an answer.")
                     return
                 }
-                let citations = ReaderAICitationReview(document: completed.document, passages: submitted.citationPassages)
-                if let source, let generation = submission.generation {
-                    let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: submission.parentID,
-                                                      createdAt: .now, question: completed.question, answer: completed.markdown,
-                                                      citations: citations, currentScope: submitted.currentScope)
+                if let source, let generation = context.generation {
+                    let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: context.parentID,
+                                                      createdAt: .now, question: response.answer.question, answer: response.answer.markdown,
+                                                      citations: response.citations, currentScope: scope)
                     pendingTurn = record
                     try await save(record)
                 } else {
-                    let excerpt = submitted.currentScope == nil ? submitted.excerpt : nil
-                    turns.append(Turn(excerpt: excerpt, answer: completed, citations: citations, currentScope: submitted.currentScope))
+                    turns.append(Turn(excerpt: response.excerpt, answer: response.answer, citations: response.citations, currentScope: scope))
                 }
-                guard requestID == id, !Task.isCancelled else { return }
-                if question.utf8.elementsEqual(submission.draftQuestion.utf8) { question = "" }
-                if selectedPassage == submission.draftSelection { selectedPassage = nil }
+                guard requestID == id, !Task.isCancelled, consumesDraft else { return }
+                if question.utf8.elementsEqual(context.draftQuestion.utf8) { question = "" }
+                if selectedPassage == context.draftSelection { selectedPassage = nil }
             } catch {
                 if case ReaderAIConversationError.changed = error { await refresh() }
                 if requestID == id, !Task.isCancelled, !(error is CancellationError) { feedback = error.localizedDescription }
@@ -241,6 +371,19 @@ final class ReaderBookAIConversation {
         }
         request = task
         return task
+    }
+
+    private func validateRequest(_ id: UUID, generation: Int?) async throws {
+        try Task.checkCancellation()
+        guard requestID == id else { throw CancellationError() }
+        if let source, let generation {
+            guard let library, accountRevision == ReaderCloudController.shared.libraryRevision,
+                  try await library.aiConversationGeneration(source) == generation else {
+                throw ReaderAIConversationError.changed
+            }
+            guard requestID == id, accountRevision == ReaderCloudController.shared.libraryRevision else { throw CancellationError() }
+            try Task.checkCancellation()
+        }
     }
 
     func retryPendingSave() {
@@ -297,6 +440,7 @@ final class ReaderBookAIConversation {
     func stop() {
         requestID = nil
         requestScope = nil
+        summaryProgress = nil
         request?.cancel()
         request = nil
     }
@@ -324,6 +468,7 @@ struct ReaderBookAIPanel: View {
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
     var readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])? = nil
+    var readSummarySource: (@MainActor () async throws -> ReaderAIBookSummary.Source)? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
 
     private var access: ReaderAIPDFAccess {
@@ -352,6 +497,7 @@ struct ReaderBookAIPanel: View {
                     readSelection: readSelection,
                     readCurrentText: readCurrentText,
                     readBookPassages: readBookPassages,
+                    readSummarySource: readSummarySource,
                     openCitation: openCitation
                 )
                 .accessibilityIdentifier("BookAI")
@@ -381,6 +527,7 @@ struct ReaderSourceAIPanel: View {
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
     var readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])? = nil
+    var readSummarySource: (@MainActor () async throws -> ReaderAIBookSummary.Source)? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
     var appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)? = nil
 
@@ -395,7 +542,7 @@ struct ReaderSourceAIPanel: View {
         Group {
             if let active, active.id == conversationID {
                 ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
-                                   readCurrentText: readCurrentText, readBookPassages: readBookPassages,
+                                   readCurrentText: readCurrentText, readBookPassages: readBookPassages, readSummarySource: readSummarySource,
                                    openCitation: openCitation, appendToNote: appendToNote)
                     .id(active.id)
             } else {
@@ -435,21 +582,32 @@ private struct ReaderSourceAIChat: View {
         let save: @MainActor (String, UUID, UUID) async throws -> Void
     }
 
+    private struct SummaryPreview: Identifiable {
+        let id = UUID()
+        let submission: ReaderBookAIConversation.SummarySubmission
+        let destination: ReaderBookAIConversation.Destination
+        let modelName: String
+    }
+
     let source: ReaderAISource
     @Bindable var conversation: ReaderBookAIConversation
     let readSelection: (() async -> ReaderAITextPassage?)?
     let readCurrentText: (() -> ReaderAICurrentText?)?
     let readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])?
+    let readSummarySource: (@MainActor () async throws -> ReaderAIBookSummary.Source)?
     let openCitation: ((ReaderAICitationTarget) async -> Bool)?
     let appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
     @State private var selectionRequest: Task<Void, Never>?
     @State private var citationRequest: Task<Void, Never>?
     @State private var bookSearchRequest: Task<Void, Never>?
+    @State private var summaryPreparation: Task<Void, Never>?
+    @State private var preparingCoverage: (completed: Int, total: Int)?
     @State private var searchesBook = false
     @State private var models = LanguageModelStore.shared
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
+    @State private var summaryPreview: SummaryPreview?
     @State private var confirmingClear = false
 
     private var availableModels: [LanguageModelSD] {
@@ -514,10 +672,31 @@ private struct ReaderSourceAIChat: View {
                 conversation.send(request.submission, to: .external(request.model))
             }
         }
+        .sheet(item: $summaryPreview) { preview in
+            ReaderAISummaryPreview(
+                prepared: preview.submission.prepared, modelName: preview.modelName, destination: preview.destination,
+                refresh: {
+                    guard let readSummarySource else { throw ReaderAIBookSummary.Failure.sourceChanged }
+                    let source = try await readSummarySource()
+                    guard source.fingerprint == preview.submission.prepared.source.fingerprint else {
+                        throw ReaderAIBookSummary.Failure.sourceChanged
+                    }
+                    return try await ReaderAIBookSummary.prepare(source)
+                },
+                submit: { prepared, partial in
+                    let submission = ReaderBookAIConversation.SummarySubmission(context: preview.submission.context, prepared: prepared)
+                    conversation.summarize(submission, to: preview.destination, allowingPartial: partial)
+                }
+            )
+        }
         .confirmationDialog("Clear This Conversation?", isPresented: $confirmingClear, titleVisibility: .visible) {
             Button("Clear Conversation", role: .destructive) { Task { await conversation.clearHistory() } }
         }
-        .onChange(of: conversation.history?.generation) { _, _ in externalRequest = nil }
+        .onChange(of: conversation.history?.generation) { _, _ in
+            externalRequest = nil
+            summaryPreview = nil
+            summaryPreparation?.cancel()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             Task { await conversation.refresh() }
         }
@@ -525,6 +704,8 @@ private struct ReaderSourceAIChat: View {
             selectionRequest?.cancel()
             citationRequest?.cancel()
             bookSearchRequest?.cancel()
+            summaryPreparation?.cancel()
+            summaryPreview = nil
             externalRequest = nil
         }
         .task { await conversation.refresh() }
@@ -601,7 +782,7 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func sendQuestion() {
-        guard let model = selectedModel, conversation.canSend, bookSearchRequest == nil else { return }
+        guard let model = selectedModel, conversation.canSend, bookSearchRequest == nil, summaryPreparation == nil else { return }
         var currentText: ReaderAICurrentText?
         if conversation.selectedPassage == nil {
             if searchesBook, let readBookPassages {
@@ -662,6 +843,42 @@ private struct ReaderSourceAIChat: View {
         }
     }
 
+    private func prepareSummary() {
+        guard let readSummarySource, let model = selectedModel, conversation.canSend,
+              summaryPreparation == nil, bookSearchRequest == nil else { return }
+        let destination: ReaderBookAIConversation.Destination
+        do {
+            if model.provider == .mlx { destination = .local(modelID: model.requestModelID) }
+            else if !conversation.isPrivate, let external = try ReaderAIExternalModel(model: model) { destination = .external(external) }
+            else { return }
+        } catch {
+            conversation.feedback = error.localizedDescription
+            return
+        }
+        let modelName = model.displayName
+        let generation = conversation.history?.generation
+        conversation.feedback = nil
+        summaryPreparation = Task {
+            defer {
+                summaryPreparation = nil
+                preparingCoverage = nil
+            }
+            do {
+                let source = try await readSummarySource()
+                let prepared = try await ReaderAIBookSummary.prepare(source) { completed, total in
+                    preparingCoverage = (completed, total)
+                }
+                try Task.checkCancellation()
+                guard conversation.history?.generation == generation, let submission = conversation.prepareSummary(prepared) else { return }
+                summaryPreview = SummaryPreview(submission: submission, destination: destination, modelName: modelName)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, !conversation.closed { conversation.feedback = error.localizedDescription }
+            }
+        }
+    }
+
     private func scopeLabel(_ scope: ReaderAICurrentText.Scope) -> some View {
         Group {
             if scope.isPartial { Text("\(scope.label) · Partial text") }
@@ -679,6 +896,10 @@ private struct ReaderSourceAIChat: View {
             if conversation.isPrivate {
                 Text("Protected PDF. This chat runs on this device and is cleared when closed.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if readSummarySource != nil {
+                Button("Summarize Book", systemImage: "book") { prepareSummary() }
+                    .disabled(!conversation.canSend || selectedModel == nil || bookSearchRequest != nil || summaryPreparation != nil)
             }
             if let excerpt = conversation.excerpt {
                 HStack {
@@ -711,6 +932,16 @@ private struct ReaderSourceAIChat: View {
                 }
             }
             if let feedback = conversation.feedback { Text(feedback).font(.caption).foregroundStyle(.secondary) }
+            if let progress = preparingCoverage {
+                ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
+                    Text("Checking text (\(progress.completed) of \(progress.total))").font(.caption)
+                }
+            } else if let progress = conversation.summaryProgress {
+                ProgressView(value: Double(progress.completed), total: Double(max(1, progress.total))) {
+                    if progress.completed == progress.total { Text("Combining summaries").font(.caption) }
+                    else { Text("Summarizing (\(progress.completed) of \(progress.total))").font(.caption) }
+                }
+            }
             if !conversation.isPrivate, conversation.history == nil {
                 Button("Reload Conversation") { Task { await conversation.refresh() } }
             }
@@ -725,7 +956,9 @@ private struct ReaderSourceAIChat: View {
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
                     .disabled(conversation.running || conversation.clearing || bookSearchRequest != nil)
-                if let bookSearchRequest {
+                if let summaryPreparation {
+                    Button("Stop", systemImage: "stop.circle", action: summaryPreparation.cancel).labelStyle(.iconOnly)
+                } else if let bookSearchRequest {
                     Button("Stop", systemImage: "stop.circle", action: bookSearchRequest.cancel).labelStyle(.iconOnly)
                 } else if conversation.running {
                     Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
