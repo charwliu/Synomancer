@@ -98,6 +98,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     var canGoBack: Bool { !back.isEmpty }
     var canGoForward: Bool { !forward.isEmpty }
+    var readingOffset: Int? { address?.offset }
     var canGoToPreviousPage: Bool { pageIndex > 0 || neighbor(forward: false) != nil }
     var canGoToNextPage: Bool { pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil }
     var fixedPagePoint: ReaderPagePoint? {

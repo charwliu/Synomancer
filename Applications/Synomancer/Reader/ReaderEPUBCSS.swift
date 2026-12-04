@@ -102,7 +102,7 @@ struct ReaderEPUBCSS {
 
     private static let properties: Set<String> = ["font-family", "font-size", "font-style", "font-weight", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "line-height", "letter-spacing", "text-align",
-        "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "height",
+        "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "min-width", "height",
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",

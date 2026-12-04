@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBMath(in: root)
+        try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -2488,6 +2489,93 @@ struct ReaderLibraryTests {
                 (0..<buffer.width).contains { x in pixels[y * buffer.bytesPerRow + x * 4] < 120 }
             }
         }
+    }
+
+    private static func checkNativeEPUBTables(in root: URL) throws {
+        let tall = (1...54).map { String(format: "Ledger line %03d", $0) }.joined(separator: "<br/>")
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+          <p id="before">The table follows this paragraph.</p>
+          <table id="ledger" style="min-width: 700px; width: 720px">
+            <caption id="caption">December ledger</caption>
+            <thead>
+              <tr><th id="site" rowspan="2" scope="col">Station</th><th id="totals" colspan="2" scope="colgroup">Measured totals</th>
+                <th id="remarks" rowspan="2" scope="col">Remarks</th></tr>
+              <tr><th id="actual" scope="col">Actual</th><th scope="col">Expected</th></tr>
+            </thead>
+            <tbody>
+              <tr><th id="batch" rowspan="2" scope="rowgroup">Batch A</th><td id="first">42</td><td>100</td>
+                <td id="tall" style="min-width: 250px">\(tall)</td></tr>
+              <tr><td>95</td><td>96</td><td id="second" headers="batch remarks">42</td></tr>
+            </tbody>
+            <tbody>
+              <tr><th id="overflow" rowspan="0" scope="rowgroup">Batch B</th><td colspan="2">Merged value</td><td>One</td></tr>
+              <tr><td colspan="2">Single row continuation</td><td>Two</td></tr>
+            </tbody>
+          </table>
+          <p id="after">Reading continues after the ledger.</p>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native table fixture", chapterMarkup: markup)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let table = ReaderEPUBTable.read(chapter).first!
+        precondition(table.columnCount == 4 && table.rowCount == 6 && table.headerCount == 2)
+        func cell(_ id: String) -> ReaderEPUBTable.Cell { table.cells.first { $0.element.id == id }! }
+        precondition(cell("totals").columns == 1..<3 && cell("site").rows == 0..<2)
+        precondition(cell("batch").rows == 2..<4 && cell("overflow").rows == 4..<6)
+        precondition(cell("second").column == 3 && table.headings(for: cell("second")).map(\.element.id) == ["remarks", "batch"])
+        let second = cell("second").element.range
+        let first = cell("first").element.range
+        let anchor = ReaderEPUBAnchor.location(in: chapter, range: second, revision: "table", spineID: "chapter", sectionCount: 1)!
+        precondition(anchor.quote == "42" && ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "table") == second)
+        let encoded = try JSONEncoder().encode(anchor)
+        let otherDevice = try JSONDecoder().decode(ReaderLocation.self, from: encoded)
+
+        for (size, font) in [(CGSize(width: 310, height: 330), 100), (CGSize(width: 460, height: 350), 140)] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
+            let pageIndices = layout.pages.indices.filter { layout.pages[$0].table != nil }
+            precondition(pageIndices.count > 3)
+            precondition(layout.pages[pageIndices[0]].table!.needsHorizontalScroll)
+            precondition(layout.pages[pageIndices[0]].table!.fragment.cells.contains { $0.caption && !$0.repeatHeading })
+            precondition(layout.visibleText(onPage: pageIndices[0]).contains("Ledger line 001"))
+            precondition(layout.pages[pageIndices[1]].table!.fragment.cells.filter(\.repeatHeading).count >= 3)
+            for pageIndex in pageIndices {
+                let fragment = layout.pages[pageIndex].table!.fragment
+                precondition(fragment.cells.allSatisfy { cell in
+                    cell.lines.allSatisfy { $0.bounds.minY >= cell.rect.minY - 0.01 && $0.bounds.maxY <= cell.rect.maxY + 0.01 }
+                }, "A continuation clipped a cell line")
+            }
+            let visible = pageIndices.map { layout.visibleText(onPage: $0) }.joined(separator: "\n")
+            precondition(visible.components(separatedBy: "Measured totals").count == 2)
+            precondition(visible.contains("Single row continuation"))
+            for number in 1...54 {
+                let item = String(format: "Ledger line %03d", number)
+                precondition(visible.components(separatedBy: item).count == 2, "Missing or duplicated \(item)")
+            }
+            let before = layout.pageIndex(forSelector: chapter.selector(for: chapter.element(withFragment: "before")!.range)!)!
+            let after = layout.pageIndex(forSelector: chapter.selector(for: chapter.element(withFragment: "after")!.range)!)!
+            precondition(before < pageIndices[0] && after > pageIndices.last!)
+            let secondPage = layout.pageIndex(forLogicalOffset: second.lowerBound)!
+            let firstPage = layout.pageIndex(forLogicalOffset: first.lowerBound)!
+            precondition(secondPage > firstPage && layout.tableSelectionRects(for: first, onPage: secondPage).isEmpty)
+            precondition(layout.pageIndex(forSelector: otherDevice.selector!) == secondPage)
+            let page = layout.pages[secondPage].table!
+            let selection = layout.tableSelectionRects(for: second, onPage: secondPage).first!
+            let hitPoint = CGPoint(x: selection.midX, y: selection.midY)
+            precondition(selection.minX > page.frame.width)
+            precondition(layout.tableHit(at: hitPoint, onPage: secondPage).map { second.contains($0.logicalOffset) || $0.logicalOffset == second.upperBound } == true)
+            precondition(layout.tableCell(at: hitPoint, onPage: secondPage)?.source.id == "second")
+            let offset = layout.tableScrollOffset(for: second.lowerBound, onPage: secondPage)!
+            precondition(offset > 0 && (offset..<offset + page.frame.width).contains(hitPoint.x))
+            let item = page.fragment.cells.first { $0.source.id == "second" }!
+            precondition(layout.tableCellText(item) == "Remarks, Batch A, 42")
+            let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
+            layout.drawTable(onPage: secondPage, in: buffer, selection: second, highlights: [])
+            precondition(FormulaBitmap.hasInk(buffer: buffer))
+        }
+        print("Native EPUB table grid, multi-row headings, merged cells, oversized row fragments, right-column hits and CFI round-trip passed")
     }
 
     private static func checkNativeEPUBFixedPages(in root: URL) throws {

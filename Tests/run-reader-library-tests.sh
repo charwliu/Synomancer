@@ -20,7 +20,7 @@ PLIST
 sources=(
     ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
-    ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpread ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
+    ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderMarkupScanner
     ReaderMOBI6Markup ReaderMOBI6Publication

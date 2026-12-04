@@ -15,26 +15,74 @@ struct ReaderEPUBPageView: View {
     var onSelection: ((Range<Int>?) -> Void)?
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
+    var tableFocus: Int?
+    @State private var tableScroll = ScrollPosition()
+
+    private var table: ReaderEPUBLayout.TablePage? {
+        layout.pages.indices.contains(index) ? layout.pages[index].table : nil
+    }
 
     var body: some View {
         if layout.pages.indices.contains(index) {
             let size = layout.pages[index].size
-            ReaderEPUBPlatformPage(page: self)
-                .frame(width: size.width, height: size.height)
-                .accessibilityActions {
-                    ForEach(layout.expandableFormulas(onPage: index)) { formula in
-                        Button(formula.formula.description) { onOpenFormula?(formula) }
-                    }
+            if let table {
+                ZStack(alignment: .topLeading) {
+                    Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
+                        .onTapGesture { onBlankHit?() }
+                    tableContent(table)
+                        .position(x: table.frame.midX, y: table.frame.midY)
                 }
+                .frame(width: size.width, height: size.height)
+            } else {
+                platformPage(size: size)
+            }
         }
     }
 
+    private func platformPage(size: CGSize) -> some View {
+        ReaderEPUBPlatformPage(page: self)
+            .frame(width: size.width, height: size.height)
+            .accessibilityActions {
+                ForEach(layout.expandableFormulas(onPage: index)) { formula in
+                    Button(formula.formula.description) { onOpenFormula?(formula) }
+                }
+            }
+    }
+
+    @ViewBuilder
+    private func tableContent(_ table: ReaderEPUBLayout.TablePage) -> some View {
+        let size = CGSize(width: table.fragment.width, height: table.fragment.height)
+        if table.needsHorizontalScroll {
+            ScrollView(.horizontal) { accessibleTable(size: size, table: table) }
+                .frame(width: table.frame.width, height: size.height)
+                .scrollPosition($tableScroll)
+                .onChange(of: tableFocus, initial: true) { _, focus in
+                    if let focus, let x = layout.tableScrollOffset(for: focus, onPage: index) {
+                        tableScroll.scrollTo(x: x)
+                    }
+                }
+        } else {
+            accessibleTable(size: size, table: table)
+        }
+    }
+
+    private func accessibleTable(size: CGSize, table: ReaderEPUBLayout.TablePage) -> some View {
+        platformPage(size: size)
+            .accessibilityElement(children: .contain)
+            .accessibilityChildren {
+                ForEach(table.fragment.cells.filter { !$0.repeatHeading && !$0.lines.isEmpty }, id: \.source.path) { cell in
+                    Text(layout.tableCellText(cell))
+                }
+            }
+    }
+
     fileprivate func draw(in context: CGContext) {
-        layout.draw(page: index, in: context, selection: selection, highlights: highlights)
+        if table != nil { layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights) }
+        else { layout.draw(page: index, in: context, selection: selection, highlights: highlights) }
     }
 
     fileprivate func hit(_ point: CGPoint) {
-        if let formula = layout.formula(at: point, onPage: index), formula.canExpand {
+        if let formula = formula(at: point), formula.canExpand {
             onOpenFormula?(formula)
             return
         }
@@ -46,16 +94,22 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func textHit(_ point: CGPoint) -> ReaderEPUBLayout.Hit? {
-        layout.hit(at: point, onPage: index)
+        table == nil ? layout.hit(at: point, onPage: index) : layout.tableHit(at: point, onPage: index)
+    }
+
+    private func formula(at point: CGPoint) -> ReaderEPUBLayout.EmbeddedFormula? {
+        table == nil ? layout.formula(at: point, onPage: index) : layout.tableFormula(at: point, onPage: index)
     }
 
     fileprivate func word(at point: CGPoint) -> Range<Int>? {
-        if let formula = layout.formula(at: point, onPage: index) { return formula.formula.range }
+        if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
         let text = layout.chapter.text.string as NSString
         guard text.length > 0 else { return nil }
-        let position = min(hit.logicalOffset, text.length - 1)
-        let window = text.rangeOfComposedCharacterSequences(for: NSRange(max(0, position - 128)..<min(text.length, position + 128)))
+        let bounds = table.flatMap { _ in layout.tableCell(at: point, onPage: index)?.source.range } ?? 0..<text.length
+        guard !bounds.isEmpty else { return nil }
+        let position = min(hit.logicalOffset, bounds.upperBound - 1)
+        let window = text.rangeOfComposedCharacterSequences(for: NSRange(max(bounds.lowerBound, position - 128)..<min(bounds.upperBound, position + 128)))
         let context = text.substring(with: window)
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = context

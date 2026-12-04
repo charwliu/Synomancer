@@ -36,7 +36,7 @@ struct ReaderEPUBReadingSurface: View {
         #if os(macOS)
         .background {
             ReaderTrackpadPageInput(enabled: acceptsArrows && (session.fixed ? fixedFitsHorizontally : pageMode),
-                                    canTurn: { session.selectedLocation == nil }, turn: session.turnWithArrow)
+                                    canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
         }
         #endif
     }
@@ -46,6 +46,7 @@ struct ReaderEPUBReadingSurface: View {
         if layout === session.layout {
             page.selection = session.selection
             page.highlights = session.highlights
+            if index == session.pageIndex { page.tableFocus = session.readingOffset }
         } else { page.highlights = session.highlights(in: layout.chapter) }
         page.onTextHit = { session.tap($0, on: layout, point: $1) }
         page.onGraphicalLink = { session.tapLink($0, on: layout, point: $1) }
@@ -53,11 +54,17 @@ struct ReaderEPUBReadingSurface: View {
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
         page.onSelection = { session.select($0, on: layout) }
-        if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode {
+        if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode,
+           layout.pages[index].table?.needsHorizontalScroll != true {
             page.onSwipe = { session.turnWithArrow($0) }
         }
-        if pageMode, !session.fixed, session.curlsPages { page.curlRight = session.pageTurnRight }
+        if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
         return page
+    }
+
+    private var currentTableScrolls: Bool {
+        guard let layout = session.layout, layout.pages.indices.contains(session.pageIndex) else { return false }
+        return layout.pages[session.pageIndex].table?.needsHorizontalScroll == true
     }
 
     private func continuous(_ layout: ReaderEPUBLayout) -> some View {
