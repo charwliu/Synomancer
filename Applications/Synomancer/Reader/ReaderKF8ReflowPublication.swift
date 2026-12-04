@@ -15,7 +15,7 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
         self.book = book
         let hasLinearSections = book.sections.contains(where: \.isLinear)
         spine = book.sections.enumerated().map { index, section in
-            .kindle(index: index, id: "kf8:1:\(book.headerRecord):\(section.id)",
+            .kindle(index: index, id: book.spineID(of: section),
                     mediaType: "application/xhtml+xml", isLinear: section.isLinear || !hasLinearSections)
         }
     }
@@ -38,8 +38,11 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
             }
             return ReaderEPUBReference(href: href, from: reference.path)
         }
-        try builder.read(raw.markup(), publicationLanguage: language)
-        return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil, kindle: raw)
+        let markup = try raw.markup()
+        let textSource = try ReaderKF8TextSource.read(bodyIn: markup, bytes: raw.bytes, encoding: raw.encoding)
+        try builder.read(markup, publicationLanguage: language)
+        return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
+                              kindle: raw, kindleText: textSource)
     }
 
     func navigation() throws -> ReaderEPUBPackage.Navigation {

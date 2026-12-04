@@ -73,6 +73,7 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var sectionProgression: Double?
     var reachedPublicationEnd: Bool?
     var pagePoint: ReaderPagePoint?
+    var kf8Source: ReaderKF8SourceRange?
 
     var mayHaveTruncatedQuote: Bool {
         guard let quote else { return false }
@@ -80,6 +81,22 @@ struct ReaderLocation: Codable, Equatable, Sendable {
         // Before quoteExtent, a selection stored at most 768 UTF-16 units.
         return quoteExtent.map { $0.length > count } ?? (count == 768)
     }
+}
+
+struct ReaderKF8SourcePoint: Codable, Equatable, Sendable {
+    // Offsets refer to the decompressed original text stream and the original
+    // skeleton or fragment, respectively, before inserting fragment markup.
+    let originalByte: Int
+    let fragmentID: Int?
+    let byteInPart: Int
+
+    var fragmentByte: Int? { fragmentID == nil ? nil : byteInPart }
+}
+
+struct ReaderKF8SourceRange: Codable, Equatable, Sendable {
+    var version = 1
+    let start: ReaderKF8SourcePoint
+    let end: ReaderKF8SourcePoint?
 }
 
 struct ReaderQuoteExtent: Codable, Equatable, Sendable {

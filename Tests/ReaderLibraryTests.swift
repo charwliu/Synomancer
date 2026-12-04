@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBAnchors(in: root)
+        try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
         header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
@@ -2979,6 +2980,15 @@ struct ReaderLibraryTests {
             precondition(book.sections.count == 2 && book.outline.count == 2)
             try checkKF8Chapter(book, at: 0, hash: firstHash)
             try checkKF8Chapter(book, at: 1, hash: "327f4d9d948ae8500e71a53eb1da5f1e73a190d69f5e0c0502c4e32b45cf7460")
+            let reflow = try ReaderKF8ReflowPublication(file: url)
+            let chapter = try reflow.chapter(at: 0)
+            let passage = (chapter.text.string as NSString).range(of: "This is a sample for testing libmobi project.")
+            precondition(passage.location != NSNotFound)
+            let range = passage.location..<NSMaxRange(passage)
+            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "kindlegen",
+                                                   spineID: reflow.spine[0].resource.id, sectionCount: reflow.spine.count)
+            precondition(anchor?.kf8Source?.end != nil)
+            precondition(anchor.flatMap { ReaderEPUBAnchor.resolve($0, in: chapter, revision: "kindlegen") } == range)
             let imported = try await library.importBook(from: url)
             precondition(imported.format == .mobi)
         }
@@ -3449,12 +3459,47 @@ struct ReaderLibraryTests {
                                       chapterMarkup: chapter.replacingOccurrences(of: "%E8%84%9A%E6%B3%A8%E4%B8%80", with: "note-one"),
                                       notesMarkup: notes.replacingOccurrences(of: "脚注一", with: "note-one"))
             let kindle = try kindleFixture(source, converter: converter)
-            try checkNativeKF8Footnote(kindle)
+            try await checkNativeKF8Footnote(kindle)
             try await checkFootnoteNavigation(kindle)
         }
     }
 
-    private static func checkNativeKF8Footnote(_ url: URL) throws {
+    private static func checkKF8TextSource() throws {
+        let bytes = Data("""
+        <html xmlns="http://www.w3.org/1999/xhtml"><head/><body><p>甲🙂乙&amp;丙<!--gap--><![CDATA[丁]]><em>戊</em>己</p></body></html>
+        """.utf8)
+        let root = try ReaderEPUBMarkup.readChapter(bytes, mediaType: "application/xhtml+xml")
+        let lexical = try ReaderKF8TextSource.read(bodyIn: root, bytes: bytes, encoding: .utf8)
+        let path = [4, 2, 1]
+        let thirdCharacter = bytes.range(of: Data("乙".utf8))!.lowerBound
+        let ampersand = bytes.range(of: Data("&amp;".utf8))!
+        let cdata = bytes.range(of: Data("丁".utf8))!.lowerBound
+        let comment = bytes.range(of: Data("<!--gap-->".utf8))!.lowerBound
+        precondition(lexical?.byte(at: .init(path: path, offset: 3), affinity: .after) == thirdCharacter)
+        precondition(lexical?.byte(at: .init(path: path, offset: 2), affinity: .after) == nil)
+        precondition(lexical?.point(at: thirdCharacter + 1, affinity: .after) == nil)
+        precondition(lexical?.byte(at: .init(path: path, offset: 4), affinity: .after) == ampersand.lowerBound)
+        precondition(lexical?.point(at: ampersand.upperBound, affinity: .before)?.offset == 5)
+        precondition(lexical?.point(at: ampersand.lowerBound + 1, affinity: .after) == nil)
+        precondition(lexical?.byte(at: .init(path: path, offset: 6), affinity: .after) == cdata)
+        precondition(lexical?.byte(at: .init(path: path, offset: 6), affinity: .before) == comment)
+
+        let authored = "<html><head></head><body><p>café&copy; &#128512;</p></body></html>"
+        let cp1252 = authored.data(using: .windowsCP1252)!
+        let html = try ReaderEPUBMarkup.readChapter(Data(authored.utf8), mediaType: "text/html")
+        let windows = try ReaderKF8TextSource.read(bodyIn: html, bytes: cp1252, encoding: .windows1252)
+        precondition(windows?.byte(at: .init(path: path, offset: 3), affinity: .after) == cp1252.firstIndex(of: 233))
+        let numericEntity = cp1252.range(of: Data("&#128512;".utf8))!
+        precondition(windows?.point(at: numericEntity.upperBound, affinity: .before)?.offset == 8)
+        var different = bytes
+        different[ampersand.lowerBound] = 65
+        let mismatch = try ReaderKF8TextSource.read(bodyIn: root, bytes: different, encoding: .utf8)
+        precondition(mismatch == nil)
+        print("KF8 UTF-16 byte mapping passed for astral characters, entities, markup gaps, CDATA and Windows-1252")
+    }
+
+    @MainActor
+    private static func checkNativeKF8Footnote(_ url: URL) async throws {
         let file = try ReaderKindleFile(file: url)
         let book = try ReaderKF8Publication(file: file)
         let publication = try ReaderKF8ReflowPublication(file: url)
@@ -3493,6 +3538,33 @@ struct ReaderLibraryTests {
                                                      sectionCount: publication.spine.count)!
             let restored = ReaderEPUBAnchor.resolve(location, in: note, revision: "kindle")
             precondition(location.spineID?.hasPrefix("kf8:1:0:") == true && restored == offset..<offset)
+            let expectedText = chapter.bytes.range(of: Data("The exact footnote target.".utf8))!
+            let expectedStart = book.source(at: .init(section: target.section, byte: expectedText.lowerBound))
+            precondition(expectedStart?.fragmentID != nil && location.kf8Source?.start == expectedStart && location.kf8Source?.end == nil)
+            let longRange = (range.lowerBound - 10_000)..<(range.upperBound + 6_000)
+            let annotation = ReaderEPUBAnchor.location(in: note, range: longRange, revision: "kindle",
+                                                       spineID: location.spineID!, sectionCount: publication.spine.count)!
+            precondition(annotation.kf8Source?.start.fragmentID != nil && annotation.kf8Source?.end?.fragmentID != nil)
+            precondition(annotation.kf8Source?.start.fragmentID != annotation.kf8Source?.end?.fragmentID)
+            var restoredAnnotation = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(annotation))
+            precondition(restoredAnnotation == annotation)
+            restoredAnnotation.selector = nil
+            precondition(ReaderEPUBAnchor.resolve(restoredAnnotation, in: note, revision: "kindle") == longRange)
+            var unsupported = location
+            unsupported.kf8Source?.version = 2
+            unsupported.selector = nil
+            precondition(ReaderEPUBAnchor.resolve(unsupported, in: note, revision: "kindle") == offset..<offset)
+            let repeated = (note.text.string as NSString).range(of: "A paragraph set before the reference.")
+            let repeatedRange = repeated.location..<NSMaxRange(repeated)
+            var ambiguous = ReaderEPUBAnchor.location(in: note, range: repeatedRange, revision: "kindle",
+                                                      spineID: location.spineID!, sectionCount: publication.spine.count)!
+            ambiguous.prefix = nil
+            ambiguous.suffix = nil
+            precondition(ambiguous.kf8Source != nil && ReaderEPUBAnchor.resolve(ambiguous, in: note, revision: "kindle") == repeatedRange)
+            ambiguous.kf8Source?.version = 2
+            precondition(ReaderEPUBAnchor.resolve(ambiguous, in: note, revision: "kindle") == nil)
+            try await checkKF8StoredAnchors(file: url, section: target.section, position: location, annotation: annotation,
+                                            expectedPoint: offset..<offset, expectedSelection: longRange)
             for (width, textSize) in [(420.0, 100), (680.0, 160)] {
                 var appearance = ReaderWebAppearance(columns: .single)
                 appearance.textSize = textSize
@@ -3501,10 +3573,41 @@ struct ReaderLibraryTests {
                 let page = layout.pageIndex(forLogicalOffset: offset)!
                 precondition(layout.visibleText(onPage: page).contains("The exact footnote target."))
             }
-            print("Native KF8 footnote kept its original fragment byte and remained visible after Core Text reflow")
+            print("Native KF8 saved both original fragment endpoints, verified full quotations and restored after Core Text reflow")
             return
         }
         preconditionFailure("Native KF8 chapter did not contain the footnote reference")
+    }
+
+    @MainActor
+    private static func checkKF8StoredAnchors(file: URL, section: Int, position: ReaderLocation, annotation: ReaderLocation,
+                                              expectedPoint: Range<Int>, expectedSelection: Range<Int>) async throws {
+        let root = file.deletingLastPathComponent().appending(path: "KF8 Source Anchor Library")
+        let library = ReaderLibrary(root: root.appending(path: "Origin"))
+        let book = try await library.importBook(from: file)
+        var savedPosition = position
+        savedPosition.publicationRevision = book.id
+        var savedAnnotation = annotation
+        savedAnnotation.publicationRevision = book.id
+        _ = try await library.savePosition(savedPosition, for: book.id, reachedEnd: false)
+        let bookmark = ReaderBookmark(bookID: book.id, location: savedPosition, title: "Source byte bookmark")
+        try await library.addBookmark(bookmark)
+        let mark = ReaderTextMark(bookID: book.id, location: savedAnnotation, color: .yellow)
+        try await library.saveTextMark(mark)
+
+        let replica = ReaderLibrary(root: root.appending(path: "Replica"))
+        let changes = try await library.pendingCloudChanges()
+        try await replica.stageCloudChanges(changes.map { .init(change: $0, systemFields: Data([1])) })
+        _ = try await replica.advanceCloudCheckpoint("kf8-source", to: Data([1]))
+        let receivedFile = try await replica.installCloudFile(file, for: book)
+        let replicaBook = try await replica.snapshot()
+        let replicaMarks = try await replica.textMarks(for: book.id)
+        precondition(replicaBook.books.first?.location == savedPosition && replicaBook.bookmarks == [bookmark])
+        precondition(replicaMarks == [mark])
+        let received = try ReaderKF8ReflowPublication(file: receivedFile).chapter(at: section)
+        precondition(ReaderEPUBAnchor.resolve(replicaBook.bookmarks[0].location, in: received, revision: book.id) == expectedPoint)
+        precondition(ReaderEPUBAnchor.resolve(replicaMarks[0].location, in: received, revision: book.id) == expectedSelection)
+        print("KF8 source endpoints survived SQLite storage, catalog replication and opening the received original")
     }
 
     @MainActor

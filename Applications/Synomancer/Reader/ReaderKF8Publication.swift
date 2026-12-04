@@ -8,12 +8,6 @@ struct ReaderKF8Publication: Sendable {
         let byte: Int
     }
 
-    struct SourcePosition: Equatable, Sendable {
-        let originalByte: Int
-        let fragmentID: Int?
-        let fragmentByte: Int?
-    }
-
     struct OutlineItem: Sendable {
         let id: Int
         let parent: Int?
@@ -32,6 +26,8 @@ struct ReaderKF8Publication: Sendable {
     struct Chapter: Sendable {
         let bytes: Data
         let encoding: ReaderKindleFile.Encoding
+        let spineID: String
+        fileprivate let skeletonStart: Int
         fileprivate let segments: [Segment]
 
         var text: String { encoding.decode(bytes) }
@@ -45,6 +41,30 @@ struct ReaderKF8Publication: Sendable {
         }
 
         var firstFragmentByte: Int? { segments.first { $0.fragment != nil }?.reconstructedStart }
+
+        func source(at byte: Int, affinity: ReaderEPUBAffinity) -> ReaderKF8SourcePoint? {
+            guard (0...bytes.count).contains(byte),
+                  let segment = segments.first(where: {
+                      byte < $0.reconstructedEnd || (affinity == .before && byte == $0.reconstructedEnd)
+                  }) ?? segments.last else { return nil }
+            return segment.sourcePoint(at: byte, skeletonStart: skeletonStart)
+        }
+
+        func reconstructedByte(at point: ReaderKF8SourcePoint, affinity: ReaderEPUBAffinity) -> Int? {
+            var boundary: Int?
+            for segment in segments where segment.fragment?.id == point.fragmentID {
+                let source = segment.source
+                let start = segment.fragment?.source.lowerBound ?? skeletonStart
+                guard (source.lowerBound...source.upperBound).contains(point.originalByte),
+                      point.originalByte - start == point.byteInPart else { continue }
+                let byte = segment.reconstructedStart + point.originalByte - source.lowerBound
+                if affinity == .before ? point.originalByte > source.lowerBound : point.originalByte < source.upperBound {
+                    return byte
+                }
+                boundary = byte
+            }
+            return boundary
+        }
 
         func markup() throws -> ReaderEPUBMarkup.Node {
             do {
@@ -64,6 +84,12 @@ struct ReaderKF8Publication: Sendable {
         var reconstructedStart: Int = 0
 
         var reconstructedEnd: Int { reconstructedStart + source.count }
+
+        func sourcePoint(at byte: Int, skeletonStart: Int) -> ReaderKF8SourcePoint {
+            let original = source.lowerBound + byte - reconstructedStart
+            return ReaderKF8SourcePoint(originalByte: original, fragmentID: fragment?.id,
+                                        byteInPart: original - (fragment?.source.lowerBound ?? skeletonStart))
+        }
     }
 
     fileprivate struct Fragment: Sendable {
@@ -127,8 +153,11 @@ struct ReaderKF8Publication: Sendable {
             let start = segment.source.lowerBound - section.source.lowerBound
             result.append(source[start..<(start + segment.source.count)])
         }
-        return Chapter(bytes: result, encoding: file.encoding, segments: section.segments)
+        return Chapter(bytes: result, encoding: file.encoding, spineID: spineID(of: section),
+                       skeletonStart: section.source.lowerBound, segments: section.segments)
     }
+
+    func spineID(of section: Section) -> String { "kf8:1:\(headerRecord):\(section.id)" }
 
     func location(for link: String) -> Location? {
         let components = link.split(separator: ":", omittingEmptySubsequences: false)
@@ -138,16 +167,14 @@ struct ReaderKF8Publication: Sendable {
         return Self.location(fragment: id, offset: offset, in: fragments)
     }
 
-    func source(at location: Location) -> SourcePosition? {
+    func source(at location: Location) -> ReaderKF8SourcePoint? {
         guard sections.indices.contains(location.section) else { return nil }
         let section = sections[location.section]
         guard (0...section.byteCount).contains(location.byte),
               let segment = section.segments.first(where: { location.byte < $0.reconstructedEnd }) ?? section.segments.last else {
             return nil
         }
-        let byte = segment.source.lowerBound + location.byte - segment.reconstructedStart
-        return SourcePosition(originalByte: byte, fragmentID: segment.fragment?.id,
-                              fragmentByte: segment.fragment.map { byte - $0.source.lowerBound })
+        return segment.sourcePoint(at: location.byte, skeletonStart: section.source.lowerBound)
     }
 
     func resource(for reference: String, limit: Int = 48 * 1024 * 1024) throws -> Data? {

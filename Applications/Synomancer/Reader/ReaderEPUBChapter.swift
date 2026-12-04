@@ -37,11 +37,12 @@ struct ReaderEPUBChapter: Sendable {
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]
     private let kindle: ReaderKF8Publication.Chapter?
+    private let kindleText: ReaderKF8TextSource?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, elements: [Element],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?,
-                     kindle: ReaderKF8Publication.Chapter?) {
+                     kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
         self.reference = reference
@@ -51,6 +52,7 @@ struct ReaderEPUBChapter: Sendable {
         self.imagePage = imagePage
         self.viewport = viewport
         self.kindle = kindle
+        self.kindleText = kindleText
         elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         var fragments: [String: Int] = [:]
         for (index, element) in elements.enumerated() {
@@ -92,6 +94,36 @@ struct ReaderEPUBChapter: Sendable {
 
     private static let kindleMarker = try! NSRegularExpression(
         pattern: #"\s(id|name|aid)\s*=\s*(?:"([^"]*)"|'([^']*)')"#, options: .caseInsensitive)
+
+    func sourceRange(for range: Range<Int>, spineID: String) -> ReaderKF8SourceRange? {
+        guard let kindle, kindle.spineID == spineID, let kindleText else { return nil }
+        func endpoint(_ offset: Int, affinity: ReaderEPUBAffinity) -> ReaderKF8SourcePoint? {
+            guard text.isScalarBoundary(offset), let point = text.sourcePoint(at: offset, affinity: affinity),
+                  let byte = kindleText.byte(at: point, affinity: affinity) else { return nil }
+            return kindle.source(at: byte, affinity: affinity)
+        }
+        guard let start = endpoint(range.lowerBound, affinity: .after) else { return nil }
+        let end = range.isEmpty ? nil : endpoint(range.upperBound, affinity: .before)
+        guard range.isEmpty || end != nil else { return nil }
+        let source = ReaderKF8SourceRange(start: start, end: end)
+        return logicalRange(for: source, spineID: spineID) == range ? source : nil
+    }
+
+    func logicalRange(for source: ReaderKF8SourceRange, spineID: String?) -> Range<Int>? {
+        guard source.version == 1, let kindle, kindle.spineID == spineID, let kindleText else { return nil }
+        func offset(_ source: ReaderKF8SourcePoint, affinity: ReaderEPUBAffinity) -> Int? {
+            guard let byte = kindle.reconstructedByte(at: source, affinity: affinity),
+                  let point = kindleText.point(at: byte, affinity: affinity),
+                  let offset = text.logicalOffset(of: point, affinity: affinity), text.isScalarBoundary(offset),
+                  let boundary = text.sourcePoint(at: offset, affinity: affinity),
+                  kindleText.byte(at: boundary, affinity: affinity) == byte else { return nil }
+            return offset
+        }
+        guard let start = offset(source.start, affinity: .after) else { return nil }
+        guard let end = source.end else { return start..<start }
+        guard let finish = offset(end, affinity: .before), start < finish else { return nil }
+        return start..<finish
+    }
 
     func selector(for range: Range<Int>) -> String? {
         guard text.isScalarBoundary(range.lowerBound), text.isScalarBoundary(range.upperBound),
@@ -181,9 +213,9 @@ struct ReaderEPUBChapterBuilder {
     }
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
-                         kindle: ReaderKF8Publication.Chapter? = nil) -> ReaderEPUBChapter {
+                         kindle: ReaderKF8Publication.Chapter? = nil, kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements,
-                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, kindle: kindle)
+                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, kindle: kindle, kindleText: kindleText)
     }
 
     private static let blocks: Set<String> = [

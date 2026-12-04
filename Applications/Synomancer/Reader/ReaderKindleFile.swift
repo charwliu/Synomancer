@@ -23,12 +23,13 @@ struct ReaderKindleFile: Sendable {
             case .windows1252:
                 if let decoded = String(data: bytes, encoding: .windowsCP1252) { return decoded }
                 // The five unassigned values are retained as control characters, as in the web reader.
-                let scalars = bytes.map { byte in
-                    Unicode.Scalar((0x80...0x9F).contains(byte)
-                                   ? Self.windowsExtensions[Int(byte) - 0x80] : UInt32(byte))!
-                }
+                let scalars = bytes.map(Self.windowsScalar)
                 return String(String.UnicodeScalarView(scalars))
             }
+        }
+
+        static func windowsScalar(_ byte: UInt8) -> Unicode.Scalar {
+            Unicode.Scalar((0x80...0x9F).contains(byte) ? windowsExtensions[Int(byte) - 0x80] : UInt32(byte))!
         }
 
         private static let windowsExtensions: [UInt32] = [

@@ -14,6 +14,7 @@ enum ReaderEPUBAnchor {
         let progress = length == 0 ? 0 : Double(offset) / Double(length)
         var result = ReaderLocation(selector: selector, resource: chapter.reference.path, spineID: spineID,
                                     selectorVersion: 1, publicationRevision: revision)
+        result.kf8Source = chapter.sourceRange(for: range, spineID: spineID)
         if range.isEmpty {
             let end = min(length, offset + min(1024, length - offset))
             result.quote = slice(normalize(text.substring(with: NSRange(offset..<end))) as NSString, 0..<200)
@@ -39,9 +40,17 @@ enum ReaderEPUBAnchor {
         let original = anchor.publicationRevision == nil || anchor.publicationRevision == revision
         let quote = normalize(anchor.quote ?? "")
         let text = chapter.text.string as NSString
-        if original, anchor.selectorVersion ?? 1 == 1, let selector = anchor.selector,
-           let range = chapter.logicalRange(for: selector), verifies(range, in: text, anchor: anchor, quote: quote) {
-            return range
+        if original {
+            let structural: Range<Int>?
+            if let source = anchor.kf8Source {
+                structural = anchor.publicationRevision == revision
+                    ? chapter.logicalRange(for: source, spineID: anchor.spineID) : nil
+            } else if anchor.selectorVersion ?? 1 == 1, let selector = anchor.selector {
+                structural = chapter.logicalRange(for: selector)
+            } else {
+                structural = nil
+            }
+            if let structural, verifies(structural, in: text, anchor: anchor, quote: quote) { return structural }
         }
         guard !quote.isEmpty, anchor.quoteExtent != nil || anchor.quote?.utf16.count != legacyLimit else { return nil }
         guard let range = uniqueMatch(quote, in: chapter.text.string, anchor: anchor) else { return nil }
