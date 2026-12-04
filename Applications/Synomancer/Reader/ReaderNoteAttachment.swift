@@ -53,8 +53,8 @@ struct ReaderNoteAttachmentReference: Identifiable, Equatable, Sendable {
         self.sourceOffset = sourceOffset
     }
 
-    func matches(_ attachment: ReaderNoteAttachment, noteID: UUID) -> Bool {
-        id == attachment.id && filename == attachment.filename && noteID == attachment.noteID
+    func matches(_ attachment: ReaderNoteAttachment) -> Bool {
+        id == attachment.id && filename == attachment.filename
     }
 
     static func read(_ markdown: String) -> [Self] {

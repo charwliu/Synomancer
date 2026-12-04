@@ -113,6 +113,29 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 
     private static let maximumParents = 128
 
+    static func recoveredNoteID(for revisionID: UUID) -> UUID {
+        deterministicUUID(Data("reader-recovered-note/1/\(revisionID.uuidString)".utf8))
+    }
+
+    init(recovering original: Self) {
+        noteID = Self.recoveredNoteID(for: original.id)
+        id = Self.deterministicUUID(Data("reader-recovered-revision/1/\(original.id.uuidString)".utf8))
+        parents = []
+        title = original.title
+        createdAt = original.createdAt
+        modifiedAt = original.modifiedAt
+        formatVersion = original.formatVersion
+        source = original.source
+        sourceLength = original.sourceLength
+        sourceDigest = original.sourceDigest
+        blocks = original.blocks
+        aiAnswerBlocks = original.aiAnswerBlocks
+        excerpts = original.excerpts
+        appendHistory = nil
+        gitCommit = nil
+        privateNote = original.privateNote
+    }
+
     private static func mergeID(noteID: UUID, base: UUID, operations: [UUID]) -> UUID {
         // The domain identifies the merge format. UUID fields are fixed at 16 bytes; the list has its own length.
         var key = Data("reader-note-append-merge/1".utf8)

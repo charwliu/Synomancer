@@ -69,7 +69,7 @@ extension ReaderNoteRevision {
         }
         let quotations = (excerpts ?? []).map { "\($0.draft.bookTitle)\n\($0.draft.quote)" }
         let filenames = references.map { reference in
-            if let attachment = attachments[reference.id], reference.matches(attachment, noteID: noteID) {
+            if let attachment = attachments[reference.id], reference.matches(attachment) {
                 return "\(attachment.filename)\n\(attachment.name)"
             }
             return reference.filename

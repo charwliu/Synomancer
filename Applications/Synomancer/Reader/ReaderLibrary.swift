@@ -717,7 +717,9 @@ actor ReaderLibrary {
         guard target.isValid, case .note(let anchor) = target.anchor else {
             throw ReaderAINoteCitationError.passageUnavailable
         }
-        guard let revision = try store().read(.noteRevision, id: anchor.revisionID.uuidString, as: ReaderNoteRevision.self) else {
+        let database = try store()
+        guard try database.notePhase(anchor.noteID) != .retired,
+              let revision = try database.read(.noteRevision, id: anchor.revisionID.uuidString, as: ReaderNoteRevision.self) else {
             throw ReaderAINoteCitationError.noteUnavailable
         }
         try revision.validate()
@@ -1762,8 +1764,9 @@ actor ReaderLibrary {
         try personalNoteShelf().notes
     }
 
-    func noteAttachments(_ noteID: UUID) throws -> [ReaderNoteAttachment] {
-        try store().read(.noteAttachment, as: ReaderNoteAttachment.self).filter { $0.noteID == noteID }
+    func noteAttachments(_ noteID: UUID, including references: [ReaderNoteAttachmentReference] = []) throws -> [ReaderNoteAttachment] {
+        let ids = Set(references.map(\.id))
+        return try store().read(.noteAttachment, as: ReaderNoteAttachment.self).filter { $0.noteID == noteID || ids.contains($0.id) }
     }
 
     func noteAttachment(_ id: UUID) throws -> ReaderNoteAttachment? {
@@ -1794,6 +1797,7 @@ actor ReaderLibrary {
                                                name: filename, revision: try .advancing())
         let database = try store()
         let updated = try database.transaction {
+            guard try database.notePhase(base.noteID) == .active else { throw ReaderNoteError.unavailable }
             guard let saved = try database.read(.noteRevision, id: base.id.uuidString, as: ReaderNoteRevision.self),
                   saved == base else { throw ReaderNoteError.versionsChanged }
             var markdown = base.source
@@ -1873,12 +1877,12 @@ actor ReaderLibrary {
         guard !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
         let account = partitionRevision
         let workspace = try ReaderBackupWorkspace()
-        let catalog = try Dictionary(uniqueKeysWithValues: noteAttachments(revision.noteID).map { ($0.id, $0) })
+        let catalog = try Dictionary(uniqueKeysWithValues: noteAttachments(revision.noteID, including: references).map { ($0.id, $0) })
         var unavailable = Set<String>()
         var copied = Set<UUID>()
         for reference in references {
             try Task.checkCancellation()
-            guard let attachment = catalog[reference.id], reference.matches(attachment, noteID: revision.noteID) else {
+            guard let attachment = catalog[reference.id], reference.matches(attachment) else {
                 unavailable.insert(reference.filename)
                 continue
             }
@@ -1921,20 +1925,90 @@ actor ReaderLibrary {
         let query = ReaderSearchText.normalize(query)
         guard !query.isEmpty, !visibleRevisions.isEmpty else { return [] }
         let database = try store()
-        let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
+        let notes = try personalNoteShelf().notes
         return try database.searchPersonalNotes(query, revisions: notes.flatMap(\.versions), visible: visibleRevisions)
     }
 
     func personalNoteShelf() throws -> ReaderNoteShelf {
         let database = try store()
-        let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
-        return try ReaderNoteShelf(notes: notes, notebooks: database.read(.notebook, as: ReaderNotebook.self),
+        let history = Dictionary(grouping: try database.read(.noteRevision, as: ReaderNoteRevision.self), by: \.noteID)
+        let notes = try ReaderPersonalNote.grouped(history.values.flatMap { $0 })
+        let states = try Dictionary(uniqueKeysWithValues: database.read(.noteLifecycle, as: ReaderNoteLifecycle.self).map { ($0.noteID, $0) })
+        let active = notes.filter { (states[$0.id]?.phase ?? .active) == .active }
+        let trash = notes.filter { states[$0.id]?.phase == .trashed }.sorted {
+            (states[$0.id]?.changedAt ?? .distantPast, $0.id.uuidString) > (states[$1.id]?.changedAt ?? .distantPast, $1.id.uuidString)
+        }
+        let recoveries = notes.compactMap { note -> ReaderPersonalNote? in
+            guard let state = states[note.id], state.phase == .retired, let revisions = history[note.id] else { return nil }
+            let drafts = state.recoverableVersions(note.versions, history: revisions).filter {
+                history[ReaderNoteRevision.recoveredNoteID(for: $0.id)] == nil
+            }
+            return drafts.isEmpty ? nil : ReaderPersonalNote(id: note.id, versions: drafts)
+        }
+        return try ReaderNoteShelf(notes: active, trashed: trash, recoveries: recoveries,
+                                   notebooks: database.read(.notebook, as: ReaderNotebook.self),
                                    placements: database.read(.notePlacement, as: ReaderNotePlacement.self),
                                    tags: database.read(.noteTag, as: ReaderNoteTag.self),
                                    links: database.read(.noteTagLink, as: ReaderNoteTagLink.self),
                                    pins: database.read(.notePin, as: ReaderNotePin.self),
                                    attachmentRevisions: Set(database.read(.noteAttachment, as: ReaderNoteAttachment.self)
                                     .map { $0.revision.id }))
+    }
+
+    func trashPersonalNote(_ id: UUID) throws {
+        try setPersonalNotePhase(id, from: .active, to: .trashed)
+    }
+
+    func restoreTrashedPersonalNote(_ id: UUID) throws {
+        try setPersonalNotePhase(id, from: .trashed, to: .active)
+    }
+
+    func retirePersonalNote(_ id: UUID) throws {
+        try setPersonalNotePhase(id, from: .trashed, to: .retired)
+    }
+
+    private func setPersonalNotePhase(_ id: UUID, from expected: ReaderNoteLifecycle.Phase,
+                                      to phase: ReaderNoteLifecycle.Phase) throws {
+        let database = try store()
+        try database.transaction {
+            let previous = try database.read(.noteLifecycle, id: id.uuidString, as: ReaderNoteLifecycle.self)
+            if previous?.phase == phase { return }
+            guard (previous?.phase ?? .active) == expected else { throw ReaderNoteError.unavailable }
+            let shelf = try personalNoteShelf()
+            let notes = expected == .active ? shelf.notes : shelf.trashed
+            guard let note = notes.first(where: { $0.id == id }) else { throw ReaderNoteError.unavailable }
+            let seen = phase == .retired ? note.versions.flatMap { version -> [UUID] in
+                if case .merge = version.appendHistory { return version.parents }
+                return [version.id]
+            } : []
+            let state = ReaderNoteLifecycle(noteID: id, phase: phase, changedAt: .now,
+                                            frontier: Set(seen).sorted { $0.uuidString < $1.uuidString },
+                                            revision: try .advancing(after: previous?.revision))
+            guard state.isValid else { throw ReaderNoteError.tooLarge }
+            if phase == .active,
+               let placement = try database.read(.notePlacement, id: id.uuidString, as: ReaderNotePlacement.self),
+               let notebook = try database.read(.notebook, id: placement.notebookID.uuidString, as: ReaderNotebook.self),
+               notebook.redirect != nil {
+                try setNotePlacement(id, notebookID: ReaderNotebook.defaultID, in: database)
+            }
+            try database.save(state, kind: .noteLifecycle, id: id.uuidString)
+        }
+    }
+
+    func restorePersonalNoteDraft(_ revisionID: UUID, from noteID: UUID) throws -> UUID {
+        let database = try store()
+        return try database.transaction {
+            guard let original = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self),
+                  original.noteID == noteID else { throw ReaderNoteError.unavailable }
+            let copy = ReaderNoteRevision(recovering: original)
+            if try database.read(.noteRevision, id: copy.id.uuidString, as: ReaderNoteRevision.self) != nil { return copy.noteID }
+            let shelf = try personalNoteShelf()
+            guard let recovery = shelf.recoveries.first(where: { $0.id == noteID }),
+                  recovery.versions.contains(where: { $0.id == revisionID }) else { throw ReaderNoteError.unavailable }
+            try saveNoteRevision(copy, in: database)
+            try setNotePlacement(copy.noteID, notebookID: recovery.notebookID, in: database)
+            return copy.noteID
+        }
     }
 
     func createNotebook(_ title: String) throws -> ReaderNotebook {
@@ -2079,6 +2153,7 @@ actor ReaderLibrary {
                           tagID: UUID? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
+            guard try baseID != nil || database.notePhase(noteID) == .active else { throw ReaderNoteError.unavailable }
             if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
                 guard saved.noteID == noteID, saved.title == title, saved.source == source,
                       aiAnswer.map({ saved.aiAnswerBlocks?.contains($0) == true }) ?? true

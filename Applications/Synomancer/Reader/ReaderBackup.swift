@@ -57,7 +57,7 @@ struct ReaderBackupCatalog: Sendable {
         var books: [ReaderBook] = []
         var revisions: [ReaderPDFRevision] = []
         var attachments: [ReaderNoteAttachment] = []
-        var attachmentReferences: [UUID: [ReaderNoteAttachmentReference]] = [:]
+        var attachmentReferences: [ReaderNoteAttachmentReference] = []
         var editions: [ReaderDerivedEPUB] = []
         var collections = Set<String>()
         var membership: [ReaderCollectionEntry] = []
@@ -115,12 +115,12 @@ struct ReaderBackupCatalog: Sendable {
             case .noteRevision:
                 let revision = try decoder.decode(ReaderNoteRevision.self, from: record.payload)
                 notes.insert(revision.noteID)
-                attachmentReferences[revision.noteID, default: []].append(contentsOf: ReaderNoteAttachmentReference.read(revision.markdown))
+                attachmentReferences.append(contentsOf: ReaderNoteAttachmentReference.read(revision.markdown))
             case .noteAttachment:
                 let attachment = try decoder.decode(ReaderNoteAttachment.self, from: record.payload)
                 organizedNotes.insert(attachment.noteID)
                 attachments.append(attachment)
-            case .bookmark, .pdfMark, .textMark, .notebook:
+            case .bookmark, .pdfMark, .textMark, .notebook, .noteLifecycle:
                 break
             }
         }
@@ -139,11 +139,9 @@ struct ReaderBackupCatalog: Sendable {
             labels[edition.file.fingerprint] = "\(book.title) — \(edition.converter)"
         }
         let attachmentsByID = Dictionary(uniqueKeysWithValues: attachments.map { ($0.id, $0) })
-        var missing: [String] = attachmentReferences.flatMap { noteID, references in
-            references.compactMap { reference in
-                if let attachment = attachmentsByID[reference.id], reference.matches(attachment, noteID: noteID) { return nil }
-                return reference.filename
-            }
+        var missing: [String] = attachmentReferences.compactMap { reference in
+            if let attachment = attachmentsByID[reference.id], reference.matches(attachment) { return nil }
+            return reference.filename
         }
         for attachment in attachments {
             let file = attachment.file
@@ -250,7 +248,7 @@ struct ReaderBackupCatalog: Sendable {
                     }
                 }
             case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement,
-                 .noteTag, .noteTagLink, .notePin, .noteAttachment:
+                 .noteTag, .noteTagLink, .notePin, .noteAttachment, .noteLifecycle:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

@@ -12,7 +12,7 @@ import UIKit
 
 struct ReaderPersonalNotesView: View {
     private enum Scope: Hashable {
-        case all, conflicts, privateNotes, notebook(UUID)
+        case all, conflicts, privateNotes, notebook(UUID), recentlyDeleted, recoveredDrafts
 
         var title: LocalizedStringKey {
             switch self {
@@ -20,6 +20,8 @@ struct ReaderPersonalNotesView: View {
             case .conflicts: "Multiple Versions"
             case .privateNotes: "Private Notes"
             case .notebook: "Notebook"
+            case .recentlyDeleted: "Recently Deleted"
+            case .recoveredDrafts: "Recovered Drafts"
             }
         }
     }
@@ -31,6 +33,10 @@ struct ReaderPersonalNotesView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var library: ReaderLibrary?
     @State private var notes: [ReaderPersonalNote] = []
+    @State private var trashedNotes: [ReaderPersonalNote] = []
+    @State private var recoveredDrafts: [ReaderPersonalNote] = []
+    @State private var deletionRequest: ReaderPersonalNote?
+    @State private var archivedNotePreview: ReaderCitedNote?
     @State private var notebooks = [ReaderNotebook.defaultNotebook]
     @State private var notebookRequest: ReaderNotebookEditor.Request?
     @State private var tags: [ReaderNoteTag] = []
@@ -69,7 +75,13 @@ struct ReaderPersonalNotesView: View {
                 .navigationTitle("Notes")
                 .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 265)
         } content: {
-            noteList
+            Group {
+                if scope == .recentlyDeleted || scope == .recoveredDrafts {
+                    archivedNotes
+                } else {
+                    noteList
+                }
+            }
                 .navigationTitle(scopeTitle)
                 .navigationSplitViewColumnWidth(min: 225, ideal: 285, max: 405)
         } detail: {
@@ -85,6 +97,7 @@ struct ReaderPersonalNotesView: View {
             if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
             }
+            if scope == .recentlyDeleted || scope == .recoveredDrafts { showsAI = false }
         }
         .onChange(of: selectedTagID) { _, _ in
             if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
@@ -101,6 +114,7 @@ struct ReaderPersonalNotesView: View {
             ReaderNoteTagEditor(request: request, apply: updateTag)
         }
         .sheet(item: $savedSearchPassage) { ReaderCitedNoteView(passage: $0) }
+        .sheet(item: $archivedNotePreview) { ReaderCitedNoteView(passage: $0) }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
         .task(id: searchRequest) { [request = searchRequest] in
@@ -118,6 +132,15 @@ struct ReaderPersonalNotesView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
+        }
+        .confirmationDialog("Permanently Delete Note?", isPresented: Binding(
+            get: { deletionRequest != nil }, set: { if !$0 { deletionRequest = nil } }),
+            titleVisibility: .visible, presenting: deletionRequest) { note in
+            Button("Delete Permanently", role: .destructive) {
+                editOrganization { try await $0.retirePersonalNote(note.id) }
+            }
+        } message: { note in
+            Text(note.displayTitle)
         }
     }
 
@@ -153,6 +176,14 @@ struct ReaderPersonalNotesView: View {
                 }
                 NavigationLink(value: Scope.conflicts) {
                     Label(Scope.conflicts.title, systemImage: "exclamationmark.circle")
+                }
+                NavigationLink(value: Scope.recentlyDeleted) {
+                    Label(Scope.recentlyDeleted.title, systemImage: "trash")
+                }
+                if !recoveredDrafts.isEmpty {
+                    NavigationLink(value: Scope.recoveredDrafts) {
+                        Label(Scope.recoveredDrafts.title, systemImage: "arrow.counterclockwise")
+                    }
                 }
             }
             Section {
@@ -225,6 +256,47 @@ struct ReaderPersonalNotesView: View {
             }
             .padding(10)
             .background(.bar)
+        }
+    }
+
+    @ViewBuilder
+    private var archivedNotes: some View {
+        let isTrash = scope == .recentlyDeleted
+        let items = isTrash ? trashedNotes : recoveredDrafts
+        if items.isEmpty {
+            ContentUnavailableView(isTrash ? "No Recently Deleted Notes" : "No Recovered Drafts",
+                                   systemImage: isTrash ? "trash" : "note.text")
+        } else {
+            List(items) { note in
+                ForEach(note.versions, id: \.id) { version in
+                    HStack {
+                        Button {
+                            archivedNotePreview = ReaderCitedNote(revision: version, sourceBytes: 0..<version.source.count)
+                        } label: {
+                            noteRow(ReaderPersonalNote(id: note.id, versions: [version]))
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                        if isTrash {
+                            Menu("Note Actions", systemImage: "ellipsis.circle") {
+                                Button("Restore Note", systemImage: "arrow.uturn.backward") {
+                                    editOrganization { try await $0.restoreTrashedPersonalNote(note.id) }
+                                }
+                                Button("Delete Permanently", systemImage: "trash", role: .destructive) {
+                                    deletionRequest = note
+                                }
+                            }
+                            .labelStyle(.iconOnly)
+                        } else {
+                            Button("Restore as New Note", systemImage: "arrow.uturn.backward") {
+                                restoreDraft(version.id, from: note.id)
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
         }
     }
 
@@ -360,6 +432,12 @@ struct ReaderPersonalNotesView: View {
                 .disabled(note.notebookID == notebook.id)
             }
         }
+        Button("Move to Recently Deleted", systemImage: "trash", role: .destructive) {
+            editOrganization { library in
+                try await drafts.flushBeforeAppend(to: note.id)
+                try await library.trashPersonalNote(note.id)
+            }
+        }
     }
 
     private func noteRow(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
@@ -402,6 +480,7 @@ struct ReaderPersonalNotesView: View {
             case .conflicts: guard note.versions.count > 1, !note.current.isPrivate else { return false }
             case .all, nil: guard !note.current.isPrivate else { return false }
             case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
+            case .recentlyDeleted, .recoveredDrafts: return false
             }
             return selectedTagID.map(note.tagIDs.contains) ?? true
         }
@@ -464,6 +543,24 @@ struct ReaderPersonalNotesView: View {
         case .conflicts: return String(localized: "Multiple Versions")
         case .privateNotes: return String(localized: "Private Notes")
         case .notebook: return String(localized: "Notebook")
+        case .recentlyDeleted: return String(localized: "Recently Deleted")
+        case .recoveredDrafts: return String(localized: "Recovered Drafts")
+        }
+    }
+
+    private func restoreDraft(_ revision: UUID, from note: UUID) {
+        guard let library else { return }
+        let account = cloud.libraryRevision
+        Task {
+            do {
+                let recovered = try await library.restorePersonalNoteDraft(revision, from: note)
+                guard account == cloud.libraryRevision else { return }
+                requestedNote = recovered
+                ReaderNoteEditing.didSave()
+                await refresh()
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
         }
     }
 
@@ -554,6 +651,8 @@ struct ReaderPersonalNotesView: View {
             let pending = try await library.hasPendingPersonalNoteChanges()
             guard !Task.isCancelled, request == readRequest, account == cloud.libraryRevision else { return }
             notes = shelf.notes
+            trashedNotes = shelf.trashed
+            recoveredDrafts = shelf.recoveries
             notebooks = shelf.notebooks
             tags = shelf.tags
             attachmentSearchRevisions = shelf.attachmentRevisions
@@ -561,6 +660,11 @@ struct ReaderPersonalNotesView: View {
             if let selectedTagID, !tags.contains(where: { $0.id == selectedTagID }) { self.selectedTagID = nil }
             pendingSync = pending
             for note in notes { drafts.editors[note.id]?.receive(note) }
+            if let selection, !notes.contains(where: { $0.id == selection }) {
+                changeSelection(nil)
+                showsAI = false
+                compactColumn = .content
+            }
             if let requestedNote { openRequestedNote(requestedNote) }
         } catch {
             guard request == readRequest, account == cloud.libraryRevision else { return }
@@ -1002,7 +1106,8 @@ private struct ReaderNoteEditor: View {
     private func refreshAttachments() async {
         let account = ReaderCloudController.shared.libraryRevision
         do {
-            let found = try await editing.library.noteAttachments(editing.base.noteID)
+            let references = ReaderNoteAttachmentReference.read(editing.markdown)
+            let found = try await editing.library.noteAttachments(editing.base.noteID, including: references)
             var available: [UUID: URL] = [:]
             for attachment in found {
                 try Task.checkCancellation()
@@ -1026,7 +1131,7 @@ private struct ReaderNoteEditor: View {
                 ForEach(references.reduce(into: [ReaderNoteAttachmentReference]()) { distinct, reference in
                     if !distinct.contains(where: { $0.id == reference.id }) { distinct.append(reference) }
                 }) { reference in
-                    if let attachment = attachments[reference.id], reference.matches(attachment, noteID: editing.base.noteID) {
+                    if let attachment = attachments[reference.id], reference.matches(attachment) {
                         HStack {
                             Button { openAttachment(attachment) } label: {
                                 Label(attachment.name, systemImage: attachment.isImage ? "photo" : "doc")

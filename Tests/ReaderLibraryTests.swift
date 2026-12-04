@@ -2265,11 +2265,112 @@ struct ReaderLibraryTests {
         print("Note attachment paths kept two same-name images distinct through rename, sync, export and backup")
     }
 
+    private static func checkPersonalNoteLifecycle(in root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Note Lifecycle Mac"))
+        let iPad = ReaderLibrary(root: root.appending(path: "Note Lifecycle iPad"))
+        let late = ReaderLibrary(root: root.appending(path: "Note Lifecycle Late"))
+        let noteID = UUID()
+        let notebook = try await mac.createNotebook("Source Notebook")
+        let recipient = try await mac.createNotebook("Other Notebook")
+        let rootRevision = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: nil,
+                                                           title: "Report", source: Data("Summary\r\n".utf8), notebookID: notebook.id)
+        let fixture = root.appending(path: "Recovery File.txt")
+        let bytes = Data("Source attachment".utf8)
+        try bytes.write(to: fixture)
+        let base = try await mac.appendNoteAttachment(ReaderImportSource(fixture), to: rootRevision)
+        let attachments = try await mac.noteAttachments(noteID)
+        let attachment = attachments.first!
+        let aiSource = ReaderAIConversationSource.note(noteID)
+        let anchor = ReaderAINoteAnchor(noteID: noteID, revisionID: base.id, revisionDigest: base.sourceDigest,
+                                        blockID: base.blocks[0].id, blockBytes: 0..<7)
+        let citation = ReaderAICitationTarget(label: "Summary", anchor: .note(anchor), text: "Summary")
+        let opening = try await mac.citedNote(for: citation)
+        precondition(opening.revision.id == base.id)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: aiSource, generation: 0, parentID: nil, createdAt: .now,
+                                        question: "What is this?", answer: "A reference.")
+        _ = try await mac.saveAIConversationTurn(turn)
+        let oldArchive = try await ReaderBackupArchive.create(from: mac.freezeBackup())
+
+        func deliver(_ changes: [ReaderPendingChange], to library: ReaderLibrary, cursor: UInt8) async throws {
+            _ = try await library.applyCloudCatalogPage(changes.map { .init(change: $0, systemFields: Data([cursor])) },
+                                                        account: "note-lifecycle", checkpoint: Data([cursor]))
+        }
+
+        let initial = try await mac.pendingCloudChanges()
+        try await deliver(initial, to: iPad, cursor: 1)
+        _ = try await iPad.installNoteAttachment(fixture, for: attachment)
+        try await mac.trashPersonalNote(noteID)
+        let trash = try await mac.pendingCloudChanges().filter { $0.kind == .noteLifecycle }
+        try await deliver(trash, to: iPad, cursor: 2)
+        let shelved = try await iPad.personalNoteShelf()
+        let hiddenSearch = try await iPad.searchPersonalNotes("Summary", visibleRevisions: [base.id])
+        precondition(shelved.notes.isEmpty && shelved.trashed.first?.notebookID == notebook.id && hiddenSearch.isEmpty)
+        do {
+            _ = try await iPad.aiConversation(aiSource)
+            preconditionFailure("A deleted note still accepted AI requests")
+        } catch ReaderAIConversationError.sourceUnavailable {}
+        try await mac.deleteNotebook(notebook.id, movingNotesTo: recipient.id)
+        try await mac.restoreTrashedPersonalNote(noteID)
+        let restoredChanges = try await mac.pendingCloudChanges().filter {
+            $0.kind == .noteLifecycle || $0.kind == .notebook || $0.kind == .notePlacement
+        }
+        try await deliver(restoredChanges, to: iPad, cursor: 3)
+        try await deliver(trash, to: iPad, cursor: 4)
+        let returned = try await iPad.personalNoteShelf()
+        let resumed = try await iPad.aiConversation(aiSource)
+        precondition(returned.notes.first?.notebookID == ReaderNotebook.defaultID && returned.trashed.isEmpty)
+        precondition(resumed.turns == [turn])
+
+        let draft = try await iPad.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: base.id,
+                                                     title: "Offline changes", source: base.source + Data("\r\nNew details.".utf8))
+        let edits = try await iPad.pendingCloudChanges().filter { $0.kind == .noteRevision && $0.id == draft.id.uuidString }
+        try await mac.trashPersonalNote(noteID)
+        try await mac.retirePersonalNote(noteID)
+        let retired = try await mac.pendingCloudChanges().filter { $0.kind == .noteLifecycle }
+        try await deliver(retired, to: iPad, cursor: 5)
+        try await deliver(restoredChanges, to: iPad, cursor: 6)
+        let recovery = try await iPad.personalNoteShelf()
+        precondition(recovery.notes.isEmpty && recovery.trashed.isEmpty && recovery.recoveries.first?.versions == [draft])
+        do {
+            _ = try await iPad.citedNote(for: citation)
+            preconditionFailure("A citation reopened a permanently deleted note")
+        } catch ReaderAINoteCitationError.noteUnavailable {}
+        let staleArchive = try await iPad.previewRestore(ReaderBackupArchive.read(oldArchive.url))
+        try await iPad.restoreBackup(staleArchive, replaceConflicts: true)
+        let stillRetired = try await iPad.personalNoteShelf()
+        precondition(stillRetired.notes.isEmpty && stillRetired.recoveries.first?.versions == [draft])
+
+        try await deliver(retired, to: late, cursor: 1)
+        try await deliver(edits, to: late, cursor: 2)
+        let waiting = try await late.personalNoteShelf()
+        precondition(waiting.notes.isEmpty && waiting.recoveries.isEmpty)
+        try await deliver(initial, to: late, cursor: 3)
+        let recoveredLate = try await late.personalNoteShelf()
+        precondition(recoveredLate.recoveries.first?.versions == [draft])
+        try await deliver(edits, to: mac, cursor: 1)
+        let newID = try await iPad.restorePersonalNoteDraft(draft.id, from: noteID)
+        let retried = try await iPad.restorePersonalNoteDraft(draft.id, from: noteID)
+        let alsoOnMac = try await mac.restorePersonalNoteDraft(draft.id, from: noteID)
+        let copied = try await iPad.personalNoteShelf()
+        precondition(newID != noteID && retried == newID && alsoOnMac == newID)
+        precondition(copied.notes.map(\.id) == [newID] && copied.recoveries.isEmpty)
+        let newRevision = copied.notes.first!.current
+        precondition(newRevision.source == draft.source && newRevision.blocks == draft.blocks)
+        let export = try await iPad.prepareNoteExport(newRevision)
+        let exportedFile = export.directory!.appending(path: "attachments").appending(path: attachment.id.uuidString)
+            .appending(path: attachment.filename)
+        precondition((try? Data(contentsOf: exportedFile)) == bytes)
+        let retained = try await iPad.freezeBackup()
+        precondition(retained.catalog.records.allSatisfy { $0.kind != .aiTurn })
+        print("Note lifecycle preserved offline drafts and shared attachments after permanent deletion")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
         try await checkPersonalNoteSearch(in: root)
         try await checkNoteAttachments(in: root)
+        try await checkPersonalNoteLifecycle(in: root)
         #if READER_LIBRARY_TESTS
         try await ReaderCloudAssetJournalTests.main()
         #endif

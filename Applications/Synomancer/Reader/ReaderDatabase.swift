@@ -4,13 +4,15 @@ import SQLite3
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
-    case noteRevision, noteAttachment
+    case noteRevision, noteAttachment, noteLifecycle
     case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
     var isNoteTagOrPin: Bool { self == .noteTag || self == .noteTagLink || self == .notePin }
-    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement || isNoteTagOrPin || self == .noteAttachment }
+    var isNoteOrganization: Bool {
+        self == .notebook || self == .notePlacement || isNoteTagOrPin || self == .noteAttachment || self == .noteLifecycle
+    }
 }
 
 enum ReaderCloudChangeBatch: Int32, Sendable {
@@ -589,7 +591,8 @@ final class ReaderDatabase {
     }
 
     func hasAINoteSource(_ id: UUID) throws -> Bool {
-        try withStatement("""
+        guard try notePhase(id) == .active else { return false }
+        return try withStatement("""
             SELECT 1 FROM reader_records
             WHERE kind = 'noteRevision' AND json_extract(CAST(payload AS TEXT), '$.noteID') = ?1 LIMIT 1
             """) { statement in
@@ -602,8 +605,14 @@ final class ReaderDatabase {
         }
     }
 
+    func notePhase(_ id: UUID) throws -> ReaderNoteLifecycle.Phase {
+        try read(.noteLifecycle, id: id.uuidString, as: ReaderNoteLifecycle.self)?.phase ?? .active
+    }
+
     private func acceptsAIRecord(kind: ReaderRecordKind, id: String, payload: Data) throws -> Bool {
         try ReaderCloudMerge.decode(.init(kind: kind, id: id, version: "record", payload: payload))
+        let source = try ReaderPendingChange(kind: kind, id: id, version: "record", payload: payload).aiHistorySource()
+        if case .note(let note) = source, try notePhase(note) == .retired { return false }
         let decoder = JSONDecoder()
         let existing = try recordPayload(table: "reader_records", kind: kind, id: id)
         if kind == .aiTurn {
@@ -622,6 +631,16 @@ final class ReaderDatabase {
         let records = try readAIRecords(.aiTurn, source: closure.source, as: ReaderAIRecordedTurn.self)
         for turn in records where turn.generation <= closure.generation {
             try forgetRecord(kind: .aiTurn, id: turn.recordID)
+        }
+    }
+
+    private func removeRetiredNoteConversations(_ id: UUID) throws {
+        let source = ReaderAIConversationSource.note(id)
+        for turn in try readAIRecords(.aiTurn, source: source, as: ReaderAIRecordedTurn.self) {
+            try forgetRecord(kind: .aiTurn, id: turn.recordID)
+        }
+        for closure in try readAIRecords(.aiClosure, source: source, as: ReaderAIConversationClosure.self) {
+            try forgetRecord(kind: .aiClosure, id: closure.recordID)
         }
     }
 
@@ -703,13 +722,14 @@ final class ReaderDatabase {
         let notes = Set(try records.filter { $0.kind.rawValue == "noteRevision" }
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
         let tags = Set(records.filter { $0.kind == .noteTag }.map(\.id))
+        let retired = Set(try read(.noteLifecycle, as: ReaderNoteLifecycle.self).filter { $0.phase == .retired }.map(\.noteID))
         let publishable = try records.filter { record in
             if let owner = try record.noteOrganizationOwner() {
                 return notes.contains(owner.noteID) && (owner.tagID.map { tags.contains($0.uuidString) } ?? true)
             }
             switch try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup", payload: record.payload).aiHistorySource() {
             case .book(let scope, _): return books.contains(scope)
-            case .note(let id): return notes.contains(id)
+            case .note(let id): return notes.contains(id) && !retired.contains(id)
             case nil: return true
             }
         }
@@ -805,7 +825,8 @@ final class ReaderDatabase {
     func hasPendingPersonalNoteChanges() throws -> Bool {
         try withStatement("""
             SELECT 1 FROM reader_outbox
-            WHERE kind IN ('noteRevision', 'noteAttachment', 'notebook', 'notePlacement', 'noteTag', 'noteTagLink', 'notePin') LIMIT 1
+            WHERE kind IN ('noteRevision', 'noteAttachment', 'noteLifecycle', 'notebook', 'notePlacement',
+                           'noteTag', 'noteTagLink', 'notePin') LIMIT 1
             """) {
             switch sqlite3_step($0) {
             case SQLITE_ROW: return true
@@ -1220,6 +1241,10 @@ final class ReaderDatabase {
                 try bind(id, at: 2, statement)
                 try bind(payload, at: 3, statement)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+            if kind == .noteLifecycle {
+                let state = try JSONDecoder().decode(ReaderNoteLifecycle.self, from: payload)
+                if state.phase == .retired { try removeRetiredNoteConversations(state.noteID) }
             }
         } else {
             try withStatement("DELETE FROM reader_records WHERE kind = ? AND id = ?") { statement in
@@ -1855,11 +1880,13 @@ extension ReaderDatabase {
             try execute("DELETE FROM reader_note_search_scope")
             let attachments = try read(.noteAttachment, as: ReaderNoteAttachment.self)
             let byID = Dictionary(uniqueKeysWithValues: attachments.map { ($0.id, $0) })
-            let byNote = Dictionary(grouping: attachments, by: \.noteID).mapValues {
-                $0.map { $0.revision.id.uuidString }.sorted().joined(separator: ".")
-            }
+            let referencesByRevision = Dictionary(uniqueKeysWithValues: revisions.map {
+                ($0.id, ReaderNoteAttachmentReference.read($0.markdown))
+            })
             let keys = Dictionary(uniqueKeysWithValues: revisions.map {
-                ($0.id, "2:\($0.id.uuidString):\(byNote[$0.noteID] ?? "")")
+                let references = referencesByRevision[$0.id] ?? []
+                let stamps = references.compactMap { byID[$0.id]?.revision.id.uuidString }.sorted().joined(separator: ".")
+                return ($0.id, "3:\($0.id.uuidString):\(stamps)")
             })
             let units = try pruneNoteSearchRevisions(keeping: Set(keys.values))
             var visibleUnits: [Int: (ReaderNoteRevision, [ReaderNoteAttachmentReference])] = [:]
@@ -1867,7 +1894,7 @@ extension ReaderDatabase {
                 for revision in revisions where visible.contains(revision.id) {
                     try Task.checkCancellation()
                     guard let key = keys[revision.id] else { throw failure }
-                    let references = ReaderNoteAttachmentReference.read(revision.markdown)
+                    let references = referencesByRevision[revision.id] ?? []
                     let unit = try units[key] ?? indexNoteSearchRevision(key, passages: revision.searchPassages(
                         references: references, attachments: byID))
                     visibleUnits[unit] = (revision, references)

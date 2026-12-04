@@ -39,11 +39,14 @@ struct ReaderNotePlacement: Codable, Equatable, Sendable {
 
 struct ReaderNoteShelf: Sendable {
     let notes: [ReaderPersonalNote]
+    let trashed: [ReaderPersonalNote]
+    let recoveries: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
     let tags: [ReaderNoteTag]
     let attachmentRevisions: Set<UUID>
 
-    init(notes: [ReaderPersonalNote], notebooks: [ReaderNotebook], placements: [ReaderNotePlacement],
+    init(notes: [ReaderPersonalNote], trashed: [ReaderPersonalNote], recoveries: [ReaderPersonalNote],
+         notebooks: [ReaderNotebook], placements: [ReaderNotePlacement],
          tags: [ReaderNoteTag], links: [ReaderNoteTagLink], pins: [ReaderNotePin],
          attachmentRevisions: Set<UUID>) {
         let records = Dictionary(uniqueKeysWithValues: notebooks.map { ($0.id, $0) })
@@ -52,13 +55,16 @@ struct ReaderNoteShelf: Sendable {
         let activeIDs = Set(active.map(\.id))
         let noteTags = Dictionary(grouping: links.filter { $0.attached && activeIDs.contains($0.tagID) }, by: \.noteID)
         let pinned = Set(pins.lazy.filter(\.pinned).map(\.noteID))
-        self.notes = notes.map { note in
+        func organizing(_ note: ReaderPersonalNote) -> ReaderPersonalNote {
             var note = note
             note.notebookID = Self.destination(of: memberships[note.id] ?? ReaderNotebook.defaultID, in: records)
             note.tagIDs = Set((noteTags[note.id] ?? []).map(\.tagID))
             note.isPinned = pinned.contains(note.id)
             return note
         }
+        self.notes = notes.map(organizing)
+        self.trashed = trashed.map(organizing)
+        self.recoveries = recoveries.map(organizing)
         self.notebooks = [ReaderNotebook.defaultNotebook] + notebooks.filter { $0.redirect == nil }.sorted {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
