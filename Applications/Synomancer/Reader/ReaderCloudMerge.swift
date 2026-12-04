@@ -95,6 +95,10 @@ enum ReaderCloudMerge {
             let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
             try revision.validate()
             id = revision.id.uuidString
+        case .noteAttachment:
+            let attachment = try decoder.decode(ReaderNoteAttachment.self, from: payload)
+            guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+            id = attachment.id.uuidString
         case .notebook:
             let notebook = try decoder.decode(ReaderNotebook.self, from: payload)
             guard notebook.isValid else { throw ReaderFailure.invalidCloudData }
@@ -262,6 +266,12 @@ enum ReaderCloudMerge {
         case .notePin:
             ours = try decoder.decode(ReaderNotePin.self, from: local).revision
             theirs = try decoder.decode(ReaderNotePin.self, from: remote).revision
+        case .noteAttachment:
+            let left = try decoder.decode(ReaderNoteAttachment.self, from: local)
+            let right = try decoder.decode(ReaderNoteAttachment.self, from: remote)
+            guard left.sameFile(as: right) else { throw ReaderFailure.invalidCloudData }
+            ours = left.revision
+            theirs = right.revision
         default:
             throw ReaderFailure.invalidCloudData
         }

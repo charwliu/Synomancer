@@ -18,13 +18,13 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 
 sources=(
-    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
+    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
     ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderLaTeXMath ReaderMarkdownMath ReaderMarkupScanner
     ReaderMOBI6Markup ReaderMOBI6Publication
-    ReaderLibrary ReaderMarkdownDocument ReaderMarkdownNotes ReaderModels ReaderNoteAppendGraph ReaderNotebook ReaderNoteExcerpt ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
+    ReaderLibrary ReaderMarkdownDocument ReaderMarkdownNotes ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources
@@ -35,7 +35,7 @@ for source in "${sources[@]}"; do
 done
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
-    Tests/ReaderLibraryTests.swift Applications/Synomancer/Services/AssistantMessageContent.swift \
+    Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Applications/Synomancer/Services/AssistantMessageContent.swift \
     Applications/Synomancer/Services/SpeechReadingStream.swift \
     "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
 

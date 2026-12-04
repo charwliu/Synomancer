@@ -2,7 +2,9 @@ import CloudKit
 import CryptoKit
 import Foundation
 
+#if !READER_LIBRARY_TESTS
 @main
+#endif
 struct ReaderCloudAssetJournalTests {
     static func main() async throws {
         let filesRoot = try ReaderBackupWorkspace()
@@ -75,7 +77,46 @@ struct ReaderCloudAssetJournalTests {
         precondition(!leaked)
         try await checkLegacyMigration(root: filesRoot.directory, server: server, journal: journal)
         try await checkCatalogBeforeOriginal(root: filesRoot.directory, server: server, journal: journal)
+        try await checkNoteAttachmentTransfer(root: filesRoot.directory, server: server, journal: journal)
         print("Cloud asset checks passed for catalog-first publication, interrupted transfers, legacy migration, and scope isolation")
+    }
+
+    private static func checkNoteAttachmentTransfer(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
+        async throws {
+        let bytes = Data(repeating: 0xa5, count: ReaderCloudAssetJournal.chunkSize + 1)
+        let file = ReaderFileIdentity(fingerprint: digest(bytes), bytes: Int64(bytes.count))
+        let attachment = ReaderNoteAttachment(id: UUID(), noteID: UUID(), filename: "Readings.pdf", file: file,
+                                               isImage: false, name: "Readings.pdf", revision: try .advancing())
+        let source = root.appending(path: "Note attachment input")
+        let target = root.appending(path: "Note attachment download")
+        try bytes.write(to: source)
+        let transfer = ReaderCloudAssetTransfer(journal: journal)
+        await server.beforeNextChunkSave {
+            await server.beforeNextChunkSave { throw SimulatedAssetServer.Failure.interrupted }
+        }
+        do {
+            try await transfer.ensureNoteAttachment(attachment, source: source)
+            preconditionFailure("An interrupted attachment reported a complete upload")
+        } catch SimulatedAssetServer.Failure.interrupted {}
+        do {
+            try await transfer.downloadNoteAttachment(attachment, to: target)
+            preconditionFailure("An attachment without a manifest was downloaded")
+        } catch ReaderFailure.cloudFileNotReady {}
+        try await transfer.ensureNoteAttachment(attachment, source: source)
+        var renamed = attachment
+        renamed.name = "Renamed.pdf"
+        try await transfer.ensureNoteAttachment(renamed, source: nil)
+        try await transfer.downloadNoteAttachment(renamed, to: target)
+        precondition((try? Data(contentsOf: target)) == bytes)
+        let empty = ReaderNoteAttachment(id: UUID(), noteID: attachment.noteID, filename: "Empty.txt",
+                                          file: .init(fingerprint: digest(Data()), bytes: 0), isImage: false,
+                                          name: "Empty.txt", revision: try .advancing())
+        try Data().write(to: source)
+        try await transfer.ensureNoteAttachment(empty, source: source)
+        let emptyDownload = root.appending(path: "Empty attachment download")
+        try await transfer.downloadNoteAttachment(empty, to: emptyDownload)
+        precondition((try? Data(contentsOf: emptyDownload)) == Data())
+        print("Note attachment transfer resumed across chunks and verified the immutable asset after renaming")
     }
 
     private static func checkCatalogBeforeOriginal(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)

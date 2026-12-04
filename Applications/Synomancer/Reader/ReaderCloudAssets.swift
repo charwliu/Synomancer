@@ -142,6 +142,45 @@ struct ReaderCloudAssetTransfer: Sendable {
     private func writeScopedFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, from handle: FileHandle,
                                  betweenChunks: (@Sendable () async throws -> Void)?) async throws {
         try await journal.register(file, for: scope)
+        try await writeFile(file, from: handle, recordID: { journal.fileRecordID(file, scope: scope, suffix: $0) },
+                            save: { try await journal.saveFileRecord($0, for: scope) },
+                            betweenChunks: betweenChunks, beforeManifest: { try await journal.ensureReadable(scope) })
+    }
+
+    func ensureNoteAttachment(_ attachment: ReaderNoteAttachment, source: URL?,
+                              betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
+        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+        let file = attachment.file
+        let recordID: (String) -> CKRecord.ID = { noteRecordID(attachment, suffix: $0) }
+        if try await hasManifest(file, id: recordID("manifest")) { return }
+        guard let source else { throw ReaderFailure.cloudFileNotReady }
+        let handle = try FileHandle(forReadingFrom: source)
+        defer { try? handle.close() }
+        try await writeFile(file, from: handle, recordID: recordID, save: saveNoteFileRecord,
+                            betweenChunks: betweenChunks)
+    }
+
+    private func saveNoteFileRecord(_ record: CKRecord) async throws -> CKRecord {
+        do {
+            guard let saved = try await journal.records.save([record], [])[record.recordID]
+            else { throw ReaderFailure.invalidCloudData }
+            return saved
+        } catch let conflict as ReaderCloudWriteConflict where conflict.id == record.recordID {
+            if let saved = try await journal.records.fetch(record.recordID, ["fingerprint", "length", "parts"]) {
+                return saved
+            }
+            throw conflict
+        }
+    }
+
+    private func noteRecordID(_ attachment: ReaderNoteAttachment, suffix: String) -> CKRecord.ID {
+        .init(recordName: "note-attachment.\(attachment.id.uuidString).\(attachment.file.fingerprint).\(suffix)",
+              zoneID: journal.fileZone)
+    }
+
+    private func writeFile(_ file: ReaderFileIdentity, from handle: FileHandle, recordID: (String) -> CKRecord.ID,
+                           save: (CKRecord) async throws -> CKRecord, betweenChunks: (@Sendable () async throws -> Void)?,
+                           beforeManifest: () async throws -> Void = {}) async throws {
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         var aggregate = SHA256()
@@ -153,7 +192,7 @@ struct ReaderCloudAssetTransfer: Sendable {
             guard bytes.count == length else { throw ReaderFailure.invalidCloudData }
             aggregate.update(data: bytes)
             let fingerprint = hex(SHA256.hash(data: bytes))
-            let id = journal.fileRecordID(file, scope: scope, suffix: String(index))
+            let id = recordID(String(index))
             if let available = try await journal.records.fetch(id, ["fingerprint", "length"]) {
                 try checkChunk(available, length: length, fingerprint: fingerprint)
                 continue
@@ -163,18 +202,18 @@ struct ReaderCloudAssetTransfer: Sendable {
             record["length"] = length as NSNumber
             record["fingerprint"] = fingerprint
             record["asset"] = CKAsset(fileURL: temporary)
-            let saved = try await journal.saveFileRecord(record, for: scope)
+            let saved = try await save(record)
             try checkChunk(saved, length: length, fingerprint: fingerprint)
         }
         guard hex(aggregate.finalize()) == file.fingerprint,
               (try handle.read(upToCount: 1) ?? Data()).isEmpty else { throw ReaderFailure.invalidCloudData }
-        try await journal.ensureReadable(scope)
-        let manifestID = journal.fileRecordID(file, scope: scope, suffix: "manifest")
+        try await beforeManifest()
+        let manifestID = recordID("manifest")
         let manifest = CKRecord(recordType: "ReaderFileManifestV1", recordID: manifestID)
         manifest["fingerprint"] = file.fingerprint
         manifest["length"] = file.bytes as NSNumber
         manifest["parts"] = parts(file) as NSNumber
-        try checkManifest(try await journal.saveFileRecord(manifest, for: scope), file)
+        try checkManifest(try await save(manifest), file)
     }
 
     func download(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, to destination: URL) async throws
@@ -196,6 +235,22 @@ struct ReaderCloudAssetTransfer: Sendable {
 
     private func readFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
                           source: DownloadSource, to destination: URL) async throws {
+        try await readFile(file, to: destination,
+                           recordID: { suffix in source == .legacy ? legacyRecordID(file, suffix: suffix)
+                               : journal.fileRecordID(file, scope: scope, suffix: suffix) },
+                           confirm: { try await journal.ensureReadable(scope) })
+    }
+
+    func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
+        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+        let file = attachment.file
+        guard try await hasManifest(file, id: noteRecordID(attachment, suffix: "manifest"))
+        else { throw ReaderFailure.cloudFileNotReady }
+        try await readFile(file, to: destination, recordID: { noteRecordID(attachment, suffix: $0) })
+    }
+
+    private func readFile(_ file: ReaderFileIdentity, to destination: URL, recordID: (String) -> CKRecord.ID,
+                          confirm: () async throws -> Void = {}) async throws {
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -206,15 +261,13 @@ struct ReaderCloudAssetTransfer: Sendable {
         var aggregate = SHA256()
         for index in 0..<parts(file) {
             try Task.checkCancellation()
-            let suffix = String(index)
-            let id = source == .legacy ? legacyRecordID(file, suffix: suffix)
-                : journal.fileRecordID(file, scope: scope, suffix: suffix)
+            let id = recordID(String(index))
             let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
             aggregate.update(data: chunk)
             try output.write(contentsOf: chunk)
         }
         guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
-        try await journal.ensureReadable(scope)
+        try await confirm()
         try output.synchronize()
         complete = true
     }

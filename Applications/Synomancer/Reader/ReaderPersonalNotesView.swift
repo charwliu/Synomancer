@@ -1,9 +1,12 @@
 import Observation
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #elseif os(iOS)
+import CoreTransferable
+import PhotosUI
 import UIKit
 #endif
 
@@ -36,6 +39,7 @@ struct ReaderPersonalNotesView: View {
     @State private var selection: UUID?
     @State private var query = ""
     @State private var searchResults: SearchResults?
+    @State private var attachmentSearchRevisions: Set<UUID> = []
     @State private var searchFocus: ReaderCitedNote?
     @State private var savedSearchPassage: ReaderCitedNote?
     @State private var showsAI = false
@@ -50,6 +54,7 @@ struct ReaderPersonalNotesView: View {
     private struct SearchRequest: Hashable {
         let query: String
         let revisions: Set<UUID>
+        let attachments: Set<UUID>
     }
 
     private struct SearchResults {
@@ -405,7 +410,8 @@ struct ReaderPersonalNotesView: View {
     private var searchRequest: SearchRequest? {
         let normalized = ReaderSearchText.normalize(query)
         guard library != nil, !normalized.isEmpty else { return nil }
-        return .init(query: normalized, revisions: Set(visibleNotes.flatMap { $0.versions.map(\.id) }))
+        return .init(query: normalized, revisions: Set(visibleNotes.flatMap { $0.versions.map(\.id) }),
+                     attachments: attachmentSearchRevisions)
     }
 
     private func search(_ request: SearchRequest?) async {
@@ -550,6 +556,7 @@ struct ReaderPersonalNotesView: View {
             notes = shelf.notes
             notebooks = shelf.notebooks
             tags = shelf.tags
+            attachmentSearchRevisions = shelf.attachmentRevisions
             if let selectedNotebook, !notebooks.contains(where: { $0.id == selectedNotebook }) { scope = .all }
             if let selectedTagID, !tags.contains(where: { $0.id == selectedTagID }) { self.selectedTagID = nil }
             pendingSync = pending
@@ -628,7 +635,7 @@ final class ReaderNoteDrafts {
 @MainActor
 @Observable
 fileprivate final class ReaderNoteEditing {
-    private let library: ReaderLibrary
+    let library: ReaderLibrary
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
@@ -683,6 +690,16 @@ fileprivate final class ReaderNoteEditing {
             markdown = result.revision.markdown
             Self.didSave()
         }
+    }
+
+    func appendAttachment(_ source: ReaderImportSource) async throws {
+        let revision = try await savedVersionForAI()
+        saving = true
+        defer { saving = false }
+        base = try await library.appendNoteAttachment(source, to: revision)
+        title = base.title
+        markdown = base.markdown
+        Self.didSave()
     }
 
     func flushForSync() async throws {
@@ -769,6 +786,21 @@ private struct ReaderNoteEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
     @State private var exporting = false
+    @State private var exportedNote: ReaderNoteExport?
+    @State private var preparingExport = false
+    @State private var choosingAttachments = false
+    @State private var attaching = false
+    @State private var attachmentError: String?
+    @State private var attachments: [UUID: ReaderNoteAttachment] = [:]
+    @State private var availableAttachments: [UUID: URL] = [:]
+    @State private var activeDownloads = Set<UUID>()
+    @State private var attachmentPreview: URL?
+    @State private var renamingAttachment: ReaderNoteAttachment?
+    @State private var attachmentName = ""
+    #if os(iOS)
+    @State private var choosingPhoto = false
+    @State private var photo: PhotosPickerItem?
+    #endif
     @State private var speechID = UUID()
     @Binding var showsAI: Bool
     @Environment(\.undoManager) private var undoManager
@@ -798,20 +830,23 @@ private struct ReaderNoteEditor: View {
             if versions.count > 1 { versionPicker }
             excerptSources
             aiSources
+            attachmentRows
             VStack(alignment: .leading, spacing: 12) {
                 TextField("Untitled Note", text: Binding(get: { editing.title }, set: editing.changeTitle))
                     .textFieldStyle(.plain)
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityIdentifier("NoteTitle")
+                    .disabled(attaching)
                 if preview {
                     ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
-                                          sourceFocus: searchPassage?.sourceRange)
+                                          sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments)
                         .id(searchPassage?.id)
                 } else {
                     TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown))
                         .font(.body.monospaced())
                         .scrollContentBackground(.hidden)
                         .accessibilityLabel("Markdown Source")
+                        .disabled(attaching)
                 }
             }
             .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
@@ -832,6 +867,51 @@ private struct ReaderNoteEditor: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: ReaderCloudController.shared.progressRevision) { await refreshAttachments() }
+        .fileImporter(isPresented: $choosingAttachments, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls): addAttachments(urls.map(ReaderImportSource.init))
+            case .failure(let error): attachmentError = error.localizedDescription
+            }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !attaching else { return false }
+            let files = urls.filter(\.isFileURL)
+            guard !files.isEmpty else { return false }
+            addAttachments(files.map(ReaderImportSource.init))
+            return true
+        }
+        #if os(iOS)
+        .photosPicker(isPresented: $choosingPhoto, selection: $photo, matching: .images)
+        .onChange(of: photo) { _, item in
+            guard let item else { return }
+            photo = nil
+            let account = ReaderCloudController.shared.libraryRevision
+            Task {
+                do {
+                    guard let selection = try await item.loadTransferable(type: ReaderNotePhoto.self) else {
+                        throw ReaderNoteAttachmentError.invalidFile
+                    }
+                    guard account == ReaderCloudController.shared.libraryRevision else { return }
+                    addAttachments([ReaderImportSource(selection.url)], keeping: selection.workspace)
+                } catch {
+                    if account == ReaderCloudController.shared.libraryRevision { attachmentError = error.localizedDescription }
+                }
+            }
+        }
+        #endif
+        .quickLookPreview($attachmentPreview)
+        .alert("Attachment Unavailable", isPresented: Binding(
+            get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(attachmentError ?? "") }
+        .alert("Rename Attachment", isPresented: Binding(
+            get: { renamingAttachment != nil }, set: { if !$0 { renamingAttachment = nil } }),
+            presenting: renamingAttachment) { attachment in
+            TextField("Display Name", text: $attachmentName)
+            Button("Save") { renameAttachment(attachment.id, to: attachmentName) }
+            Button("Cancel", role: .cancel) {}
+        }
         .alert("Could Not Open Citation", isPresented: Binding(
             get: { citationError != nil }, set: { if !$0 { citationError = nil } }
         )) {
@@ -872,11 +952,13 @@ private struct ReaderNoteEditor: View {
             }
             .inspectorColumnWidth(min: 250, ideal: 350, max: 540)
         }
-        .fileExporter(isPresented: $exporting, document: ReaderPersonalMarkdownFile(source: Data(editing.markdown.utf8)),
-                      contentType: ReaderPersonalMarkdownFile.contentType, defaultFilename: editing.title.isEmpty
-                        ? String(localized: "Untitled Note") : editing.title) { result in
+        .fileExporter(isPresented: $exporting, document: exportedNote.map(ReaderPersonalMarkdownFile.init),
+                      contentTypes: [exportedNote?.directory == nil ? ReaderPersonalMarkdownFile.contentType : .folder],
+                      defaultFilename: editing.title.isEmpty
+                        ? String(localized: "Untitled Note") : editing.title, onCompletion: { result in
             if case .failure(let error) = result { exportError = error.localizedDescription }
-        }
+            exportedNote = nil
+        }, onCancellation: { exportedNote = nil })
         .alert("Could Not Export Note", isPresented: Binding(
             get: { exportError != nil }, set: { if !$0 { exportError = nil } }
         )) {
@@ -893,6 +975,138 @@ private struct ReaderNoteEditor: View {
         .onDisappear {
             SpeechSynthesizer.shared.stopReading(for: speechID)
             editing.flush()
+        }
+    }
+
+    private func addAttachments(_ sources: [ReaderImportSource], keeping workspace: ReaderBackupWorkspace? = nil) {
+        guard !attaching, !sources.isEmpty else { return }
+        let account = ReaderCloudController.shared.libraryRevision
+        attaching = true
+        Task {
+            defer {
+                withExtendedLifetime(workspace) {}
+                attaching = false
+            }
+            do {
+                for source in sources {
+                    guard account == ReaderCloudController.shared.libraryRevision else { return }
+                    try await editing.appendAttachment(source)
+                }
+                await refreshAttachments()
+            } catch {
+                if account == ReaderCloudController.shared.libraryRevision { attachmentError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func refreshAttachments() async {
+        let account = ReaderCloudController.shared.libraryRevision
+        do {
+            let found = try await editing.library.noteAttachments(editing.base.noteID)
+            var available: [UUID: URL] = [:]
+            for attachment in found {
+                try Task.checkCancellation()
+                available[attachment.id] = try? await editing.library.file(for: attachment, verify: false)
+            }
+            guard !Task.isCancelled, account == ReaderCloudController.shared.libraryRevision else { return }
+            attachments = Dictionary(uniqueKeysWithValues: found.map { ($0.id, $0) })
+            availableAttachments = available
+        } catch {
+            if !Task.isCancelled, account == ReaderCloudController.shared.libraryRevision {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var attachmentRows: some View {
+        let references = ReaderNoteAttachmentReference.read(editing.markdown)
+        if !references.isEmpty {
+            DisclosureGroup("Attachments") {
+                ForEach(references.reduce(into: [ReaderNoteAttachmentReference]()) { distinct, reference in
+                    if !distinct.contains(where: { $0.id == reference.id }) { distinct.append(reference) }
+                }) { reference in
+                    if let attachment = attachments[reference.id], reference.matches(attachment, noteID: editing.base.noteID) {
+                        HStack {
+                            Button { openAttachment(attachment) } label: {
+                                Label(attachment.name, systemImage: attachment.isImage ? "photo" : "doc")
+                            }
+                            .disabled(activeDownloads.contains(reference.id))
+                            Spacer()
+                            Text(attachment.file.bytes, format: .byteCount(style: .file)).font(.caption).foregroundStyle(.secondary)
+                            if activeDownloads.contains(reference.id) {
+                                ProgressView().controlSize(.small)
+                            } else if availableAttachments[reference.id] == nil {
+                                Button("Download Attachment", systemImage: "arrow.down.circle") { openAttachment(attachment, preview: false) }
+                                    .labelStyle(.iconOnly)
+                            }
+                            Button("Rename Attachment", systemImage: "pencil") {
+                                attachmentName = attachment.name
+                                renamingAttachment = attachment
+                            }
+                            .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                    } else {
+                        Label(reference.filename, systemImage: "clock")
+                            .foregroundStyle(.secondary).accessibilityHint("Waiting for attachment information")
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func openAttachment(_ attachment: ReaderNoteAttachment, preview: Bool = true) {
+        guard activeDownloads.insert(attachment.id).inserted else { return }
+        let cloud = ReaderCloudController.shared
+        let account = cloud.libraryRevision
+        Task {
+            defer { activeDownloads.remove(attachment.id) }
+            do {
+                let url = try await cloud.file(for: attachment, library: editing.library)
+                guard account == cloud.libraryRevision else { return }
+                availableAttachments[attachment.id] = url
+                if preview { attachmentPreview = url }
+            } catch {
+                if account == cloud.libraryRevision { attachmentError = error.localizedDescription }
+            }
+        }
+    }
+
+    private func renameAttachment(_ id: UUID, to name: String) {
+        Task {
+            do {
+                try await editing.library.renameNoteAttachment(id, to: name)
+                ReaderNoteEditing.didSave()
+                await refreshAttachments()
+            } catch {
+                attachmentError = error.localizedDescription
+            }
+        }
+    }
+
+    private func exportNote() {
+        guard !preparingExport else { return }
+        let cloud = ReaderCloudController.shared
+        let account = cloud.libraryRevision
+        let library = editing.library
+        preparingExport = true
+        Task {
+            defer { preparingExport = false }
+            do {
+                let revision = try await editing.savedVersionForAI()
+                let package = try await library.prepareNoteExport(revision) { attachment in
+                    guard await cloud.libraryRevision == account else { throw ReaderFailure.cloudAccountChanged }
+                    _ = try await cloud.file(for: attachment, library: library)
+                }
+                guard cloud.libraryRevision == account else { return }
+                exportedNote = package
+                exporting = true
+            } catch {
+                if cloud.libraryRevision == account { exportError = error.localizedDescription }
+            }
         }
     }
 
@@ -970,9 +1184,18 @@ private struct ReaderNoteEditor: View {
                 .disabled(!editing.hasEdits || editing.saving)
                 .keyboardShortcut("s", modifiers: .command)
             if !editing.base.isPrivate {
-                Button { exporting = true } label: { Label("Export Markdown", systemImage: "square.and.arrow.up") }
+                Button(action: exportNote) { Label("Export Note", systemImage: "square.and.arrow.up") }
                     .labelStyle(.iconOnly)
+                    .disabled(attaching || preparingExport)
             }
+            Menu("Add Attachment", systemImage: "paperclip") {
+                Button("Choose Files…", systemImage: "folder") { choosingAttachments = true }
+                #if os(iOS)
+                Button("Choose Photo…", systemImage: "photo") { choosingPhoto = true }
+                #endif
+            }
+            .labelStyle(.iconOnly)
+            .disabled(attaching)
             Button("AI", systemImage: "sparkles") { showsAI.toggle() }
                 .accessibilityValue(showsAI ? "Shown" : "Hidden")
         }
@@ -1006,17 +1229,34 @@ private struct ReaderNoteEditor: View {
 
 private struct ReaderPersonalMarkdownFile: FileDocument {
     static let contentType = UTType(filenameExtension: "md", conformingTo: .plainText) ?? .plainText
-    static var readableContentTypes: [UTType] { [contentType] }
-    let source: Data
+    static var readableContentTypes: [UTType] { [contentType, .folder] }
+    let note: ReaderNoteExport
 
-    init(source: Data) { self.source = source }
+    init(_ note: ReaderNoteExport) { self.note = note }
 
     init(configuration: ReadConfiguration) throws {
         guard let source = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        self.source = source
+        note = .init(source: source, workspace: nil)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: source)
+        if let directory = note.directory { return try FileWrapper(url: directory, options: []) }
+        return FileWrapper(regularFileWithContents: note.source)
     }
 }
+
+#if os(iOS)
+private struct ReaderNotePhoto: Transferable {
+    let workspace: ReaderBackupWorkspace
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { received in
+            let workspace = try ReaderBackupWorkspace()
+            let url = workspace.directory.appending(path: received.file.lastPathComponent)
+            try FileManager.default.copyItem(at: received.file, to: url)
+            return Self(workspace: workspace, url: url)
+        }
+    }
+}
+#endif

@@ -4,13 +4,13 @@ import SQLite3
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
-    case noteRevision
+    case noteRevision, noteAttachment
     case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
     var isNoteTagOrPin: Bool { self == .noteTag || self == .noteTagLink || self == .notePin }
-    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement || isNoteTagOrPin }
+    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement || isNoteTagOrPin || self == .noteAttachment }
 }
 
 enum ReaderCloudChangeBatch: Int32, Sendable {
@@ -779,8 +779,8 @@ final class ReaderDatabase {
             SELECT o.kind, o.id, o.version, r.payload
             FROM reader_outbox o
             LEFT JOIN reader_records r ON o.kind = r.kind AND o.id = r.id
-            WHERE ?1 = 0 OR (?1 = 1 AND (o.kind NOT IN ('pdfRevision', 'epubRevision') OR r.payload IS NULL))
-                         OR (?1 = 2 AND o.kind IN ('pdfRevision', 'epubRevision') AND r.payload IS NOT NULL)
+            WHERE ?1 = 0 OR (?1 = 1 AND (o.kind NOT IN ('pdfRevision', 'epubRevision', 'noteAttachment') OR r.payload IS NULL))
+                         OR (?1 = 2 AND o.kind IN ('pdfRevision', 'epubRevision', 'noteAttachment') AND r.payload IS NOT NULL)
             ORDER BY CASE o.kind WHEN 'bookClosure' THEN 0 WHEN 'pdfRevision' THEN 1 WHEN 'epubRevision' THEN 1 ELSE 2 END, o.rowid LIMIT ?2
             """) { statement in
             guard limit > 0, sqlite3_bind_int(statement, 1, batch.rawValue) == SQLITE_OK,
@@ -805,7 +805,7 @@ final class ReaderDatabase {
     func hasPendingPersonalNoteChanges() throws -> Bool {
         try withStatement("""
             SELECT 1 FROM reader_outbox
-            WHERE kind IN ('noteRevision', 'notebook', 'notePlacement', 'noteTag', 'noteTagLink', 'notePin') LIMIT 1
+            WHERE kind IN ('noteRevision', 'noteAttachment', 'notebook', 'notePlacement', 'noteTag', 'noteTagLink', 'notePin') LIMIT 1
             """) {
             switch sqlite3_step($0) {
             case SQLITE_ROW: return true
@@ -1853,14 +1853,24 @@ extension ReaderDatabase {
         return try transaction {
             try execute("CREATE TEMP TABLE IF NOT EXISTS reader_note_search_scope (unit INTEGER PRIMARY KEY)")
             try execute("DELETE FROM reader_note_search_scope")
-            let active = Set(revisions.map(\.id))
-            let units = try pruneNoteSearchRevisions(keeping: active)
-            var visibleUnits: [Int: ReaderNoteRevision] = [:]
+            let attachments = try read(.noteAttachment, as: ReaderNoteAttachment.self)
+            let byID = Dictionary(uniqueKeysWithValues: attachments.map { ($0.id, $0) })
+            let byNote = Dictionary(grouping: attachments, by: \.noteID).mapValues {
+                $0.map { $0.revision.id.uuidString }.sorted().joined(separator: ".")
+            }
+            let keys = Dictionary(uniqueKeysWithValues: revisions.map {
+                ($0.id, "2:\($0.id.uuidString):\(byNote[$0.noteID] ?? "")")
+            })
+            let units = try pruneNoteSearchRevisions(keeping: Set(keys.values))
+            var visibleUnits: [Int: (ReaderNoteRevision, [ReaderNoteAttachmentReference])] = [:]
             try withStatement("INSERT INTO reader_note_search_scope (unit) VALUES (?1)") { scope in
                 for revision in revisions where visible.contains(revision.id) {
                     try Task.checkCancellation()
-                    let unit = try units[revision.id] ?? indexNoteSearchRevision(revision)
-                    visibleUnits[unit] = revision
+                    guard let key = keys[revision.id] else { throw failure }
+                    let references = ReaderNoteAttachmentReference.read(revision.markdown)
+                    let unit = try units[key] ?? indexNoteSearchRevision(key, passages: revision.searchPassages(
+                        references: references, attachments: byID))
+                    visibleUnits[unit] = (revision, references)
                     try bindSearchInteger(unit, at: 1, scope)
                     guard sqlite3_step(scope) == SQLITE_DONE, sqlite3_reset(scope) == SQLITE_OK else { throw failure }
                 }
@@ -1868,9 +1878,9 @@ extension ReaderDatabase {
             var results: [ReaderNoteSearchHit] = []
             var included = Set<ReaderNoteSearchHit.ID>()
             try scanSearchPassages(query, corpus: Self.noteSearchCorpus, unit: nil, visibleNotesOnly: true) { unit, passage, text in
-                if let revision = visibleUnits[unit],
+                if let (revision, references) = visibleUnits[unit],
                    let match = ReaderSearchText.hits(in: text, normalizedQuery: query, unit: unit, passage: passage, limit: 1).first,
-                   let hit = ReaderNoteSearchHit(match, revision: revision), included.insert(hit.id).inserted {
+                   let hit = ReaderNoteSearchHit(match, revision: revision, references: references), included.insert(hit.id).inserted {
                     results.append(hit)
                 }
                 return true
@@ -1879,8 +1889,8 @@ extension ReaderDatabase {
         }
     }
 
-    private func pruneNoteSearchRevisions(keeping active: Set<UUID>) throws -> [UUID: Int] {
-        var units: [UUID: Int] = [:]
+    private func pruneNoteSearchRevisions(keeping active: Set<String>) throws -> [String: Int] {
+        var units: [String: Int] = [:]
         var retired: [Int] = []
         try withStatement("SELECT unit, revision FROM reader_note_search_revisions") { statement in
             while true {
@@ -1889,7 +1899,7 @@ extension ReaderDatabase {
                 case SQLITE_DONE: return
                 case SQLITE_ROW:
                     let unit = Int(sqlite3_column_int64(statement, 0))
-                    if let id = text(statement, 1).flatMap(UUID.init(uuidString:)), active.contains(id) {
+                    if let id = text(statement, 1), active.contains(id) {
                         units[id] = unit
                     } else {
                         retired.append(unit)
@@ -1917,13 +1927,13 @@ extension ReaderDatabase {
         return units
     }
 
-    private func indexNoteSearchRevision(_ revision: ReaderNoteRevision) throws -> Int {
+    private func indexNoteSearchRevision(_ revisionKey: String, passages: [String]) throws -> Int {
         let unit = try withStatement("INSERT INTO reader_note_search_revisions (revision) VALUES (?1)") { statement in
-            try bind(revision.id.uuidString, at: 1, statement)
+            try bind(revisionKey, at: 1, statement)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
             return Int(sqlite3_last_insert_rowid(connection))
         }
-        try writeSearchUnit(unit, passages: revision.searchPassages(), corpus: Self.noteSearchCorpus)
+        try writeSearchUnit(unit, passages: passages, corpus: Self.noteSearchCorpus)
         return unit
     }
 

@@ -423,8 +423,9 @@ actor ReaderLibrary {
         let originals = root.appending(path: "Books", directoryHint: .isDirectory)
         let revisions = try revisionDirectory()
         let editions = try catalog.editions.map { ($0.file, try derivedFile($0.file)) }
+        let attachments = try catalog.attachments.map { ($0.file, try noteAttachmentURL(id: $0.id, filename: $0.filename)) }
         return editions + catalog.books.map { (ReaderFileIdentity($0), Self.fileURL($0, in: originals)) }
-            + catalog.revisions.map { ($0.file, revisions.appending(path: "\($0.file.fingerprint).pdf")) }
+            + catalog.revisions.map { ($0.file, revisions.appending(path: "\($0.file.fingerprint).pdf")) } + attachments
     }
 
     func derivedEPUB(_ id: String, for scope: ReaderBookGeneration) throws -> ReaderDerivedEPUB? {
@@ -1761,6 +1762,160 @@ actor ReaderLibrary {
         try personalNoteShelf().notes
     }
 
+    func noteAttachments(_ noteID: UUID) throws -> [ReaderNoteAttachment] {
+        try store().read(.noteAttachment, as: ReaderNoteAttachment.self).filter { $0.noteID == noteID }
+    }
+
+    func noteAttachment(_ id: UUID) throws -> ReaderNoteAttachment? {
+        try store().read(.noteAttachment, id: id.uuidString, as: ReaderNoteAttachment.self)
+    }
+
+    func appendNoteAttachment(_ source: ReaderImportSource, to base: ReaderNoteRevision) async throws -> ReaderNoteRevision {
+        let account = partitionRevision
+        let id = UUID()
+        let filename = source.url.lastPathComponent
+        guard ReaderNoteAttachment.isSafeFilename(filename) else { throw ReaderNoteAttachmentError.invalidName }
+        let destination = try noteAttachmentURL(id: id, filename: filename)
+        let staged = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).import")
+        var committed = false
+        defer {
+            if !committed { try? FileManager.default.removeItem(at: destination.deletingLastPathComponent()) }
+        }
+        let (fingerprint, size, image) = try await source.coordinatedRead { url, check in
+            let info = try url.resourceValues(forKeys: [.isRegularFileKey, .contentTypeKey])
+            guard info.isRegularFile == true else { throw ReaderNoteAttachmentError.invalidFile }
+            let (fingerprint, size) = try Self.copyAndHash(source: url, destination: staged, checkCancellation: check)
+            return (fingerprint, size, info.contentType?.conforms(to: .image) == true)
+        }
+        guard account == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        try Task.checkCancellation()
+        let attachment = ReaderNoteAttachment(id: id, noteID: base.noteID, filename: filename,
+                                               file: .init(fingerprint: fingerprint, bytes: size), isImage: image,
+                                               name: filename, revision: try .advancing())
+        let database = try store()
+        let updated = try database.transaction {
+            guard let saved = try database.read(.noteRevision, id: base.id.uuidString, as: ReaderNoteRevision.self),
+                  saved == base else { throw ReaderNoteError.versionsChanged }
+            var markdown = base.source
+            if !markdown.isEmpty { markdown.append(contentsOf: "\n\n".utf8) }
+            markdown.append(contentsOf: attachment.markdown.utf8)
+            markdown.append(10)
+            let updated = try ReaderNoteRevision(noteID: base.noteID, parents: [base], title: base.title, source: markdown)
+            try FileManager.default.moveItem(at: staged, to: destination)
+            try database.save(attachment, kind: .noteAttachment, id: id.uuidString)
+            try saveNoteRevision(updated, in: database)
+            return updated
+        }
+        committed = true
+        return updated
+    }
+
+    func renameNoteAttachment(_ id: UUID, to name: String) throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderNoteAttachment.isSafeFilename(name) else { throw ReaderNoteAttachmentError.invalidName }
+        let database = try store()
+        try database.transaction {
+            guard var attachment = try noteAttachment(id) else { throw ReaderNoteAttachmentError.notDownloaded }
+            guard attachment.name != name else { return }
+            attachment.name = name
+            attachment.revision = try .advancing(after: attachment.revision)
+            try database.save(attachment, kind: .noteAttachment, id: id.uuidString)
+        }
+    }
+
+    func file(for attachment: ReaderNoteAttachment, verify: Bool = true) throws -> URL {
+        guard let current = try noteAttachment(attachment.id), current.sameFile(as: attachment) else {
+            throw ReaderNoteAttachmentError.notDownloaded
+        }
+        let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw ReaderNoteAttachmentError.notDownloaded }
+        if verify { try Self.verifyNoteAttachment(attachment, at: url) }
+        return url
+    }
+
+    func installNoteAttachment(_ source: URL, for attachment: ReaderNoteAttachment) throws -> URL {
+        guard let current = try noteAttachment(attachment.id), current.sameFile(as: attachment) else {
+            throw ReaderNoteAttachmentError.notDownloaded
+        }
+        let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename)
+        let stage = url.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).download")
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
+        guard attachment.file.fingerprint == fingerprint, attachment.file.bytes == size else {
+            throw ReaderNoteAttachmentError.integrity
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            _ = try FileManager.default.replaceItemAt(url, withItemAt: stage)
+        } else {
+            try FileManager.default.moveItem(at: stage, to: url)
+        }
+        return url
+    }
+
+    private func noteAttachmentURL(id: UUID, filename: String) throws -> URL {
+        guard ReaderNoteAttachment.isSafeFilename(filename) else { throw ReaderNoteAttachmentError.invalidName }
+        let directory = try root().appending(path: "Note Attachments", directoryHint: .isDirectory)
+            .appending(path: id.uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory.appending(path: filename)
+    }
+
+    private static func verifyNoteAttachment(_ attachment: ReaderNoteAttachment, at url: URL) throws {
+        let (fingerprint, size) = try hashBookFile(url)
+        guard attachment.file.fingerprint == fingerprint, attachment.file.bytes == size else {
+            throw ReaderNoteAttachmentError.integrity
+        }
+    }
+
+    func prepareNoteExport(_ revision: ReaderNoteRevision,
+                           download: (@Sendable (ReaderNoteAttachment) async throws -> Void)? = nil) async throws -> ReaderNoteExport {
+        let references = ReaderNoteAttachmentReference.read(revision.markdown)
+        guard !references.isEmpty else { return .init(source: revision.source, workspace: nil) }
+        let account = partitionRevision
+        let workspace = try ReaderBackupWorkspace()
+        let catalog = try Dictionary(uniqueKeysWithValues: noteAttachments(revision.noteID).map { ($0.id, $0) })
+        var unavailable = Set<String>()
+        var copied = Set<UUID>()
+        for reference in references {
+            try Task.checkCancellation()
+            guard let attachment = catalog[reference.id], reference.matches(attachment, noteID: revision.noteID) else {
+                unavailable.insert(reference.filename)
+                continue
+            }
+            guard copied.insert(attachment.id).inserted else { continue }
+            do {
+                let source: URL
+                do { source = try file(for: attachment) }
+                catch {
+                    guard let download else { throw error }
+                    try await download(attachment)
+                    guard account == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+                    source = try file(for: attachment)
+                }
+                let directory = workspace.directory.appending(path: "attachments", directoryHint: .isDirectory)
+                    .appending(path: attachment.id.uuidString, directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let target = directory.appending(path: attachment.filename)
+                do { try FileManager.default.linkItem(at: source, to: target) }
+                catch {
+                    let (hash, size) = try Self.copyAndHash(source: source, destination: target)
+                    guard hash == attachment.file.fingerprint, size == attachment.file.bytes else {
+                        throw ReaderNoteAttachmentError.integrity
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch ReaderFailure.cloudAccountChanged {
+                throw ReaderFailure.cloudAccountChanged
+            } catch {
+                unavailable.insert(attachment.name)
+            }
+        }
+        guard unavailable.isEmpty else { throw ReaderNoteAttachmentError.missing(unavailable.sorted()) }
+        try revision.source.write(to: workspace.directory.appending(path: "Note.md"), options: .atomic)
+        return .init(source: revision.source, workspace: workspace)
+    }
+
     func searchPersonalNotes(_ query: String, visibleRevisions: Set<UUID>) throws -> [ReaderNoteSearchHit] {
         try Task.checkCancellation()
         let query = ReaderSearchText.normalize(query)
@@ -1777,7 +1932,9 @@ actor ReaderLibrary {
                                    placements: database.read(.notePlacement, as: ReaderNotePlacement.self),
                                    tags: database.read(.noteTag, as: ReaderNoteTag.self),
                                    links: database.read(.noteTagLink, as: ReaderNoteTagLink.self),
-                                   pins: database.read(.notePin, as: ReaderNotePin.self))
+                                   pins: database.read(.notePin, as: ReaderNotePin.self),
+                                   attachmentRevisions: Set(database.read(.noteAttachment, as: ReaderNoteAttachment.self)
+                                    .map { $0.revision.id }))
     }
 
     func createNotebook(_ title: String) throws -> ReaderNotebook {

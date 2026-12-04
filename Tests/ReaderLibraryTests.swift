@@ -10,6 +10,12 @@ import SQLite3
 import Synchronization
 import WebKit
 
+#if READER_LIBRARY_TESTS
+enum ReaderCloudSession {
+    static let catalogZone = CKRecordZone.ID(zoneName: "SyntheticReaderCatalog")
+}
+#endif
+
 private final class HeldImportFile: NSObject, NSFilePresenter, Sendable {
     let presentedItemURL: URL?
     let presentedItemOperationQueue = OperationQueue()
@@ -2176,10 +2182,97 @@ struct ReaderLibraryTests {
         print("Note FTS and short matches preserve revision-bound paragraph targets through edits and backup")
     }
 
+    private static func checkNoteAttachments(in root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Attachment Mac"))
+        let pad = ReaderLibrary(root: root.appending(path: "Attachment iPad"))
+        let restored = ReaderLibrary(root: root.appending(path: "Attachment Restore"))
+        let firstFolder = root.appending(path: "Attachment Source A")
+        let secondFolder = root.appending(path: "Attachment Source B")
+        let filename = "图 (访谈).png"
+        var urls: [URL] = []
+        for (folder, grayscale) in [(firstFolder, 0.1), (secondFolder, 0.8)] {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appending(path: filename)
+            let canvas = CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            canvas.setFillColor(red: grayscale, green: grayscale, blue: grayscale, alpha: 1)
+            canvas.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+            let png = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(png, canvas.makeImage()!, nil)
+            precondition(CGImageDestinationFinalize(png))
+            urls.append(url)
+        }
+        let base = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                   title: "Collected Images", source: Data("开始 👩‍💻\r\n".utf8))
+        let one = try await mac.appendNoteAttachment(ReaderImportSource(urls[0]), to: base)
+        let two = try await mac.appendNoteAttachment(ReaderImportSource(urls[1]), to: one)
+        let references = ReaderNoteAttachmentReference.read(two.markdown)
+        precondition(references.count == 2 && references[0].id != references[1].id)
+        precondition(references.allSatisfy { $0.filename == filename && $0.isImage })
+        let projection = ReaderMarkdownDocument(two.markdown, inlineNoteImages: true)
+        precondition(projection.blocks.flatMap(\.runs).filter { $0.noteImage != nil }.count == 2)
+        let stored = try await mac.noteAttachments(base.noteID)
+        let first = stored.first { $0.id == references[0].id }!
+        let second = stored.first { $0.id == references[1].id }!
+        precondition(first.file != second.file && first.isImage && second.isImage)
+        try await mac.renameNoteAttachment(first.id, to: "采访记录.png")
+        let search = try await mac.searchPersonalNotes("采访记录", visibleRevisions: [two.id])
+        precondition(search.count == 1 && search[0].sourceBytes(in: two) != nil)
+        let unchanged = try await mac.personalNotes().first?.current.source
+        precondition(unchanged == two.source)
+
+        let changes = try await mac.pendingCloudChanges()
+        let catalog = try await mac.pendingCloudChanges(batch: .catalog)
+        let files = try await mac.pendingCloudChanges(batch: .revisions)
+        precondition(catalog.count == 3 && catalog.allSatisfy { $0.kind == .noteRevision })
+        precondition(files.count == 2 && files.allSatisfy { $0.kind == .noteAttachment })
+        func deliver(_ records: [ReaderPendingChange], cursor: UInt8) async throws {
+            _ = try await pad.applyCloudCatalogPage(records.map { .init(change: $0, systemFields: Data()) },
+                                                    account: "note-attachment", checkpoint: Data([cursor]))
+        }
+        try await deliver(Array(catalog.reversed()), cursor: 1)
+        do {
+            _ = try await pad.freezeBackup()
+            preconditionFailure("A backup accepted attachment links without manifests")
+        } catch ReaderBackupError.unavailableFiles(let names) { precondition(names == [filename]) }
+        try await deliver(files, cursor: 2)
+        do {
+            _ = try await pad.prepareNoteExport(two)
+            preconditionFailure("An export reported completion without files")
+        } catch ReaderNoteAttachmentError.missing(let names) {
+            precondition(Set(names) == [filename, "采访记录.png"])
+        }
+        do {
+            _ = try await pad.installNoteAttachment(urls[1], for: first)
+            preconditionFailure("A different file with the same name passed verification")
+        } catch ReaderNoteAttachmentError.integrity {}
+        let sourceURLs = urls
+        let exported = try await pad.prepareNoteExport(two) { attachment in
+            _ = try await pad.installNoteAttachment(sourceURLs[attachment.id == first.id ? 0 : 1], for: attachment)
+        }
+        let exportedDirectory = exported.directory!
+        precondition((try? Data(contentsOf: exportedDirectory.appending(path: "Note.md"))) == two.source)
+        for (reference, original) in zip(references, urls) {
+            let path = exportedDirectory.appending(path: "attachments").appending(path: reference.id.uuidString)
+                .appending(path: reference.filename)
+            precondition((try? Data(contentsOf: path)) == (try? Data(contentsOf: original)))
+        }
+        let archives = try await ReaderBackupArchive.create(from: pad.freezeBackup())
+        let preview = try await restored.previewRestore(ReaderBackupArchive.read(archives.url))
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        let recovered = try await restored.prepareNoteExport(two)
+        precondition(recovered.source == two.source && recovered.directory != nil && changes.count == 5)
+        print("Note attachment paths kept two same-name images distinct through rename, sync, export and backup")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
         try await checkPersonalNoteSearch(in: root)
+        try await checkNoteAttachments(in: root)
+        #if READER_LIBRARY_TESTS
+        try await ReaderCloudAssetJournalTests.main()
+        #endif
         let macRoot = root.appending(path: "Mac Notes")
         let mac = ReaderLibrary(root: macRoot)
         let pad = ReaderLibrary(root: root.appending(path: "iPad Notes"))

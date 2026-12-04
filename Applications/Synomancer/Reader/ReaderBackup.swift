@@ -26,6 +26,7 @@ struct ReaderBackupRecord: Codable, Sendable {
         switch kind {
         case .notePlacement: return (try decoder.decode(ReaderNotePlacement.self, from: payload).noteID, nil)
         case .notePin: return (try decoder.decode(ReaderNotePin.self, from: payload).noteID, nil)
+        case .noteAttachment: return (try decoder.decode(ReaderNoteAttachment.self, from: payload).noteID, nil)
         case .noteTagLink:
             let link = try decoder.decode(ReaderNoteTagLink.self, from: payload)
             return (link.noteID, link.tagID)
@@ -39,6 +40,7 @@ struct ReaderBackupCatalog: Sendable {
     let books: [ReaderBook]
     let editions: [ReaderDerivedEPUB]
     let revisions: [ReaderPDFRevision]
+    let attachments: [ReaderNoteAttachment]
     let files: [ReaderFileIdentity]
     let labels: [String: String]
 
@@ -54,6 +56,8 @@ struct ReaderBackupCatalog: Sendable {
         let decoder = JSONDecoder()
         var books: [ReaderBook] = []
         var revisions: [ReaderPDFRevision] = []
+        var attachments: [ReaderNoteAttachment] = []
+        var attachmentReferences: [UUID: [ReaderNoteAttachmentReference]] = [:]
         var editions: [ReaderDerivedEPUB] = []
         var collections = Set<String>()
         var membership: [ReaderCollectionEntry] = []
@@ -81,9 +85,6 @@ struct ReaderBackupCatalog: Sendable {
                     scopes.insert(scope)
                 }
             } catch { throw ReaderBackupError.invalidArchive }
-            if record.kind.rawValue == "noteRevision" {
-                notes.insert(try decoder.decode(ReaderAIHistoryNoteID.self, from: record.payload).noteID)
-            }
             switch record.kind {
             case .bookClosure:
                 throw ReaderBackupError.invalidArchive
@@ -111,7 +112,15 @@ struct ReaderBackupCatalog: Sendable {
                     organizedNotes.insert(owner.noteID)
                     if let tagID = owner.tagID { linkedTags.insert(tagID.uuidString) }
                 }
-            case .bookmark, .pdfMark, .textMark, .noteRevision, .notebook:
+            case .noteRevision:
+                let revision = try decoder.decode(ReaderNoteRevision.self, from: record.payload)
+                notes.insert(revision.noteID)
+                attachmentReferences[revision.noteID, default: []].append(contentsOf: ReaderNoteAttachmentReference.read(revision.markdown))
+            case .noteAttachment:
+                let attachment = try decoder.decode(ReaderNoteAttachment.self, from: record.payload)
+                organizedNotes.insert(attachment.noteID)
+                attachments.append(attachment)
+            case .bookmark, .pdfMark, .textMark, .notebook:
                 break
             }
         }
@@ -129,7 +138,19 @@ struct ReaderBackupCatalog: Sendable {
             fileSizes[edition.file.fingerprint] = edition.file.bytes
             labels[edition.file.fingerprint] = "\(book.title) — \(edition.converter)"
         }
-        var missing: [String] = []
+        let attachmentsByID = Dictionary(uniqueKeysWithValues: attachments.map { ($0.id, $0) })
+        var missing: [String] = attachmentReferences.flatMap { noteID, references in
+            references.compactMap { reference in
+                if let attachment = attachmentsByID[reference.id], reference.matches(attachment, noteID: noteID) { return nil }
+                return reference.filename
+            }
+        }
+        for attachment in attachments {
+            let file = attachment.file
+            guard fileSizes[file.fingerprint].map({ $0 == file.bytes }) ?? true else { throw ReaderBackupError.invalidArchive }
+            fileSizes[file.fingerprint] = file.bytes
+            if labels[file.fingerprint] == nil { labels[file.fingerprint] = attachment.name }
+        }
         for book in books {
             if let id = book.epubRevisionID, editionsByID[id]?.generation != book.generation {
                 missing.append("\(book.title) — \(id)")
@@ -150,11 +171,12 @@ struct ReaderBackupCatalog: Sendable {
                 labels[revision.file.fingerprint] = "\(book.title) — \(revision.id)"
             }
         }
-        guard missing.isEmpty else { throw ReaderBackupError.unavailableFiles(missing) }
+        guard missing.isEmpty else { throw ReaderBackupError.unavailableFiles(Array(Set(missing)).sorted()) }
         self.records = records
         self.books = books
         self.editions = editions
         self.revisions = revisions
+        self.attachments = attachments
         self.labels = labels
         files = fileSizes.sorted(by: { $0.key < $1.key }).map { .init(fingerprint: $0.key, bytes: $0.value) }
     }
@@ -228,7 +250,7 @@ struct ReaderBackupCatalog: Sendable {
                     }
                 }
             case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement,
-                 .noteTag, .noteTagLink, .notePin:
+                 .noteTag, .noteTagLink, .notePin, .noteAttachment:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

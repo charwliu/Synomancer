@@ -181,6 +181,15 @@ final class ReaderCloudController {
         }
     }
 
+    func file(for attachment: ReaderNoteAttachment, library: ReaderLibrary) async throws -> URL {
+        do { return try await library.file(for: attachment) }
+        catch ReaderNoteAttachmentError.notDownloaded where enabled {
+            return try await downloadRevision("note-attachment.\(attachment.id.uuidString)") { try await $0.download(attachment) }
+        } catch ReaderNoteAttachmentError.integrity where enabled {
+            return try await downloadRevision("note-attachment.\(attachment.id.uuidString)") { try await $0.download(attachment) }
+        }
+    }
+
     private func downloadRevision(_ id: String, download: @escaping @MainActor (ReaderCloudSession) async throws -> URL)
         async throws -> URL {
         if let pending = revisionDownloads[id] { return try await pending.value }
@@ -227,7 +236,8 @@ final class ReaderCloudController {
         let snapshot = try await library.freezeBackup()
         let package = try await ReaderBackupArchive.create(from: snapshot) { [weak self] file, destination in
             guard let self else { throw CancellationError() }
-            try await self.downloadBackupFile(file, scopes: snapshot.catalog.scopes(for: file),
+            let attachments = snapshot.catalog.attachments.filter { $0.file == file }
+            try await self.downloadBackupFile(file, scopes: snapshot.catalog.scopes(for: file), attachments: attachments,
                                               to: destination, token: token, revision: revision)
         }
         guard try await library.backupIsForCurrentLibrary(snapshot), generation == token, libraryRevision == revision
@@ -235,13 +245,26 @@ final class ReaderCloudController {
         return package
     }
 
-    private func downloadBackupFile(_ file: ReaderFileIdentity, scopes: [ReaderBookGeneration], to destination: URL,
+    private func downloadBackupFile(_ file: ReaderFileIdentity, scopes: [ReaderBookGeneration], attachments: [ReaderNoteAttachment],
+                                    to destination: URL,
                                     token: UUID, revision: UUID) async throws {
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
         guard enabled else { throw ReaderFailure.missingBook }
         let session = try await sessionForAccount(token)
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
-        try await session.downloadBackupFile(file, scopes: scopes, to: destination)
+        do {
+            try await session.downloadBackupFile(file, scopes: scopes, to: destination)
+        } catch ReaderFailure.cloudFileNotReady {
+            var found = false
+            for attachment in attachments {
+                do {
+                    try await session.downloadNoteAttachment(attachment, to: destination)
+                    found = true
+                    break
+                } catch ReaderFailure.cloudFileNotReady {}
+            }
+            guard found else { throw ReaderFailure.cloudFileNotReady }
+        }
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
     }
 

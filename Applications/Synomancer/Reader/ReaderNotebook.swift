@@ -41,9 +41,11 @@ struct ReaderNoteShelf: Sendable {
     let notes: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
     let tags: [ReaderNoteTag]
+    let attachmentRevisions: Set<UUID>
 
     init(notes: [ReaderPersonalNote], notebooks: [ReaderNotebook], placements: [ReaderNotePlacement],
-         tags: [ReaderNoteTag], links: [ReaderNoteTagLink], pins: [ReaderNotePin]) {
+         tags: [ReaderNoteTag], links: [ReaderNoteTagLink], pins: [ReaderNotePin],
+         attachmentRevisions: Set<UUID>) {
         let records = Dictionary(uniqueKeysWithValues: notebooks.map { ($0.id, $0) })
         let memberships = Dictionary(uniqueKeysWithValues: placements.map { ($0.noteID, $0.notebookID) })
         let active = tags.filter { !$0.deleted }
@@ -65,6 +67,7 @@ struct ReaderNoteShelf: Sendable {
             let order = $0.name.localizedStandardCompare($1.name)
             return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
         }
+        self.attachmentRevisions = attachmentRevisions
     }
 
     private static func destination(of id: UUID, in records: [UUID: ReaderNotebook]) -> UUID {

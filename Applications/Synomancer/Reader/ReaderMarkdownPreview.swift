@@ -1,4 +1,5 @@
 import CoreText
+import ImageIO
 import SwiftUI
 import Translation
 #if os(macOS)
@@ -15,6 +16,7 @@ struct ReaderMarkdownPreview: View {
     let markdown: String
     let speechID: UUID
     var sourceFocus: NSRange? = nil
+    var noteImages: [UUID: URL] = [:]
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -41,11 +43,11 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) })
+                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) }, noteImages: noteImages)
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
-            document = ReaderMarkdownDocument(markdown)
+            document = ReaderMarkdownDocument(markdown, inlineNoteImages: true)
             selection = NSRange(location: 0, length: 0)
             showingTranslation = false
             translationText = ""
@@ -185,6 +187,7 @@ private struct ReaderMarkdownTextView {
     let selectionChanged: ((NSRange) -> Void)?
     let perform: ((ReaderMarkdownCommand) -> Void)?
     var focus: NSRange? = nil
+    var noteImages: [UUID: URL] = [:]
 
     private func renderedText() -> NSAttributedString {
         let result = NSMutableAttributedString(string: document.text)
@@ -230,6 +233,9 @@ private struct ReaderMarkdownTextView {
                 if let link = run.link, ReaderExternalLink.isWebURL(link) {
                     result.addAttribute(.link, value: link, range: range)
                 }
+                if let image = run.noteImage {
+                    result.addAttribute(.attachment, value: noteImageAttachment(image), range: range)
+                }
                 if let formula = run.formula, let expression = formula.expression {
                     let native = font(size: size, weight: strong, code: false, italic: false)
                     result.addAttribute(.attachment, value: mathAttachment(expression, font: native, display: formula.display), range: range)
@@ -245,6 +251,37 @@ private struct ReaderMarkdownTextView {
             result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: focus)
         }
         return result
+    }
+
+    private func noteImageAttachment(_ reference: ReaderNoteAttachmentReference) -> NSTextAttachment {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                       kCGImageSourceThumbnailMaxPixelSize: 1_200] as CFDictionary
+        let thumbnail = noteImages[reference.id].flatMap { url -> CGImage? in
+            guard url.lastPathComponent == reference.filename, let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+            else { return nil }
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
+        }
+        let attachment = NSTextAttachment()
+        if let thumbnail {
+            let w = CGFloat(thumbnail.width)
+            let h = CGFloat(thumbnail.height)
+            let scale = min(1, max(1, width - 40) / w, 470 / h)
+            let size = CGSize(width: w * scale, height: h * scale)
+            attachment.bounds = CGRect(origin: .zero, size: size)
+            #if os(macOS)
+            attachment.image = NSImage(cgImage: thumbnail, size: size)
+            #else
+            attachment.image = UIImage(cgImage: thumbnail)
+            #endif
+        } else {
+            attachment.bounds = CGRect(x: 0, y: -2, width: bodySize, height: bodySize)
+            #if os(macOS)
+            attachment.image = NSImage(systemSymbolName: "photo", accessibilityDescription: reference.filename)
+            #else
+            attachment.image = UIImage(systemName: "photo")
+            #endif
+        }
+        return attachment
     }
 
     private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, display: Bool) -> NSTextAttachment {
@@ -273,7 +310,7 @@ private struct ReaderMarkdownTextView {
 
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
-        return focus != previous.focus || bodySize != previous.bodySize || (document.hasRenderedMath
+        return focus != previous.focus || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 

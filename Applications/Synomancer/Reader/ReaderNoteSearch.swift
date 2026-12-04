@@ -15,7 +15,7 @@ struct ReaderNoteSearchHit: Identifiable, Equatable, Sendable {
     let title: String
     let snippet: String
 
-    init?(_ hit: ReaderSearchHit, revision: ReaderNoteRevision) {
+    init?(_ hit: ReaderSearchHit, revision: ReaderNoteRevision, references: [ReaderNoteAttachmentReference]) {
         let target: Target
         let count = revision.blocks.count
         switch hit.passage {
@@ -26,8 +26,16 @@ struct ReaderNoteSearchHit: Identifiable, Equatable, Sendable {
                 target = .block(revision.blocks[index % count].id)
             } else {
                 let excerpts = revision.excerpts ?? []
-                guard excerpts.indices.contains(index - 2 * count) else { return nil }
-                target = .excerpt(excerpts[index - 2 * count].id)
+                let extra = index - 2 * count
+                if excerpts.indices.contains(extra) {
+                    target = .excerpt(excerpts[extra].id)
+                } else {
+                    let attachment = extra - excerpts.count
+                    guard references.indices.contains(attachment),
+                          let offset = references[attachment].sourceOffset,
+                          let block = revision.blocks.first(where: { ($0.start..<$0.end).contains(offset) }) else { return nil }
+                    target = .block(block.id)
+                }
             }
         default: return nil
         }
@@ -49,7 +57,7 @@ struct ReaderNoteSearchHit: Identifiable, Equatable, Sendable {
 
 extension ReaderNoteRevision {
     /// The title, each source paragraph, its display text, then the original excerpt text.
-    func searchPassages() -> [String] {
+    func searchPassages(references: [ReaderNoteAttachmentReference], attachments: [UUID: ReaderNoteAttachment]) -> [String] {
         let paragraphs = blocks.map { String(decoding: source[$0.start..<$0.end], as: UTF8.self) }
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         let displayed = paragraphs.map { paragraph in
@@ -60,6 +68,12 @@ extension ReaderNoteRevision {
             return ""
         }
         let quotations = (excerpts ?? []).map { "\($0.draft.bookTitle)\n\($0.draft.quote)" }
-        return [title] + paragraphs + displayed + quotations
+        let filenames = references.map { reference in
+            if let attachment = attachments[reference.id], reference.matches(attachment, noteID: noteID) {
+                return "\(attachment.filename)\n\(attachment.name)"
+            }
+            return reference.filename
+        }
+        return [title] + paragraphs + displayed + quotations + filenames
     }
 }

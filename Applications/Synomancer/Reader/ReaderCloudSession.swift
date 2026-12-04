@@ -24,6 +24,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private static let noteRevisionRecordType = "ReaderNoteRevisionV1"
     private static let noteOrganizationRecordType = "ReaderNoteOrganizationV1"
     private static let noteTagAndPinRecordType = "ReaderNoteOrganizationV2"
+    private static let noteAttachmentRecordType = "ReaderNoteAttachmentV1"
     private static let editionRecordType = "ReaderDerivedEPUBV1"
     private static let generationRecordType = "ReaderCatalogGenerationV1"
     private static let aiHistoryRecordType = "ReaderAIHistoryV1"
@@ -31,7 +32,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private let library: ReaderLibrary
     private let account: String
     // Replay once on upgrade to fetch organization records a legacy client skipped.
-    private var catalogCheckpoint: String { "\(account):catalog-v3" }
+    private var catalogCheckpoint: String { "\(account):catalog-v4" }
     private let assets: ReaderCloudAssets
     private let notify: @Sendable (ReaderCloudEvent) async -> Void
     private var engine: CKSyncEngine?
@@ -302,6 +303,20 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         throw ReaderFailure.cloudFileNotReady
     }
 
+    func download(_ attachment: ReaderNoteAttachment) async throws -> URL {
+        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        try await downloadNoteAttachment(attachment, to: staged)
+        return try await library.installNoteAttachment(staged, for: attachment)
+    }
+
+    func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        try await assets.transfer.downloadNoteAttachment(attachment, to: destination)
+        try await assets.validateAccount()
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+    }
+
     private func queueLegacyAsset(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration) async {
         guard !stopped, scope.number == 0 else { return }
         do {
@@ -400,6 +415,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                     let source = try await library.file(for: revision)
                     let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
                     try await upload(revision.file, for: scope, from: source, using: engine)
+                }
+                if change.kind == .noteAttachment, let bytes = change.payload {
+                    let attachment = try JSONDecoder().decode(ReaderNoteAttachment.self, from: bytes)
+                    let source = try? await library.file(for: attachment, verify: false)
+                    try await assets.transfer.ensureNoteAttachment(attachment, source: source) {
+                        try await self.check(engine)
+                    }
                 }
                 try check(engine)
                 if let payload = change.payload {
@@ -578,11 +600,12 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         record.recordType == recordType || record.recordType == generationRecordType
             || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType
             || record.recordType == aiHistoryRecordType || record.recordType == noteOrganizationRecordType
-            || record.recordType == noteTagAndPinRecordType
+            || record.recordType == noteTagAndPinRecordType || record.recordType == noteAttachmentRecordType
     }
 
     private static func type(for change: ReaderPendingChange) throws -> String {
         if change.kind.isAIHistory { return aiHistoryRecordType }
+        if change.kind == .noteAttachment { return noteAttachmentRecordType }
         if change.kind.isNoteTagOrPin { return noteTagAndPinRecordType }
         if change.kind.isNoteOrganization { return noteOrganizationRecordType }
         if change.kind == .noteRevision { return noteRevisionRecordType }

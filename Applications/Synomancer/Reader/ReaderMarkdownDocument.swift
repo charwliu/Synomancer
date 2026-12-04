@@ -9,6 +9,7 @@ struct ReaderMarkdownDocument {
         let style: InlinePresentationIntent
         let link: URL?
         let formula: ReaderMarkdownMath.Formula?
+        let noteImage: ReaderNoteAttachmentReference?
     }
 
     struct Block {
@@ -24,15 +25,17 @@ struct ReaderMarkdownDocument {
     let blocks: [Block]
     let hasRenderedMath: Bool
 
-    init(_ source: String) {
+    init(_ source: String, inlineNoteImages: Bool = false) {
         self.source = source
         let original = Self.parse(source)
         let math = Self.math(in: source, parsed: original)
         let parsed = math.map { Self.parse($0.projected) } ?? original
         var builder = Builder(source: source, math: math)
         for run in parsed.runs {
+            let noteImage = inlineNoteImages ? run.imageURL.flatMap { ReaderNoteAttachmentReference(url: $0, isImage: true) } : nil
             builder.append(String(parsed[run.range].characters), presentation: run.presentationIntent,
-                           style: run.inlinePresentationIntent ?? [], link: run.link, position: run.markdownSourcePosition)
+                           style: run.inlinePresentationIntent ?? [], link: run.link, position: run.markdownSourcePosition,
+                           noteImage: noteImage)
         }
         builder.finishBlock()
         text = builder.text
@@ -136,9 +139,9 @@ struct ReaderMarkdownDocument {
         var offset = range.lowerBound
         for block in blocks where block.range.overlaps(range) {
             for run in block.runs where run.range.overlaps(range) {
-                guard let expression = run.formula?.expression else { continue }
+                guard let replacement = run.formula?.expression?.linearText ?? run.noteImage?.filename else { continue }
                 output += string.substring(with: NSRange(offset..<run.range.lowerBound))
-                output += expression.linearText
+                output += replacement
                 offset = run.range.upperBound
             }
         }
@@ -204,7 +207,7 @@ struct ReaderMarkdownDocument {
         }
 
         mutating func append(_ raw: String, presentation: PresentationIntent?, style: InlinePresentationIntent,
-                             link: URL?, position: AttributedString.MarkdownSourcePosition?) {
+                             link: URL?, position: AttributedString.MarkdownSourcePosition?, noteImage: ReaderNoteAttachmentReference?) {
             let components = presentation?.components ?? []
             let row = components.first { component in
                 switch component.kind {
@@ -231,7 +234,7 @@ struct ReaderMarkdownDocument {
             currentCell = cell?.identity
             // Preserve a break inside its paragraph. The translation joiner
             // can then reconnect Chinese across a Markdown soft break as well.
-            let value = style.contains(.softBreak) ? "\n" : raw
+            let value = noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
             guard !value.isEmpty else { return }
             let projected = position.flatMap { coordinates.range(for: $0) }
             if let math, value.contains(math.marker) {
@@ -263,16 +266,18 @@ struct ReaderMarkdownDocument {
                 return
             }
             let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
-            appendRun(value, style: style, link: link, sourceRange: sourceRange)
+            appendRun(value, style: style, link: link, sourceRange: sourceRange, noteImage: noteImage)
         }
 
         private mutating func appendRun(_ value: String, style: InlinePresentationIntent, link: URL?,
-                                        sourceRange: Range<Int>?, formula: ReaderMarkdownMath.Formula? = nil) {
+                                        sourceRange: Range<Int>?, formula: ReaderMarkdownMath.Formula? = nil,
+                                        noteImage: ReaderNoteAttachmentReference? = nil) {
             guard !value.isEmpty else { return }
             let start = offset
             appendText(value)
             let exact = sourceRange.map { source.substring(with: NSRange($0)).utf8.elementsEqual(value.utf8) } ?? false
-            runs.append(Run(range: start..<offset, sourceRange: sourceRange, exact: exact, style: style, link: link, formula: formula))
+            runs.append(Run(range: start..<offset, sourceRange: sourceRange, exact: exact, style: style, link: link,
+                            formula: formula, noteImage: noteImage))
         }
 
         mutating func finishBlock() {
@@ -289,19 +294,23 @@ struct ReaderMarkdownDocument {
         }
     }
 
+    static func sourceLineStarts(in bytes: [UInt8]) -> [Int] {
+        var lines = [0]
+        for index in bytes.indices {
+            if bytes[index] == 10 || (bytes[index] == 13 && (index + 1 == bytes.count || bytes[index + 1] != 10)) {
+                lines.append(index + 1)
+            }
+        }
+        return lines
+    }
+
     private struct SourceCoordinates {
         let lines: [Int]
         let utf16: [Int]
 
         init(_ source: String) {
             let bytes = Array(source.utf8)
-            var lines = [0]
-            for index in bytes.indices {
-                if bytes[index] == 10 || (bytes[index] == 13 && (index + 1 == bytes.count || bytes[index + 1] != 10)) {
-                    lines.append(index + 1)
-                }
-            }
-            self.lines = lines
+            lines = ReaderMarkdownDocument.sourceLineStarts(in: bytes)
             var offsets: [Int] = []
             offsets.reserveCapacity(bytes.count + 1)
             var offset = 0
