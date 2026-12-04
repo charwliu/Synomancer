@@ -2146,6 +2146,7 @@ struct ReaderLibraryTests {
         let oversized = try makeEPUB(in: root, name: "Oversized Expansion", largeResource: true)
         let prefix = root.appending(path: "Truncated.epub")
         try Data(contentsOf: valid).prefix(58).write(to: prefix)
+        try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
         header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
@@ -2199,6 +2200,91 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    private static func checkNativeEPUBPackage(in root: URL, valid: URL, protected: URL, oversized: URL,
+                                               truncated: URL) throws {
+        let epub = try ReaderEPUBPackage(file: valid)
+        precondition(epub.version == "3.0" && epub.title == "书内标题" && epub.language == "zh")
+        precondition(epub.authors == ["Archive Author"] && epub.cover?.path == "cover.png")
+        guard let item = epub.spine.first, let target = epub.contentResource(for: item)?.reference,
+              let text = try epub.data(for: target) else { preconditionFailure("Missing native EPUB chapter") }
+        precondition(String(decoding: text, as: UTF8.self).contains("Sample text"))
+        let nav = try epub.navigation()
+        precondition(nav.contents.map(\.title) == ["Chapter"] && nav.contents.first?.target == target)
+
+        for (file, failure) in [(protected, ReaderEPUBError.protectedBook), (oversized, .resourceLimit), (truncated, .invalidArchive)] {
+            do {
+                _ = try ReaderEPUBPackage(file: file)
+                preconditionFailure("Native EPUB validation accepted \(file.lastPathComponent)")
+            } catch let error as ReaderEPUBError {
+                precondition(error == failure)
+            }
+        }
+
+        var damaged = try Data(contentsOf: valid)
+        guard let payload = damaged.range(of: Data("application/epub+zip".utf8)) else {
+            preconditionFailure("Missing stored mimetype entry")
+        }
+        damaged[payload.lowerBound] = 0
+        let wrongCRC = root.appending(path: "Wrong CRC.epub")
+        try damaged.write(to: wrongCRC)
+        let archive = try ReaderEPUBArchive(file: wrongCRC)
+        do {
+            _ = try archive.data(for: "mimetype")
+            preconditionFailure("Native ZIP reader accepted a wrong CRC")
+        } catch ReaderEPUBError.invalidArchive {}
+
+        let source = root.appending(path: "EPUB 2 Contents")
+        let files = [
+            "mimetype": "application/epub+zip",
+            "META-INF/container.xml": """
+            <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+              <rootfiles><rootfile full-path="OPS/Book%20Index.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>
+            """,
+            "OPS/Book Index.opf": """
+            <package xmlns="http://www.idpf.org/2007/opf" version="2.0">
+              <metadata><meta name="cover" content="front"/></metadata>
+              <manifest>
+                <item id="toc" href="Navigation/toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="foreign" href="foreign.xml" media-type="application/xml" fallback="chapter"/>
+                <item id="chapter" href="Text/章节%201.xhtml" media-type="application/xhtml+xml"/>
+                <item id="front" href="Images/front.jpg" media-type="image/jpeg"/>
+              </manifest>
+              <spine toc="toc" page-progression-direction="rtl"><itemref idref="foreign" id="first"/></spine>
+            </package>
+            """,
+            "OPS/Navigation/toc.ncx": """
+            <!DOCTYPE ncx PUBLIC "-//NISO//DTD ncx 2005-1//EN" "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd">
+            <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+              <navMap><navPoint><navLabel><text>Section</text></navLabel>
+                <navPoint><navLabel><text>第一章</text></navLabel><content src="../Text/章节%201.xhtml#%E6%AE%B5"/></navPoint>
+              </navPoint></navMap>
+              <pageList><pageTarget><navLabel><text>i</text></navLabel><content src="../Text/章节%201.xhtml"/></pageTarget></pageList>
+            </ncx>
+            """,
+            "OPS/Text/章节 1.xhtml": "<html><body><p id=\"段\">第一章</p></body></html>"
+        ]
+        for (name, contents) in files {
+            let path = source.appending(path: name)
+            try FileManager.default.createDirectory(at: path.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(contents.utf8).write(to: path)
+        }
+        let legacy = root.appending(path: "Native EPUB 2.epub")
+        try zipEPUB(legacy, source: source, entries: files.keys.filter { $0 != "mimetype" }.sorted())
+        let package = try ReaderEPUBPackage(file: legacy)
+        precondition(package.version == "2.0" && package.cover?.path == "OPS/Images/front.jpg" && package.readingDirection == "rtl")
+        guard let first = package.spine.first, let fallback = package.contentResource(for: first) else {
+            preconditionFailure("Missing EPUB 2 fallback chapter")
+        }
+        precondition(first.elementID == "first" && fallback.id == "chapter" && fallback.reference?.path == "OPS/Text/章节 1.xhtml")
+        let outline = try package.navigation()
+        precondition(outline.contents.first?.children.first?.target?.fragment == "段")
+        precondition(outline.pages.first?.target == fallback.reference)
+        precondition(ReaderEPUBReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
+        precondition(ReaderEPUBReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
+        print("Native EPUB 2 and 3 archive, spine, NCX, navigation, path and resource checks passed")
     }
 
     @MainActor
@@ -2412,6 +2498,11 @@ struct ReaderLibraryTests {
         let next = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Next</title></head><body>Continuation</body></html>"
         let file = try makeEPUB(in: root, name: "Grouped Outline", chapterMarkup: chapter, notesMarkup: next,
                                 notesLinear: true, navigationLists: lists)
+        let native = try ReaderEPUBPackage(file: file).navigation()
+        precondition(native.contents.first?.title == "Part One" && native.contents.first?.target == nil)
+        precondition(native.contents.first?.children.map(\.title) == ["Chapter", "Chapter"])
+        precondition(native.contents.first?.children.last?.target?.fragment == "second")
+        precondition(native.pages.map(\.title) == ["i", "ii"])
         let capture = OpenCapture()
         let browser = try await openPublicationFixture(file, handler: capture)
         precondition(capture.location != nil)
@@ -3077,6 +3168,11 @@ struct ReaderLibraryTests {
             try output.close()
             entries.append("large.bin")
         }
+        try zipEPUB(target, source: source, entries: entries)
+        return target
+    }
+
+    private static func zipEPUB(_ target: URL, source: URL, entries: [String]) throws {
         for args in [["-0", "mimetype"], entries] {
             let zip = Process()
             zip.currentDirectoryURL = source
@@ -3086,7 +3182,6 @@ struct ReaderLibraryTests {
             zip.waitUntilExit()
             precondition(zip.terminationReason == .exit && zip.terminationStatus == EXIT_SUCCESS)
         }
-        return target
     }
 
     private static func makePublicationCover(_ url: URL) throws {
