@@ -2354,6 +2354,14 @@ struct ReaderLibraryTests {
                      destination?["resource"] as? String == "chapter.xhtml", "Mapped chapter did not restore the old quote")
         let stale = try await library.savePosition(position, for: kindle.id, reachedEnd: false)
         precondition(stale == nil)
+        let onScreen = try await library.savePosition(position, for: kindle.id, reachedEnd: false,
+                                                       readingEditionID: kindle.id)
+        precondition(onScreen?.location == position)
+        let wrongEdition = try await library.savePosition(position, for: kindle.id, reachedEnd: false,
+                                                           readingEditionID: edition.id)
+        precondition(wrongEdition == nil)
+        let savedState = try await library.readingState(for: kindle.id)
+        precondition(savedState?.book.epubRevisionID == edition.id && savedState?.book.primaryPosition == onScreen)
         let bookmark = ReaderBookmark(bookID: kindle.id, location: position, title: "Original quote")
         try await library.addBookmark(bookmark)
         let peer = ReaderLibrary(root: root.appending(path: "Cloud edition receiver"))

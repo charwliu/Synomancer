@@ -79,6 +79,7 @@ struct ReaderLibraryView: View {
     @State private var presentation = ReaderLibraryPresentation.shared
     @State private var cloud = ReaderCloudController.shared
     @State private var editingEditions: ReaderBook?
+    @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
     @State private var snapshotLibrary: ReaderLibrary?
     @State private var snapshotRevision: UUID?
@@ -223,6 +224,7 @@ struct ReaderLibraryView: View {
             filter = .all
             pendingDeletion = nil
             editingEditions = nil
+            editionSwitch = nil
             showingRecoveredNotes = false
             perform(sync: false) {}
         }
@@ -234,7 +236,12 @@ struct ReaderLibraryView: View {
         .task { cloud.restore() }
         .sheet(item: $editingEditions) { book in
             if let snapshotLibrary {
-                ReaderEditionsView(book: book, library: snapshotLibrary) { perform {} }
+                let expected = snapshotRevision
+                ReaderEditionsView(book: book, library: snapshotLibrary) {
+                    guard expected == cloud.libraryRevision else { return }
+                    editionSwitch = (book.id, UUID())
+                    perform {}
+                }
             }
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
@@ -297,10 +304,12 @@ struct ReaderLibraryView: View {
                 readingTabs.setComparison(secondary, in: book.id)
             }
         } else {
-            ReaderBookView(bookID: book.id, positionWriter: positionWriter)
+            ReaderBookView(bookID: book.id, positionWriter: positionWriter,
+                           editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
         }
         #else
-        ReaderBookView(bookID: book.id, positionWriter: positionWriter)
+        ReaderBookView(bookID: book.id, positionWriter: positionWriter,
+                       editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
         #endif
     }
 

@@ -11,6 +11,7 @@ struct ReaderBookView: View {
     var initialLocation: ReaderLocation? = nil
     var canWritePosition: (() -> Bool)? = nil
     var onViewportLocation: ((ReaderLocation) -> Void)? = nil
+    var editionSwitch: UUID? = nil
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
     @State private var book: ReaderBook?
@@ -22,6 +23,8 @@ struct ReaderBookView: View {
     @State private var openingPosition: ReaderPositionCandidate?
     @State private var pendingResume: PendingResume?
     @State private var error: String?
+    @State private var editionError: String?
+    @State private var switchingEdition = false
     @State private var jump: ReaderBookmark?
     @State private var library = ReaderLibrary.shared
     @State private var cloud = ReaderCloudController.shared
@@ -41,10 +44,17 @@ struct ReaderBookView: View {
                         onPositionRestored: didRestorePDFPosition, onResume: didResumePosition)
                     .id(book.generation)
                 } else {
+                    let editionID = edition?.id
                     ReaderWebBookView(
-                        file: file, book: book, jump: jump, library: library, edition: edition, onLocation: updateLocation,
+                        file: file, book: book, jump: jump, library: library, edition: edition, onLocation: { location, end, read in
+                            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
+                            updateLocation(location, end, read)
+                        },
                         bookmarkPanel: bookmarkPanel, readingLease: readingLease, resumeRequest: pendingResume?.request,
-                        onPositionRestored: confirmOpeningPosition, onResume: didResumePosition)
+                        onPositionRestored: {
+                            guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
+                            confirmOpeningPosition()
+                        }, onResume: didResumePosition)
                     .id(edition?.id ?? book.generation.key)
                 }
             } else if let error {
@@ -63,6 +73,16 @@ struct ReaderBookView: View {
         }
         .environment(\.readerBookToolbar, bookToolbar)
         .task(id: cloud.libraryRevision) { await load() }
+        .onChange(of: editionSwitch) { _, request in
+            if request != nil { Task { await load(keepingEdition: true) } }
+        }
+        .alert("Could Not Switch Reading Edition", isPresented: Binding(
+            get: { editionError != nil }, set: { if !$0 { editionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(editionError ?? "")
+        }
         .onDisappear { closeReader() }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             if loadedRevision == nil, error != nil {
@@ -71,23 +91,24 @@ struct ReaderBookView: View {
             }
             guard loadedRevision == cloud.libraryRevision else { return }
             let expected = cloud.libraryRevision
+            let request = loadID
             Task {
                 do {
-                    let snapshot = try await library.snapshot()
-                    guard expected == cloud.libraryRevision else { return }
-                    if let updated = snapshot.books.first(where: { $0.id == bookID && $0.removedAt == nil }) {
-                        if book?.generation != updated.generation || book?.epubRevisionID != updated.epubRevisionID {
+                    let state = try await library.readingState(for: bookID)
+                    guard expected == cloud.libraryRevision, request == loadID else { return }
+                    if let state {
+                        if book?.generation != state.book.generation {
                             await load()
                             return
                         }
-                        book = updated
-                        bookmarks = snapshot.bookmarks.filter { $0.bookID == bookID }
+                        book = state.book
+                        bookmarks = state.bookmarks
                     } else {
                         closeReader()
                         error = ReaderFailure.missingBook.localizedDescription
                     }
                 } catch {
-                    if expected == cloud.libraryRevision { self.error = error.localizedDescription }
+                    if expected == cloud.libraryRevision, request == loadID { self.error = error.localizedDescription }
                 }
             }
         }
@@ -103,8 +124,12 @@ struct ReaderBookView: View {
         let resumeAlternate: (() -> Void)? = if let alternate {
             { resume(alternate, resolving: latest) }
         } else { nil }
+        let switchEdition: (() -> Void)? = if let book, book.format == .azw3, book.epubRevisionID != edition?.id {
+            { Task { await load(keepingEdition: true) } }
+        } else { nil }
         return ReaderBookToolbar(continueLatest: resumeLatest, continueOther: resumeAlternate,
-                                 canBookmark: lastPosition != nil, addBookmark: addBookmark)
+                                 canBookmark: lastPosition != nil, addBookmark: addBookmark,
+                                 switchEdition: switchEdition, switchingEdition: switchingEdition)
     }
 
     private func resume(_ position: ReaderPositionCandidate, resolving other: ReaderPositionCandidate?) {
@@ -146,48 +171,72 @@ struct ReaderBookView: View {
         })
     }
 
-    private func load() async {
+    private func load(keepingEdition: Bool = false) async {
         let expected = cloud.libraryRevision
-        closeReader()
-        let request = loadID
+        let keepOpen = keepingEdition && loadedRevision == expected && book?.format == .azw3
+        if !keepOpen { closeReader() }
+        let request = UUID()
+        loadID = request
         error = nil
-        lastPosition = nil
-        jump = nil
-        bookmarks = []
-        loadedRevision = nil
+        editionError = nil
+        switchingEdition = keepOpen
+        func isCurrentLoad() -> Bool {
+            expected == cloud.libraryRevision && request == loadID && !Task.isCancelled
+        }
+        defer {
+            if request == loadID { switchingEdition = false }
+        }
         do {
             await positionWriter.flush(bookID: bookID)
-            guard expected == cloud.libraryRevision, request == loadID, !Task.isCancelled else { return }
+            guard isCurrentLoad() else { return }
             let resolvedLibrary = try await ReaderLibrary.shared.currentLibrary()
-            let snapshot = try await resolvedLibrary.snapshot()
-            guard let book = snapshot.books.first(where: { $0.id == bookID && $0.removedAt == nil }) else {
-                throw ReaderFailure.missingBook
+            var state = try await resolvedLibrary.readingState(for: bookID)
+            while isCurrentLoad() {
+                guard let target = state?.book else {
+                    closeReader()
+                    error = ReaderFailure.missingBook.localizedDescription
+                    return
+                }
+                let result: Result<(URL, ReaderDerivedEPUB?, ReaderReadingLease), Error>
+                do {
+                    let lease = try await resolvedLibrary.acquireReadingLease(for: target.generation)
+                    if let id = target.epubRevisionID {
+                        guard let derived = try await resolvedLibrary.derivedEPUB(id, for: target.generation)
+                        else { throw ReaderFailure.cloudFileNotReady }
+                        let url = try await cloud.file(for: derived, library: resolvedLibrary)
+                        result = .success((url, derived, lease))
+                    } else {
+                        let url = try await cloud.file(for: target)
+                        result = .success((url, nil, lease))
+                    }
+                } catch {
+                    result = .failure(error)
+                }
+                guard isCurrentLoad() else { return }
+                // The old edition can still be read while the selected file downloads.
+                if keepOpen { await positionWriter.flush(bookID: bookID) }
+                state = try await resolvedLibrary.readingState(for: bookID)
+                guard isCurrentLoad() else { return }
+                guard let state, state.book.generation == target.generation,
+                      state.book.epubRevisionID == target.epubRevisionID else { continue }
+                let (url, edition, lease) = try result.get()
+                if book?.generation != state.book.generation || self.edition?.id != edition?.id || file != url {
+                    resetNavigation()
+                    openingPosition = state.book.primaryPosition
+                }
+                library = resolvedLibrary
+                loadedRevision = expected
+                readingLease = lease
+                self.edition = edition
+                file = url
+                book = state.book
+                bookmarks = state.bookmarks
+                return
             }
-            let lease = try await resolvedLibrary.acquireReadingLease(for: book.generation)
-            let url: URL
-            let edition: ReaderDerivedEPUB?
-            if let id = book.epubRevisionID {
-                guard let derived = try await resolvedLibrary.derivedEPUB(id, for: book.generation)
-                else { throw ReaderFailure.cloudFileNotReady }
-                edition = derived
-                url = try await cloud.file(for: derived, library: resolvedLibrary)
-            } else {
-                edition = nil
-                url = try await cloud.file(for: book)
-            }
-            guard expected == cloud.libraryRevision, request == loadID, !Task.isCancelled else { return }
-            library = resolvedLibrary
-            loadedRevision = expected
-            readingLease = lease
-            self.edition = edition
-            self.file = url
-            openingPosition = book.primaryPosition
-            self.book = book
-            bookmarks = snapshot.bookmarks.filter { $0.bookID == bookID }
         } catch {
-            if expected == cloud.libraryRevision, request == loadID, !Task.isCancelled {
-                self.error = error.localizedDescription
-            }
+            guard isCurrentLoad() else { return }
+            if keepOpen { editionError = error.localizedDescription }
+            else { self.error = error.localizedDescription }
         }
     }
 
@@ -198,6 +247,15 @@ struct ReaderBookView: View {
         edition = nil
         loadedRevision = nil
         readingLease = nil
+        bookmarks = []
+        switchingEdition = false
+        editionError = nil
+        resetNavigation()
+    }
+
+    private func resetNavigation() {
+        lastPosition = nil
+        jump = nil
         positionBasis = .init()
         openingPosition = nil
         pendingResume = nil
@@ -213,12 +271,13 @@ struct ReaderBookView: View {
         let basis = positionBasis
         let status = ReaderStatusObservation(manualRevision: book.manualStatusRevision)
         let session = loadID
+        let readingEditionID = book.format == .azw3 ? edition?.id ?? book.id : nil
         positionWriter.schedule(bookID: bookID, location: location, basis: basis, statusObservation: status) {
             guard expected == cloud.libraryRevision else { return }
             do {
                 let saved = try await library.savePosition(location, for: bookID, reachedEnd: end,
                                                            expectedGeneration: book.generation.number, from: basis,
-                                                           observingStatus: status)
+                                                           observingStatus: status, readingEditionID: readingEditionID)
                 guard expected == cloud.libraryRevision, let saved else { return }
                 if session == loadID, basis == positionBasis {
                     positionBasis = .init(current: saved)

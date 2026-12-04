@@ -12,8 +12,15 @@ struct ReaderBookToolbar: View {
     let continueOther: (() -> Void)?
     let canBookmark: Bool
     let addBookmark: () -> Void
+    let switchEdition: (() -> Void)?
+    let switchingEdition: Bool
 
     var body: some View {
+        if switchingEdition {
+            ProgressView().controlSize(.small).accessibilityLabel("Opening Reading Edition")
+        } else if let switchEdition {
+            Button("Switch Reading Edition", systemImage: "books.vertical", action: switchEdition)
+        }
         if let continueLatest, let continueOther {
             Menu("Continue Reading", systemImage: "rectangle.on.rectangle") {
                 Button("Continue from Latest Position", action: continueLatest)

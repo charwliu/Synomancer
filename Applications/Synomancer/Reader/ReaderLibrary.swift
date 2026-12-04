@@ -185,6 +185,16 @@ actor ReaderLibrary {
             hasRecoveredNotes: database.hasRecoveredMarks())
     }
 
+    func readingState(for bookID: String) throws -> (book: ReaderBook, bookmarks: [ReaderBookmark])? {
+        let database = try store()
+        guard let book = try database.read(.book, id: bookID, as: ReaderBook.self), book.removedAt == nil
+        else { return nil }
+        let bookmarks = try database.read(.bookmark, as: ReaderBookmark.self).filter {
+            $0.bookID == bookID && ($0.libraryGeneration ?? 0) == book.generation.number
+        }
+        return (book, bookmarks)
+    }
+
     func freezeBackup() throws -> ReaderBackupSnapshot {
         let workspace = try ReaderBackupWorkspace()
         let libraryRoot = try root()
@@ -1321,7 +1331,8 @@ actor ReaderLibrary {
     @discardableResult
     func savePosition(_ location: ReaderLocation, for bookID: String, reachedEnd: Bool,
                       expectedGeneration: Int = 0, from visibleBasis: ReaderPositionBasis? = nil,
-                      observingStatus observation: ReaderStatusObservation? = nil)
+                      observingStatus observation: ReaderStatusObservation? = nil,
+                      readingEditionID: String? = nil)
         throws -> ReaderPositionCandidate? {
         try Task.checkCancellation()
         let database = try store()
@@ -1329,7 +1340,8 @@ actor ReaderLibrary {
             guard var book = try database.read(.book, id: bookID, as: ReaderBook.self),
                   book.removedAt == nil, book.generation.number == expectedGeneration else { return nil }
             if book.format == .azw3, let fingerprint = location.publicationRevision {
-                if let editionID = book.epubRevisionID {
+                let editionID = readingEditionID ?? book.epubRevisionID ?? book.id
+                if editionID != book.id {
                     guard try derivedEPUB(editionID, for: book.generation)?.file.fingerprint == fingerprint else { return nil }
                 } else if fingerprint != book.id { return nil }
             }
