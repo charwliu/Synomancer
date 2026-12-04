@@ -63,7 +63,7 @@ struct ReaderEPUBFixedPage {
         } else { layers = [] }
     }
 
-    func accessibilityText(source: NSString) -> String {
+    func accessibilityText(sourceLength: Int, sourceText: (Range<Int>) -> String) -> String {
         let alternatives = layers.compactMap { layer -> ImageAlternative? in
             if case .imageAlternative(let alternative) = layer.content, !alternative.alreadyInSource { return alternative }
             return nil
@@ -71,17 +71,17 @@ struct ReaderEPUBFixedPage {
             if first.sourceOffset != second.sourceOffset { return first.sourceOffset < second.sourceOffset }
             return first.sourcePath.lexicographicallyPrecedes(second.sourcePath)
         }
-        guard !alternatives.isEmpty else { return source as String }
+        guard !alternatives.isEmpty else { return sourceText(0..<sourceLength) }
         var offset = 0
         var parts: [String] = []
         for alternative in alternatives {
             if offset < alternative.sourceOffset {
-                parts.append(source.substring(with: NSRange(offset..<alternative.sourceOffset)))
+                parts.append(sourceText(offset..<alternative.sourceOffset))
             }
             parts.append(alternative.label)
             offset = alternative.sourceOffset
         }
-        if offset < source.length { parts.append(source.substring(from: offset)) }
+        if offset < sourceLength { parts.append(sourceText(offset..<sourceLength)) }
         return parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 

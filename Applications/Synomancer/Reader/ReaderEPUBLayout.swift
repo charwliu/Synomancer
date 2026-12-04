@@ -332,15 +332,18 @@ final class ReaderEPUBLayout {
 
     func accessibilityText(onPage index: Int) -> String {
         guard pages.indices.contains(index) else { return "" }
+        let source = chapter.text.string as NSString
         if let fixed = pages[index].fixedDrawing {
-            return fixed.page.accessibilityText(source: chapter.text.string as NSString)
+            return fixed.page.accessibilityText(sourceLength: source.length) { range in
+                text.accessibleSourceText(in: range, source: source)
+            }
         }
-        if !text.hasImageAlternatives { return visibleText(onPage: index) }
+        if !text.hasAccessibilityAdditions { return visibleText(onPage: index) }
         if let table = pages[index].table {
-            return table.fragment.readingRanges.map { text.accessibleText(in: $0, source: chapter.text.string as NSString) }
+            return table.fragment.readingRanges.map { text.accessibleText(in: $0, source: source) }
                 .filter { !$0.isEmpty }.joined(separator: "\n")
         }
-        return text.accessibleText(in: pages[index].layoutRange, source: chapter.text.string as NSString)
+        return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
     func logicalRange(onPage index: Int) -> Range<Int>? {
@@ -379,13 +382,7 @@ final class ReaderEPUBLayout {
                 }
             }
             for line in column.lines where line.bounds.contains(point) {
-                for note in rubyPlacements(on: line) where note.bounds.contains(point) {
-                    let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
-                    let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
-                    if offset != kCFNotFound, let source = note.group.reading.sourcePoint(at: offset, affinity: .after) {
-                        return Hit(logicalOffset: note.group.base.lowerBound, source: source, affinity: .after, isRuby: true)
-                    }
-                }
+                if let hit = rubyHit(at: point, on: line) { return hit }
             }
             for line in column.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
                 if let hit = textHit(at: point, on: line) { return hit }
@@ -429,7 +426,18 @@ final class ReaderEPUBLayout {
     func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard let cell = tableCell(at: point, onPage: index) else { return nil }
         for line in cell.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
-            if let hit = textHit(at: point, on: line) { return hit }
+            if let hit = rubyHit(at: point, on: line) ?? textHit(at: point, on: line) { return hit }
+        }
+        return nil
+    }
+
+    private func rubyHit(at point: CGPoint, on line: Line) -> Hit? {
+        for note in rubyPlacements(on: line) where note.bounds.contains(point) {
+            let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
+            let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
+            if offset != kCFNotFound, let source = note.group.reading.sourcePoint(at: offset, affinity: .after) {
+                return Hit(logicalOffset: note.group.base.lowerBound, source: source, affinity: .after, isRuby: true)
+            }
         }
         return nil
     }
@@ -1822,6 +1830,8 @@ private struct ReaderEPUBLayoutText {
     private let imageAlternatives: [ImageAlternative]
     var hasImageAlternatives: Bool { !imageAlternatives.isEmpty }
     private let rubyMarks: [RubyMark]
+    private let readingsByBaseEnd: [ReaderEPUBChapter.RubyReading]
+    var hasAccessibilityAdditions: Bool { hasImageAlternatives || !readingsByBaseEnd.isEmpty }
     private let combinedMarks: [CombinedMark]
     private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
     private let offsets: [OffsetEdit]
@@ -2071,6 +2081,7 @@ private struct ReaderEPUBLayoutText {
         self.spanningImages = spanningImages
         self.imageAlternatives = imageAlternatives
         self.rubyMarks = rubyMarks
+        readingsByBaseEnd = chapter.rubyReadings.sorted { $0.base.upperBound < $1.base.upperBound }
         self.combinedMarks = combinedMarks
         self.formulaMarks = formulaMarks
         self.offsets = offsets
@@ -2126,7 +2137,7 @@ private struct ReaderEPUBLayoutText {
         var offset = range.lowerBound
         func appendSource(upTo end: Int) {
             let original = sourceOffset(forLayout: offset)..<sourceOffset(forLayout: end)
-            if !original.isEmpty { chunks.append(source.substring(with: NSRange(original))) }
+            if !original.isEmpty { chunks.append(accessibleSourceText(in: original, source: source)) }
         }
         for alternative in imageAlternatives[start...] {
             if alternative.layoutRange.lowerBound >= range.upperBound { break }
@@ -2138,6 +2149,22 @@ private struct ReaderEPUBLayoutText {
         }
         appendSource(upTo: range.upperBound)
         return chunks.joined()
+    }
+
+    func accessibleSourceText(in range: Range<Int>, source: NSString) -> String {
+        let start = ReaderEPUBLayout.lowerBound(readingsByBaseEnd.count) { readingsByBaseEnd[$0].base.upperBound > range.lowerBound }
+        var result = ""
+        var offset = range.lowerBound
+        for reading in readingsByBaseEnd[start...] {
+            let end = reading.base.upperBound
+            guard end <= range.upperBound else { break }
+            // Give the reading to the fragment that contains the group's last base character.
+            result += source.substring(with: NSRange(offset..<end))
+            result += " (\(reading.text.string))"
+            offset = end
+        }
+        result += source.substring(with: NSRange(offset..<range.upperBound))
+        return result
     }
 
     private static let imageAlternativeKey = NSAttributedString.Key("ReaderImageAlternative")

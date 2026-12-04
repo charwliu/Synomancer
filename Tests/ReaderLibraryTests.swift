@@ -2211,6 +2211,7 @@ struct ReaderLibraryTests {
         try await checkFootnoteHistory(in: root)
         try await checkRubySearch(in: root)
         try await checkNativeRubySearch(in: root)
+        try checkNativeRubyAccessibility(in: root)
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
@@ -5356,6 +5357,69 @@ struct ReaderLibraryTests {
             }
         }
         print("Native ruby search rebuilt old indexes and located partial readings independently of base text")
+    }
+
+    private static func checkNativeRubyAccessibility(in root: URL) throws {
+        let sentence = "先<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>再<ruby>日本語<rt>にほんご</rt></ruby>末。"
+        let spoken = "先東 (とう)京 (きょう)再日本語 (にほんご)末。"
+        let filler = String(repeating: "<p>無注音の本文が次の欄へ続きます。</p>", count: 28)
+        for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+            let markup = """
+            <html><head><style>body { writing-mode: \(mode); font-size: 28px; }</style></head><body>
+            <p>\(sentence)</p>\(filler)<p>甲<ruby>重<rt>chóng</rt></ruby>乙<ruby>重<rt>zhòng</rt></ruby>丙。</p></body></html>
+            """
+            let file = try makeEPUB(in: root, name: "Ruby speech \(mode)", chapterMarkup: markup)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            let expected = chapter.text.string.replacingOccurrences(of: "先東京再日本語末。", with: spoken)
+                .replacingOccurrences(of: "甲重乙重丙。", with: "甲重 (chóng)乙重 (zhòng)丙。")
+            for size in [100, 155] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 265, height: 275), appearance: .init(textSize: size, columns: .single)))
+                precondition(layout.pages.count > 1)
+                let labels = layout.pages.indices.map { layout.accessibilityText(onPage: $0) }.joined()
+                precondition(labels == expected, "Ruby speech order in \(mode) at \(size)")
+                let visible = layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined()
+                precondition(visible == chapter.text.string && !visible.contains("chóng"))
+            }
+        }
+
+        let fixedMarkup = """
+        <html><head><meta name="viewport" content="width=450,height=620"/></head><body>
+        <p style="position:absolute;left:35px;top:50px;width:300px">\(sentence)</p>
+        <img src="absent.png" alt="Diagram" style="position:absolute;left:35px;top:140px;width:100px;height:70px"/>
+        <p style="position:absolute;left:35px;top:240px;width:280px">終頁</p></body></html>
+        """
+        let fixedFile = try makeEPUB(in: root, name: "Fixed ruby speech", chapterMarkup: fixedMarkup, fixedLayout: true)
+        let fixedBook = try ReaderEPUBPackage(file: fixedFile)
+        let fixedChapter = try fixedBook.chapter(at: 0)
+        let configuration = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 340, height: 380), appearance: .init(columns: .single))
+        let fixed = try ReaderEPUBLayout(package: fixedBook, chapter: fixedChapter, configuration: configuration)
+        precondition(fixed.accessibilityText(onPage: 0) == "\(spoken)\nDiagram\n終頁")
+        precondition(fixed.visibleText(onPage: 0) == fixedChapter.text.string)
+
+        let rows = String(repeating: "<tr><td>Table continuation sample.</td></tr>", count: 24)
+        let tableMarkup = """
+        <html><body><table><thead><tr><th><ruby>欄<rt>らん</rt></ruby></th></tr></thead>
+        <tbody><tr><td id="reading">\(sentence)</td></tr>\(rows)</tbody></table></body></html>
+        """
+        let tableFile = try makeEPUB(in: root, name: "Table ruby speech", chapterMarkup: tableMarkup)
+        let tableBook = try ReaderEPUBPackage(file: tableFile)
+        let tableChapter = try tableBook.chapter(at: 0)
+        let table = try ReaderEPUBLayout(package: tableBook, chapter: tableChapter, configuration: configuration)
+        let tablePages = table.pages.indices.filter { table.pages[$0].table != nil }
+        precondition(tablePages.count > 1 && table.pages[tablePages[1]].table!.fragment.cells.contains(where: \.repeatHeading))
+        let labels = tablePages.map { table.accessibilityText(onPage: $0) }.joined(separator: " ")
+        precondition(labels.components(separatedBy: "らん").count == 2)
+        let cells = tablePages.flatMap { table.pages[$0].table!.fragment.cells.filter { $0.source.id == "reading" } }
+        precondition(cells.map { table.tableCellText($0) }.joined(separator: " ").contains(spoken))
+        let reading = tableChapter.rubyReadings.first { $0.text.string == "にほんご" }!
+        let match = ReaderEPUBChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+        let index = table.pageIndex(forLogicalOffset: reading.base.lowerBound)!
+        let rect = table.rubySearchRects(for: match, onPage: index).first!
+        let hit = table.tableHit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
+        precondition(hit?.isRuby == true && hit?.source.path.starts(with: reading.path) == true)
+        print("Native ruby accessibility retained reading order across pagination, fixed-page alternatives and table continuations")
     }
 
     @MainActor

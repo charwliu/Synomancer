@@ -19,7 +19,7 @@ struct ReaderEPUBPageView: View {
     var tableFocus: Int?
     @State private var tableScroll = ScrollPosition()
 
-    private var table: ReaderEPUBLayout.TablePage? {
+    fileprivate var table: ReaderEPUBLayout.TablePage? {
         layout.pages.indices.contains(index) ? layout.pages[index].table : nil
     }
 
@@ -143,9 +143,9 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         view.page = page
-        view.setAccessibilityElement(true)
+        view.setAccessibilityElement(page.table == nil)
         view.setAccessibilityRole(.staticText)
-        view.setAccessibilityLabel(page.accessibilityText)
+        view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
         view.needsDisplay = true
     }
 
@@ -196,7 +196,6 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
     func makeUIView(context: Context) -> Surface {
         let view = Surface(frame: .zero)
         view.isOpaque = true
-        view.isAccessibilityElement = true
         view.accessibilityTraits = .staticText
         let tap = UITapGestureRecognizer(target: view, action: #selector(Surface.didTap(_:)))
         let select = UILongPressGestureRecognizer(target: view, action: #selector(Surface.didSelect(_:)))
@@ -214,7 +213,8 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
     func updateUIView(_ view: Surface, context: Context) {
         view.configure(page)
-        view.accessibilityLabel = page.accessibilityText
+        view.isAccessibilityElement = page.table == nil
+        view.accessibilityLabel = page.table == nil ? page.accessibilityText : nil
         view.setNeedsDisplay()
     }
 
