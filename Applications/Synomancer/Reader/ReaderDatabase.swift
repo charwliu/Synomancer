@@ -4,6 +4,7 @@ import SQLite3
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
+    case noteRevision
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
@@ -784,6 +785,16 @@ final class ReaderDatabase {
         }
     }
 
+    func hasPendingPersonalNoteChanges() throws -> Bool {
+        try withStatement("SELECT 1 FROM reader_outbox WHERE kind = 'noteRevision' LIMIT 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
     func cloudSystemFields(kind: ReaderRecordKind, id: String) throws -> Data? {
         try withStatement("SELECT system_fields FROM reader_cloud_base WHERE kind = ? AND id = ?") { statement in
             try bind(kind.rawValue, at: 1, statement)
@@ -1006,6 +1017,11 @@ final class ReaderDatabase {
         let id = change.id
         if kind.isAIHistory {
             guard let payload = change.payload, try acceptsAIRecord(kind: kind, id: id, payload: payload) else { return }
+        }
+        if kind == .noteRevision {
+            guard let incoming = change.payload else { return }
+            if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
+               !ReaderCloudMerge.equivalent(existing, incoming) { throw ReaderFailure.invalidCloudData }
         }
         if kind == .bookClosure {
             guard let payload = change.payload else { return }

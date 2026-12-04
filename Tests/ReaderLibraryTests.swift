@@ -113,6 +113,7 @@ struct ReaderLibraryTests {
         try await checkClosedBookGeneration(root: temporary.appending(path: "Generations"), first: first, second: second)
         try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
+        try await checkPersonalNotes(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -1967,6 +1968,125 @@ struct ReaderLibraryTests {
         })
     }
 
+    private static func checkPersonalNotes(in root: URL) async throws {
+        let macRoot = root.appending(path: "Mac Notes")
+        let mac = ReaderLibrary(root: macRoot)
+        let pad = ReaderLibrary(root: root.appending(path: "iPad Notes"))
+        let noteID = UUID()
+        let original = Data("第一段 e\u{301} 👩‍💻\r\n\r\n$$\r\n\\frac{1}{x_2}\r\n$$\r\n".utf8)
+        let base = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: nil,
+                                                  title: "Markdown", source: original)
+        let pending = try await mac.hasPendingPersonalNoteChanges()
+        precondition(pending)
+        let reopened = try await ReaderLibrary(root: macRoot).personalNotes()
+        precondition(reopened.first?.current.source == original)
+
+        func remote(_ revision: ReaderNoteRevision, version: String) throws -> ReaderRemoteRecord {
+            ReaderRemoteRecord(change: .init(kind: .noteRevision, id: revision.id.uuidString, version: version,
+                                            payload: try JSONEncoder().encode(revision)), systemFields: Data())
+        }
+        func deliver(_ records: [ReaderRemoteRecord], to library: ReaderLibrary, cursor: UInt8) async throws {
+            _ = try await library.applyCloudCatalogPage(records, account: "notes", checkpoint: Data([cursor]))
+        }
+
+        let first = try remote(base, version: "notes-1")
+        try await deliver([first], to: pad, cursor: 1)
+        let macText = original + Data("\r\nMac 的修改\n".utf8)
+        let padText = original + Data("\r\niPad 的修改\n".utf8)
+        let macEdit = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: base.id,
+                                                     title: "Markdown", source: macText)
+        let padEdit = try await pad.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: base.id,
+                                                     title: "Markdown", source: padText)
+        precondition(macEdit.blocks.first?.id == base.blocks.first?.id)
+        let macRemote = try remote(macEdit, version: "notes-mac")
+        let padRemote = try remote(padEdit, version: "notes-ipad")
+        try await deliver([padRemote, padRemote, first], to: mac, cursor: 2)
+        try await deliver([macRemote, first], to: pad, cursor: 2)
+        let macVersions = try await mac.personalNotes().first?.versions ?? []
+        let padVersions = try await pad.personalNotes().first?.versions ?? []
+        precondition(macVersions.map(\.id) == padVersions.map(\.id))
+        precondition(Set(macVersions.map(\.source)) == [macText, padText])
+
+        let resolved = try await mac.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: padEdit.id,
+                                                      title: "Markdown", source: padText,
+                                                      resolving: Set(macVersions.map(\.id)))
+        let resolvedRemote = try remote(resolved, version: "notes-resolved")
+        let third = ReaderLibrary(root: root.appending(path: "Out-of-Order Notes"))
+        try await deliver([resolvedRemote], to: third, cursor: 1)
+        try await deliver([first, macRemote, padRemote, resolvedRemote], to: third, cursor: 2)
+        try await deliver([resolvedRemote, macRemote], to: pad, cursor: 3)
+        let received = try await pad.personalNotes()
+        let reordered = try await third.personalNotes()
+        precondition(received.first?.versions == [resolved] && reordered.first?.versions == [resolved])
+        let backup = try await mac.freezeBackup()
+        precondition(backup.catalog.records.filter { $0.kind == .noteRevision }.count == 4)
+
+        var corrupted = try JSONSerialization.jsonObject(with: resolvedRemote.change.payload!) as! [String: Any]
+        corrupted["source"] = Data("changed".utf8).base64EncodedString()
+        let invalid = ReaderPendingChange(kind: .noteRevision, id: resolved.id.uuidString, version: "corrupt",
+                                          payload: try JSONSerialization.data(withJSONObject: corrupted))
+        do {
+            try await deliver([.init(change: invalid, systemFields: Data())], to: pad, cursor: 4)
+            preconditionFailure("Corrupt Markdown was accepted")
+        } catch ReaderFailure.invalidCloudData {}
+        let afterRejection = try await pad.personalNotes()
+        precondition(afterRejection.first?.current.source == padText)
+        let referenceURL = root.appending(path: "Cited Note Page.pdf")
+        var bounds = CGRect(x: 0, y: 0, width: 350, height: 250)
+        let pdf = CGContext(referenceURL as CFURL, mediaBox: &bounds, nil)!
+        pdf.beginPDFPage(nil)
+        pdf.textPosition = CGPoint(x: 40, y: 195)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Café carries the record.")), pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        let citedBook = try await mac.importBook(from: referenceURL)
+        let citedPDF = PDFDocument(url: try await mac.file(for: citedBook))!
+        let pageIDs = ReaderPDFAnchor.originalPages(count: citedPDF.pageCount)
+        let passage = ReaderAIPDFCitation.currentPage(in: citedPDF, index: 0, fingerprint: citedBook.id, pageIDs: pageIDs)!.passage
+        let citation = passage.citation!
+        let (fixture, _, _) = makeAINoteProvenanceFixture()
+        let source = ReaderAIConversationSource.book(citedBook.generation, revision: nil)
+        let review = ReaderAICitationReview(document: fixture.answer.document, passage: passage)
+        let draft = ReaderAINoteDraft(answer: fixture.answer, source: source, review: review)
+        let history = try await mac.aiConversation(source)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: source, generation: history.generation, parentID: nil,
+                                        createdAt: .now, question: draft.answer.question, answer: draft.answer.markdown, citations: review)
+        _ = try await mac.saveAIConversationTurn(turn)
+        let generatedID = UUID()
+        let originalAnswer = draft.answer.source
+        let generatedBlock = draft.block(operation: generatedID, noteBytes: 0..<originalAnswer.count)
+        let generated = try await mac.savePersonalNote(noteID: generatedID, revisionID: UUID(), baseID: nil,
+                                                       title: "AI note fixture", source: originalAnswer, aiAnswer: generatedBlock)
+        let operation = UUID()
+        let appended = try await mac.appendAIAnswer(draft, to: generatedID, baseID: generated.id, operation: operation)
+        let retry = try await mac.appendAIAnswer(draft, to: generatedID, baseID: generated.id, operation: operation)
+        precondition(appended.appended && !retry.appended && appended.revision == retry.revision)
+        let aiBlocks = appended.revision.aiAnswerBlocks!
+        precondition(aiBlocks.count == 2 && aiBlocks[0] == generatedBlock && aiBlocks[1].operation == operation)
+        precondition(aiBlocks[1].references.allSatisfy { $0.target == citation } &&
+                     Set(aiBlocks[0].references.map(\.id)).isDisjoint(with: aiBlocks[1].references.map(\.id)))
+        let cleared = try await mac.closeAIConversation(source, generation: history.generation)
+        precondition(cleared.turns.isEmpty)
+        let aiBackup = try await mac.freezeBackup()
+        let saved = aiBackup.catalog.records.first { $0.kind == .noteRevision && $0.id == appended.revision.id.uuidString }!
+        let backedUp = try JSONDecoder().decode(ReaderNoteRevision.self, from: saved.payload)
+        precondition(backedUp.aiAnswerBlocks == aiBlocks)
+        try await deliver([try remote(appended.revision, version: "ai-note"), try remote(generated, version: "ai-note-base")],
+                          to: pad, cursor: 5)
+        let receivedAI = try await pad.personalNotes().first { $0.id == generatedID }?.current
+        precondition(receivedAI?.aiAnswerBlocks == aiBlocks && receivedAI?.source == appended.revision.source)
+        let peerBook = try await pad.importBook(from: referenceURL)
+        let peerPDF = PDFDocument(url: try await pad.file(for: peerBook))!
+        let target = receivedAI?.aiAnswerBlocks?.last?.references.first?.target
+        let originalSelection = target.flatMap { ReaderAIPDFCitation.resolve($0, in: peerPDF, fingerprint: peerBook.id, pageIDs: pageIDs) }
+        precondition(originalSelection.map(ReaderPDFTranslation.text(for:)) == passage.text)
+        let shifted = try await pad.savePersonalNote(noteID: generatedID, revisionID: UUID(), baseID: appended.revision.id,
+                                                      title: "Edited", source: Data("New paragraph\n\n".utf8) + appended.revision.source)
+        precondition(shifted.aiAnswerBlocks?.map(\.operation) == aiBlocks.map(\.operation) &&
+                     shifted.aiAnswerBlocks?[0].noteBytes.lowerBound == "New paragraph\n\n".utf8.count)
+        print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
     private static func checkCloudCatalogCheckpoints(in directory: URL) async throws {
         let root = directory.appending(path: "Independent Cloud Checkpoints")
         let library = ReaderLibrary(root: root)
@@ -2873,6 +2993,7 @@ struct ReaderLibraryTests {
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
         checkAIAnswerCitations()
+        try checkAINoteProvenance()
         try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
@@ -2955,6 +3076,49 @@ struct ReaderLibraryTests {
             preconditionFailure("A changed summary source was accepted")
         } catch ReaderAIBookSummary.Failure.sourceChanged {}
         print("Reader AI book summary covered ordered batches, retained original numbered citations, and required exact available coverage")
+    }
+
+    private static func makeAINoteProvenanceFixture() -> (ReaderAINoteDraft, String, ReaderAICitationTarget) {
+        let fingerprint = String(repeating: "e", count: 64)
+        let id = ReaderPDFAnchor.originalPages(count: 1)[0]
+        let text = "Café carries the record."
+        let citation = ReaderAICitationTarget(label: "Page 1", anchor: .pdf(fingerprint: fingerprint, pages: [
+            .init(pageID: id, ranges: [0..<text.utf16.count]),
+        ]), text: text)
+        let markdown = "🧾 The author uses “Café” [[S1]].  \r\n\r\nAn example appears here [[S1]].\r\n\r\n`[[S1]]`"
+        let answer = ReaderAIAnswer(formalMarkdown: markdown, question: "Which example?")!
+        let review = ReaderAICitationReview(document: answer.document, passage: .init(text: text, citation: citation))
+        let source = ReaderAIConversationSource.book(.init(bookID: fingerprint, number: 2), revision: nil)
+        return (.init(answer: answer, source: source, review: review), markdown, citation)
+    }
+
+    private static func checkAINoteProvenance() throws {
+        let (draft, markdown, citation) = makeAINoteProvenanceFixture()
+        let prefix = Data("笔记标题\r\n\r\n".utf8)
+        let tail = Data("\r\n\r\nOriginal closing paragraph".utf8)
+        let body = Data(markdown.utf8)
+        let note = prefix + body + tail
+        let operation = UUID()
+        let block = draft.block(operation: operation, noteBytes: prefix.count..<(prefix.count + body.count))
+        precondition(block.validates(in: note) && block.references.count == 2)
+        precondition(block.references.allSatisfy {
+            $0.target == citation && $0.source.bookScope?.number == 2 && body[$0.answerBytes].elementsEqual("[[S1]]".utf8)
+        })
+        precondition(block == draft.block(operation: operation, noteBytes: block.noteBytes))
+        precondition(block.references[0].answerBytes.lowerBound == "🧾 The author uses “Café” ".utf8.count)
+        let encoded = try JSONEncoder().encode(block)
+        let restored = try JSONDecoder().decode(ReaderAINoteAnswerBlock.self, from: encoded)
+        precondition(restored == block)
+        let moved = tail + prefix + body
+        let preserved = ReaderAINoteAnswerBlock.preserving([block], from: note, in: moved)
+        precondition(preserved.first?.noteBytes.lowerBound == tail.count + prefix.count && preserved.first?.references == block.references)
+        let edited = prefix + Data(markdown.replacingOccurrences(of: "example", with: "argument").utf8) + tail
+        precondition(!block.validates(in: edited) && ReaderAINoteAnswerBlock.preserving([block], from: note, in: edited).isEmpty)
+        let duplicate = body + body
+        let first = draft.block(operation: UUID(), noteBytes: 0..<body.count)
+        let second = draft.block(operation: UUID(), noteBytes: body.count..<(body.count * 2))
+        precondition(ReaderAINoteAnswerBlock.preserving([first, second], from: duplicate, in: body).isEmpty)
+        print("Reader AI note provenance preserved exact UTF-8 occurrences, independent references and unambiguous moved answers")
     }
 
     private static func checkAIAnswerCitations() {

@@ -1,0 +1,114 @@
+import CryptoKit
+import Foundation
+
+struct ReaderAINoteReference: Codable, Equatable, Identifiable, Sendable {
+    let id: UUID
+    let number: Int
+    let answerBytes: Range<Int>
+    let source: ReaderAIConversationSource
+    let target: ReaderAICitationTarget
+}
+
+struct ReaderAINoteAnswerBlock: Codable, Equatable, Identifiable, Sendable {
+    let operation: UUID
+    var noteBytes: Range<Int>
+    let answerDigest: Data
+    let references: [ReaderAINoteReference]
+
+    var id: UUID { operation }
+
+    func validates(in note: Data) -> Bool {
+        guard note.startIndex == 0, !noteBytes.isEmpty, noteBytes.lowerBound >= 0, noteBytes.upperBound <= note.count,
+              references.count <= 512, Set(references.map(\.id)).count == references.count,
+              answerDigest == Data(SHA256.hash(data: note[noteBytes])) else { return false }
+        var lastEnd = 0
+        for reference in references {
+            let range = reference.answerBytes
+            guard reference.number > 0, reference.source.bookScope != nil, reference.source.isValid,
+                  reference.target.isValid, range.lowerBound >= lastEnd, !range.isEmpty,
+                  range.upperBound <= noteBytes.count else { return false }
+            let absolute = (noteBytes.lowerBound + range.lowerBound)..<(noteBytes.lowerBound + range.upperBound)
+            guard note[absolute].elementsEqual(ReaderAICitationReview.marker(for: reference.number).utf8) else { return false }
+            lastEnd = range.upperBound
+        }
+        return true
+    }
+
+    static func preserving(_ blocks: [Self], from original: Data, in edited: Data) -> [Self] {
+        guard original != edited, !blocks.isEmpty else { return blocks }
+        let prefix = zip(original, edited).prefix(while: { $0 == $1 }).count
+        let suffix = zip(original.reversed(), edited.reversed()).prefix(while: { $0 == $1 }).count
+        let shorter = min(original.count, edited.count)
+        // Overlap means repeated bytes admit more than one explanation for the edit.
+        let safePrefix = min(prefix, shorter - suffix)
+        let safeSuffix = min(suffix, shorter - prefix)
+        let changedBy = edited.count - original.count
+        var preserved: [Self] = []
+        for var block in blocks where block.validates(in: original) {
+            let range = block.noteBytes
+            if range.upperBound <= safePrefix {
+                // The answer precedes the edit.
+            } else if range.lowerBound >= original.count - safeSuffix {
+                block.noteBytes = (range.lowerBound + changedBy)..<(range.upperBound + changedBy)
+            } else {
+                let bytes = original.subdata(in: range)
+                guard uniqueRange(of: bytes, in: original) == range,
+                      let moved = uniqueRange(of: bytes, in: edited) else { continue }
+                block.noteBytes = moved
+            }
+            if block.validates(in: edited) { preserved.append(block) }
+        }
+        return preserved.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+    }
+
+    private static func uniqueRange(of bytes: Data, in source: Data) -> Range<Int>? {
+        guard let first = source.range(of: bytes),
+              source.range(of: bytes, in: (first.lowerBound + 1)..<source.count) == nil else { return nil }
+        return first
+    }
+}
+
+struct ReaderAINoteDraft {
+    let answer: ReaderAIAnswer
+    let source: ReaderAIConversationSource?
+    var review: ReaderAICitationReview? = nil
+
+    var verifiedReferences: [ReaderAICitationReview.Reference] {
+        guard let review, review.isValid(for: answer.markdown) else { return [] }
+        return review.verifiedReferences
+    }
+
+    func block(operation: UUID, noteBytes: Range<Int>) -> ReaderAINoteAnswerBlock {
+        var references: [ReaderAINoteReference] = []
+        if let source, source.bookScope != nil {
+            let targets = Dictionary(uniqueKeysWithValues: verifiedReferences.map { ($0.number, $0.target) })
+            let visible = answer.document.text as NSString
+            for block in answer.document.blocks {
+                for match in ReaderAICitationReview.proseMarkers(in: block, document: answer.document) {
+                    guard references.count < 512,
+                          let number = Int(visible.substring(with: match.range(at: 1))), let target = targets[number],
+                          let ranges = answer.document.sourceRanges(in: match.range) else { continue }
+                    let token = ReaderAICitationReview.marker(for: number)
+                    guard ranges.count == 1, let range = Range(NSRange(ranges[0]), in: answer.markdown),
+                          answer.markdown[range].utf8.elementsEqual(token.utf8) else { continue }
+                    let start = answer.markdown.utf8.distance(from: answer.markdown.utf8.startIndex, to: range.lowerBound)
+                    let end = start + token.utf8.count
+                    references.append(.init(id: Self.referenceID(operation: operation, offset: start), number: number,
+                                            answerBytes: start..<end, source: source, target: target))
+                }
+            }
+        }
+        return ReaderAINoteAnswerBlock(operation: operation, noteBytes: noteBytes,
+                                       answerDigest: Data(SHA256.hash(data: answer.source)),
+                                       references: references.sorted { $0.answerBytes.lowerBound < $1.answerBytes.lowerBound })
+    }
+
+    private static func referenceID(operation: UUID, offset: Int) -> UUID {
+        let key = "reader-note-reference/1/\(operation.uuidString)/\(offset)"
+        var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0f) | 0x80
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
+}

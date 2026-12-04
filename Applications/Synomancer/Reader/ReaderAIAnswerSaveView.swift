@@ -6,9 +6,9 @@ extension EnvironmentValues {
 
 @MainActor
 final class ReaderAIAnswerNoteWriter {
-    let save: @MainActor (ReaderAIAnswer, String, UUID, UUID) async throws -> Void
+    let save: @MainActor (ReaderAINoteDraft, String, UUID, UUID) async throws -> Void
 
-    init(save: @escaping @MainActor (ReaderAIAnswer, String, UUID, UUID) async throws -> Void) {
+    init(save: @escaping @MainActor (ReaderAINoteDraft, String, UUID, UUID) async throws -> Void) {
         self.save = save
     }
 }
@@ -25,6 +25,7 @@ struct ReaderAIAnswerSaveView: View {
     }
 
     let answer: ReaderAIAnswer
+    let references: [ReaderAICitationReview.Reference]
     let destination: Destination
     let titleModel: TitleModel?
     let save: @MainActor (String) async throws -> Void
@@ -35,9 +36,11 @@ struct ReaderAIAnswerSaveView: View {
     @State private var saving = false
     @State private var failure: String?
 
-    init(answer: ReaderAIAnswer, destination: Destination, titleModel: TitleModel? = nil,
+    init(answer: ReaderAIAnswer, destination: Destination, references: [ReaderAICitationReview.Reference] = [],
+         titleModel: TitleModel? = nil,
          save: @escaping @MainActor (String) async throws -> Void) {
         self.answer = answer
+        self.references = references
         self.destination = destination
         self.titleModel = titleModel
         self.save = save
@@ -65,8 +68,14 @@ struct ReaderAIAnswerSaveView: View {
             .padding(16)
             Divider()
             ScrollView {
-                ReaderMarkdownAnswerView(document: answer.document)
-                    .padding(16)
+                VStack(alignment: .leading, spacing: 10) {
+                    ReaderMarkdownAnswerView(document: answer.document)
+                    ForEach(references) { reference in
+                        Label("S\(reference.number) · \(reference.target.label)", systemImage: "text.quote")
+                            .font(.caption)
+                    }
+                }
+                .padding(16)
             }
             .frame(minHeight: 120, idealHeight: 320, maxHeight: 480)
             Divider()

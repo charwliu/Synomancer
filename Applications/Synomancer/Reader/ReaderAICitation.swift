@@ -136,6 +136,19 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
 
     static func marker(for number: Int) -> String { "[[S\(number)]]" }
 
+    static func proseMarkers(in block: ReaderMarkdownDocument.Block, document: ReaderMarkdownDocument) -> [NSTextCheckingResult] {
+        switch block.kind {
+        case .header, .codeBlock: return []
+        default: break
+        }
+        return references.matches(in: document.text, range: NSRange(block.range)).filter { match in
+            block.runs.contains {
+                $0.range.lowerBound <= match.range.location && $0.range.upperBound >= NSMaxRange(match.range)
+                    && !$0.style.contains(.code) && $0.link == nil && $0.formula == nil
+            }
+        }
+    }
+
     private static let references = try! NSRegularExpression(pattern: #"\[\[S([0-9]{1,9})\]\]"#)
     private static let maximumReferences = 24
     private static let maximumReferenceNumber = 999_999_999
@@ -177,12 +190,7 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
             case .header, .codeBlock: continue
             default: break
             }
-            let references = Self.references.matches(in: document.text, range: NSRange(block.range)).filter { match in
-                block.runs.contains {
-                    $0.range.lowerBound <= match.range.location && $0.range.upperBound >= NSMaxRange(match.range)
-                        && !$0.style.contains(.code) && $0.link == nil && $0.formula == nil
-                }
-            }
+            let references = Self.proseMarkers(in: block, document: document)
             if references.isEmpty { unsupported = true }
             for reference in references {
                 guard let number = Int(text.substring(with: reference.range(at: 1))),

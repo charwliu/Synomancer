@@ -355,7 +355,7 @@ actor ReaderLibrary {
                         continue
                     }
                     // Revision IDs identify immutable files and page maps.
-                    let replace = current == nil || (replaceConflicts && !record.kind.isFileRevision
+                    let replace = current == nil || (replaceConflicts && !record.kind.isFileRevision && record.kind != .noteRevision
                         && !record.kind.isAIHistory)
                     var selected = replace ? record.payload : current
                     if record.kind == .book {
@@ -1690,6 +1690,78 @@ actor ReaderLibrary {
     func deleteTextMark(_ id: String) throws {
         let database = try store()
         try database.transaction { try database.remove(.textMark, id: id) }
+    }
+
+    func hasPendingPersonalNoteChanges() throws -> Bool {
+        try store().hasPendingPersonalNoteChanges()
+    }
+
+    func personalNotes() throws -> [ReaderPersonalNote] {
+        try ReaderPersonalNote.grouped(store().read(.noteRevision, as: ReaderNoteRevision.self))
+    }
+
+    func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
+                          resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
+                          aiAnswer: ReaderAINoteAnswerBlock? = nil) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
+                guard saved.noteID == noteID, saved.title == title, saved.source == source,
+                      aiAnswer.map({ saved.aiAnswerBlocks?.contains($0) == true }) ?? true
+                else { throw ReaderFailure.invalidCloudData }
+                return saved
+            }
+            let parents: [ReaderNoteRevision]
+            if let expectedHeads {
+                guard let note = try personalNotes().first(where: { $0.id == noteID }),
+                      Set(note.versions.map(\.id)) == expectedHeads,
+                      let base = note.versions.first(where: { $0.id == baseID }) else {
+                    throw ReaderNoteError.versionsChanged
+                }
+                parents = [base] + note.versions.filter { $0.id != base.id }
+            } else if let baseID {
+                guard let base = try database.read(.noteRevision, id: baseID.uuidString, as: ReaderNoteRevision.self),
+                      base.noteID == noteID else { throw ReaderNoteError.unavailable }
+                parents = [base]
+            } else {
+                parents = []
+            }
+            let revision = try ReaderNoteRevision(id: revisionID, noteID: noteID, parents: parents,
+                                                  title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer)
+            try saveNoteRevision(revision, in: database)
+            return revision
+        }
+    }
+
+    func appendAIAnswer(_ draft: ReaderAINoteDraft, to noteID: UUID, baseID: UUID,
+                        operation: UUID) throws -> (revision: ReaderNoteRevision, appended: Bool) {
+        let database = try store()
+        return try database.transaction {
+            if let saved = try database.read(.noteRevision, id: operation.uuidString, as: ReaderNoteRevision.self) {
+                guard saved.noteID == noteID,
+                      let block = saved.aiAnswerBlocks?.first(where: { $0.operation == operation }),
+                      block == draft.block(operation: operation, noteBytes: block.noteBytes) else {
+                    throw ReaderFailure.invalidCloudData
+                }
+                return (saved, false)
+            }
+            guard let note = try personalNotes().first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
+            guard let base = note.versions.first(where: { $0.id == baseID }) ?? (note.versions.count == 1 ? note.current : nil) else {
+                throw ReaderNoteError.versionsChanged
+            }
+            let insertion = try draft.answer.appending(to: base.markdown)
+            let block = draft.block(operation: operation, noteBytes: insertion.answerBytes)
+            let revision = try ReaderNoteRevision(id: operation, noteID: noteID, parents: [base], title: base.title,
+                                                  source: Data(insertion.markdown.utf8), aiAnswer: block)
+            try saveNoteRevision(revision, in: database)
+            return (revision, true)
+        }
+    }
+
+    private func saveNoteRevision(_ revision: ReaderNoteRevision, in database: ReaderDatabase) throws {
+        let data = try JSONEncoder().encode(revision)
+        guard data.count <= ReaderNoteRevision.maximumPayloadBytes else { throw ReaderNoteError.tooLarge }
+        try database.savePayload(data, kind: .noteRevision, id: revision.id.uuidString)
     }
 
     func aiConversation(_ source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {

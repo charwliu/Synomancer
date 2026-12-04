@@ -19,6 +19,7 @@ struct ReaderPDFView: View {
     var onPositionRestored: ((ReaderLocation) -> Void)? = nil
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
+    @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
     @Environment(\.readerControls) private var controls
     @Environment(\.openURL) private var openURL
     @Environment(\.readerPDFRevisionWrites) private var revisionWrites
@@ -27,6 +28,7 @@ struct ReaderPDFView: View {
     #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
+    @State private var handledNoteCitation: UUID?
     @State private var pdfView = ReaderPDFNavigationView(frame: .zero)
     #if os(iOS)
     @State private var pencilOverlay = ReaderPDFPencilOverlay()
@@ -265,6 +267,12 @@ struct ReaderPDFView: View {
             if opening, let pendingEdit { retryPendingEdit(pendingEdit) }
             await loadMarks()
             await loadRecognition()
+        }
+        .task(id: noteCitationLoad) {
+            guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
+                  handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
+            handledNoteCitation = request.id
+            request.finish(openAICitation(request.reference.target))
         }
         .onChange(of: recognitionProfile) { _, _ in
             ocrTask?.cancel()
@@ -694,6 +702,11 @@ struct ReaderPDFView: View {
             return try ReaderAIPDFCitation.summaryContents(in: document, index: index, fingerprint: fingerprint,
                                                             pageIDs: ids, recognized: lines, completedOCR: false)
         }
+    }
+
+    private var noteCitationLoad: ReaderAINoteCitationLoad {
+        ReaderAINoteCitationLoad(request: noteCitationRequest?.id,
+                                 ready: isTabActive && document != nil && !locked && revision?.id == book.pdfRevisionID)
     }
 
     private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {

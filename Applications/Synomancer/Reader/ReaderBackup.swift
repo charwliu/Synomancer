@@ -89,7 +89,7 @@ struct ReaderBackupCatalog: Sendable {
                 let source = try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup",
                                                      payload: record.payload).aiHistorySource()
                 if case .note(let id) = source { aiNotes.insert(id) }
-            case .bookmark, .pdfMark, .textMark:
+            case .bookmark, .pdfMark, .textMark, .noteRevision:
                 break
             }
         }
@@ -205,7 +205,7 @@ struct ReaderBackupCatalog: Sendable {
                         return result
                     }
                 }
-            case .bookClosure, .collection, .aiTurn, .aiClosure:
+            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

@@ -103,6 +103,10 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
+    @State private var noteDrafts = ReaderNoteDrafts()
+    @State private var bookAI = ReaderBookAIWorkspace()
+    @State private var answerNoteWriter = ReaderLibraryView.makeAnswerNoteWriter()
+    @State private var noteCitationRequest: ReaderAINoteCitationRequest?
     @State private var revisionWrites = ReaderPDFRevisionWrites()
     @State private var filter: Shelf? = .all
     @State private var selectingBooks = false
@@ -137,7 +141,7 @@ struct ReaderLibraryView: View {
     }
 
     private enum Shelf: Hashable {
-        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, collection(String)
+        case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, notes, collection(String)
     }
 
     private enum Sort: String, CaseIterable {
@@ -209,7 +213,14 @@ struct ReaderLibraryView: View {
         VStack(spacing: 0) {
             if selection == .library, let tabBar { tabBar }
             ZStack {
-                if selection == .library { libraryPane }
+                if selection == .library {
+                    if filter == .notes {
+                        ReaderPersonalNotesView(drafts: noteDrafts) { filter = .all }
+                            .id(cloud.libraryRevision)
+                    } else {
+                        libraryPane
+                    }
+                }
                 ForEach(readingTabs.books) { book in
                     let isActive = selection == .book(book.id)
                     readingPane(book)
@@ -223,6 +234,10 @@ struct ReaderLibraryView: View {
                 }
             }
         }
+        .environment(\.readerBookAI, bookAI)
+        .environment(\.readerAIAnswerNoteWriter, answerNoteWriter)
+        .environment(\.readerAINoteCitationRequest, noteCitationRequest)
+        .environment(\.openReaderAINoteCitation, openNoteCitation)
         .environment(\.readerControls, controls)
         #if os(macOS)
         .toolbarVisibility(selection == .library ? .automatic : .hidden, for: .windowToolbar)
@@ -246,6 +261,11 @@ struct ReaderLibraryView: View {
         .onChange(of: cloud.libraryRevision) {
             positionWriter.cancelPending()
             revisionWrites = ReaderPDFRevisionWrites()
+            noteDrafts = ReaderNoteDrafts()
+            bookAI.stop()
+            bookAI = ReaderBookAIWorkspace()
+            answerNoteWriter = Self.makeAnswerNoteWriter()
+            noteCitationRequest = nil
             snapshot = ReaderLibrarySnapshot()
             snapshotLibrary = nil
             selectingBooks = false
@@ -347,6 +367,7 @@ struct ReaderLibraryView: View {
                     shelf("Finished", icon: "checkmark.circle", tag: .finished)
                     shelf("Downloaded", icon: "arrow.down.circle", tag: .downloaded)
                     shelf("Recently Deleted", icon: "trash", tag: .deleted)
+                    shelf("Notes", icon: "note.text", tag: .notes)
                     if snapshot.hasRecoveredNotes {
                         Button("Recovered Notes", systemImage: "note.text") { showingRecoveredNotes = true }
                             .buttonStyle(.plain)
@@ -395,6 +416,21 @@ struct ReaderLibraryView: View {
         #else
         .dropDestination(for: URL.self) { urls, _ in importDroppedFiles(urls) }
         #endif
+    }
+
+    private static func makeAnswerNoteWriter() -> ReaderAIAnswerNoteWriter {
+        let cloud = ReaderCloudController.shared
+        let account = cloud.libraryRevision
+        return ReaderAIAnswerNoteWriter { draft, title, noteID, revisionID in
+            guard account == cloud.libraryRevision else { throw CancellationError() }
+            let library = try await ReaderLibrary.shared.currentLibrary()
+            guard account == cloud.libraryRevision else { throw CancellationError() }
+            let bytes = draft.answer.source
+            let block = draft.block(operation: noteID, noteBytes: 0..<bytes.count)
+            _ = try await library.savePersonalNote(noteID: noteID, revisionID: revisionID, baseID: nil,
+                                                   title: title, source: bytes, aiAnswer: block)
+            if account == cloud.libraryRevision { cloud.requestSync() }
+        }
     }
 
     private func saveReadingPositionsBeforeSuspension() {
@@ -795,6 +831,7 @@ struct ReaderLibraryView: View {
         case .finished: String(localized: "Finished")
         case .downloaded: String(localized: "Downloaded")
         case .deleted: String(localized: "Recently Deleted")
+        case .notes: String(localized: "Notes")
         case .collection(let id):
             collections.first { $0.id == id }?.name ?? String(localized: "Collection")
         }
@@ -842,6 +879,25 @@ struct ReaderLibraryView: View {
 
     private func open(_ book: ReaderBook) {
         readingTabs.open(book)
+    }
+
+    private func openNoteCitation(_ reference: ReaderAINoteReference) async throws {
+        guard case .book(let scope, let revision) = reference.source, let snapshotLibrary,
+              let account = snapshotRevision, account == cloud.libraryRevision else {
+            throw ReaderAINoteCitationError.sourceUnavailable
+        }
+        guard let state = try await snapshotLibrary.readingState(for: scope.bookID),
+              state.book.generation == scope, state.book.removedAt == nil,
+              account == cloud.libraryRevision else { throw ReaderAINoteCitationError.sourceUnavailable }
+        let active = state.book.format == .pdf ? state.book.pdfRevisionID : state.book.epubRevisionID
+        guard active?.lowercased() == revision else { throw ReaderAINoteCitationError.editionChanged }
+        let id = UUID()
+        noteCitationRequest = ReaderAINoteCitationRequest(id: id, reference: reference) { opened in
+            guard noteCitationRequest?.id == id, account == cloud.libraryRevision else { return }
+            noteCitationRequest = nil
+            if !opened { error = ReaderAINoteCitationError.passageUnavailable.localizedDescription }
+        }
+        readingTabs.open(state.book)
     }
 
     private func askToDelete(_ books: [ReaderBook]) {

@@ -37,6 +37,8 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var readingRetryMessage: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.readerTabIsActive) private var isTabActive
+    @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
+    @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
 
     init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: Session, edition: ReaderDerivedEPUB? = nil,
@@ -214,6 +216,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             let location = await session.goToAnchor(resumeRequest.location, recordsReading: false)
             guard !Task.isCancelled else { return }
             onResume?(resumeRequest.id, location, location?.reachedPublicationEnd == true)
+        }
+        .task(id: ReaderAINoteCitationLoad(request: noteCitationRequest?.id, ready: isTabActive && session.ready)) {
+            guard isTabActive, session.ready, let request = noteCitationRequest,
+                  handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
+            let opened = await session.openAICitation(request.reference.target)
+            guard !Task.isCancelled else { return }
+            handledNoteCitation = request.id
+            request.finish(opened)
         }
         .onChange(of: appearance) { _, settings in
             if session.ready { session.applyAppearance(settings) }

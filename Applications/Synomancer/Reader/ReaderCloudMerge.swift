@@ -14,6 +14,7 @@ enum ReaderCloudMerge {
 
     static func decode(_ change: ReaderPendingChange) throws {
         let maximumPayloadBytes = switch change.kind {
+        case .noteRevision: ReaderNoteRevision.maximumPayloadBytes
         case .pdfRevision: 768 * 1024
         default: 256 * 1024
         }
@@ -90,6 +91,10 @@ enum ReaderCloudMerge {
                 throw ReaderFailure.invalidCloudData
             }
             id = revision.id
+        case .noteRevision:
+            let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
+            try revision.validate()
+            id = revision.id.uuidString
         case .aiTurn:
             let turn = try decoder.decode(ReaderAIRecordedTurn.self, from: payload)
             guard turn.isValid else { throw ReaderFailure.invalidCloudData }

@@ -21,6 +21,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     static let catalogZone = CKRecordZone.ID(zoneName: "ReaderLibraryV1", ownerName: CKCurrentUserDefaultName)
     private static let recordType = "ReaderCatalogItemV1"
+    private static let noteRevisionRecordType = "ReaderNoteRevisionV1"
     private static let editionRecordType = "ReaderDerivedEPUBV1"
     private static let generationRecordType = "ReaderCatalogGenerationV1"
     private static let aiHistoryRecordType = "ReaderAIHistoryV1"
@@ -569,12 +570,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     private static func isCatalogRecord(_ record: CKRecord) -> Bool {
         record.recordType == recordType || record.recordType == generationRecordType
-            || record.recordType == editionRecordType
+            || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType
             || record.recordType == aiHistoryRecordType
     }
 
     private static func type(for change: ReaderPendingChange) throws -> String {
         if change.kind.isAIHistory { return aiHistoryRecordType }
+        if change.kind == .noteRevision { return noteRevisionRecordType }
         if change.kind == .epubRevision { return editionRecordType }
         if change.kind == .bookClosure { return generationRecordType }
         return try (change.scope()?.number ?? 0) > 0 ? generationRecordType : recordType
