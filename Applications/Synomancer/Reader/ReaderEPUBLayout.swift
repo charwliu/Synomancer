@@ -1,0 +1,678 @@
+import CoreText
+import ImageIO
+import Foundation
+
+/// All public geometry is in points from the top left of the page.
+final class ReaderEPUBLayout {
+    struct Configuration: Equatable {
+        var viewport: CGSize
+        var appearance: ReaderWebAppearance
+
+        fileprivate var margin: CGFloat {
+            let preferred: CGFloat = switch appearance.margins {
+            case .narrow: 18
+            case .publication, .regular: 32
+            case .wide: 56
+            }
+            return min(preferred, min(viewport.width, viewport.height) * 0.13)
+        }
+
+        fileprivate var columnCount: Int {
+            guard appearance.flow == .paginated else { return 1 }
+            switch appearance.columns {
+            case .single: return 1
+            case .double: return viewport.width >= 380 ? 2 : 1
+            case .automatic: return viewport.width >= 780 ? 2 : 1
+            }
+        }
+    }
+
+    struct Line {
+        let bounds: CGRect
+        let baseline: CGPoint
+        let layoutRange: Range<Int>
+        fileprivate let line: CTLine
+    }
+
+    struct Column {
+        let bounds: CGRect
+        let lines: [Line]
+        fileprivate let frame: CTFrame?
+    }
+
+    struct Page {
+        let size: CGSize
+        let columns: [Column]
+        let layoutRange: Range<Int>
+        fileprivate var image: ImagePlacement?
+    }
+
+    struct Hit {
+        let logicalOffset: Int
+        let source: ReaderEPUBPoint
+        let affinity: ReaderEPUBAffinity
+        var isRuby = false
+    }
+
+    fileprivate struct ImagePlacement {
+        let reference: ReaderEPUBReference
+        let rect: CGRect
+    }
+
+    private struct RubyPlacement {
+        let group: ReaderEPUBTypography.Ruby
+        let baseline: CGPoint
+        let bounds: CGRect
+        let scale: CGFloat
+    }
+
+    let chapter: ReaderEPUBChapter
+    let configuration: Configuration
+    let writingMode: ReaderEPUBWritingMode
+    let pages: [Page]
+    private let text: ReaderEPUBLayoutText
+    private let package: ReaderEPUBPackage
+    private let imageCache = NSCache<NSString, CGImage>()
+
+    init(package: ReaderEPUBPackage, chapter: ReaderEPUBChapter, configuration: Configuration) throws {
+        let size = configuration.viewport
+        guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+            throw ReaderEPUBError.resourceLimit
+        }
+        self.chapter = chapter
+        self.package = package
+        self.configuration = configuration
+        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: Self.stylesheets(chapter, in: package),
+                                                  appearance: configuration.appearance)
+        writingMode = typography.writingMode
+        let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
+        text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, mode: writingMode,
+                                       maxAttachmentSize: bounds.first?.size ?? size, package: package)
+        if let reference = chapter.imagePage, let dimensions = try Self.imageSize(reference, in: package) {
+            let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
+            pages = [image]
+        } else {
+            pages = try Self.paginate(text.attributed, bounds: bounds, mode: writingMode, viewport: size)
+        }
+        imageCache.totalCostLimit = 32 * 1024 * 1024
+    }
+
+    func pageIndex(forSelector selector: String) -> Int? {
+        guard let range = chapter.logicalRange(for: selector) else { return nil }
+        return pageIndex(forLogicalOffset: range.lowerBound)
+    }
+
+    func pageIndex(forLogicalOffset offset: Int) -> Int? {
+        guard (0...chapter.text.length).contains(offset), !pages.isEmpty else { return nil }
+        let target = text.layoutOffset(forSource: offset, affinity: .after)
+        let index = Self.lowerBound(pages.count) { pages[$0].layoutRange.upperBound > target }
+        return min(index, pages.count - 1)
+    }
+
+    func startSelector(onPage index: Int) -> String? {
+        guard pages.indices.contains(index) else { return nil }
+        let start = text.sourceOffset(forLayout: pages[index].layoutRange.lowerBound)
+        return chapter.selector(for: start..<start)
+    }
+
+    func visibleText(onPage index: Int) -> String {
+        guard pages.indices.contains(index) else { return "" }
+        let layoutRange = pages[index].layoutRange
+        let start = text.sourceOffset(forLayout: layoutRange.lowerBound)
+        let end = text.sourceOffset(forLayout: layoutRange.upperBound)
+        return (chapter.text.string as NSString).substring(with: NSRange(start..<end))
+    }
+
+    func hit(at point: CGPoint, onPage index: Int) -> Hit? {
+        guard pages.indices.contains(index) else { return nil }
+        for column in pages[index].columns where column.bounds.contains(point) {
+            for line in column.lines where line.bounds.contains(point) {
+                for note in rubyPlacements(on: line) where note.bounds.contains(point) {
+                    let along = writingMode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
+                    let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
+                    if offset != kCFNotFound, let source = note.group.reading.sourcePoint(at: offset, affinity: .after) {
+                        return Hit(logicalOffset: note.group.base.lowerBound, source: source, affinity: .after, isRuby: true)
+                    }
+                }
+            }
+            for line in column.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
+                let coordinate = inlineCoordinate(point, on: line)
+                let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
+                guard candidate != kCFNotFound else { continue }
+                let offset = min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound)
+                let affinity: ReaderEPUBAffinity = offset == line.layoutRange.upperBound ? .before
+                    : Self.caretAffinity(on: line.line, at: offset, to: coordinate)
+                let source = text.sourceOffset(forLayout: offset)
+                let logical = scalarBoundary(source, affinity: affinity)
+                guard let point = chapter.text.sourcePoint(at: logical, affinity: affinity) else { continue }
+                return Hit(logicalOffset: logical, source: point, affinity: affinity)
+            }
+        }
+        return nil
+    }
+
+    func imagePoint(at point: CGPoint, onPage index: Int) -> ReaderPagePoint? {
+        guard pages.indices.contains(index), let rect = pages[index].image?.rect,
+              rect.contains(point) else { return nil }
+        return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+    }
+
+    func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
+        guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
+              selection.upperBound <= chapter.text.length else { return [] }
+        let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
+        let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
+        var rectangles: [CGRect] = []
+        for column in pages[index].columns {
+            for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
+                let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
+                for run in runs {
+                    let range = CTRunGetStringRange(run)
+                    let lower = max(range.location, start)
+                    let upper = min(range.location + range.length, end)
+                    guard lower < upper else { continue }
+                    let visual = writingMode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
+                    if let visual {
+                        let a = Self.caret(on: line.line, at: lower, inside: visual)
+                        let b = Self.caret(on: line.line, at: upper, inside: visual)
+                        let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a)).intersection(column.bounds)
+                        if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
+                    }
+                }
+            }
+        }
+        return rectangles
+    }
+
+    /// The caller provides a context whose origin is the top left and whose y axis points down.
+    func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil) {
+        guard pages.indices.contains(index) else { return }
+        let page = pages[index]
+        context.saveGState()
+        defer { context.restoreGState() }
+        let sheet = CGRect(origin: .zero, size: page.size)
+        context.clip(to: sheet)
+        context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
+        context.fill(sheet)
+        if let selection {
+            context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
+            context.fill(selectionRects(for: selection, onPage: index))
+        }
+        if let image = page.image { drawImage(image, in: context) }
+        for column in page.columns {
+            context.saveGState()
+            context.clip(to: column.bounds)
+            drawText(column, pageHeight: page.size.height, in: context)
+            for line in column.lines {
+                for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
+                for attachment in text.attachments(in: line.layoutRange) {
+                    let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
+                    let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
+                    let inline = min(a, b)
+                    let rect: CGRect
+                    if writingMode == .horizontal {
+                        rect = CGRect(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height,
+                                      width: attachment.size.width, height: attachment.size.height)
+                    } else {
+                        rect = CGRect(x: line.baseline.x, y: line.baseline.y + inline,
+                                      width: attachment.size.width, height: attachment.size.height)
+                    }
+                    drawImage(.init(reference: attachment.reference, rect: rect), in: context)
+                }
+            }
+            context.restoreGState()
+        }
+    }
+
+    private func rubyPlacements(on line: Line) -> [RubyPlacement] {
+        text.rubies(in: line.layoutRange).compactMap { mark in
+            let group = mark.group
+            let start = text.layoutOffset(forSource: group.base.lowerBound, affinity: .after)
+            let end = min(line.layoutRange.upperBound, text.layoutOffset(forSource: group.base.upperBound, affinity: .before))
+            guard start < end, start >= line.layoutRange.lowerBound else { return nil }
+            let a = CTLineGetOffsetForStringIndex(line.line, start, nil)
+            let b = CTLineGetOffsetForStringIndex(line.line, end, nil)
+            guard a.isFinite, b.isFinite else { return nil }
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            let width = CGFloat(CTLineGetTypographicBounds(group.line, &ascent, &descent, nil))
+            guard width.isFinite, width > 0 else { return nil }
+            let scale = min(1, max(0.55, abs(b - a) / width))
+            let along = (a + b - width * scale) / 2
+            let separation = group.baseAscent + (descent + 1) * scale
+            if writingMode == .horizontal {
+                let baseline = CGPoint(x: line.baseline.x + along, y: line.baseline.y - separation)
+                let bounds = CGRect(x: baseline.x, y: baseline.y - ascent * scale, width: width * scale, height: (ascent + descent) * scale)
+                return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
+            }
+            let baseline = CGPoint(x: line.baseline.x + separation, y: line.baseline.y + along)
+            let bounds = CGRect(x: baseline.x - descent * scale, y: baseline.y, width: (ascent + descent) * scale, height: width * scale)
+            return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
+        }
+    }
+
+    private func drawRuby(_ note: RubyPlacement, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: note.baseline.x, y: note.baseline.y)
+        context.scaleBy(x: note.scale, y: -note.scale)
+        if writingMode != .horizontal { context.rotate(by: -.pi / 2) }
+        context.textMatrix = .identity
+        context.textPosition = .zero
+        CTLineDraw(note.group.line, context)
+    }
+
+    private func drawText(_ column: Column, pageHeight: CGFloat, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: 0, y: pageHeight)
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = .identity
+        if let frame = column.frame {
+            CTFrameDraw(frame, context)
+        } else if let line = column.lines.first {
+            context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
+            if writingMode != .horizontal { context.rotate(by: -.pi / 2) }
+            context.textPosition = .zero
+            CTLineDraw(line.line, context)
+        }
+    }
+
+    private func drawImage(_ placement: ImagePlacement, in context: CGContext) {
+        let maxSize = min(4096, max(1, Int((max(placement.rect.width, placement.rect.height) * 3).rounded(.up))))
+        let key = "\(placement.reference.path):\(maxSize)" as NSString
+        let image: CGImage
+        if let cached = imageCache.object(forKey: key) { image = cached }
+        else {
+            guard let source = try? Self.imageSource(placement.reference, in: package),
+                  let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true,
+                      kCGImageSourceCreateThumbnailWithTransform: true,
+                      kCGImageSourceThumbnailMaxPixelSize: maxSize
+                  ] as CFDictionary) else { return }
+            image = decoded
+            imageCache.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height)
+        }
+        context.saveGState()
+        context.translateBy(x: placement.rect.minX, y: placement.rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: placement.rect.size))
+        context.restoreGState()
+    }
+
+    private func scalarBoundary(_ offset: Int, affinity: ReaderEPUBAffinity) -> Int {
+        guard (1..<chapter.text.length).contains(offset) else { return offset }
+        let characters = chapter.text.string as NSString
+        let cluster = characters.rangeOfComposedCharacterSequence(at: offset)
+        guard offset != cluster.location else { return offset }
+        return affinity == .before ? cluster.location : NSMaxRange(cluster)
+    }
+
+    private func inlineCoordinate(_ point: CGPoint, on line: Line) -> CGFloat {
+        writingMode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
+    }
+
+    private func inlineRect(on line: Line, start: CGFloat, length: CGFloat) -> CGRect {
+        if writingMode == .horizontal {
+            return CGRect(x: line.baseline.x + start, y: line.bounds.minY, width: length, height: line.bounds.height)
+        }
+        return CGRect(x: line.bounds.minX, y: line.baseline.y + start, width: line.bounds.width, height: length)
+    }
+
+    private static func caretAffinity(on line: CTLine, at offset: Int, to value: CGFloat) -> ReaderEPUBAffinity {
+        var secondary: CGFloat = 0
+        let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
+        return abs(value - primary) <= abs(value - secondary) ? .after : .before
+    }
+
+    private static func runBounds(_ run: CTRun) -> ClosedRange<CGFloat>? {
+        let count = CTRunGetGlyphCount(run)
+        guard count > 0 else { return nil }
+        var start = CGPoint.zero
+        var end = CGPoint.zero
+        var lastAdvance = CGSize.zero
+        CTRunGetPositions(run, CFRange(location: 0, length: 1), &start)
+        CTRunGetPositions(run, CFRange(location: count - 1, length: 1), &end)
+        CTRunGetAdvances(run, CFRange(location: count - 1, length: 1), &lastAdvance)
+        let last = end.x + lastAdvance.width
+        if start.x.isFinite, last.isFinite { return min(start.x, last)...max(start.x, last) }
+        var positions = [CGPoint](repeating: .zero, count: count)
+        var advances = [CGSize](repeating: .zero, count: count)
+        CTRunGetPositions(run, CFRange(), &positions)
+        CTRunGetAdvances(run, CFRange(), &advances)
+        let boundaries = zip(positions, advances).flatMap { [$0.x, $0.x + $1.width] }.filter(\.isFinite)
+        guard let lower = boundaries.min(), let upper = boundaries.max() else { return nil }
+        return lower...upper
+    }
+
+    private static func verticalRunBounds(_ run: CTRun, on line: CTLine) -> ClosedRange<CGFloat>? {
+        // A vertical run's glyph positions are in the rotated frame, but line carets use
+        // distance along the line. At a bidi boundary, choose the caret pair for this run.
+        let range = CTRunGetStringRange(run)
+        let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
+        guard width.isFinite, width > 0 else { return nil }
+        var secondaryStart: CGFloat = 0
+        var secondaryEnd: CGFloat = 0
+        let start = CTLineGetOffsetForStringIndex(line, range.location, &secondaryStart)
+        let end = CTLineGetOffsetForStringIndex(line, range.location + range.length, &secondaryEnd)
+        var best: ClosedRange<CGFloat>?
+        var error = CGFloat.infinity
+        for a in [start, secondaryStart] where a.isFinite {
+            for b in [end, secondaryEnd] where b.isFinite {
+                let difference = abs(abs(b - a) - width)
+                if difference < error {
+                    error = difference
+                    best = min(a, b)...max(a, b)
+                }
+            }
+        }
+        return best
+    }
+
+    private static func caret(on line: CTLine, at offset: Int, inside visual: ClosedRange<CGFloat>) -> CGFloat {
+        var secondary: CGFloat = 0
+        let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
+        let clippedPrimary = min(max(primary, visual.lowerBound), visual.upperBound)
+        let clippedSecondary = min(max(secondary, visual.lowerBound), visual.upperBound)
+        return abs(primary - clippedPrimary) <= abs(secondary - clippedSecondary) ? clippedPrimary : clippedSecondary
+    }
+
+    private static func columnBounds(_ configuration: Configuration, rightToLeft: Bool) -> [CGRect] {
+        let viewport = configuration.viewport
+        let margin = configuration.margin
+        let inner = CGRect(origin: .zero, size: viewport).insetBy(dx: margin, dy: margin)
+        guard configuration.columnCount == 2 else { return [inner] }
+        let gutter = margin * 0.90
+        let width = (inner.width - gutter) / 2
+        let left = CGRect(x: inner.minX, y: inner.minY, width: width, height: inner.height)
+        let right = CGRect(x: inner.midX + gutter / 2, y: inner.minY, width: width, height: inner.height)
+        return rightToLeft ? [right, left] : [left, right]
+    }
+
+    private static func paginate(_ text: NSAttributedString, bounds: [CGRect], mode: ReaderEPUBWritingMode,
+                                 viewport: CGSize) throws -> [Page] {
+        guard text.length > 0 else { return [Page(size: viewport, columns: [], layoutRange: 0..<0)] }
+        let setter = CTFramesetterCreateWithAttributedString(text)
+        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
+        var offset = 0
+        var lineCount = 0
+        var pages: [Page] = []
+        while offset < text.length {
+            try Task.checkCancellation()
+            let start = offset
+            var columns: [Column] = []
+            for rect in bounds where offset < text.length {
+                let flipped = CGRect(x: rect.minX, y: viewport.height - rect.maxY, width: rect.width, height: rect.height)
+                let path = CGPath(rect: flipped, transform: nil)
+                let frame = CTFramesetterCreateFrame(setter, CFRange(location: offset, length: 0), path, attributes)
+                let visible = CTFrameGetVisibleStringRange(frame)
+                let rawLines = CTFrameGetLines(frame) as! [CTLine]
+                if visible.location == offset, visible.length > 0, !rawLines.isEmpty {
+                    var origins = [CGPoint](repeating: .zero, count: rawLines.count)
+                    CTFrameGetLineOrigins(frame, CFRange(), &origins)
+                    let lines = zip(rawLines, origins).map { line, origin in
+                        let baseline = CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y)
+                        return makeLine(line, baseline: baseline, mode: mode)
+                    }
+                    columns.append(Column(bounds: rect, lines: lines, frame: frame))
+                    offset += visible.length
+                    lineCount += lines.count
+                } else {
+                    // An unusually large glyph or attachment may not fit in an empty frame.
+                    // Consume its entire cluster once and let drawing clip it to the column.
+                    let cluster = (text.string as NSString).rangeOfComposedCharacterSequence(at: offset)
+                    let length = NSMaxRange(cluster) - offset
+                    let line = CTTypesetterCreateLine(CTFramesetterGetTypesetter(setter), CFRange(location: offset, length: length))
+                    var ascent: CGFloat = 0
+                    var descent: CGFloat = 0
+                    CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                    let baseline: CGPoint = switch mode {
+                    case .horizontal: CGPoint(x: rect.minX, y: rect.minY + ascent)
+                    case .verticalRightToLeft: CGPoint(x: rect.maxX - ascent, y: rect.minY)
+                    case .verticalLeftToRight: CGPoint(x: rect.minX + descent, y: rect.minY)
+                    }
+                    columns.append(Column(bounds: rect, lines: [makeLine(line, baseline: baseline, mode: mode)], frame: nil))
+                    offset += length
+                    lineCount += 1
+                }
+                guard lineCount <= 120_000 else { throw ReaderEPUBError.resourceLimit }
+            }
+            pages.append(Page(size: viewport, columns: columns, layoutRange: start..<offset))
+        }
+        return pages
+    }
+
+    private static func makeLine(_ line: CTLine, baseline: CGPoint, mode: ReaderEPUBWritingMode) -> Line {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        let measure = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
+        let bounds: CGRect
+        if mode == .horizontal {
+            bounds = CGRect(x: baseline.x, y: baseline.y - ascent, width: max(1, measure), height: ascent + descent)
+        } else {
+            bounds = CGRect(x: baseline.x - descent, y: baseline.y, width: ascent + descent, height: max(1, measure))
+        }
+        let range = CTLineGetStringRange(line)
+        return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, line: line)
+    }
+
+    private static func imagePage(_ reference: ReaderEPUBReference, imageSize: CGSize, configuration: Configuration) -> Page {
+        let viewport = configuration.viewport
+        let zoom: CGFloat = switch configuration.appearance.fixedZoom {
+        case .fitPage: min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+        case .fitWidth: viewport.width / imageSize.width
+        case .actualSize: 1
+        }
+        let size = CGSize(width: imageSize.width * zoom, height: imageSize.height * zoom)
+        let canvas = CGSize(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
+        let rect = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)
+        return Page(size: canvas, columns: [], layoutRange: 0..<0, image: ImagePlacement(reference: reference, rect: rect))
+    }
+
+    fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: ReaderEPUBPackage) throws -> CGSize? {
+        guard let source = try imageSource(reference, in: package),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 32_000_000 else { return nil }
+        let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
+        return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
+    }
+
+    private static func imageSource(_ reference: ReaderEPUBReference, in package: ReaderEPUBPackage) throws -> CGImageSource? {
+        guard let data = try package.data(for: reference) else { return nil }
+        return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+    }
+
+    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: ReaderEPUBPackage) -> [String] {
+        var sources: [String] = []
+        var remaining = 2 * 1024 * 1024
+        for stylesheet in chapter.stylesheets where remaining > 0 && !Task.isCancelled {
+            let source: String?
+            switch stylesheet {
+            case let .embedded(value, media): source = isScreen(media) ? value : nil
+            case let .resource(reference, media):
+                if isScreen(media), let data = try? package.data(for: reference, limit: min(remaining, 512 * 1024)) {
+                    source = String(data: data, encoding: .utf8)
+                } else { source = nil }
+            }
+            if let source, source.utf8.count <= min(remaining, 512 * 1024) {
+                sources.append(source)
+                remaining -= source.utf8.count
+            }
+        }
+        return sources
+    }
+
+    private static func isScreen(_ media: String?) -> Bool {
+        guard let media, !media.isEmpty else { return true }
+        return media.lowercased().split(separator: ",").contains { value in
+            let type = value.trimmingCharacters(in: .whitespaces)
+            return type == "all" || type == "screen"
+        }
+    }
+
+    fileprivate static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {
+        var lower = 0
+        var upper = count
+        while lower < upper {
+            let center = lower + (upper - lower) / 2
+            if predicate(center) { upper = center } else { lower = center + 1 }
+        }
+        return lower
+    }
+}
+
+private struct ReaderEPUBLayoutText {
+    struct Attachment {
+        let reference: ReaderEPUBReference
+        let layoutOffset: Int
+        let size: CGSize
+    }
+
+    struct RubyMark {
+        let group: ReaderEPUBTypography.Ruby
+        let layoutOffset: Int
+    }
+
+    private enum Insertion {
+        case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
+    }
+
+    private struct Edit {
+        let sourceOffset: Int
+        let value: Insertion
+    }
+
+    let attributed: NSAttributedString
+    private let attachments: [Attachment]
+    private let rubyMarks: [RubyMark]
+    private let insertedOffsets: [Int]
+
+    init(chapter: ReaderEPUBChapter, typography: ReaderEPUBTypography, mode: ReaderEPUBWritingMode,
+         maxAttachmentSize: CGSize, package: ReaderEPUBPackage) throws {
+        let attributed = typography.attributed
+        let originalText = chapter.text.string as NSString
+        var sizes: [String: CGSize] = [:]
+        var edits: [Edit] = []
+        for group in typography.rubyGroups {
+            let base = group.base
+            edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyMarker(group)))
+            edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyJoiner))
+            var offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: base.lowerBound))
+            while offset < base.upperBound {
+                edits.append(Edit(sourceOffset: offset, value: .rubyJoiner))
+                offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: offset))
+            }
+        }
+        for element in chapter.elements {
+            try Task.checkCancellation()
+            guard let reference = element.image else { continue }
+            let original: CGSize
+            if let cached = sizes[reference.path] { original = cached }
+            else {
+                let decoded = try? ReaderEPUBLayout.imageSize(reference, in: package)
+                original = decoded ?? .zero
+                sizes[reference.path] = original
+            }
+            guard original.width > 0, original.height > 0 else { continue }
+            let scale = min(1, maxAttachmentSize.width / original.width, maxAttachmentSize.height / original.height)
+            let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
+            let sourceOffset = element.range.lowerBound
+            let parent = chapter.element(at: Array(element.path.dropLast()))
+            let block = parent.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
+            if block, sourceOffset > 0, originalText.character(at: sourceOffset - 1) != 0x0a {
+                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
+            }
+            edits.append(Edit(sourceOffset: sourceOffset, value: .image(reference, size)))
+            if block, sourceOffset < originalText.length, originalText.character(at: sourceOffset) != 0x0a {
+                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
+            }
+        }
+        let ordered = edits.enumerated().sorted { ($0.element.sourceOffset, $0.offset) < ($1.element.sourceOffset, $1.offset) }.map(\.element)
+        insertedOffsets = ordered.map(\.sourceOffset)
+        let output = NSMutableAttributedString()
+        var attachments: [Attachment] = []
+        var rubyMarks: [RubyMark] = []
+        var offset = 0
+        for edit in ordered {
+            output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
+            switch edit.value {
+            case .lineBreak, .rubyJoiner:
+                let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
+                let index = min(max(0, edit.sourceOffset - 1), attributed.length - 1)
+                let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
+                output.append(NSAttributedString(string: isJoiner ? "\u{2060}" : "\n", attributes: style))
+            case let .image(reference, size):
+                attachments.append(.init(reference: reference, layoutOffset: output.length, size: size))
+                let ascent = mode == .horizontal ? size.height : size.width
+                let advance = mode == .horizontal ? size.width : size.height
+                output.append(Self.marker(ascent: ascent, advance: advance, mode: mode))
+            case .rubyMarker(let group):
+                rubyMarks.append(.init(group: group, layoutOffset: output.length))
+                output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: mode))
+            }
+            offset = edit.sourceOffset
+        }
+        output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
+        self.attachments = attachments
+        self.rubyMarks = rubyMarks
+        self.attributed = NSAttributedString(attributedString: output)
+    }
+
+    func sourceOffset(forLayout offset: Int) -> Int {
+        offset - ReaderEPUBLayout.lowerBound(insertedOffsets.count) { insertedOffsets[$0] + $0 >= offset }
+    }
+
+    func layoutOffset(forSource offset: Int, affinity: ReaderEPUBAffinity) -> Int {
+        offset + ReaderEPUBLayout.lowerBound(insertedOffsets.count) {
+            let source = insertedOffsets[$0]
+            return source > offset || (source == offset && affinity == .before)
+        }
+    }
+
+    func attachments(in range: Range<Int>) -> ArraySlice<Attachment> {
+        let lower = ReaderEPUBLayout.lowerBound(attachments.count) { attachments[$0].layoutOffset >= range.lowerBound }
+        let upper = ReaderEPUBLayout.lowerBound(attachments.count) { attachments[$0].layoutOffset >= range.upperBound }
+        return attachments[lower..<upper]
+    }
+
+    func rubies(in range: Range<Int>) -> ArraySlice<RubyMark> {
+        let lower = ReaderEPUBLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.lowerBound }
+        let upper = ReaderEPUBLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.upperBound }
+        return rubyMarks[lower..<upper]
+    }
+
+    private static func marker(ascent: CGFloat, advance: CGFloat, mode: ReaderEPUBWritingMode) -> NSAttributedString {
+        var style: [NSAttributedString.Key: Any] = [
+            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 0),
+            .init(kCTVerticalFormsAttributeName as String): mode != .horizontal
+        ]
+        style[.init(kCTRunDelegateAttributeName as String)] = AttachmentMetrics.delegate(ascent: ascent, advance: advance)
+        return NSAttributedString(string: "\u{fffc}", attributes: style)
+    }
+}
+
+private final class AttachmentMetrics {
+    let ascent: CGFloat
+    let advance: CGFloat
+
+    private init(ascent: CGFloat, advance: CGFloat) {
+        self.ascent = ascent
+        self.advance = advance
+    }
+
+    static func delegate(ascent: CGFloat, advance: CGFloat) -> CTRunDelegate? {
+        var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1,
+            dealloc: { Unmanaged<AttachmentMetrics>.fromOpaque($0).release() },
+            getAscent: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().ascent },
+            getDescent: { _ in 0 },
+            getWidth: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().advance })
+        let context = Unmanaged.passRetained(AttachmentMetrics(ascent: ascent, advance: advance))
+        guard let result = CTRunDelegateCreate(&callbacks, context.toOpaque()) else {
+            context.release()
+            return nil
+        }
+        return result
+    }
+}

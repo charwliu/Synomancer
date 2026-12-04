@@ -2148,6 +2148,7 @@ struct ReaderLibraryTests {
         try Data(contentsOf: valid).prefix(58).write(to: prefix)
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
+        try checkNativeEPUBLayout(in: root)
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
         header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
@@ -2204,6 +2205,96 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    private static func checkNativeEPUBLayout(in root: URL) throws {
+        let sample = "天地玄黃，宇宙洪荒。 甲🙂乙，<ruby>漢<rt>かん</rt></ruby>。 Mixed English and <bdi dir=\"rtl\">كلام عربي</bdi>。"
+        let paragraphs = (1...24).map { "<p>\($0) \(sample)</p>" }.joined()
+        let head = #"<head><title>Layout</title><link rel="stylesheet" href="layout.css"/></head>"#
+        let horizontal = "<html>\(head)<body><h1>Core Text</h1><p><img src=\"cover.png\" alt=\"Cover\"/></p>"
+            + "<p dir=\"rtl\">L10 كلام عربي L20</p>\(paragraphs)<p>原文定位測試</p></body></html>"
+        let vertical = "<html>\(head)<body class=\"vertical\"><h1>縱排</h1>"
+            + "<p><span id=\"authored\" style=\"letter-spacing: 0.1em;\">English</span></p>\(paragraphs)</body></html>"
+        let url = try makeEPUB(in: root, name: "Native Layout", chapterMarkup: horizontal, notesMarkup: vertical, notesLinear: true,
+                               stylesheet: "@charset \"UTF-8\"; body.vertical { writing-mode: vertical-rl; font-size: 22px; }\n"
+                                 + "html > body p { line-height: 1.4; }", pageDirection: "rtl")
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 385, height: 365), appearance: ReaderWebAppearance(columns: .single))
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        precondition(layout.writingMode == .horizontal && layout.pages.count > 3)
+        precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+        let match = (chapter.text.string as NSString).range(of: "原文定位測試")
+        let range = match.location..<NSMaxRange(match)
+        guard let selector = chapter.selector(for: range), let index = layout.pageIndex(forSelector: selector),
+              let rect = layout.selectionRects(for: range, onPage: index).first,
+              let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index) else {
+            preconditionFailure("Native reflow selection was not hittable")
+        }
+        precondition(range.contains(hit.logicalOffset) && chapter.text.logicalOffset(of: hit.source, affinity: hit.affinity) == hit.logicalOffset)
+        var large = config.appearance
+        large.textSize = 155
+        let reflow = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 520, height: 430), appearance: large))
+        guard let newIndex = reflow.pageIndex(forSelector: selector) else { preconditionFailure("CFI lost after reflow") }
+        precondition(reflow.visibleText(onPage: newIndex).contains("原文定位測試"))
+        for page in reflow.pages.indices {
+            if let start = reflow.startSelector(onPage: page) { precondition(reflow.pageIndex(forSelector: start) == page) }
+        }
+        let bidi = (chapter.text.string as NSString).range(of: "L10 كلام عربي L20")
+        guard let bidiPage = layout.pageIndex(forLogicalOffset: bidi.location) else { preconditionFailure("Missing bidi text") }
+        precondition(layout.selectionRects(for: bidi.location..<NSMaxRange(bidi), onPage: bidiPage).count >= 2)
+
+        let columns = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 840, height: 370), appearance: ReaderWebAppearance(columns: .double)))
+        let spread = columns.pages[0].columns
+        precondition(spread.count == 2 && spread[0].bounds.minX > spread[1].bounds.minX)
+        let verticalChapter = try book.chapter(at: 1)
+        let verticalLayout = try ReaderEPUBLayout(package: book, chapter: verticalChapter, configuration: config)
+        precondition(verticalLayout.writingMode == .verticalRightToLeft && verticalLayout.pages.count > 1)
+        precondition(verticalLayout.pages.indices.map { verticalLayout.visibleText(onPage: $0) }.joined() == verticalChapter.text.string)
+        let verticalLines = verticalLayout.pages[0].columns[0].lines
+        precondition(verticalLines.count >= 3 && verticalLines[0].baseline.x > verticalLines[1].baseline.x)
+        let word = (verticalChapter.text.string as NSString).range(of: "天地玄黃")
+        guard let verticalPage = verticalLayout.pageIndex(forLogicalOffset: word.location),
+              let verticalRect = verticalLayout.selectionRects(for: word.location..<NSMaxRange(word), onPage: verticalPage).first,
+              let verticalHit = verticalLayout.hit(at: CGPoint(x: verticalRect.midX, y: verticalRect.midY), onPage: verticalPage) else {
+            preconditionFailure("Missing vertical hit")
+        }
+        precondition((word.location...NSMaxRange(word)).contains(verticalHit.logicalOffset))
+
+        let typography = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
+                                                  appearance: config.appearance)
+        var tight = config.appearance
+        tight.letterSpacing = .tight
+        let override = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
+                                                appearance: tight)
+        let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
+        let plain = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 8
+        let spacing = NSAttributedString.Key(kCTKernAttributeName as String)
+        let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
+        let defaultKern = typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
+        let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
+        precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
+        precondition(defaultKern.map { abs($0.doubleValue - 0.99) < 0.01 } == true)
+        precondition(tightKern.map { $0.doubleValue < 0 } == true)
+
+        let size = layout.pages[0].size
+        guard let bitmap = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
+                                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { preconditionFailure("Missing native bitmap") }
+        bitmap.translateBy(x: 0, y: size.height)
+        bitmap.scaleBy(x: 1, y: -1)
+        layout.draw(page: 0, in: bitmap)
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        let blue = (0..<bitmap.height).contains { row in
+            (0..<bitmap.width).contains { column in
+                let pixel = row * bitmap.bytesPerRow + column * 4
+                return pixels[pixel] < 60 && (40...100).contains(pixels[pixel + 1]) && pixels[pixel + 2] > 150
+            }
+        }
+        precondition(blue, "The inline image should have been drawn from the EPUB")
+        print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
     }
 
     @MainActor
@@ -3194,7 +3285,8 @@ struct ReaderLibraryTests {
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
-                                 notesLinear: Bool = false, navigationLists: String? = nil) throws -> URL {
+                                 notesLinear: Bool = false, navigationLists: String? = nil,
+                                 stylesheet: String? = nil, pageDirection: String? = nil) throws -> URL {
         let source = root.appending(path: name)
         let target = root.appending(path: "\(name).epub")
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
@@ -3218,8 +3310,9 @@ struct ReaderLibraryTests {
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
+                \(stylesheet == nil ? "" : #"<item id="css" href="layout.css" media-type="text/css"/>"#)
               </manifest>
-              <spine><itemref idref="chapter"/>\(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"/>"#)</spine>
+              <spine\(pageDirection.map { #" page-progression-direction="\#($0)""# } ?? "")><itemref idref="chapter"/>\(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"/>"#)</spine>
             </package>
             """.utf8).write(to: source.appending(path: "book.opf"))
         let lists = navigationLists ?? #"<nav epub:type="toc"><ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>"#
@@ -3237,6 +3330,10 @@ struct ReaderLibraryTests {
             try makePublicationCover(cover)
         }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
+        if let stylesheet {
+            try Data(stylesheet.utf8).write(to: source.appending(path: "layout.css"))
+            entries.append("layout.css")
+        }
         if !omitChapter {
             let chapter = chapterMarkup ?? "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body><p>Sample text</p></body></html>"
             try Data(chapter.utf8).write(to: source.appending(path: "chapter.xhtml"))

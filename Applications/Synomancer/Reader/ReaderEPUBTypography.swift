@@ -1,0 +1,379 @@
+import CoreText
+import Foundation
+
+enum ReaderEPUBWritingMode: Equatable {
+    case horizontal, verticalRightToLeft, verticalLeftToRight
+
+    var progression: CTFrameProgression {
+        switch self {
+        case .horizontal: .topToBottom
+        case .verticalRightToLeft: .rightToLeft
+        case .verticalLeftToRight: .leftToRight
+        }
+    }
+}
+
+struct ReaderEPUBTypography {
+    private struct Style: Equatable {
+        var size: CGFloat = 18
+        var fontFamilies: [String] = []
+        var bold = false
+        var italic = false
+        var monospace = false
+        var underline = false
+        var link = false
+        var letterSpacing: CGFloat?
+        var lineHeight: CGFloat?
+        var alignment: CTTextAlignment = .natural
+        var direction: CTWritingDirection = .natural
+        var mode = ReaderEPUBWritingMode.horizontal
+        var language: String?
+    }
+
+    private struct StyledElement {
+        let element: ReaderEPUBChapter.Element
+        let style: Style
+    }
+
+    struct Ruby {
+        let base: Range<Int>
+        let reading: ReaderEPUBText
+        let line: CTLine
+        let baseAscent: CGFloat
+        let readingSize: CGFloat
+
+        var reservedAscent: CGFloat { baseAscent + readingSize * 1.2 }
+    }
+
+    let attributed: NSAttributedString
+    let writingMode: ReaderEPUBWritingMode
+    let rubyGroups: [Ruby]
+
+    init(chapter: ReaderEPUBChapter, stylesheets: [String], appearance: ReaderWebAppearance) throws {
+        let baseSize = 18.0
+        let stylesheet = ReaderEPUBCSS(sources: stylesheets, chapter: chapter)
+        var styles: [[Int]: Style] = [:]
+        var elements: [StyledElement] = []
+        for element in chapter.elements {
+            try Task.checkCancellation()
+            let inherited = styles[Array(element.path.dropLast())] ?? Style()
+            var style = Self.defaultStyle(for: element, inherited: inherited)
+            Self.apply(stylesheet.declarations(for: element), to: &style, inherited: inherited, baseSize: baseSize)
+            styles[element.path] = style
+            elements.append(.init(element: element, style: style))
+        }
+        let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? Style()
+        writingMode = documentStyle.mode
+        var stylesByRange: [[Int]: Style] = [:]
+        var fontCache: [FontKey: CTFont] = [:]
+        let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache)
+        let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
+        var rubyCursor: [[Int]: Int] = [:]
+        var rubyGroups: [Ruby] = []
+        for item in elements {
+            try Task.checkCancellation()
+            let element = item.element
+            let parent = stylesByRange[Array(element.path.dropLast())] ?? documentStyle
+            stylesByRange[element.path] = item.style
+            if !element.range.isEmpty, item.style != parent {
+                let range = NSRange(element.range)
+                var attributes = Self.attributes(for: item.style, mode: writingMode, appearance: appearance, fonts: &fontCache)
+                // The inline language and font may change without changing the paragraph's alignment.
+                if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
+                    attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
+                    if item.style.direction != enclosing.direction, item.style.direction != .natural {
+                        attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [item.style.direction.rawValue]
+                    }
+                }
+                output.addAttributes(attributes, range: range)
+            }
+            if element.name == "rt", let reading = element.auxiliaryText, !reading.string.isEmpty,
+               let ruby = Self.rubyParent(of: element, chapter: chapter) {
+                let start = rubyCursor[ruby.path, default: ruby.range.lowerBound]
+                let end = min(element.range.lowerBound, ruby.range.upperBound)
+                guard start < end else { continue }
+                let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
+                let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
+                let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
+                let annotation = NSAttributedString(string: reading.string, attributes: [
+                    .init(kCTFontAttributeName as String): font,
+                    .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
+                    .init(kCTVerticalFormsAttributeName as String): writingMode != .horizontal
+                ])
+                rubyGroups.append(Ruby(base: start..<end, reading: reading, line: CTLineCreateWithAttributedString(annotation),
+                                       baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize))
+                rubyCursor[ruby.path] = end
+            }
+        }
+        if writingMode != .horizontal { Self.orientVerticalRuns(in: output, appearance: appearance) }
+        attributed = NSAttributedString(attributedString: output)
+        self.rubyGroups = rubyGroups
+    }
+
+    private struct FontKey: Hashable {
+        let size: CGFloat
+        let families: [String]
+        let bold: Bool
+        let italic: Bool
+    }
+
+    private static let paragraphNames: Set<String> = ["body", "p", "div", "li", "dt", "dd", "td", "th", "pre",
+        "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article"]
+
+    private static func paragraphStyle(for element: ReaderEPUBChapter.Element, in styles: [[Int]: Style],
+                                       chapter: ReaderEPUBChapter) -> Style? {
+        var path = element.path
+        while true {
+            if let node = chapter.element(at: path), paragraphNames.contains(node.name) { return styles[path] }
+            guard !path.isEmpty else { return nil }
+            path.removeLast()
+        }
+    }
+
+    private static func rubyParent(of element: ReaderEPUBChapter.Element, chapter: ReaderEPUBChapter) -> ReaderEPUBChapter.Element? {
+        var path = element.path
+        while !path.isEmpty {
+            path.removeLast()
+            if let parent = chapter.element(at: path), parent.name == "ruby" { return parent }
+        }
+        return nil
+    }
+
+    private static func orientVerticalRuns(in text: NSMutableAttributedString, appearance: ReaderWebAppearance) {
+        // Core Text draws vertical forms upright. Keep common Latin, Hebrew and Arabic
+        // runs sideways while leaving East Asian vertical variants and emoji upright.
+        let key = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
+        let original = text.string as NSString
+        var start: Int?
+        var latin: Int?
+        var offset = 0
+        for character in text.string {
+            let scalar = character.unicodeScalars.first?.value ?? 0
+            let sideways = character != "\n" && ((0x20...0x024f).contains(scalar) || (0x0590...0x08ff).contains(scalar))
+            let latinLetter = (0x41...0x024f).contains(scalar) && character.isLetter
+            if sideways, start == nil { start = offset }
+            else if !sideways, let lower = start {
+                text.addAttribute(key, value: false, range: NSRange(lower..<offset))
+                start = nil
+            }
+            if appearance.letterSpacing == .publication {
+                if latinLetter, latin == nil { latin = offset }
+                else if !latinLetter, let lower = latin {
+                    Self.spaceSidewaysLatin(in: text, original: original, range: lower..<offset)
+                    latin = nil
+                }
+            }
+            offset += character.utf16.count
+        }
+        if let start { text.addAttribute(key, value: false, range: NSRange(start..<offset)) }
+        if let latin { Self.spaceSidewaysLatin(in: text, original: original, range: latin..<offset) }
+    }
+
+    private static func spaceSidewaysLatin(in text: NSMutableAttributedString, original: NSString, range: Range<Int>) {
+        let end = original.rangeOfComposedCharacterSequence(at: range.upperBound - 1).location
+        guard range.lowerBound < end else { return }
+        let key = NSAttributedString.Key(kCTKernAttributeName as String)
+        text.enumerateAttribute(key, in: NSRange(range.lowerBound..<end)) { value, run, _ in
+            guard value == nil else { return }
+            text.enumerateAttribute(.init(kCTFontAttributeName as String), in: run) { font, fontRange, _ in
+                guard let font else { return }
+                text.addAttribute(key, value: CTFontGetSize(font as! CTFont) * 0.045, range: fontRange)
+            }
+        }
+    }
+
+    private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {
+        var style = inherited
+        if element.link != nil {
+            style.link = true
+            style.underline = true
+        }
+        style.language = element.language ?? inherited.language
+        switch element.attributes["dir"]?.lowercased() {
+        case "rtl": style.direction = .rightToLeft
+        case "ltr": style.direction = .leftToRight
+        case "auto": style.direction = .natural
+        default: break
+        }
+        switch element.name {
+        case "b", "strong", "th": style.bold = true
+        case "em", "i", "cite", "dfn", "var": style.italic = true
+        case "u", "ins": style.underline = true
+        case "code", "kbd", "samp", "pre": style.monospace = true
+        case "small": style.size *= 0.85
+        case "h1", "h2", "h3", "h4", "h5", "h6":
+            style.bold = true
+            let rank = Int(element.name.suffix(1)) ?? 6
+            style.size *= [1.9, 1.55, 1.3, 1.15, 1.0, 0.93][rank - 1]
+        default: break
+        }
+        return style
+    }
+
+    private static func apply(_ declarations: [String: String], to style: inout Style, inherited: Style, baseSize: CGFloat) {
+        if let family = declarations["font-family"] {
+            style.fontFamilies = family.split(separator: ",").map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+            }.filter { !$0.isEmpty }
+            style.monospace = false
+        }
+        if let size = declarations["font-size"], let points = length(size, em: inherited.size, rem: baseSize) {
+            style.size = min(max(points, 5), 144)
+        }
+        if let weight = declarations["font-weight"] {
+            switch weight.lowercased() {
+            case "bold", "bolder": style.bold = true
+            case "normal", "lighter": style.bold = false
+            default: if let weight = Int(weight) { style.bold = weight >= 600 }
+            }
+        }
+        switch declarations["font-style"]?.lowercased() {
+        case "italic", "oblique": style.italic = true
+        case "normal": style.italic = false
+        default: break
+        }
+        if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
+            style.underline = decoration.lowercased().split(whereSeparator: \.isWhitespace).contains("underline")
+        }
+        if let spacing = declarations["letter-spacing"] {
+            if spacing == "normal" { style.letterSpacing = 0 }
+            else if let amount = length(spacing, em: style.size, rem: baseSize) { style.letterSpacing = amount }
+        }
+        if let height = declarations["line-height"] {
+            if height == "normal" { style.lineHeight = nil }
+            else if let multiple = Double(height), multiple.isFinite, multiple > 0 { style.lineHeight = min(multiple * style.size, 432) }
+            else if let points = length(height, em: style.size, rem: baseSize), points > 0 { style.lineHeight = min(points, 432) }
+        }
+        switch declarations["direction"]?.lowercased() {
+        case "rtl": style.direction = .rightToLeft
+        case "ltr": style.direction = .leftToRight
+        default: break
+        }
+        switch declarations["text-align"]?.lowercased() {
+        case "center": style.alignment = .center
+        case "justify": style.alignment = .justified
+        case "left": style.alignment = .left
+        case "right": style.alignment = .right
+        case "start": style.alignment = .natural
+        case "end": style.alignment = style.direction == .rightToLeft ? .left : .right
+        default: break
+        }
+        switch (declarations["writing-mode"] ?? declarations["-epub-writing-mode"] ?? declarations["-webkit-writing-mode"])?.lowercased() {
+        case "vertical-rl", "tb-rl": style.mode = .verticalRightToLeft
+        case "vertical-lr", "tb-lr": style.mode = .verticalLeftToRight
+        case "horizontal-tb", "lr-tb": style.mode = .horizontal
+        default: break
+        }
+    }
+
+    private static func length(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
+        for (suffix, scale) in [("rem", rem), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("%", em / 100)] where value.hasSuffix(suffix) {
+            guard let number = Double(value.dropLast(suffix.count)), number.isFinite else { return nil }
+            return number * scale
+        }
+        return value == "0" ? 0 : nil
+    }
+
+    private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
+                                   fonts: inout [FontKey: CTFont]) -> [NSAttributedString.Key: Any] {
+        let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        let size = style.size * scale
+        let families: [String]
+        if style.monospace { families = ["monospace"] }
+        else {
+            switch appearance.font {
+            case .publication: families = style.fontFamilies
+            case .serif: families = ["serif"]
+            case .sansSerif: families = ["sans-serif"]
+            }
+        }
+        let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic)
+        let font = fonts[key] ?? makeFont(key)
+        fonts[key] = font
+        let spacing: CGFloat? = switch appearance.letterSpacing {
+        case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
+        case .tight: -size * 0.025
+        case .regular: 0
+        case .wide: size * 0.055
+        }
+        var attributes: [NSAttributedString.Key: Any] = [
+            .init(kCTFontAttributeName as String): font,
+            .init(kCTForegroundColorAttributeName as String): style.link ? linkColor(appearance.theme) : foreground(appearance.theme),
+            .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
+            .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
+            .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
+        ]
+        if let spacing { attributes[.init(kCTKernAttributeName as String)] = spacing }
+        if let language = style.language { attributes[.init(kCTLanguageAttributeName as String)] = language }
+        return attributes
+    }
+
+    private static func makeFont(_ key: FontKey) -> CTFont {
+        var font = CTFontCreateWithName("Georgia" as CFString, key.size, nil)
+        for family in key.families {
+            let name: String
+            switch family.lowercased() {
+            case "serif": name = "Georgia"
+            case "sans-serif", "system-ui": name = "Helvetica Neue"
+            case "monospace": name = "Menlo"
+            default: name = family
+            }
+            let option = CTFontCreateWithName(name as CFString, key.size, nil)
+            if [CTFontCopyPostScriptName(option), CTFontCopyFamilyName(option), CTFontCopyFullName(option)].contains(where: {
+                ($0 as String).caseInsensitiveCompare(name) == .orderedSame
+            }) {
+                font = option
+                break
+            }
+        }
+        var traits: CTFontSymbolicTraits = []
+        if key.bold { traits.insert(.boldTrait) }
+        if key.italic { traits.insert(.italicTrait) }
+        if traits.isEmpty { return font }
+        return CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits) ?? font
+    }
+
+    private static func paragraph(_ style: Style, appearance: ReaderWebAppearance) -> CTParagraphStyle {
+        let textScale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        var alignment = style.alignment
+        var direction = style.direction
+        var gap = 6.0 * textScale
+        var leading: CGFloat = switch appearance.lineSpacing {
+        case .publication: max(0, (style.lineHeight ?? style.size * 1.24) - style.size * 1.14) * textScale
+        case .compact: 0
+        case .regular: style.size * 0.15 * textScale
+        case .relaxed: style.size * 0.36 * textScale
+        }
+        return withUnsafePointer(to: &alignment) { alignment in
+            withUnsafePointer(to: &direction) { direction in
+                withUnsafePointer(to: &gap) { gap in
+                    withUnsafePointer(to: &leading) { leading in
+                        let settings = [
+                            CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
+                            CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
+                            CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
+                            CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading)
+                        ]
+                        return CTParagraphStyleCreate(settings, settings.count)
+                    }
+                }
+            }
+        }
+    }
+
+    static func background(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+        switch theme {
+        case .light: CGColor(gray: 1, alpha: 1)
+        case .paper: CGColor(red: 0.98, green: 0.94, blue: 0.85, alpha: 1)
+        case .dark: CGColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
+        }
+    }
+
+    private static func foreground(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+        CGColor(gray: theme == .dark ? 0.93 : 0.10, alpha: 1)
+    }
+
+    private static func linkColor(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+        theme == .dark ? CGColor(red: 0.55, green: 0.76, blue: 1, alpha: 1) : CGColor(red: 0.05, green: 0.30, blue: 0.68, alpha: 1)
+    }
+}
