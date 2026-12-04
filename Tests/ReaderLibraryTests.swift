@@ -2270,14 +2270,25 @@ struct ReaderLibraryTests {
         let override = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
                                                 appearance: tight)
         let authored = verticalChapter.element(withFragment: "authored")!.range.lowerBound + 2
-        let plain = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 8
+        let english = (verticalChapter.text.string as NSString).range(of: "Mixed English").location + 6
+        let plain = english + 2
         let spacing = NSAttributedString.Key(kCTKernAttributeName as String)
+        let baseline = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
         let authoredKern = typography.attributed.attribute(spacing, at: authored, effectiveRange: nil) as? NSNumber
-        let defaultKern = typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
         let tightKern = override.attributed.attribute(spacing, at: plain, effectiveRange: nil) as? NSNumber
+        let descenderLift = typography.attributed.attribute(baseline, at: plain, effectiveRange: nil) as? NSNumber
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
-        precondition(defaultKern.map { abs($0.doubleValue - 0.99) < 0.01 } == true)
+        precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
+        precondition(descenderLift.map { $0.doubleValue > 0 && $0.doubleValue <= 22 * 0.055 } == true)
+        precondition(typography.attributed.attribute(baseline, at: plain + 1, effectiveRange: nil) == nil)
+        precondition(typography.attributed.attribute(baseline, at: word.location, effectiveRange: nil) == nil)
+        let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
+        let standardWord = NSMutableAttributedString(attributedString: raisedWord)
+        standardWord.removeAttribute(baseline, range: NSRange(location: 0, length: standardWord.length))
+        let raisedLine = CTLineCreateWithAttributedString(raisedWord)
+        let standardLine = CTLineCreateWithAttributedString(standardWord)
+        precondition(abs(CTLineGetOffsetForStringIndex(raisedLine, 3, nil) - CTLineGetOffsetForStringIndex(standardLine, 3, nil)) < 0.01)
 
         let size = layout.pages[0].size
         guard let bitmap = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,

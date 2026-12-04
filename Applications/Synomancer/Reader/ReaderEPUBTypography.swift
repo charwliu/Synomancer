@@ -105,7 +105,7 @@ struct ReaderEPUBTypography {
                 rubyCursor[ruby.path] = end
             }
         }
-        if writingMode != .horizontal { Self.orientVerticalRuns(in: output, appearance: appearance) }
+        if writingMode != .horizontal { Self.orientVerticalRuns(in: output) }
         attributed = NSAttributedString(attributedString: output)
         self.rubyGroups = rubyGroups
     }
@@ -139,47 +139,52 @@ struct ReaderEPUBTypography {
         return nil
     }
 
-    private static func orientVerticalRuns(in text: NSMutableAttributedString, appearance: ReaderWebAppearance) {
+    private struct LatinGlyph: Hashable {
+        let font: ObjectIdentifier
+        let scalar: UInt16
+    }
+
+    private static func orientVerticalRuns(in text: NSMutableAttributedString) {
         // Core Text draws vertical forms upright. Keep common Latin, Hebrew and Arabic
         // runs sideways while leaving East Asian vertical variants and emoji upright.
         let key = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
-        let original = text.string as NSString
+        let baseline = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
+        let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
+        var lifts: [LatinGlyph: CGFloat] = [:]
         var start: Int?
-        var latin: Int?
         var offset = 0
         for character in text.string {
             let scalar = character.unicodeScalars.first?.value ?? 0
+            let length = character.utf16.count
             let sideways = character != "\n" && ((0x20...0x024f).contains(scalar) || (0x0590...0x08ff).contains(scalar))
-            let latinLetter = (0x41...0x024f).contains(scalar) && character.isLetter
             if sideways, start == nil { start = offset }
             else if !sideways, let lower = start {
                 text.addAttribute(key, value: false, range: NSRange(lower..<offset))
                 start = nil
             }
-            if appearance.letterSpacing == .publication {
-                if latinLetter, latin == nil { latin = offset }
-                else if !latinLetter, let lower = latin {
-                    Self.spaceSidewaysLatin(in: text, original: original, range: lower..<offset)
-                    latin = nil
-                }
+            if length == 1, (0x61...0x024f).contains(scalar), character.isLowercase,
+               let value = text.attribute(fontKey, at: offset, effectiveRange: nil) {
+                let font = value as! CTFont
+                let glyph = LatinGlyph(font: ObjectIdentifier(font), scalar: UInt16(scalar))
+                let lift = lifts[glyph] ?? Self.descenderLift(glyph.scalar, font: font)
+                lifts[glyph] = lift
+                if lift > 0 { text.addAttribute(baseline, value: lift, range: NSRange(location: offset, length: length)) }
             }
-            offset += character.utf16.count
+            offset += length
         }
         if let start { text.addAttribute(key, value: false, range: NSRange(start..<offset)) }
-        if let latin { Self.spaceSidewaysLatin(in: text, original: original, range: latin..<offset) }
     }
 
-    private static func spaceSidewaysLatin(in text: NSMutableAttributedString, original: NSString, range: Range<Int>) {
-        let end = original.rangeOfComposedCharacterSequence(at: range.upperBound - 1).location
-        guard range.lowerBound < end else { return }
-        let key = NSAttributedString.Key(kCTKernAttributeName as String)
-        text.enumerateAttribute(key, in: NSRange(range.lowerBound..<end)) { value, run, _ in
-            guard value == nil else { return }
-            text.enumerateAttribute(.init(kCTFontAttributeName as String), in: run) { font, fontRange, _ in
-                guard let font else { return }
-                text.addAttribute(key, value: CTFontGetSize(font as! CTFont) * 0.045, range: fontRange)
-            }
-        }
+    private static func descenderLift(_ scalar: UInt16, font: CTFont) -> CGFloat {
+        var character = scalar
+        var glyph: CGGlyph = 0
+        guard CTFontGetGlyphsForCharacters(font, &character, &glyph, 1), glyph != 0 else { return 0 }
+        let bounds = CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, nil, 1)
+        let em = CTFontGetSize(font)
+        let descent = -bounds.minY
+        // Ignore tiny optical overshoots on round letters and keep the optical lift subtle.
+        guard descent.isFinite, descent > em * 0.04 else { return 0 }
+        return min(descent * 0.28, em * 0.055)
     }
 
     private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {
