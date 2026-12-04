@@ -2,6 +2,13 @@ import Foundation
 
 /// Applies the typography declarations understood by the native layout. Rules and URLs remain data.
 struct ReaderEPUBCSS {
+    struct FontFace {
+        let family: String
+        let bold: Bool
+        let italic: Bool
+        let sources: [ReaderEPUBReference]
+    }
+
     private struct Declaration {
         let value: String
         let important: Bool
@@ -110,10 +117,12 @@ struct ReaderEPUBCSS {
 
     private let chapter: ReaderEPUBChapter
     private let indexed: [String: [Rule]]
+    let fontFaces: [FontFace]
 
     init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = []) {
         self.chapter = chapter
         var indexed: [String: [Rule]] = [:]
+        var faces: [FontFace] = []
         var order = 0
         for (index, source) in sources.enumerated() {
             let path = index < paths.count ? paths[index] : chapter.reference.path
@@ -127,6 +136,10 @@ struct ReaderEPUBCSS {
                 remainder = remainder[remainder.index(after: closing)...]
                 // An at-rule without a block (for example @charset) may precede a normal rule.
                 let selectorList = selectors.split(separator: ";").last ?? ""
+                if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
+                    if faces.count < 256, let face = Self.fontFace(declarations, path: path) { faces.append(face) }
+                    continue
+                }
                 guard !selectorList.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@") else { continue }
                 let values = Self.parse(declarations, path: path)
                 guard !values.isEmpty else { continue }
@@ -139,6 +152,7 @@ struct ReaderEPUBCSS {
             }
         }
         self.indexed = indexed
+        self.fontFaces = faces
     }
 
     func declarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
@@ -170,9 +184,39 @@ struct ReaderEPUBCSS {
         return result
     }
 
-    private static func parse(_ source: Substring, path: String) -> [String: Declaration] {
+    static func families(_ source: String) -> [String] {
+        components(source[...], separatedBy: ",").map {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
+        }.filter { !$0.isEmpty }
+    }
+
+    private static func fontFace(_ source: Substring, path: String) -> FontFace? {
+        let declarations = parse(source, path: path, allowing: ["font-family", "font-style", "font-weight", "src"])
+        guard let name = declarations["font-family"]?.value, let family = families(name).first,
+              let src = declarations["src"]?.value else { return nil }
+        let sources = components(src[...], separatedBy: ",").prefix(16).compactMap { component -> ReaderEPUBReference? in
+            let value = component.drop(while: \.isWhitespace)
+            guard value.prefix(4).lowercased() == "url(" else { return nil }
+            var argument = value.dropFirst(4).drop(while: \.isWhitespace)
+            let delimiter: Character
+            if let quote = argument.first, quote == "\"" || quote == "'" {
+                delimiter = quote
+                argument = argument.dropFirst()
+            } else { delimiter = ")" }
+            guard let end = argument.firstIndex(of: delimiter), end != argument.startIndex else { return nil }
+            let href = argument[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            return ReaderEPUBReference(href: href, from: path)
+        }
+        guard !sources.isEmpty else { return nil }
+        let weight = declarations["font-weight"]?.value.lowercased() ?? "normal"
+        let slant = declarations["font-style"]?.value.lowercased() ?? "normal"
+        return FontFace(family: family, bold: weight == "bold" || (Int(weight) ?? 400) >= 600,
+                        italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources)
+    }
+
+    private static func parse(_ source: Substring, path: String, allowing properties: Set<String> = properties) -> [String: Declaration] {
         var result: [String: Declaration] = [:]
-        for entry in source.split(separator: ";") {
+        for entry in components(source, separatedBy: ";") {
             let pair = entry.split(separator: ":", maxSplits: 1)
             guard pair.count == 2 else { continue }
             let property = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -186,6 +230,33 @@ struct ReaderEPUBCSS {
             }
         }
         return result
+    }
+
+    private static func components(_ source: Substring, separatedBy separator: Character) -> [Substring] {
+        var start = source.startIndex
+        var components: [Substring] = []
+        var depth = 0
+        var quote: Character?
+        var escaped = false
+        for index in source.indices {
+            let character = source[index]
+            if escaped { escaped = false; continue }
+            if character == "\\" { escaped = true; continue }
+            if let active = quote {
+                if character == active { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == "(" {
+                depth += 1
+            } else if character == ")" {
+                depth = max(0, depth - 1)
+            } else if character == separator, depth == 0 {
+                components.append(source[start..<index])
+                start = source.index(after: index)
+            }
+        }
+        components.append(source[start...])
+        return components
     }
 
     private static func preferred(_ first: Declaration, _ second: Declaration) -> Declaration {

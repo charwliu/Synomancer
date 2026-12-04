@@ -52,11 +52,13 @@ struct ReaderEPUBTypography {
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
 
-    init(chapter: ReaderEPUBChapter, stylesheets: [String], appearance: ReaderWebAppearance) throws {
+    init(chapter: ReaderEPUBChapter, stylesheets: [String], stylesheetPaths: [String] = [], appearance: ReaderWebAppearance,
+         publication: (any ReaderReflowPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
         var initialStyle = Style()
         initialStyle.size = baseSize
-        let stylesheet = ReaderEPUBCSS(sources: stylesheets, chapter: chapter)
+        let stylesheet = ReaderEPUBCSS(sources: stylesheets, chapter: chapter, paths: stylesheetPaths)
+        var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
         var styles: [[Int]: Style] = [:]
         var elements: [StyledElement] = []
         for element in chapter.elements {
@@ -73,7 +75,7 @@ struct ReaderEPUBTypography {
         writingMode = documentStyle.mode
         var stylesByRange: [[Int]: Style] = [:]
         var fontCache: [FontKey: CTFont] = [:]
-        let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache)
+        let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         var rubyCursor: [[Int]: Int] = [:]
         var rubyGroups: [Ruby] = []
@@ -84,7 +86,7 @@ struct ReaderEPUBTypography {
             stylesByRange[element.path] = item.style
             if !element.range.isEmpty, item.style != parent {
                 let range = NSRange(element.range)
-                var attributes = Self.attributes(for: item.style, mode: writingMode, appearance: appearance, fonts: &fontCache)
+                var attributes = Self.attributes(for: item.style, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 // The inline language and font may change without changing the paragraph's alignment.
                 if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
                     attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
@@ -122,6 +124,51 @@ struct ReaderEPUBTypography {
         let families: [String]
         let bold: Bool
         let italic: Bool
+        let useEmbeddedFonts: Bool
+    }
+
+    private struct EmbeddedFonts {
+        let faces: [String: [ReaderEPUBCSS.FontFace]]
+        let publication: (any ReaderReflowPublication)?
+        private var descriptors: [String: [CTFontDescriptor]] = [:]
+        private var remainingBytes = 64 * 1024 * 1024
+
+        init(faces: [ReaderEPUBCSS.FontFace], publication: (any ReaderReflowPublication)?) {
+            self.faces = Dictionary(grouping: faces.reversed()) { $0.family.lowercased() }
+            self.publication = publication
+        }
+
+        mutating func font(for family: String, key: FontKey) -> CTFont? {
+            guard let candidates = faces[family.lowercased()] else { return nil }
+            func distance(_ face: ReaderEPUBCSS.FontFace) -> Int {
+                (face.italic == key.italic ? 0 : 2) + (face.bold == key.bold ? 0 : 1)
+            }
+            for face in candidates.sorted(by: { distance($0) < distance($1) }) {
+                for reference in face.sources {
+                    let available = load(reference)
+                    guard !available.isEmpty else { continue }
+                    let fonts = available.map { CTFontCreateWithFontDescriptor($0, key.size, nil) }
+                    return fonts.first { font in
+                        let traits = CTFontGetSymbolicTraits(font)
+                        return traits.contains(.boldTrait) == face.bold && traits.contains(.italicTrait) == face.italic
+                    } ?? fonts[0]
+                }
+            }
+            return nil
+        }
+
+        private mutating func load(_ reference: ReaderEPUBReference) -> [CTFontDescriptor] {
+            if let cached = descriptors[reference.path] { return cached }
+            var result: [CTFontDescriptor] = []
+            if remainingBytes > 0, !Task.isCancelled,
+               let data = try? publication?.fontData(for: reference, limit: min(ReaderEPUBArchive.resourceLimit, remainingBytes)) {
+                remainingBytes -= data.count
+                // The descriptor retains its font data, scoped to the layout without registration.
+                result = (CTFontManagerCreateFontDescriptorsFromData(data as CFData) as? [CTFontDescriptor]) ?? []
+            }
+            descriptors[reference.path] = result
+            return result
+        }
     }
 
     private static let paragraphNames: Set<String> = ["body", "p", "div", "li", "dt", "dd", "td", "th", "pre",
@@ -231,9 +278,7 @@ struct ReaderEPUBTypography {
 
     private static func apply(_ declarations: [String: String], to style: inout Style, inherited: Style, baseSize: CGFloat) {
         if let family = declarations["font-family"] {
-            style.fontFamilies = family.split(separator: ",").map {
-                $0.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'")))
-            }.filter { !$0.isEmpty }
+            style.fontFamilies = ReaderEPUBCSS.families(family)
             style.monospace = false
         }
         if let size = declarations["font-size"], let points = length(size, em: inherited.size, rem: baseSize) {
@@ -294,7 +339,7 @@ struct ReaderEPUBTypography {
     }
 
     private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
-                                   fonts: inout [FontKey: CTFont]) -> [NSAttributedString.Key: Any] {
+                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
         let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
@@ -306,8 +351,9 @@ struct ReaderEPUBTypography {
             case .sansSerif: families = ["sans-serif"]
             }
         }
-        let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic)
-        let font = fonts[key] ?? makeFont(key)
+        let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic,
+                          useEmbeddedFonts: appearance.font == .publication && !style.monospace)
+        let font = fonts[key] ?? makeFont(key, embedded: &embedded)
         fonts[key] = font
         let spacing: CGFloat? = switch appearance.letterSpacing {
         case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
@@ -328,9 +374,10 @@ struct ReaderEPUBTypography {
         return attributes
     }
 
-    private static func makeFont(_ key: FontKey) -> CTFont {
+    private static func makeFont(_ key: FontKey, embedded: inout EmbeddedFonts) -> CTFont {
         var font = CTFontCreateWithName("Georgia" as CFString, key.size, nil)
         for family in key.families {
+            if key.useEmbeddedFonts, let authored = embedded.font(for: family, key: key) { return authored }
             let name: String
             switch family.lowercased() {
             case "serif": name = "Georgia"

@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBFonts(in: root)
         try checkNativeEPUBMath(in: root)
         try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -2497,6 +2498,127 @@ struct ReaderLibraryTests {
         precondition(blue, "The inline image should have been drawn from the EPUB")
         try checkVerticalDescenderDrawing(in: root)
         print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+    }
+
+    private static func checkNativeEPUBFonts(in root: URL) throws {
+        let source = root.appending(path: "Embedded Font Sources")
+        for folder in ["META-INF", "OPS/styles", "OPS/fonts"] {
+            try FileManager.default.createDirectory(at: source.appending(path: folder), withIntermediateDirectories: true)
+        }
+        func write(_ string: String, to path: String) throws { try Data(string.utf8).write(to: source.appending(path: path)) }
+        try write("application/epub+zip", to: "mimetype")
+        try write("""
+            <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+              <rootfiles><rootfile full-path="OPS/book.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>
+            """, to: "META-INF/container.xml")
+        try write("""
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="primary">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="decoy">urn:uuid:ffffffff-ffff-ffff-ffff-ffffffffffff</dc:identifier>
+                <dc:identifier id="primary">urn:uuid:e52a5ab8-63b9-45fd-
+                   8782-3d49e4a639d6</dc:identifier><dc:language>en</dc:language>
+                <dc:title>Embedded Font Test</dc:title>
+              </metadata>
+              <manifest>
+                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="css" href="styles/book.css" media-type="text/css"/>
+                <item id="broken" href="fonts/broken.ttf" media-type="font/ttf"/>
+                <item id="regular" href="fonts/regular%20face.ttf" media-type="font/ttf"/>
+                <item id="bold" href="fonts/bold.ttc" media-type="font/collection"/>
+                <item id="italic" href="fonts/italic.ttc" media-type="font/collection"/>
+              </manifest><spine><itemref idref="chapter"/></spine>
+            </package>
+            """, to: "OPS/book.opf")
+        try write("""
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css"/></head>
+              <body><p id="regular">Body text.</p><p><strong id="bold">Bold text.</strong></p>
+              <p><em id="italic">Italic text.</em></p></body></html>
+            """, to: "OPS/chapter.xhtml")
+        let stylesheet = """
+            @font-face { font-family: 'Novel, Body'; src: url(https://example.invalid/x.ttf), url('../fonts/broken.ttf'), url('../fonts/regular%20face.ttf') format('truetype'); }
+            @font-face { font-family: 'Novel, Body'; font-weight: 700; src: url('../fonts/bold.ttc'); }
+            @font-face { font-family: 'Novel, Body'; font-style: italic; src: url('../fonts/italic.ttc'); }
+            body { font-family: 'Novel, Body', serif; }
+            """
+        try write(stylesheet, to: "OPS/styles/book.css")
+        try write("Invalid font bytes", to: "OPS/fonts/broken.ttf")
+        try write("""
+            <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:x="http://www.w3.org/2001/04/xmlenc#">
+              <x:EncryptedData><x:EncryptionMethod Algorithm="http://www.idpf.org/2008/embedding"/>
+                <x:CipherData><x:CipherReference URI="OPS/fonts/bold.ttc"/></x:CipherData></x:EncryptedData>
+              <x:EncryptedData><x:EncryptionMethod Algorithm="http://ns.adobe.com/pdf/enc#RC"/>
+                <x:CipherData><x:CipherReference URI="OPS/fonts/italic.ttc"/></x:CipherData></x:EncryptedData>
+            </encryption>
+            """, to: "META-INF/encryption.xml")
+
+        let installed = URL(fileURLWithPath: "/System/Library/Fonts", isDirectory: true)
+        let regular = try Data(contentsOf: installed.appending(path: "Monaco.ttf"))
+        let bold = try Data(contentsOf: installed.appending(path: "Menlo.ttc"))
+        let italic = try Data(contentsOf: installed.appending(path: "Courier.ttc"))
+        let identifier = "urn:uuid:e52a5ab8-63b9-45fd-8782-3d49e4a639d6"
+        let idpfKey = Array(Insecure.SHA1.hash(data: Data(identifier.utf8)))
+        let adobeKey: [UInt8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]
+        func store(_ original: Data, at path: String, key: [UInt8], count: Int) throws {
+            var bytes = original
+            for index in 0..<count { bytes[index] ^= key[index % key.count] }
+            try bytes.write(to: source.appending(path: path))
+        }
+        try regular.write(to: source.appending(path: "OPS/fonts/regular face.ttf"))
+        try store(bold, at: "OPS/fonts/bold.ttc", key: idpfKey, count: 1040)
+        try store(italic, at: "OPS/fonts/italic.ttc", key: adobeKey, count: 1024)
+        let file = root.appending(path: "Embedded Font Test.epub")
+        try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "META-INF/encryption.xml", "OPS/book.opf",
+            "OPS/styles/book.css", "OPS/chapter.xhtml", "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc"])
+
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        for (path, original) in [("OPS/fonts/regular face.ttf", regular), ("OPS/fonts/bold.ttc", bold), ("OPS/fonts/italic.ttc", italic)] {
+            let reference = ReaderEPUBReference(path: path)
+            let decoded = try book.fontData(for: reference, limit: ReaderEPUBArchive.resourceLimit)
+            precondition(decoded == original)
+        }
+        let size = CGSize(width: 360, height: 480)
+        var appearance = ReaderWebAppearance(columns: .single)
+        func layout(_ publication: ReaderEPUBPackage, _ chapter: ReaderEPUBChapter) throws -> ReaderEPUBLayout {
+            try ReaderEPUBLayout(package: publication, chapter: chapter, configuration: .init(viewport: size, appearance: appearance))
+        }
+        let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
+        func fonts() throws -> [CTFont] {
+            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: [stylesheet],
+                stylesheetPaths: ["OPS/styles/book.css"], appearance: appearance, publication: book)
+            return ["regular", "bold", "italic"].map { id in
+                let offset = chapter.element(withFragment: id)!.range.lowerBound
+                return typography.attributed.attribute(fontAttribute, at: offset, effectiveRange: nil) as! CTFont
+            }
+        }
+        func families(_ fonts: [CTFont]) -> [String] { fonts.map { CTFontCopyFamilyName($0) as String } }
+        func textWidth(_ text: String, in font: CTFont) -> CGFloat {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [fontAttribute: font]))
+            return CTLineGetTypographicBounds(line, nil, nil, nil)
+        }
+        func firstLineWidth(_ layout: ReaderEPUBLayout) -> CGFloat { layout.pages[0].columns[0].lines[0].bounds.width }
+        let published = try fonts()
+        precondition(families(published) == ["Monaco", "Menlo", "Courier"], "Embedded faces: \(families(published))")
+        precondition(CTFontGetSymbolicTraits(published[1]).contains(.boldTrait) && CTFontGetSymbolicTraits(published[2]).contains(.italicTrait))
+        let publishedWidth = try firstLineWidth(layout(book, chapter))
+        precondition(abs(publishedWidth - textWidth("Body text.", in: published[0])) < 0.1)
+        appearance.font = .sansSerif
+        let overridden = try fonts()
+        let overriddenWidth = try firstLineWidth(layout(book, chapter))
+        precondition(families(overridden) == Array(repeating: "Helvetica Neue", count: 3))
+        precondition(abs(overriddenWidth - textWidth("Body text.", in: overridden[0])) < 0.1 && abs(overriddenWidth - publishedWidth) > 1)
+        appearance.restorePublicationTypography()
+        let restored = try fonts()
+        precondition(families(restored) == families(published))
+
+        let other = try ReaderEPUBPackage(file: makeEPUB(in: root, name: "Missing Book Fonts", chapterMarkup:
+            "<html><head><link rel=\"stylesheet\" href=\"styles/book.css\"/></head><body>Fallback text.</body></html>",
+            stylesheet: stylesheet, stylesheetPath: "styles/book.css"))
+        let fallback = try firstLineWidth(layout(other, other.chapter(at: 0)))
+        let georgia = CTFontCreateWithName("Georgia" as CFString, 18, nil)
+        precondition(abs(fallback - textWidth("Fallback text.", in: georgia)) < 0.1)
+        print("Native EPUB embedded fonts, archive-relative CSS, IDPF and Adobe obfuscation, book isolation, and typography override passed")
     }
 
     private static func checkNativeEPUBMath(in root: URL) throws {

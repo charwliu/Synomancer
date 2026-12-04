@@ -153,7 +153,8 @@ final class ReaderEPUBLayout {
             appearance.restorePublicationTypography()
             appearance.theme = .light
         }
-        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: sources.map(\.css), appearance: appearance)
+        let typography = try ReaderEPUBTypography(chapter: chapter, stylesheets: sources.map(\.css), stylesheetPaths: sources.map(\.path),
+                                                  appearance: appearance, publication: package)
         writingMode = typography.writingMode
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, mode: writingMode,

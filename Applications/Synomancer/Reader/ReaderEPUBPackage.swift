@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// The original resource path and fragment are shared by the spine, navigation and future locators.
@@ -52,6 +53,7 @@ protocol ReaderReflowPublication: Sendable {
 
     func contentResource(for item: ReaderEPUBPackage.SpineItem) -> ReaderEPUBPackage.Resource?
     func data(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
+    func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
     func chapter(at index: Int) throws -> ReaderEPUBChapter
     func navigation() throws -> ReaderEPUBPackage.Navigation
 }
@@ -60,6 +62,8 @@ extension ReaderReflowPublication {
     func data(for reference: ReaderEPUBReference) throws -> Data? {
         try data(for: reference, limit: ReaderEPUBArchive.resourceLimit)
     }
+
+    func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data? { nil }
 }
 
 struct ReaderEPUBPackage: ReaderReflowPublication {
@@ -113,6 +117,9 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     private let navigationPath: String?
     private let ncxPath: String?
     private let legacyFixedLayout: Bool
+    private let fontPaths: Set<String>
+    private let obfuscatedFonts: [String: FontObfuscation]
+    private let fontKeys: [FontObfuscation: [UInt8]]
 
     init(file: URL) throws {
         let archive = try ReaderEPUBArchive(file: file)
@@ -120,9 +127,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         guard try archive.data(for: "mimetype", limit: mediaType.count) == mediaType else {
             throw ReaderEPUBError.invalidPackage
         }
-        if let data = try archive.data(for: "META-INF/encryption.xml") {
-            try Self.checkEncryption(data)
-        }
+        let obfuscatedFonts = try archive.data(for: "META-INF/encryption.xml").map(Self.fontObfuscation) ?? [:]
         guard let container = try Self.xml("META-INF/container.xml", in: archive), container.name == "container",
               let rootfile = container.child("rootfiles")?.children.first(where: {
                   $0.name == "rootfile" && $0.attributes["media-type"] == "application/oebps-package+xml"
@@ -140,6 +145,12 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         self.version = package.attributes["version"]
 
         let metadata = package.child("metadata")
+        let identifiers = metadata?.children.filter { $0.name == "identifier" && $0.namespace == Self.dublinCore } ?? []
+        let identifier = package.attributes["unique-identifier"].flatMap { id in
+            identifiers.first { $0.attributes["id"] == id }?.rawText
+        }
+        self.fontKeys = obfuscatedFonts.isEmpty ? [:] : Self.obfuscationKeys(identifier, candidates: identifiers.map(\.rawText))
+        self.obfuscatedFonts = obfuscatedFonts
         let titles = metadata?.children.filter { $0.name == "title" && $0.namespace == Self.dublinCore } ?? []
         let primaryTitles = Set(metadata?.children.compactMap { child -> String? in
             guard child.name == "meta", child.attributes["property"] == "title-type", child.label == "main",
@@ -181,6 +192,15 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
                                      properties: properties, fallbackID: item.attributes["fallback"])
         }
         self.resources = resources
+        self.fontPaths = Set(resources.values.compactMap { resource in
+            guard let path = resource.reference?.path else { return nil }
+            let mediaType = resource.mediaType.lowercased()
+            if Self.fontMediaTypes.contains(mediaType) { return path }
+            let suffix = (path as NSString).pathExtension.lowercased()
+            return mediaType == "application/octet-stream" && Self.fontExtensions.contains(suffix) ? path : nil
+        })
+        let protectedPaths = Set(resources.values.compactMap { $0.reference?.path }).subtracting(fontPaths)
+        guard protectedPaths.isDisjoint(with: obfuscatedFonts.keys) else { throw ReaderEPUBError.protectedBook }
         self.navigationPath = nav
         self.ncxPath = spine.attributes["toc"].flatMap { resources[$0]?.reference?.path } ?? ncx
         self.cover = cover ?? legacyCoverID.flatMap { resources[$0]?.reference }
@@ -202,6 +222,15 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
     func data(for reference: ReaderEPUBReference, limit: Int = ReaderEPUBArchive.resourceLimit) throws -> Data? {
         try archive.data(for: reference.path, limit: limit)
+    }
+
+    func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data? {
+        guard fontPaths.contains(reference.path), var data = try archive.data(for: reference.path, limit: limit) else { return nil }
+        guard let scheme = obfuscatedFonts[reference.path] else { return data }
+        guard let key = fontKeys[scheme] else { return nil }
+        let count = min(data.count, scheme.prefixLength)
+        for index in 0..<count { data[index] ^= key[index % key.count] }
+        return data
     }
 
     func contentResource(for item: SpineItem) -> Resource? {
@@ -274,14 +303,48 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         return try ReaderEPUBMarkup.read(data)
     }
 
-    private static func checkEncryption(_ data: Data) throws {
-        let fonts: Set<String> = ["http://www.idpf.org/2008/embedding", "http://ns.adobe.com/pdf/enc#RC"]
+    private enum FontObfuscation: String, Sendable {
+        case idpf = "http://www.idpf.org/2008/embedding"
+        case adobe = "http://ns.adobe.com/pdf/enc#RC"
+
+        var prefixLength: Int { self == .idpf ? 1040 : 1024 }
+    }
+
+    private static let fontMediaTypes: Set<String> = ["font/ttf", "font/otf", "font/collection", "font/woff", "font/woff2",
+        "application/font-sfnt", "application/font-woff", "application/vnd.ms-opentype", "application/x-font-otf",
+        "application/x-font-ttf", "application/x-font-truetype", "application/x-font-opentype", "application/x-font-woff"]
+    private static let fontExtensions: Set<String> = ["ttf", "otf", "ttc", "otc", "woff", "woff2"]
+
+    private static func fontObfuscation(_ data: Data) throws -> [String: FontObfuscation] {
         let root = try ReaderEPUBMarkup.read(data)
-        if root.firstDescendant(where: { node in
-            node.name == "EncryptionMethod" && !fonts.contains(node.attributes["Algorithm"] ?? "")
-        }) != nil {
+        if root.firstDescendant(where: { $0.name == "EncryptionMethod" && FontObfuscation(rawValue: $0.attributes["Algorithm"] ?? "") == nil }) != nil {
             throw ReaderEPUBError.protectedBook
         }
+        var result: [String: FontObfuscation] = [:]
+        for entry in root.children where entry.name == "EncryptedData" {
+            guard let method = entry.child("EncryptionMethod")?.attributes["Algorithm"],
+                  let scheme = FontObfuscation(rawValue: method),
+                  let uri = entry.child("CipherData")?.child("CipherReference")?.attributes["URI"],
+                  let reference = ReaderEPUBReference(href: uri, from: ""), reference.fragment == nil,
+                  result.updateValue(scheme, forKey: reference.path) == nil else { throw ReaderEPUBError.protectedBook }
+        }
+        return result
+    }
+
+    private static func obfuscationKeys(_ identifier: String?, candidates: [String]) -> [FontObfuscation: [UInt8]] {
+        var keys: [FontObfuscation: [UInt8]] = [:]
+        if let identifier {
+            let bytes = identifier.utf8.filter { ![0x09, 0x0a, 0x0d, 0x20].contains($0) }
+            if !bytes.isEmpty { keys[.idpf] = Array(Insecure.SHA1.hash(data: Data(bytes))) }
+        }
+        for candidate in [identifier].compactMap({ $0 }) + candidates {
+            let value = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let uuid = UUID(uuidString: value.hasPrefix("urn:uuid:") ? String(value.dropFirst(9)) : value) {
+                keys[.adobe] = withUnsafeBytes(of: uuid.uuid) { Array($0) }
+                break
+            }
+        }
+        return keys
     }
 
     private static func tokens(_ value: String?) -> Set<String> {
