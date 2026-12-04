@@ -55,6 +55,8 @@ struct ReaderKindleFile: Sendable {
         let language: String?
         let coverOffsets: [Int]
         let kf8Records: KF8Records?
+        let isFixedLayout: Bool
+        let readingDirection: String?
 
         init(_ bytes: Data, expectsKF8: Bool = false) throws {
             guard bytes.count >= 40, bytes.kindleMatches("MOBI", at: 16) else { throw ReaderFailure.damagedKindleBook }
@@ -104,6 +106,8 @@ struct ReaderKindleFile: Sendable {
             authors = metadata.authors
             language = metadata.language ?? field(92).flatMap(Self.languageIdentifier)
             coverOffsets = [metadata.cover, metadata.thumbnail].compactMap { $0.flatMap(Self.recordIndex) }
+            isFixedLayout = metadata.fixedLayout?.lowercased() == "true"
+            readingDirection = metadata.readingDirection?.lowercased()
         }
 
         private struct ExtendedMetadata {
@@ -113,6 +117,8 @@ struct ReaderKindleFile: Sendable {
             var language: String?
             var cover: Int?
             var thumbnail: Int?
+            var fixedLayout: String?
+            var readingDirection: String?
         }
 
         private static func extendedMetadata(in bytes: Data, at start: Int, encoding: Encoding,
@@ -144,11 +150,13 @@ struct ReaderKindleFile: Sendable {
                     metadata.cover = bytes.kindleUInt32(at: payload)
                 case 202 where length == 12:
                     metadata.thumbnail = bytes.kindleUInt32(at: payload)
-                case 100, 503, 524:
+                case 100, 122, 503, 524, 527:
                     if let value = metadataText(bytes, at: payload, length: length - 8, encoding: encoding) {
                         if type == 100, metadata.authors.count < 64 { metadata.authors.append(value) }
+                        if type == 122 { metadata.fixedLayout = value }
                         if type == 503 { metadata.title = value }
                         if type == 524, metadata.language == nil { metadata.language = String(value.prefix(128)) }
+                        if type == 527 { metadata.readingDirection = value }
                     }
                 default: break
                 }
@@ -197,6 +205,9 @@ struct ReaderKindleFile: Sendable {
     let headerRecord: Int
     var usesKF8: Bool { header.version == 8 }
     var encoding: Encoding { header.encoding }
+    var language: String? { header.language }
+    var readingDirection: String? { header.readingDirection }
+    var isFixedLayout: Bool { header.isFixedLayout }
     var kf8Records: KF8Records? { header.kf8Records }
     var recordCount: Int { offsets.count - 1 - headerRecord }
 
@@ -294,14 +305,14 @@ struct ReaderKindleFile: Sendable {
         return try Self.record(headerRecord + index, from: input, offsets: offsets)
     }
 
-    func resource(at index: Int) throws -> Data {
+    func resource(at index: Int, limit: Int) throws -> Data {
         try Task.checkCancellation()
         guard let resourceStart, index >= 0, index < offsets.count - 1 - resourceStart else {
             throw ReaderFailure.damagedKindleBook
         }
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
-        return try Self.record(resourceStart + index, from: input, offsets: offsets)
+        return try Self.record(resourceStart + index, from: input, offsets: offsets, limit: min(limit, Self.recordLimit))
     }
 
     func metadata() throws -> ReaderPublicationMetadata {

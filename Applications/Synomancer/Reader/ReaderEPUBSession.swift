@@ -43,7 +43,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private let library: ReaderLibrary
     private let readingLease: ReaderReadingLease?
-    private var package: ReaderEPUBPackage?
+    private var package: (any ReaderReflowPublication)?
     private var book: ReaderBook?
     private var revision = ""
     private var chapter: ReaderEPUBChapter?
@@ -72,9 +72,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     @concurrent
-    static func canOpenNative(file: URL) async -> Bool {
-        // Fixed-position XHTML still needs its own viewport renderer.
-        (try? ReaderEPUBPackage(file: file).requiresFixedMarkupLayout()) != true
+    static func canOpenNative(file: URL, format: ReaderFormat) async -> Bool {
+        switch format {
+        case .epub:
+            return (try? ReaderEPUBPackage(file: file).requiresFixedMarkupLayout()) != true
+        case .mobi, .azw3:
+            guard let book = try? ReaderKindleFile(file: file) else { return false }
+            return book.usesKF8 && !book.isFixedLayout
+        case .pdf:
+            return false
+        }
     }
 
     var canGoBack: Bool { !back.isEmpty }
@@ -109,7 +116,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         didRestorePosition = restored
         openExternal = external
         do {
-            let (package, navigation) = try await Self.readPackage(file)
+            let format = edition == nil ? book.format : .epub
+            let (package, navigation) = try await Self.readPackage(file, format: format)
             try Task.checkCancellation()
             guard id == sessionID else { return }
             self.package = package
@@ -133,7 +141,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             self.chapter = chapter
             rebuild()
-            openIndex(package, book: book)
+            openIndex(package, book: book, format: format)
             await reloadMarks()
         } catch {
             if !Task.isCancelled, id == sessionID { self.error = error.localizedDescription }
@@ -322,12 +330,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let index = section(forPath: target.path) else { showMissingPosition(); return }
         enqueue { session, token in
             let chapter = try await session.chapter(for: index)
-            let offset: Int
-            if let fragment = target.fragment {
-                if let element = chapter.element(withFragment: fragment) { offset = element.range.lowerBound }
-                else if let range = chapter.logicalRange(for: fragment) { offset = range.lowerBound }
-                else { session.showMissingPosition(); return }
-            } else { offset = 0 }
+            guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
             try await session.move(to: Address(section: index, offset: offset), chapter: chapter,
                                    token: token, recordHistory: true, reading: true)
         }
@@ -363,6 +366,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func section(for position: ReaderLocation) -> Int? {
         guard let package else { return nil }
+        if package is ReaderKF8ReflowPublication, let spineID = position.spineID, spineID.hasPrefix("kf8:"),
+           spineByID[spineID]?.count != 1 { return nil }
         if position.publicationRevision == nil || position.publicationRevision == revision,
            let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
            let index = package.spine.firstIndex(where: {
@@ -396,7 +401,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func openingSection(_ position: ReaderLocation?, package: ReaderEPUBPackage) -> Int {
+    private func openingSection(_ position: ReaderLocation?, package: any ReaderReflowPublication) -> Int {
         if let position {
             if let index = section(for: position) { return index }
             if let fraction = position.progression, (0...1).contains(fraction) {
@@ -478,9 +483,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         for entry in entries {
             guard let target = entry.target, let index = section(forPath: target.path), index <= chapter.spineIndex else { continue }
             let point: Int
-            if index == chapter.spineIndex, let fragment = target.fragment {
-                guard let element = chapter.element(withFragment: fragment), element.range.lowerBound <= offset else { continue }
-                point = element.range.lowerBound
+            if index == chapter.spineIndex {
+                guard let position = chapter.offset(for: target), position <= offset else { continue }
+                point = position
             } else { point = 0 }
             if let last, (index, point) < (last.section, last.offset) { continue }
             last = (index, point, entry.item)
@@ -585,8 +590,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
     func cancelSearch() { textIndex.cancel() }
 
-    private func openIndex(_ package: ReaderEPUBPackage, book: ReaderBook) {
-        let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: .epub,
+    private func openIndex(_ package: any ReaderReflowPublication, book: ReaderBook, format: ReaderFormat) {
+        let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: format,
                                             generation: book.generation.number, textVersion: 3)
         textIndex.open(.init(document: document, unitCount: package.spine.count, library: library) { [readingLease] index in
             let chapter = try await Self.readChapter(index, package, lease: readingLease)
@@ -706,15 +711,22 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func clearSearchNavigationError() { searchNavigationError = nil }
 
     @concurrent
-    private static func readPackage(_ file: URL) async throws -> (ReaderEPUBPackage, ReaderEPUBPackage.Navigation) {
-        let package = try ReaderEPUBPackage(file: file)
+    private static func readPackage(_ file: URL, format: ReaderFormat) async throws
+        -> (any ReaderReflowPublication, ReaderEPUBPackage.Navigation) {
+        let package: any ReaderReflowPublication
+        switch format {
+        case .epub: package = try ReaderEPUBPackage(file: file)
+        case .mobi, .azw3: package = try ReaderKF8ReflowPublication(file: file)
+        case .pdf: throw ReaderFailure.invalidFormat
+        }
         let navigation = (try? package.navigation()) ?? .init(contents: [], pages: [])
         try Task.checkCancellation()
         return (package, navigation)
     }
 
     @concurrent
-    private static func readChapter(_ index: Int, _ package: ReaderEPUBPackage, lease: ReaderReadingLease?) async throws -> ReaderEPUBChapter {
+    private static func readChapter(_ index: Int, _ package: any ReaderReflowPublication,
+                                    lease: ReaderReadingLease?) async throws -> ReaderEPUBChapter {
         try withExtendedLifetime(lease) { try package.chapter(at: index) }
     }
 }

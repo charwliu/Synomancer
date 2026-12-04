@@ -21,7 +21,7 @@ sources=(
     ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup
     ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
-    ReaderKF8Publication ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
+    ReaderKF8Publication ReaderKF8ReflowPublication ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderLibrary ReaderMarkdownNotes ReaderModels
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter

@@ -76,10 +76,10 @@ final class ReaderEPUBLayout {
     let writingMode: ReaderEPUBWritingMode
     let pages: [Page]
     private let text: ReaderEPUBLayoutText
-    private let package: ReaderEPUBPackage
+    private let package: any ReaderReflowPublication
     private let imageCache = NSCache<NSString, CGImage>()
 
-    init(package: ReaderEPUBPackage, chapter: ReaderEPUBChapter, configuration: Configuration) throws {
+    init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
             throw ReaderEPUBError.resourceLimit
@@ -527,7 +527,7 @@ final class ReaderEPUBLayout {
         return Page(size: canvas, columns: [], layoutRange: 0..<0, image: ImagePlacement(reference: reference, rect: rect))
     }
 
-    fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: ReaderEPUBPackage) throws -> CGSize? {
+    fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
         guard let source = try imageSource(reference, in: package),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -537,12 +537,12 @@ final class ReaderEPUBLayout {
         return (5...8).contains(orientation) ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
     }
 
-    private static func imageSource(_ reference: ReaderEPUBReference, in package: ReaderEPUBPackage) throws -> CGImageSource? {
+    private static func imageSource(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGImageSource? {
         guard let data = try package.data(for: reference) else { return nil }
         return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
-    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: ReaderEPUBPackage) -> [String] {
+    private static func stylesheets(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> [String] {
         var sources: [String] = []
         var remaining = 2 * 1024 * 1024
         for stylesheet in chapter.stylesheets where remaining > 0 && !Task.isCancelled {
@@ -608,7 +608,7 @@ private struct ReaderEPUBLayoutText {
     private let insertedOffsets: [Int]
 
     init(chapter: ReaderEPUBChapter, typography: ReaderEPUBTypography, mode: ReaderEPUBWritingMode,
-         maxAttachmentSize: CGSize, package: ReaderEPUBPackage) throws {
+         maxAttachmentSize: CGSize, package: any ReaderReflowPublication) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
         var sizes: [String: CGSize] = [:]

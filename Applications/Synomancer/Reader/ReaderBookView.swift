@@ -31,7 +31,7 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     @State private var readingLease: ReaderReadingLease?
-    @State private var nativeEPUB = false
+    @State private var nativeReflow = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,7 +47,7 @@ struct ReaderBookView: View {
                 } else {
                     let editionID = edition?.id
                     Group {
-                        if nativeEPUB {
+                        if nativeReflow {
                             reflow(file: file, book: book, editionID: editionID,
                                    session: ReaderEPUBSession(library: library, readingLease: readingLease))
                         } else {
@@ -231,13 +231,10 @@ struct ReaderBookView: View {
                       state.book.epubRevisionID == target.epubRevisionID else { continue }
                 let (url, edition, lease) = try result.get()
                 if book?.generation != state.book.generation || self.edition?.id != edition?.id || file != url {
-                    if state.book.format == .epub || edition != nil {
-                        let native = await ReaderEPUBSession.canOpenNative(file: url)
-                        guard isCurrentLoad() else { return }
-                        nativeEPUB = native
-                    } else {
-                        nativeEPUB = false
-                    }
+                    let format = edition == nil ? state.book.format : .epub
+                    let native = await ReaderEPUBSession.canOpenNative(file: url, format: format)
+                    guard isCurrentLoad() else { return }
+                    nativeReflow = native
                     resetNavigation()
                     openingPosition = state.book.primaryPosition
                 }
@@ -264,7 +261,7 @@ struct ReaderBookView: View {
         edition = nil
         loadedRevision = nil
         readingLease = nil
-        nativeEPUB = false
+        nativeReflow = false
         bookmarks = []
         switchingEdition = false
         editionError = nil

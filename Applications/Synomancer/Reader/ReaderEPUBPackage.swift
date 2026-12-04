@@ -4,6 +4,13 @@ import Foundation
 struct ReaderEPUBReference: Equatable, Sendable {
     let path: String
     let fragment: String?
+    let sourceByte: Int?
+
+    init(path: String, sourceByte: Int? = nil) {
+        self.path = path
+        self.sourceByte = sourceByte
+        fragment = nil
+    }
 
     init?(href: String, from source: String) {
         let href = href.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -33,10 +40,29 @@ struct ReaderEPUBReference: Equatable, Sendable {
         } else {
             fragment = nil
         }
+        sourceByte = nil
     }
 }
 
-struct ReaderEPUBPackage: Sendable {
+protocol ReaderReflowPublication: Sendable {
+    var spine: [ReaderEPUBPackage.SpineItem] { get }
+    var language: String? { get }
+    var readingDirection: String? { get }
+    var layout: String? { get }
+
+    func contentResource(for item: ReaderEPUBPackage.SpineItem) -> ReaderEPUBPackage.Resource?
+    func data(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
+    func chapter(at index: Int) throws -> ReaderEPUBChapter
+    func navigation() throws -> ReaderEPUBPackage.Navigation
+}
+
+extension ReaderReflowPublication {
+    func data(for reference: ReaderEPUBReference) throws -> Data? {
+        try data(for: reference, limit: ReaderEPUBArchive.resourceLimit)
+    }
+}
+
+struct ReaderEPUBPackage: ReaderReflowPublication {
     struct Resource: Sendable {
         let id: String
         let reference: ReaderEPUBReference?

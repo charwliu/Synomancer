@@ -2907,6 +2907,7 @@ struct ReaderLibraryTests {
             let managed = try await library.file(for: book)
             if variant != "old" {
                 let native = try ReaderKF8Publication(file: ReaderKindleFile(file: managed))
+                let reflow = try ReaderKF8ReflowPublication(file: managed)
                 var images: [String] = []
                 for index in native.sections.indices {
                     let document = try native.chapter(at: index).markup()
@@ -2918,6 +2919,13 @@ struct ReaderLibraryTests {
                 precondition(images.count == 1)
                 let resource = try native.resource(for: images[0])
                 precondition(resource.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) } != nil)
+                let image = ReaderEPUBReference(path: images[0])
+                let reflowResource = try reflow.data(for: image)
+                precondition(reflowResource == resource)
+                do {
+                    _ = try reflow.data(for: image, limit: 1)
+                    preconditionFailure("KF8 image ignored the layout resource limit")
+                } catch ReaderFailure.publicationResourceLimit {}
             }
             let browser = try await openPublicationFixture(managed, revision: book.id)
             let check = try await browser.callAsyncJavaScript("""
@@ -3320,6 +3328,7 @@ struct ReaderLibraryTests {
     private static func checkNativeKF8Footnote(_ url: URL) throws {
         let file = try ReaderKindleFile(file: url)
         let book = try ReaderKF8Publication(file: file)
+        let publication = try ReaderKF8ReflowPublication(file: url)
         for index in book.sections.indices {
             let document = try book.chapter(at: index).markup()
             guard let href = document.firstDescendant(where: { $0.name == "a" && $0.label == "Note one" })?.attributes["href"] else {
@@ -3337,7 +3346,33 @@ struct ReaderLibraryTests {
                 if range.contains(source.originalByte) { original = bytes[source.originalByte - range.lowerBound] }
             }
             precondition(original == chapter.bytes[target.byte])
-            print("Native KF8 footnote resolved across chapters to the exact original fragment byte")
+            let origin = try publication.chapter(at: index)
+            guard let reference = origin.elements.first(where: { element in
+                element.link != nil && (origin.text.string as NSString).substring(with: NSRange(element.range))
+                    .trimmingCharacters(in: .whitespacesAndNewlines) == "Note one"
+            }), case let .book(destination)? = reference.link else {
+                preconditionFailure("The Core Text chapter lost the Kindle footnote link")
+            }
+            let note = try publication.chapter(at: target.section)
+            guard let offset = note.offset(for: destination),
+                  let range = note.elements.first(where: { $0.id == "note-one" })?.range else {
+                preconditionFailure("The Core Text chapter could not locate the Kindle footnote")
+            }
+            precondition(range.contains(offset))
+            let location = ReaderEPUBAnchor.location(in: note, range: offset..<offset, revision: "kindle",
+                                                     spineID: publication.spine[target.section].resource.id,
+                                                     sectionCount: publication.spine.count)!
+            let restored = ReaderEPUBAnchor.resolve(location, in: note, revision: "kindle")
+            precondition(location.spineID?.hasPrefix("kf8:1:0:") == true && restored == offset..<offset)
+            for (width, textSize) in [(420.0, 100), (680.0, 160)] {
+                var appearance = ReaderWebAppearance(columns: .single)
+                appearance.textSize = textSize
+                let layout = try ReaderEPUBLayout(package: publication, chapter: note,
+                    configuration: .init(viewport: .init(width: width, height: 530), appearance: appearance))
+                let page = layout.pageIndex(forLogicalOffset: offset)!
+                precondition(layout.visibleText(onPage: page).contains("The exact footnote target."))
+            }
+            print("Native KF8 footnote kept its original fragment byte and remained visible after Core Text reflow")
             return
         }
         preconditionFailure("Native KF8 chapter did not contain the footnote reference")
@@ -3396,7 +3431,45 @@ struct ReaderLibraryTests {
             """, arguments: ["format": file.pathExtension], in: nil, contentWorld: .page)
         precondition(result as? String == "ok", "Footnote history: \(String(describing: result))")
         print("\(file.pathExtension.uppercased()) footnote round trip, invalid fragments and ordered history passed")
-        if file.pathExtension == "azw3" { try await checkKF8RecordReads(browser) }
+        if file.pathExtension == "azw3" {
+            try await checkKF8RecordReads(browser)
+            try await checkLegacyKF8Bookmark(browser, file: file)
+        }
+    }
+
+    @MainActor
+    private static func checkLegacyKF8Bookmark(_ browser: WKWebView, file: URL) async throws {
+        let saved = try await browser.callAsyncJavaScript("""
+            const reader = document.querySelector('foliate-view');
+            const passage = 'The exact footnote target.';
+            for (const [index, section] of reader.book.sections.entries()) {
+                if (!section.createDocument) continue;
+                const doc = await section.createDocument();
+                const paragraph = [...doc.querySelectorAll('p')].find(node => node.textContent === passage);
+                if (!paragraph?.firstChild) continue;
+                const range = doc.createRange();
+                range.setStart(paragraph.firstChild, 0);
+                range.setEnd(paragraph.firstChild, passage.length);
+                return { resource: String(section.id), selector: reader.getCFI(index, range), quote: passage };
+            }
+            return null;
+            """, in: nil, contentWorld: .page)
+        guard let fields = saved as? [String: String], let path = fields["resource"], let index = Int(path),
+              let selector = fields["selector"], let quote = fields["quote"] else {
+            preconditionFailure("The legacy Kindle reader did not produce a saved position")
+        }
+        let publication = try ReaderKF8ReflowPublication(file: file)
+        let chapter = try publication.chapter(at: index)
+        let savedMark = ReaderLocation(selector: selector, resource: path, selectorVersion: 1,
+                                       publicationRevision: "kindle", quote: quote)
+        let range = ReaderEPUBAnchor.resolve(savedMark, in: chapter, revision: "kindle")
+        precondition(range.map { (chapter.text.string as NSString).substring(with: NSRange($0)) } == quote)
+        var savedViewport = savedMark
+        savedViewport.sectionProgression = 0.5
+        savedViewport.selector = nil
+        let point = ReaderEPUBAnchor.resolve(savedViewport, in: chapter, revision: "kindle")
+        precondition(point?.lowerBound == range?.lowerBound && point?.isEmpty == true)
+        print("Legacy WebKit KF8 bookmark and quote-only viewport restored in the native chapter")
     }
 
     @MainActor

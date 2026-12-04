@@ -36,10 +36,12 @@ struct ReaderEPUBChapter: Sendable {
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]
+    private let kindle: ReaderKF8Publication.Chapter?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, elements: [Element],
-                     stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?) {
+                     stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?,
+                     kindle: ReaderKF8Publication.Chapter?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
         self.reference = reference
@@ -48,6 +50,7 @@ struct ReaderEPUBChapter: Sendable {
         self.stylesheets = stylesheets
         self.imagePage = imagePage
         self.viewport = viewport
+        self.kindle = kindle
         elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         var fragments: [String: Int] = [:]
         for (index, element) in elements.enumerated() {
@@ -66,6 +69,29 @@ struct ReaderEPUBChapter: Sendable {
     func element(withFragment fragment: String) -> Element? {
         fragments[fragment].map { elements[$0] }
     }
+
+    func offset(for target: ReaderEPUBReference) -> Int? {
+        if let fragment = target.fragment {
+            return element(withFragment: fragment)?.range.lowerBound ?? logicalRange(for: fragment)?.lowerBound
+        }
+        guard let byte = target.sourceByte else { return 0 }
+        guard let kindle, let markup = kindle.fragmentMarkup(from: byte) else { return nil }
+        let raw = markup as NSString
+        for match in Self.kindleMarker.matches(in: markup, range: NSRange(location: 0, length: raw.length)) {
+            let attribute = raw.substring(with: match.range(at: 1)).lowercased()
+            let quoted = match.range(at: 2)
+            let value = raw.substring(with: quoted.location == NSNotFound ? match.range(at: 3) : quoted)
+            if let element = elements.first(where: { element in
+                attribute == "id" ? element.id == value : element.attributes[attribute] == value
+            }) {
+                return element.range.lowerBound
+            }
+        }
+        return kindle.firstFragmentByte == byte ? 0 : nil
+    }
+
+    private static let kindleMarker = try! NSRegularExpression(
+        pattern: #"\s(id|name|aid)\s*=\s*(?:"([^"]*)"|'([^']*)')"#, options: .caseInsensitive)
 
     func selector(for range: Range<Int>) -> String? {
         guard text.isScalarBoundary(range.lowerBound), text.isScalarBoundary(range.upperBound),
@@ -128,7 +154,7 @@ extension ReaderEPUBPackage {
     }
 }
 
-private struct ReaderEPUBChapterBuilder {
+struct ReaderEPUBChapterBuilder {
     struct Context {
         var language: String?
         var direction: String?
@@ -136,22 +162,25 @@ private struct ReaderEPUBChapterBuilder {
     }
 
     let reference: ReaderEPUBReference
+    private let resolveReference: (String) -> ReaderEPUBReference?
     private var text = ReaderEPUBTextBuilder()
     private var elements: [ReaderEPUBChapter.Element] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
     private var viewport: String?
 
-    init(reference: ReaderEPUBReference) {
+    init(reference: ReaderEPUBReference, resolveReference: ((String) -> ReaderEPUBReference?)? = nil) {
         self.reference = reference
+        self.resolveReference = resolveReference ?? { ReaderEPUBReference(href: $0, from: reference.path) }
     }
 
     mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?) throws {
         try visit(root, path: [], inherited: Context(language: publicationLanguage))
     }
 
-    mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?) -> ReaderEPUBChapter {
+    mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
+                         kindle: ReaderKF8Publication.Chapter? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements,
-                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport)
+                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, kindle: kindle)
     }
 
     private static let blocks: Set<String> = [
@@ -257,7 +286,7 @@ private struct ReaderEPUBChapterBuilder {
             stylesheets.append(.embedded(node.rawText, media: media))
         case "link":
             if attributes["rel"]?.lowercased().split(whereSeparator: \.isWhitespace).contains("stylesheet") == true,
-               let href = attributes["href"], let target = ReaderEPUBReference(href: href, from: reference.path) {
+               let href = attributes["href"], let target = resolveReference(href) {
                 stylesheets.append(.resource(target, media: media))
             }
         case "meta":
@@ -269,7 +298,7 @@ private struct ReaderEPUBChapterBuilder {
     private func link(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBChapter.Link? {
         guard node.name.lowercased() == "a", let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"],
               !href.isEmpty else { return nil }
-        if let target = ReaderEPUBReference(href: href, from: reference.path) { return .book(target) }
+        if let target = resolveReference(href) { return .book(target) }
         if let url = URL(string: href), ReaderExternalLink.isWebURL(url) { return .web(url) }
         return nil
     }
@@ -282,6 +311,6 @@ private struct ReaderEPUBChapterBuilder {
         default: return nil
         }
         guard let target, !target.isEmpty else { return nil }
-        return ReaderEPUBReference(href: target, from: reference.path)
+        return resolveReference(target)
     }
 }

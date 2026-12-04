@@ -32,8 +32,19 @@ struct ReaderKF8Publication: Sendable {
     struct Chapter: Sendable {
         let bytes: Data
         let encoding: ReaderKindleFile.Encoding
+        fileprivate let segments: [Segment]
 
         var text: String { encoding.decode(bytes) }
+
+        func fragmentMarkup(from offset: Int) -> String? {
+            guard offset >= 0, let segment = segments.first(where: {
+                $0.reconstructedStart <= offset && offset < $0.reconstructedEnd
+            }), segment.fragment != nil else { return nil }
+            let end = min(segment.reconstructedEnd, offset + 16 * 1024)
+            return encoding.decode(bytes.subdata(in: offset..<end))
+        }
+
+        var firstFragmentByte: Int? { segments.first { $0.fragment != nil }?.reconstructedStart }
 
         func markup() throws -> ReaderEPUBMarkup.Node {
             do {
@@ -73,6 +84,9 @@ struct ReaderKF8Publication: Sendable {
     private let fragments: [Int: FragmentLocation]
     let sections: [Section]
     let outline: [OutlineItem]
+    var headerRecord: Int { file.headerRecord }
+    var language: String? { file.language }
+    var readingDirection: String? { file.readingDirection }
 
     init(file: ReaderKindleFile) throws {
         self.file = file
@@ -113,7 +127,7 @@ struct ReaderKF8Publication: Sendable {
             let start = segment.source.lowerBound - section.source.lowerBound
             result.append(source[start..<(start + segment.source.count)])
         }
-        return Chapter(bytes: result, encoding: file.encoding)
+        return Chapter(bytes: result, encoding: file.encoding, segments: section.segments)
     }
 
     func location(for link: String) -> Location? {
@@ -136,21 +150,21 @@ struct ReaderKF8Publication: Sendable {
                               fragmentByte: segment.fragment.map { byte - $0.source.lowerBound })
     }
 
-    func resource(for reference: String) throws -> Data? {
+    func resource(for reference: String, limit: Int = 48 * 1024 * 1024) throws -> Data? {
         let address = reference.prefix(while: { $0 != "?" && $0 != "#" }).split(separator: ":")
         guard address.count == 3, address[0] == "kindle", let index = Self.base32(address[2]) else { return nil }
         switch address[1] {
         case "embed" where index > 0:
-            return try file.resource(at: index - 1)
+            return try file.resource(at: index - 1, limit: limit)
         case "flow" where flows.indices.contains(index):
-            return try data(in: flows[index])
+            return try data(in: flows[index], limit: limit)
         default:
             return nil
         }
     }
 
-    private func data(in range: Range<Int>) throws -> Data {
-        guard range.count <= Self.resourceLimit else { throw ReaderFailure.publicationResourceLimit }
+    private func data(in range: Range<Int>, limit: Int = 48 * 1024 * 1024) throws -> Data {
+        guard range.count <= min(limit, Self.resourceLimit) else { throw ReaderFailure.publicationResourceLimit }
         guard !range.isEmpty else { return Data() }
         guard let textEnd = recordEnds.last, range.lowerBound >= 0, range.upperBound <= textEnd else {
             throw ReaderFailure.damagedKindleBook
