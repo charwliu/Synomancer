@@ -632,6 +632,27 @@ M4 Max Mac、M5 iPad 均沿用上述两章样本，对两个朗读命令分别�
 | 10 MiB EPUB | 582.9 ms | 421.2 ms | 2.1 ms | 2.3 ms |
 | 30 MiB AZW3（KF8） | 577.6 ms | 410.6 ms | 2.1 ms | 2.2 ms |
 
+**Mac 原生电子书复测。** 用 Release 探针挂载阅读器实际的 AppKit 正文视图，应用包排除网页阅读运行时。视口为 940 × 690 点，使用直接切页。首屏计时从启动命令到当前页绘制完成，需有正文范围和阅读位置。测量下一页时，另核对位置发生变化且目标页已绘制。每次独立打开同一已导入书库的副本并保留系统文件缓存。已索引查询另用独立进程运行，每隔 1 毫秒检查结果，首个命中须包含既定短语。常驻内存与归算物理内存分别记录首屏和首次翻页期间的进程峰值。
+
+```sh
+python3 Tests/run-reader-native-performance.py .build/reader-performance/fixtures \
+  --ebook-convert /Applications/calibre.app/Contents/MacOS/ebook-convert \
+  --output .build/reader-native-performance.json
+```
+
+原生复测包括 EPUB、AZW3、由同一 EPUB 生成的 MOBI6 及 MOBI6/KF8 混合样本。结果记录输入字节数及 SHA-256，验证混合样本实际打开 KF8 分支。报告保留每次测量的数据。每种格式默认运行 30 次独立启动和 30 次已索引查询。
+
+在 M4 Max Mac（128 GB，macOS 27.2.1）用 `c262054` 的阅读器代码实测如下。MOBI 样本由 Calibre 9.19.0 生成。P95 按最近秩取值，内存为 30 次启动及首次翻页中的最大值。
+
+| 样本 | 首屏 P95 | 首次翻页 P95 | 已索引查询 P95 | 峰值常驻内存 | 峰值归算物理内存 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 10 MiB EPUB | 134.9 ms | 10.7 ms | 2.2 ms | 96.6 MiB | 46.8 MiB |
+| 30 MiB AZW3 | 136.2 ms | 16.6 ms | 2.2 ms | 97.5 MiB | 49.5 MiB |
+| 2.9 MiB MOBI6 | 135.5 ms | 16.3 ms | 2.2 ms | 97.3 MiB | 49.4 MiB |
+| 3.1 MiB MOBI6/KF8 | 133.6 ms | 16.1 ms | 2.2 ms | 96.9 MiB | 48.7 MiB |
+
+Mac 冷文件缓存、iPad 新引擎以及扫描 PDF 和大图电子书的尾延迟仍需实测。
+
 使用 Python 3.11、Calibre 的 `ebook-convert` 和 Poppler 的 `pdftoppm` 生成这五个合成样本。生成器将查询词、工具版本、文件大小和 SHA-256 写入 `fixtures.json`。每轮启动测试从同一份已导入书籍的本地书库开始。报告应记录机型和系统版本、缓存状态、首屏事件的定义及独立启动次数。内存测试分别记录常驻内存峰值和系统归算的物理内存峰值，并标明是否计入独立渲染进程。
 
 ```sh
