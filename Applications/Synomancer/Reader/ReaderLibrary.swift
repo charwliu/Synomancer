@@ -5,7 +5,69 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import Synchronization
 import UniformTypeIdentifiers
+
+final class ReaderImportSource: Sendable {
+    let url: URL
+    private let scoped: Bool
+
+    init(_ url: URL) {
+        self.url = url
+        scoped = url.startAccessingSecurityScopedResource()
+    }
+
+    deinit {
+        if scoped { url.stopAccessingSecurityScopedResource() }
+    }
+
+    fileprivate func coordinatedRead<Value: Sendable>(
+        _ read: @escaping @Sendable (URL, () throws -> Void) throws -> Value
+    ) async throws -> Value {
+        let operation = ReaderImportRead()
+        let intent = NSFileAccessIntent.readingIntent(with: url, options: .withoutChanges)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                operation.coordinator.coordinate(with: [intent], queue: ReaderImportRead.queue) { error in
+                    // Keep the original security scope through the end of file coordination.
+                    defer { withExtendedLifetime(self) {} }
+                    continuation.resume(with: Result {
+                        try operation.checkCancellation()
+                        if let error { throw error }
+                        let value = try read(intent.url, operation.checkCancellation)
+                        try operation.checkCancellation()
+                        return value
+                    })
+                }
+                if Task.isCancelled { operation.cancel() }
+            }
+        } onCancel: {
+            operation.cancel()
+        }
+    }
+}
+
+// Registration happens once and Foundation permits cancellation from any thread.
+private final class ReaderImportRead: @unchecked Sendable {
+    static let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .utility
+        return queue
+    }()
+
+    let coordinator = NSFileCoordinator()
+    private let cancelled = Mutex(false)
+
+    func cancel() {
+        cancelled.withLock { $0 = true }
+        coordinator.cancel()
+    }
+
+    func checkCancellation() throws {
+        if cancelled.withLock({ $0 }) { throw CancellationError() }
+    }
+}
 
 actor ReaderLibrary {
     static let shared = ReaderLibrary()
@@ -479,19 +541,25 @@ actor ReaderLibrary {
     }
 
     func importBook(from source: URL) async throws -> ReaderBook {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        try await importBook(from: ReaderImportSource(source))
+    }
+
+    func importBook(from source: ReaderImportSource) async throws -> ReaderBook {
         do { return try await importManagedBook(from: source) }
         catch { throw ReaderFailure.importFailure(from: error) }
     }
 
-    private func importManagedBook(from source: URL) async throws -> ReaderBook {
+    private func importManagedBook(from source: ReaderImportSource) async throws -> ReaderBook {
         let destinationPartition = partitionRevision
         let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
         let staging = directory.appending(path: ".\(UUID().uuidString).import")
         defer { try? FileManager.default.removeItem(at: staging) }
 
-        let (fingerprint, size) = try Self.copyAndHash(source: source, destination: staging)
+        let (fingerprint, size) = try await source.coordinatedRead { url, checkCancellation in
+            try Self.copyAndHash(source: url, destination: staging, checkCancellation: checkCancellation)
+        }
+        try Task.checkCancellation()
+        guard partitionRevision == destinationPartition else { throw ReaderFailure.cloudAccountChanged }
         let format = try Self.detectFormat(staging, size: size)
         let originalPDF: PDFDocument?
         let metadata: ReaderPublicationMetadata?
@@ -515,7 +583,7 @@ actor ReaderLibrary {
         } else {
             book = ReaderBook(
                 id: fingerprint, format: format, bytes: size, addedAt: Date(),
-                title: source.deletingPathExtension().lastPathComponent, author: "")
+                title: source.url.deletingPathExtension().lastPathComponent, author: "")
             if let closed = try database.latestClosedGeneration(for: fingerprint) {
                 guard closed < Int(Int32.max) else { throw ReaderFailure.invalidCloudData }
                 book.libraryGeneration = closed + 1
@@ -1678,7 +1746,8 @@ actor ReaderLibrary {
         return buffer as Data
     }
 
-    private static func copyAndHash(source: URL, destination: URL) throws -> (String, Int64) {
+    private static func copyAndHash(source: URL, destination: URL,
+                                    checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> (String, Int64) {
         let descriptor = try destination.withUnsafeFileSystemRepresentation { path -> Int32 in
             guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
             let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, S_IRUSR | S_IWUSR)
@@ -1687,18 +1756,19 @@ actor ReaderLibrary {
         }
         let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? output.close() }
-        let result = try hashBookFile(source, copyingTo: output)
+        let result = try hashBookFile(source, copyingTo: output, checkCancellation: checkCancellation)
         try output.synchronize()
         return result
     }
 
-    private static func hashBookFile(_ source: URL, copyingTo output: FileHandle? = nil) throws -> (String, Int64) {
+    private static func hashBookFile(_ source: URL, copyingTo output: FileHandle? = nil,
+                                     checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> (String, Int64) {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         var hash = SHA256()
         var size: Int64 = 0
         while let block = try input.read(upToCount: 1024 * 1024), !block.isEmpty {
-            try Task.checkCancellation()
+            try checkCancellation()
             size += Int64(block.count)
             guard size <= maximumBookSize else { throw ReaderFailure.oversizedBook }
             hash.update(data: block)

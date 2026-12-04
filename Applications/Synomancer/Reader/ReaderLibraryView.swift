@@ -51,7 +51,7 @@ private extension View {
 @Observable
 final class ReaderLibraryPresentation {
     static let shared = ReaderLibraryPresentation()
-    private(set) var requests: [URL] = []
+    private var requests: [ReaderImportSource] = []
     private(set) var generation = 0
 
     static func canImport(_ url: URL) -> Bool {
@@ -60,12 +60,17 @@ final class ReaderLibraryPresentation {
 
     func enqueue(_ url: URL) -> Bool {
         guard Self.canImport(url) else { return false }
-        requests.append(url)
-        generation += 1
+        enqueue(ReaderImportSource(url))
         return true
     }
 
-    func takeRequests() -> [URL] {
+    func enqueue(_ source: ReaderImportSource) {
+        guard !requests.contains(where: { $0.url == source.url }) else { return }
+        requests.append(source)
+        generation += 1
+    }
+
+    func takeRequests() -> [ReaderImportSource] {
         let result = requests
         requests.removeAll()
         return result
@@ -73,6 +78,16 @@ final class ReaderLibraryPresentation {
 }
 
 struct ReaderLibraryView: View {
+    private struct ImportRequest {
+        let source: ReaderImportSource
+        let opensTab: Bool
+    }
+
+    private struct ImportFailure {
+        var messages: [String]
+        var retry: [ImportRequest]
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     var onOpenChat: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
@@ -99,7 +114,9 @@ struct ReaderLibraryView: View {
     @AppStorage("readerLibraryFormatFilter") private var formatFilter = ""
     @AppStorage("readerLibraryDownloadedFilter") private var downloadedOnly = false
     @State private var importing = false
-    @State private var isImporting = false
+    @State private var pendingImports: [ImportRequest] = []
+    @State private var importTask: Task<Void, Never>?
+    @State private var importFailure: ImportFailure?
     @State private var error: String?
     @State private var editingCollection = false
     @State private var collectionToRename: ReaderCollection?
@@ -161,6 +178,27 @@ struct ReaderLibraryView: View {
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
+            .fileImporter(isPresented: $importing, allowedContentTypes: ReaderFormat.allCases.map(\.contentType),
+                          allowsMultipleSelection: true) { result in
+                switch result {
+                case .success(let urls):
+                    enqueueImports(urls.map { ImportRequest(source: ReaderImportSource($0), opensTab: false) })
+                case .failure(let failure):
+                    error = failure.localizedDescription
+                }
+            }
+            .task(id: presentation.generation) { await receiveExternalImports() }
+            .onChange(of: snapshotRevision) { _, _ in enqueueExternalImports() }
+            .alert("Could Not Import Books", isPresented: Binding(
+                get: { importFailure != nil }, set: { if !$0 { importFailure = nil } }
+            ), presenting: importFailure) { failure in
+                if !failure.retry.isEmpty {
+                    Button("Retry") { enqueueImports(failure.retry) }
+                }
+                Button("OK", role: .cancel) {}
+            } message: { failure in
+                Text(failure.messages.joined(separator: "\n"))
+            }
     }
 
     private var importBooksCommand: ReaderCommandActions.Action {
@@ -202,15 +240,6 @@ struct ReaderLibraryView: View {
         }
         .onDisappear { Task { await positionWriter.flush() } }
         .environment(\.readerPDFRevisionWrites, revisionWrites)
-        .fileImporter(
-            isPresented: $importing, allowedContentTypes: ReaderFormat.allCases.map(\.contentType),
-            allowsMultipleSelection: true
-        ) { result in
-            switch result {
-            case .success(let urls): importBooks(urls, openSingle: false)
-            case .failure(let failure): error = failure.localizedDescription
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             perform(sync: false) {}
         }
@@ -246,13 +275,6 @@ struct ReaderLibraryView: View {
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
         .sheet(isPresented: $showingRecoveredNotes) { ReaderRecoveredNotesView() }
-        .task(id: presentation.generation) {
-            do { try await loadSnapshot() }
-            catch { self.error = error.localizedDescription }
-            guard !Task.isCancelled else { return }
-            let urls = presentation.takeRequests()
-            if !urls.isEmpty { importBooks(urls, openSingle: true) }
-        }
         .alert("Library", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
         } message: {
@@ -398,7 +420,7 @@ struct ReaderLibraryView: View {
     private func importDroppedFiles(_ urls: [URL]) -> Bool {
         let files = urls.filter(\.isFileURL)
         guard !files.isEmpty else { return false }
-        importBooks(files, openSingle: false)
+        enqueueImports(files.map { ImportRequest(source: ReaderImportSource($0), opensTab: false) })
         return true
     }
 
@@ -426,7 +448,13 @@ struct ReaderLibraryView: View {
                     .frame(width: 320)
             }
             Button("Library Backup", systemImage: "externaldrive") { showingBackup = true }
-            if isImporting { ProgressView().controlSize(.small).accessibilityLabel("Importing books") }
+            if importTask != nil {
+                ProgressView().controlSize(.small).accessibilityLabel("Importing books")
+                Button("Cancel Import", systemImage: "xmark.circle") {
+                    pendingImports.removeAll()
+                    importTask?.cancel()
+                }
+            }
             if selectingBooks { selectedBookActions }
             Button(selectingBooks ? "Done Selecting" : "Select Books",
                    systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
@@ -916,29 +944,60 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func importBooks(_ urls: [URL], openSingle: Bool) {
-        isImporting = true
-        let revision = cloud.libraryRevision
-        perform {
-            defer { isImporting = false }
-            var failures: [String] = []
-            var importedBook: ReaderBook?
-            for url in urls {
-                guard revision == cloud.libraryRevision else { return }
-                do {
-                    let book = try await ReaderLibrary.shared.importBook(from: url)
-                    if openSingle && urls.count == 1 { importedBook = book }
-                } catch is CancellationError { return }
-                catch {
-                    failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
+    private func enqueueExternalImports() {
+        guard snapshotRevision == cloud.libraryRevision else { return }
+        enqueueImports(presentation.takeRequests().map { ImportRequest(source: $0, opensTab: true) })
+    }
+
+    private func receiveExternalImports() async {
+        if snapshotRevision != cloud.libraryRevision {
+            do { try await loadSnapshot() }
+            catch is CancellationError { return }
+            catch { self.error = error.localizedDescription }
+        }
+        if !Task.isCancelled { enqueueExternalImports() }
+    }
+
+    private func enqueueImports(_ requests: [ImportRequest]) {
+        guard !requests.isEmpty else { return }
+        pendingImports.append(contentsOf: requests)
+        guard importTask == nil else { return }
+        importTask = Task { await drainImports() }
+    }
+
+    private func drainImports() async {
+        defer {
+            importTask = nil
+            if !pendingImports.isEmpty { importTask = Task { await drainImports() } }
+        }
+        var failure = ImportFailure(messages: [], retry: [])
+        var imported = false
+        while !Task.isCancelled && !pendingImports.isEmpty {
+            let request = pendingImports.removeFirst()
+            let revision = cloud.libraryRevision
+            do {
+                let book = try await ReaderLibrary.shared.importBook(from: request.source)
+                imported = true
+                guard revision == cloud.libraryRevision else { continue }
+                if request.opensTab {
+                    try await loadSnapshot()
+                    if revision == cloud.libraryRevision && !Task.isCancelled { open(book) }
                 }
+            } catch is CancellationError {
+                break
+            } catch {
+                failure.messages.append("\(request.source.url.lastPathComponent) — \(error.localizedDescription)")
+                if case ReaderFailure.importSourceUnavailable = error { failure.retry.append(request) }
+                if case ReaderFailure.cloudAccountChanged = error { failure.retry.append(request) }
             }
-            guard revision == cloud.libraryRevision else { return }
-            if let importedBook {
-                try await loadSnapshot()
-                open(importedBook)
-            }
-            if !failures.isEmpty { error = failures.joined(separator: "\n") }
+        }
+        if imported {
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            cloud.requestSync()
+        }
+        if !failure.messages.isEmpty {
+            importFailure = ImportFailure(messages: (importFailure?.messages ?? []) + failure.messages,
+                                          retry: (importFailure?.retry ?? []) + failure.retry)
         }
     }
 }

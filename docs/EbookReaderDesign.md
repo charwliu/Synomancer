@@ -261,6 +261,8 @@ macOS 和 iPadOS 共用 CloudKit 容器 `iCloud.com.synomancer.notebook`。本�
 
 iPad 单元测试和自动化测试在模拟器上运行。需要 iPad 真机的跨设备续读、Apple Pencil 和发布验收使用阅读器应用本身。
 
+系统打开入口在收到 URL 时取得文件访问权，并保留到协调读取完成。阅读器串行处理打开请求，按原件指纹复用阅读标签。Mac 通过 Launch Services 验证冷启动打开大写 `.MOBI` 及重复打开后恢复原标签和位置。iPad 模拟器通过系统「文件」验证冷启动和聊天界面前台两种路径。Mac 回归还验证了等待文件访问时书库仍可响应、取消后无残留，以及源文件移走后入库副本仍可读。文件提供方暂时无法提供内容时，用户可从导入提示重试。 [Apple 文件访问与协调读取说明](https://developer.apple.com/documentation/uikit/providing-access-to-directories)
+
 MOBI 原件直读已在 Mac 书库回归中核对 Windows-1252 正文、UTF-8 中英混排、按字节定位的书内链接、插图、重新排版后的续读锚点，以及导入失败后的文件清理。Calibre 生成的旧版、混合和纯 KF8 样本均通过，纯 KF8 以两种后缀导入时共用书目。iPad 模拟器从阅读器的文件打开入口导入三种样本，核对正文翻页及应用重启后的书库条目。两端 Release 包均声明同一 MOBI 文档类型。MOBI 真机跨端同步另行验收。 [Calibre 的 MOBI 格式说明](https://github.com/kovidgoyal/calibre/blob/master/format_docs/pdb/mobi.txt)
 
 1. **书库。** 同一 Apple 账户下从任一端导入 PDF、EPUB、AZW3，另一端在下载前已可看到书目并加入收藏。分别在两端创建、改名、拖动排序、批量添加和删除收藏，检查同步后成员和顺序一致，删除收藏后书仍在「全部」。验证想读、在读和已读状态，以及移除本机下载只改变当前设备的「已下载」。

@@ -7,7 +7,33 @@ import Foundation
 import ImageIO
 import PDFKit
 import SQLite3
+import Synchronization
 import WebKit
+
+private final class HeldImportFile: NSObject, NSFilePresenter, Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    private let reader = Mutex<(@Sendable ((@Sendable () -> Void)?) -> Void)?>(nil)
+
+    init(url: URL) {
+        presentedItemURL = url
+    }
+
+    var isHolding: Bool { reader.withLock { $0 != nil } }
+
+    func relinquishPresentedItem(toReader callback: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        reader.withLock { $0 = callback }
+    }
+
+    func release() {
+        let callback = reader.withLock { callback in
+            let result = callback
+            callback = nil
+            return result
+        }
+        presentedItemOperationQueue.addOperation { callback?(nil) }
+    }
+}
 
 @main
 struct ReaderLibraryTests {
@@ -105,6 +131,7 @@ struct ReaderLibraryTests {
         let managedCopy = try Data(contentsOf: stored)
         precondition(managedCopy == original)
         try await checkImportIOErrors(root: temporary.appending(path: "Import Errors"), source: first)
+        try await checkCoordinatedImport(root: temporary.appending(path: "Coordinated Import"), source: first)
         try await checkPublicationImport(in: temporary.appending(path: "Publication Imports"))
         #if READER_LIBRARY_TESTS
         try await checkSQLiteFullRecovery(root: temporary.appending(path: "SQLite Full Library"))
@@ -1904,6 +1931,50 @@ struct ReaderLibraryTests {
         guard case ReaderFailure.insufficientStorage = ReaderFailure.importFailure(from: wrapped) else {
             preconditionFailure("The disk-full reason was lost when wrapping a file error")
         }
+        let offline = CocoaError(.fileReadUnknown, userInfo: [
+            NSUnderlyingErrorKey: URLError(.notConnectedToInternet)
+        ])
+        guard case ReaderFailure.importSourceUnavailable = ReaderFailure.importFailure(from: offline) else {
+            preconditionFailure("The file-provider offline reason was lost")
+        }
+    }
+
+    private static func checkCoordinatedImport(root: URL, source: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let incoming = root.deletingLastPathComponent().appending(path: "Coordinated Original.pdf")
+        try FileManager.default.copyItem(at: source, to: incoming)
+        let request = ReaderImportSource(incoming)
+        do {
+            let presenter = HeldImportFile(url: incoming)
+            NSFileCoordinator.addFilePresenter(presenter)
+            defer {
+                presenter.release()
+                NSFileCoordinator.removeFilePresenter(presenter)
+            }
+            let pending = Task { try await library.importBook(from: request) }
+            for _ in 0..<100 where !presenter.isHolding {
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            precondition(presenter.isHolding, "Import did not ask the file presenter for read access")
+            let duringRead = try await library.snapshot()
+            precondition(duringRead.books.isEmpty)
+            pending.cancel()
+            presenter.release()
+            do {
+                _ = try await pending.value
+                preconditionFailure("Cancelling a coordinated import published a book")
+            } catch is CancellationError {}
+        }
+        let untouched = try await library.snapshot()
+        let files = try FileManager.default.contentsOfDirectory(atPath: root.appending(path: "Books").path)
+        precondition(untouched.books.isEmpty && files.isEmpty)
+        let retried = try await library.importBook(from: request)
+        let managed = try await library.file(for: retried)
+        try FileManager.default.removeItem(at: incoming)
+        let copied = try Data(contentsOf: managed)
+        let expected = try Data(contentsOf: source)
+        precondition(copied == expected)
+        print("Coordinated reader import kept the library responsive, cancelled cleanly and retried")
     }
 
     @MainActor

@@ -22,7 +22,7 @@ struct SynomancerApp: App {
     @UIApplicationDelegateAdaptor(ReaderApplicationDelegate.self) private var applicationDelegate
     @State private var showingLibrary = false
     @State private var showingChat = false
-    @State private var queuedBooks: [URL] = []
+    @State private var queuedBooks: [ReaderImportSource] = []
 #endif
     
     var body: some Scene {
@@ -121,7 +121,9 @@ struct SynomancerApp: App {
         #elseif os(iOS)
         if showingChat || !queuedBooks.isEmpty {
             guard ReaderLibraryPresentation.canImport(url) else { return }
-            queuedBooks.append(url)
+            if !queuedBooks.contains(where: { $0.url == url }) {
+                queuedBooks.append(ReaderImportSource(url))
+            }
             showingChat = false
         } else if ReaderLibraryPresentation.shared.enqueue(url), UIDevice.current.userInterfaceIdiom != .pad {
             showingLibrary = true
@@ -131,7 +133,7 @@ struct SynomancerApp: App {
 
     #if os(iOS)
     private func enqueueQueuedBooks() {
-        for url in queuedBooks { _ = ReaderLibraryPresentation.shared.enqueue(url) }
+        for source in queuedBooks { ReaderLibraryPresentation.shared.enqueue(source) }
         queuedBooks.removeAll()
     }
     #endif

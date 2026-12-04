@@ -1,4 +1,5 @@
 import CryptoKit
+import FileProvider
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -539,6 +540,7 @@ enum ReaderFailure: LocalizedError {
     case oversizedBook
     case insufficientStorage
     case importPermissionDenied
+    case importSourceUnavailable
     case publicationValidationTimedOut
     case publicationResourceLimit
     case missingBook
@@ -570,6 +572,14 @@ enum ReaderFailure: LocalizedError {
              (NSPOSIXErrorDomain, Int(POSIXErrorCode.EACCES.rawValue)),
              (NSPOSIXErrorDomain, Int(POSIXErrorCode.EPERM.rawValue)):
             return Self.importPermissionDenied
+        case (NSFileProviderErrorDomain, NSFileProviderError.Code.serverUnreachable.rawValue),
+             (NSFileProviderErrorDomain, NSFileProviderError.Code.notAuthenticated.rawValue),
+             (NSCocoaErrorDomain, CocoaError.ubiquitousFileUnavailable.rawValue),
+             (NSURLErrorDomain, NSURLErrorNotConnectedToInternet),
+             (NSURLErrorDomain, NSURLErrorCannotConnectToHost),
+             (NSURLErrorDomain, NSURLErrorTimedOut),
+             (NSURLErrorDomain, NSURLErrorNetworkConnectionLost):
+            return Self.importSourceUnavailable
         default:
             guard let underlying = failure.userInfo[NSUnderlyingErrorKey] as? Error,
                   let mapped = importFailure(from: underlying) as? Self else { return error }
@@ -597,6 +607,8 @@ enum ReaderFailure: LocalizedError {
             String(localized: "There is not enough storage. Free up space and try again.")
         case .importPermissionDenied:
             String(localized: "Permission to read this book or write to the library was denied.")
+        case .importSourceUnavailable:
+            String(localized: "The file provider could not make this book available. Reconnect or sign in to the provider and retry.")
         case .publicationValidationTimedOut:
             String(localized: "Checking the book took too long. Try importing it again.")
         case .publicationResourceLimit:
