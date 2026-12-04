@@ -104,7 +104,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         sourceDigest = Data(SHA256.hash(data: source))
         blocks = try Self.makeBlocks(source: source, previous: base, deterministicSeed: id)
         aiAnswerBlocks = answers
-        excerpts = base.excerpts
+        // The same merge ID can also be computed by a client using first-page OCR anchors.
+        excerpts = base.excerpts?.map(\.withoutOCRContinuation)
         appendHistory = .merge(base: base.id, operations: operations)
         gitCommit = nil
         privateNote = base.privateNote
@@ -208,6 +209,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         case nil:
             break
         }
+    }
+
+    func matchesAcrossOCRVersions(_ other: Self) throws -> Bool {
+        if self == other { return true }
+        let encoder = JSONEncoder()
+        return try ReaderCloudMerge.coalescingNoteOCRContinuations(encoder.encode(self), encoder.encode(other)) != nil
     }
 
     static func isGitCommit(_ value: String) -> Bool {

@@ -1251,9 +1251,12 @@ private struct ReaderNoteEditor: View {
             DisclosureGroup("Book Excerpts") {
                 ForEach(excerpts) { excerpt in
                     Button {
+                        let revision = editing.base
                         Task {
-                            do { try await openSourceCitation?(excerpt.draft.citation) }
-                            catch { citationError = error.localizedDescription }
+                            do {
+                                let citation = try await editing.library.excerptCitation(excerpt.id, in: revision)
+                                try await openSourceCitation?(citation)
+                            } catch { citationError = error.localizedDescription }
                         }
                     } label: {
                         Label("\(excerpt.draft.bookTitle) · \(excerpt.draft.target.label)", systemImage: "book")

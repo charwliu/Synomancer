@@ -38,13 +38,24 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     let anchor: Anchor
     let digest: String
     // Keep the first page in the existing anchor so older readers can still open it.
-    let ocrContinuation: [ReaderAIPDFOCRPageRegions]?
+    private(set) var ocrContinuation: [ReaderAIPDFOCRPageRegions]?
 
     init(label: String, anchor: Anchor, text: String, ocrContinuation: [ReaderAIPDFOCRPageRegions]? = nil) {
         self.label = String(label.prefix(120))
         self.anchor = anchor
         digest = Self.digest(text)
         self.ocrContinuation = ocrContinuation
+    }
+
+    func matchesAcrossOCRVersions(_ other: Self) -> Bool {
+        guard ocrContinuation == nil || other.ocrContinuation == nil else { return self == other }
+        return withoutOCRContinuation == other.withoutOCRContinuation
+    }
+
+    var withoutOCRContinuation: Self {
+        var target = self
+        target.ocrContinuation = nil
+        return target
     }
 
     var ocrPages: [ReaderAIPDFOCRPageRegions]? {

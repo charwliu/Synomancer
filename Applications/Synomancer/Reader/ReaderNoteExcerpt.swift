@@ -4,7 +4,7 @@ struct ReaderNoteExcerptDraft: Codable, Equatable, Sendable {
     let bookTitle: String
     let annotationID: String?
     let source: ReaderAIConversationSource
-    let target: ReaderAICitationTarget
+    private(set) var target: ReaderAICitationTarget
     let quote: String
 
     init(book: ReaderBook, revision: String?, target: ReaderAICitationTarget, quote: String, annotationID: String? = nil) {
@@ -16,6 +16,17 @@ struct ReaderNoteExcerptDraft: Codable, Equatable, Sendable {
     }
 
     var citation: ReaderSourceCitation { .init(source: source, target: target) }
+
+    func matchesAcrossOCRVersions(_ other: Self) -> Bool {
+        bookTitle == other.bookTitle && annotationID == other.annotationID && source == other.source
+            && quote.utf8.elementsEqual(other.quote.utf8) && target.matchesAcrossOCRVersions(other.target)
+    }
+
+    var withoutOCRContinuation: Self {
+        var draft = self
+        draft.target = target.withoutOCRContinuation
+        return draft
+    }
 
     var isValid: Bool {
         guard source.bookScope != nil, source.isValid, target.isValid, target.belongs(to: source),
@@ -44,13 +55,28 @@ struct ReaderNoteExcerptDraft: Codable, Equatable, Sendable {
 struct ReaderNoteExcerpt: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
     var noteBytes: Range<Int>
-    let draft: ReaderNoteExcerptDraft
+    private(set) var draft: ReaderNoteExcerptDraft
     let comment: String
+
+    var withoutOCRContinuation: Self {
+        var excerpt = self
+        excerpt.draft = draft.withoutOCRContinuation
+        return excerpt
+    }
 
     func validates(in note: Data) -> Bool {
         draft.isValid && comment.utf8.count <= 16_384 && note.startIndex == 0 && !noteBytes.isEmpty
             && noteBytes.lowerBound >= 0 && noteBytes.upperBound <= note.count
             && note[noteBytes].elementsEqual(draft.markdown(comment: comment))
+    }
+
+    static func matchesAcrossOCRVersions(_ first: [Self]?, _ second: [Self]?) -> Bool {
+        if first == second { return true }
+        guard let first, let second, first.count == second.count else { return false }
+        return zip(first, second).allSatisfy { lhs, rhs in
+            lhs.id == rhs.id && lhs.noteBytes == rhs.noteBytes && lhs.comment.utf8.elementsEqual(rhs.comment.utf8)
+                && lhs.draft.matchesAcrossOCRVersions(rhs.draft)
+        }
     }
 
     static func preserving(_ excerpts: [Self], from original: Data, in edited: Data) -> [Self] {

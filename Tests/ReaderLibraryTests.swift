@@ -3077,14 +3077,31 @@ struct ReaderLibraryTests {
         try await verify(draft.citation, in: library)
 
         let peer = ReaderLibrary(root: root.appending(path: "Scanned Excerpt Peer"))
+        let legacyBase = try noteReplacingOCRContinuation(appended, with: nil)
+        let legacyEdit = try ReaderNoteRevision(noteID: appended.noteID, parents: [legacyBase], title: "Edited on iPad",
+                                                source: Data("旧版编辑。\n\n".utf8) + legacyBase.source)
+        precondition(legacyEdit.excerpts?.first?.draft.target.ocrContinuation == nil)
+        let legacyRecord = try remote(legacyEdit, kind: .noteRevision, id: legacyEdit.id.uuidString,
+                                      version: legacyEdit.id.uuidString)
+        _ = try await peer.applyCloudCatalogPage([legacyRecord], account: "ocr-excerpts", checkpoint: Data([1]))
+        let beforeAncestors = try await peer.excerptCitation(operation, in: legacyEdit)
+        precondition(beforeAncestors.target.ocrPages?.count == 1)
         let records = try [note, appended].reversed().map {
             try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString)
         }
-        _ = try await peer.applyCloudCatalogPage(records, account: "ocr-excerpts", checkpoint: Data([1]))
-        let peerDraft = try await peer.personalNotes().first!.current.excerpts!.first!.draft
-        precondition(peerDraft == draft)
+        _ = try await peer.applyCloudCatalogPage(records, account: "ocr-excerpts", checkpoint: Data([2]))
+        let replica = try await peer.personalNotes().first!.current
+        precondition(replica == legacyEdit)
+        let recovered = try await peer.excerptCitation(operation, in: replica)
+        precondition(recovered == draft.citation)
+        let removed = try ReaderNoteRevision(noteID: replica.noteID, parents: [replica], title: replica.title,
+                                             source: Data("Excerpt removed.".utf8))
         do {
-            _ = try await peer.citedBookEdition(for: peerDraft.citation)
+            _ = try await peer.excerptCitation(operation, in: removed)
+            preconditionFailure("A removed excerpt was brought back from note history")
+        } catch ReaderNoteError.unavailable {}
+        do {
+            _ = try await peer.citedBookEdition(for: recovered)
             preconditionFailure("Missing source was treated as an available PDF")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         let edition = try await library.citedBookEdition(for: draft.citation)
@@ -3093,19 +3110,99 @@ struct ReaderLibraryTests {
             remote(oldRevision, kind: .pdfRevision, id: oldRevision.id, version: UUID().uuidString),
             remote(newer, kind: .pdfRevision, id: newer.id, version: UUID().uuidString),
         ]
-        _ = try await peer.applyCloudCatalogPage(catalog, account: "ocr-excerpts", checkpoint: Data([2]))
+        _ = try await peer.applyCloudCatalogPage(catalog, account: "ocr-excerpts", checkpoint: Data([3]))
         _ = try await peer.installCloudRevision(file, for: oldRevision)
-        try await verify(peerDraft.citation, in: peer)
+        try await verify(recovered, in: peer)
 
+        try await checkMixedVersionOCRAppends(in: root, base: appended, original: note)
+        _ = try await library.applyCloudCatalogPage([legacyRecord], account: "legacy-ocr-edit", checkpoint: Data([1]))
         let archive = try await ReaderBackupArchive.create(from: library.freezeBackup())
         defer { try? FileManager.default.removeItem(at: archive.url) }
         let restored = ReaderLibrary(root: root.appending(path: "Scanned Excerpt Restore"))
         let preview = try await restored.previewRestore(ReaderBackupArchive.read(archive.url))
         try await restored.restoreBackup(preview, replaceConflicts: false)
-        let restoredDraft = try await restored.personalNotes().first!.current.excerpts!.first!.draft
-        precondition(restoredDraft == draft)
-        try await verify(restoredDraft.citation, in: restored)
-        print("Scanned PDF excerpts restored OCR regions across original pages after edits, catalog replay and backup")
+        let restoredEdit = try await restored.personalNotes().first!.current
+        precondition(restoredEdit == legacyEdit)
+        let restoredCitation = try await restored.excerptCitation(operation, in: restoredEdit)
+        precondition(restoredCitation == draft.citation)
+        try await verify(restoredCitation, in: restored)
+        print("Scanned PDF excerpts recovered page regions after a legacy edit, out-of-order catalog replay and backup restore")
+    }
+
+    private static func noteReplacingOCRContinuation(_ revision: ReaderNoteRevision,
+                                                      with continuation: [ReaderAIPDFOCRPageRegions]?) throws -> ReaderNoteRevision {
+        let encoder = JSONEncoder()
+        var payload = try JSONSerialization.jsonObject(with: encoder.encode(revision)) as! [String: Any]
+        var excerpts = payload["excerpts"] as! [[String: Any]]
+        var draft = excerpts[0]["draft"] as! [String: Any]
+        var target = draft["target"] as! [String: Any]
+        target["ocrContinuation"] = try continuation.map {
+            try JSONSerialization.jsonObject(with: encoder.encode($0))
+        }
+        draft["target"] = target
+        excerpts[0]["draft"] = draft
+        payload["excerpts"] = excerpts
+        let updated = try JSONDecoder().decode(ReaderNoteRevision.self, from: JSONSerialization.data(withJSONObject: payload))
+        try updated.validate()
+        return updated
+    }
+
+    private static func checkMixedVersionOCRAppends(in root: URL, base: ReaderNoteRevision,
+                                                   original: ReaderNoteRevision) async throws {
+        let excerpt = base.excerpts!.first!
+        let legacy = try noteReplacingOCRContinuation(base, with: nil)
+        func append(_ text: String, to parent: ReaderNoteRevision) throws -> ReaderNoteRevision {
+            let answer = ReaderAIAnswer(formalMarkdown: text, question: "Scan")!
+            let review = ReaderAICitationReview(document: answer.document, passage: nil)
+            let draft = ReaderAINoteDraft(answer: answer, source: .note(parent.noteID), review: review)
+            let id = UUID()
+            let result = try answer.appending(to: parent.markdown)
+            return try ReaderNoteRevision(id: id, noteID: parent.noteID, parents: [parent], title: parent.title,
+                                          source: Data(result.markdown.utf8),
+                                          aiAnswer: draft.block(operation: id, noteBytes: result.answerBytes), appendingTo: parent)
+        }
+        let oldAppend = try append("Written on an old reader.", to: legacy)
+        let newAppend = try append("Written on a new reader.", to: base)
+        let snapshot = try ReaderNoteAppendGraph([oldAppend, newAppend, base, original]).versions.first!
+        precondition(snapshot.parents.count == 2 && snapshot.excerpts?.first?.draft.target.ocrContinuation == nil)
+        let continuation = excerpt.draft.target.ocrContinuation!
+        let rich = try noteReplacingOCRContinuation(snapshot, with: continuation)
+        let peer = ReaderLibrary(root: root.appending(path: "Mixed OCR Append Peer"))
+
+        func record(_ revision: ReaderNoteRevision, version: String = UUID().uuidString) throws -> ReaderRemoteRecord {
+            try remote(revision, kind: .noteRevision, id: revision.id.uuidString, version: version)
+        }
+
+        _ = try await peer.applyCloudCatalogPage([try record(oldAppend), try record(newAppend), try record(base), try record(original)],
+                                                  account: "mixed-ocr", checkpoint: Data([1]))
+        let combined = try await peer.personalNotes().first!.current
+        precondition(combined == snapshot && combined.aiAnswerBlocks?.count == 2)
+        let recovered = try await peer.excerptCitation(excerpt.id, in: combined)
+        precondition(recovered == excerpt.draft.citation)
+
+        // Older and newer releases can both emit the same deterministic snapshot.
+        _ = try await peer.applyCloudCatalogPage([try record(rich), try record(snapshot)],
+                                                  account: "mixed-ocr", checkpoint: Data([2]))
+        let pending = try await peer.pendingCloudChanges()
+        precondition(!pending.contains { $0.kind == .noteRevision && $0.id == snapshot.id.uuidString })
+        let historical = try await peer.excerptCitation(excerpt.id, in: snapshot)
+        precondition(historical == excerpt.draft.citation)
+
+        let page = continuation[0]
+        let different = [ReaderAIPDFOCRPageRegions(pageID: page.pageID,
+            regions: page.regions.map { $0.offsetBy(dx: 1, dy: 0) })]
+        let conflicting = try noteReplacingOCRContinuation(snapshot, with: different)
+        do {
+            _ = try await peer.applyCloudCatalogPage([try record(conflicting)], account: "mixed-ocr", checkpoint: Data([3]))
+            preconditionFailure("A conflicting OCR rectangle replaced a verified snapshot")
+        } catch ReaderNoteError.operationConflict(let id) { precondition(id == snapshot.id.uuidString) }
+        let checkpoint = try await peer.cloudCheckpoint("mixed-ocr")
+        precondition(checkpoint == Data([2]))
+        let file = root.appending(path: "Mixed OCR Attachment.txt")
+        try Data("attachment during catalog recovery".utf8).write(to: file)
+        let withAttachment = try await peer.appendNoteAttachment(ReaderImportSource(file), to: snapshot)
+        precondition(withAttachment.excerpts?.first?.draft.target.ocrContinuation == continuation)
+        print("Mixed-version AI appends converged and compatible OCR snapshots retained page regions without masking conflicts")
     }
 
     private static func checkHistoricalNoteCitation(in root: URL) async throws {

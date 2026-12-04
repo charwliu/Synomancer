@@ -1772,6 +1772,36 @@ actor ReaderLibrary {
         try personalNoteShelf().notes
     }
 
+    func excerptCitation(_ excerptID: UUID, in revision: ReaderNoteRevision) throws -> ReaderSourceCitation {
+        let database = try store()
+        guard try database.notePhase(revision.noteID) != .retired,
+              let excerpt = revision.excerpts?.first(where: { $0.id == excerptID }) else {
+            throw ReaderNoteError.unavailable
+        }
+        let fallback = excerpt.draft.citation
+        guard case .pdfOCR = fallback.target.anchor, fallback.target.ocrContinuation == nil else { return fallback }
+        let saved = try database.read(.noteRevision, id: revision.id.uuidString, as: ReaderNoteRevision.self)
+        var candidates = saved.map { [$0.id] } ?? revision.parents
+        var visited = Set<UUID>()
+        var recovered: ReaderSourceCitation?
+        while let id = candidates.popLast() {
+            try Task.checkCancellation()
+            guard visited.insert(id).inserted,
+                  let parent = try database.read(.noteRevision, id: id.uuidString, as: ReaderNoteRevision.self),
+                  parent.noteID == revision.noteID,
+                  let retained = parent.excerpts?.first(where: { $0.id == excerptID }),
+                  excerpt.draft.matchesAcrossOCRVersions(retained.draft) else { continue }
+            if retained.draft.target.ocrContinuation != nil {
+                let candidate = retained.draft.citation
+                if let recovered, candidate != recovered { return fallback }
+                recovered = candidate
+            } else {
+                candidates.append(contentsOf: parent.parents)
+            }
+        }
+        return recovered ?? fallback
+    }
+
     func noteAttachments(_ noteID: UUID, including references: [ReaderNoteAttachmentReference] = []) throws -> [ReaderNoteAttachment] {
         let ids = Set(references.map(\.id))
         return try store().read(.noteAttachment, as: ReaderNoteAttachment.self).filter { $0.noteID == noteID || ids.contains($0.id) }
@@ -1807,12 +1837,12 @@ actor ReaderLibrary {
         let updated = try database.transaction {
             guard try database.notePhase(base.noteID) == .active else { throw ReaderNoteError.unavailable }
             guard let saved = try database.read(.noteRevision, id: base.id.uuidString, as: ReaderNoteRevision.self),
-                  saved == base else { throw ReaderNoteError.versionsChanged }
-            var markdown = base.source
+                  try saved.matchesAcrossOCRVersions(base) else { throw ReaderNoteError.versionsChanged }
+            var markdown = saved.source
             if !markdown.isEmpty { markdown.append(contentsOf: "\n\n".utf8) }
             markdown.append(contentsOf: attachment.markdown.utf8)
             markdown.append(10)
-            let updated = try ReaderNoteRevision(noteID: base.noteID, parents: [base], title: base.title, source: markdown)
+            let updated = try ReaderNoteRevision(noteID: saved.noteID, parents: [saved], title: saved.title, source: markdown)
             try FileManager.default.moveItem(at: staged, to: destination)
             try database.save(attachment, kind: .noteAttachment, id: id.uuidString)
             try saveNoteRevision(updated, in: database)

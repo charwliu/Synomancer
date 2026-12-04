@@ -457,6 +457,44 @@ enum ReaderCloudMerge {
         return lhs == rhs
     }
 
+    // A deterministic merge can be emitted by both generations of the reader.
+    // Compare the complete payload, accepting only the loss of the optional OCR field.
+    static func coalescingNoteOCRContinuations(_ first: Data, _ second: Data) throws -> Data? {
+        if equivalent(first, second) { return second }
+        var left = try dictionary(first)
+        var right = try dictionary(second)
+        guard let leftExcerpts = left.removeValue(forKey: "excerpts") as? [[String: NSObject]],
+              let rightExcerpts = right.removeValue(forKey: "excerpts") as? [[String: NSObject]],
+              left == right, leftExcerpts.count == rightExcerpts.count else { return nil }
+        var excerpts: [[String: NSObject]] = []
+        var changed = false
+        for (originalLeft, originalRight) in zip(leftExcerpts, rightExcerpts) {
+            var leftExcerpt = originalLeft
+            var rightExcerpt = originalRight
+            guard var leftDraft = leftExcerpt["draft"] as? [String: NSObject],
+                  var rightDraft = rightExcerpt["draft"] as? [String: NSObject],
+                  var leftTarget = leftDraft["target"] as? [String: NSObject],
+                  var rightTarget = rightDraft["target"] as? [String: NSObject] else { return nil }
+            let a = leftTarget.removeValue(forKey: "ocrContinuation")
+            let b = rightTarget.removeValue(forKey: "ocrContinuation")
+            guard a == nil || b == nil || a == b else { return nil }
+            leftDraft["target"] = leftTarget as NSDictionary
+            rightDraft["target"] = rightTarget as NSDictionary
+            leftExcerpt["draft"] = leftDraft as NSDictionary
+            rightExcerpt["draft"] = rightDraft as NSDictionary
+            guard leftExcerpt == rightExcerpt else { return nil }
+            rightTarget["ocrContinuation"] = b ?? a
+            rightDraft["target"] = rightTarget as NSDictionary
+            rightExcerpt["draft"] = rightDraft as NSDictionary
+            excerpts.append(rightExcerpt)
+            if a != nil && b == nil { changed = true }
+        }
+        guard changed else { return second }
+        right["excerpts"] = excerpts as NSArray
+        let combined = try JSONSerialization.data(withJSONObject: right, options: .sortedKeys)
+        return combined.count <= ReaderNoteRevision.maximumPayloadBytes ? combined : nil
+    }
+
     static func keepingBookDetails(in payload: Data?, from previous: Data?) throws -> Data? {
         guard let payload, let previous else { return payload }
         let prior = try dictionary(previous)

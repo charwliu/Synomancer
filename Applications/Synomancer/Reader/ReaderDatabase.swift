@@ -1062,10 +1062,13 @@ final class ReaderDatabase {
                 let change = remote.change
                 try ReaderCloudMerge.decode(change)
                 if change.kind == .noteRevision, let payload = change.payload {
-                    if let prior = notePayloads[change.id], !ReaderCloudMerge.equivalent(prior, payload) {
-                        throw ReaderNoteError.operationConflict(change.id)
+                    if let prior = notePayloads[change.id] {
+                        guard let combined = try ReaderCloudMerge.coalescingNoteOCRContinuations(prior, payload)
+                        else { throw ReaderNoteError.operationConflict(change.id) }
+                        notePayloads[change.id] = combined
+                    } else {
+                        notePayloads[change.id] = payload
                     }
-                    notePayloads[change.id] = payload
                 }
                 try withStatement("""
                     INSERT OR IGNORE INTO reader_cloud_inbox (kind, id, version, payload, system_fields)
@@ -1219,7 +1222,21 @@ final class ReaderDatabase {
             }
             guard let incoming = change.payload else { return }
             if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
-               !ReaderCloudMerge.equivalent(existing, incoming) { throw ReaderNoteError.operationConflict(id) }
+               !ReaderCloudMerge.equivalent(existing, incoming) {
+                guard let combined = try ReaderCloudMerge.coalescingNoteOCRContinuations(existing, incoming)
+                else { throw ReaderNoteError.operationConflict(id) }
+                try writePayload(combined, kind: kind, id: id)
+                // Remember the server receipt without republishing a payload older devices cannot retain.
+                if try settleSubmittedChange(change, systemFields: remote.systemFields) == nil {
+                    if try cloudVersion(kind: kind, id: id) != change.version {
+                        try writeCloudBase(change, systemFields: remote.systemFields)
+                    }
+                    if let pending = try pendingVersion(kind: kind, id: id) {
+                        try clearPending(.init(kind: kind, id: id, version: pending, payload: nil))
+                    }
+                }
+                return
+            }
         }
         if kind == .noteRevisionRetirement, let payload = change.payload,
            let existing = try read(.noteRevision, id: id, as: ReaderNoteRevision.self) {
