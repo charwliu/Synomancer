@@ -18,7 +18,7 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 
 sources=(
-    ReaderAIAnswer ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
+    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
     ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
     ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex

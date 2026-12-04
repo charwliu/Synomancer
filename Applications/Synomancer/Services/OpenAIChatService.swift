@@ -70,7 +70,7 @@ actor OpenAIChatService {
         }
         // Reasoning models can reject temperature. Only send it when enabled explicitly.
         if configuration.sendTemperature { body["temperature"] = temperature }
-        var request = try request(configuration: configuration, path: configuration.useResponses ? "responses" : "chat/completions")
+        var request = try request(configuration: configuration, path: configuration.generationPath)
         request.httpMethod = "POST"
         request.timeoutInterval = 120
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

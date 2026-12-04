@@ -73,6 +73,11 @@ struct OpenAIConfiguration: Sendable {
     let useResponses: Bool
     let sendTemperature: Bool
 
+    var generationPath: String { Self.generationPath(useResponses: useResponses) }
+    var generationEndpoint: URL { baseURL.appendingPathComponent(generationPath) }
+
+    static func generationPath(useResponses: Bool) -> String { useResponses ? "responses" : "chat/completions" }
+
     static let officialBaseURL = URL(string: "https://api.openai.com/v1")!
     static let keychainAccount = "openai"
 
@@ -123,6 +128,7 @@ struct OpenAIConfiguration: Sendable {
     }
 
     @MainActor static func load(serviceID: String? = nil, in preferences: UserDefaults = .standard,
+        expectedGenerationEndpoint: URL? = nil,
         readKey: (String) throws -> String = { try ChatSecrets.read($0) }) throws -> Self {
         let id = serviceID ?? OpenAIService.legacyID
         guard let service = try OpenAIServices.load(in: preferences).first(where: { $0.id == id }) else {
@@ -130,6 +136,10 @@ struct OpenAIConfiguration: Sendable {
         }
         guard service.enabled else { throw OpenAIError.message("OpenAI is disabled for this service in Settings.") }
         let url = try normalizedBaseURL(service.baseURL)
+        if let expectedGenerationEndpoint,
+           url.appendingPathComponent(generationPath(useResponses: service.useResponses)) != expectedGenerationEndpoint {
+            throw OpenAIError.message(String(localized: "The model endpoint changed. Reopen the preview to use the new address."))
+        }
         return try transport(apiKey: readKey(keychainAccount(serviceID: id, baseURL: url)), baseURL: url.absoluteString,
                              useResponses: service.useResponses, sendTemperature: service.sendTemperature)
     }

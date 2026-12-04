@@ -102,7 +102,40 @@ enum OpenAIServiceTests {
         do { try invalid.apply(); preconditionFailure("Corrupt registry replaced") } catch { }
         precondition(preferences.data(forKey: OpenAIServices.preferencesKey) == corrupt)
         try deferredURLTests()
+        try confirmedGenerationEndpointTests()
         print("PASS: multi-service migration/reload, same-URL independent keys, renames, invalid/duplicate drafts, disable/remove without fallback, no credentials in preferences")
+    }
+
+    private static func confirmedGenerationEndpointTests() throws {
+        let suite = "Synomancer.TitleEndpointTest." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let base = URL(string: "https://original.fixture.invalid/v1")!
+        var service = OpenAIService(baseURL: base.absoluteString, enabled: true)
+        try OpenAIServices.save([service], in: preferences)
+        let confirmed = base.appendingPathComponent("responses")
+        let accepted = try OpenAIConfiguration.load(serviceID: service.id, in: preferences,
+                                                     expectedGenerationEndpoint: confirmed, readKey: { _ in "" })
+        precondition(accepted.generationEndpoint == confirmed)
+
+        func checkRejected() throws {
+            try OpenAIServices.save([service], in: preferences)
+            var keyReads = 0
+            do {
+                _ = try OpenAIConfiguration.load(serviceID: service.id, in: preferences, expectedGenerationEndpoint: confirmed,
+                                                 readKey: { _ in keyReads += 1; return "" })
+                preconditionFailure("A changed generation endpoint reused the existing confirmation")
+            } catch {
+                precondition(keyReads == 0)
+            }
+        }
+
+        service.useResponses = false
+        try checkRejected()
+        service.useResponses = true
+        service.baseURL = "https://changed.fixture.invalid/v1"
+        try checkRejected()
+        print("PASS: approved generation URL matched, protocol and host edits were rejected before credential lookup")
     }
 
     private static func deferredURLTests() throws {

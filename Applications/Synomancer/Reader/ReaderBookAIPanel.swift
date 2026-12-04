@@ -111,12 +111,22 @@ final class ReaderBookAIConversation {
 struct ReaderBookAIPanel: View {
     let book: ReaderBook
     var revisionID: String? = nil
+    var pdfAllowsSavingAnswers: Bool? = nil
     var readSelection: (() async -> String?)? = nil
+
+    private var savingRestriction: String? {
+        guard book.format == .pdf, pdfAllowsSavingAnswers != true else { return nil }
+        if book.requiresPassword || pdfAllowsSavingAnswers == false {
+            return String(localized: "Saving AI answers is unavailable for this PDF.")
+        }
+        return String(localized: "Open the PDF to verify its permissions before saving AI answers.")
+    }
 
     var body: some View {
         ReaderSourceAIPanel(
             key: .book(book.generation, revision: revisionID ?? book.pdfRevisionID ?? book.epubRevisionID),
             source: .init(title: book.title, author: book.author, format: book.format.rawValue.uppercased()),
+            savingRestriction: savingRestriction,
             readSelection: readSelection
         )
         .accessibilityIdentifier("BookAI")
@@ -131,6 +141,7 @@ struct ReaderSourceAIPanel: View {
 
     let key: ReaderBookAIWorkspace.Key
     let source: ReaderAISource
+    var savingRestriction: String? = nil
     var readSelection: (() async -> String?)? = nil
     var appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)? = nil
 
@@ -144,7 +155,7 @@ struct ReaderSourceAIPanel: View {
     var body: some View {
         Group {
             if let active, active.id == conversationID {
-                ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
+                ReaderSourceAIChat(source: source, conversation: active.conversation, savingRestriction: savingRestriction, readSelection: readSelection,
                                    appendToNote: appendToNote)
                     .id(active.id)
             } else {
@@ -163,11 +174,13 @@ private struct ReaderSourceAIChat: View {
         let revisionID = UUID()
         let answer: ReaderAIAnswer
         let destination: ReaderAIAnswerSaveView.Destination
+        var titleModel: ReaderAIAnswerSaveView.TitleModel? = nil
         let save: @MainActor (String, UUID, UUID) async throws -> Void
     }
 
     let source: ReaderAISource
     @Bindable var conversation: ReaderBookAIConversation
+    let savingRestriction: String?
     let readSelection: (() async -> String?)?
     let appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
@@ -177,6 +190,14 @@ private struct ReaderSourceAIChat: View {
 
     private var selectedModel: LanguageModelSD? {
         models.models.first { $0.name == conversation.modelName }
+    }
+
+    private var titleModel: ReaderAIAnswerSaveView.TitleModel? {
+        if let model = selectedModel, model.isAvailable {
+            if model.provider == .mlx { return .local(model.requestModelID) }
+            if let external = try? ReaderAIAnswerTitleGenerator.ExternalModel(model: model) { return .external(external) }
+        }
+        return models.models.first { $0.provider == .mlx && $0.isAvailable }.map { .local($0.requestModelID) }
     }
 
     var body: some View {
@@ -209,14 +230,20 @@ private struct ReaderSourceAIChat: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .sheet(item: $saveRequest) { request in
-            ReaderAIAnswerSaveView(answer: request.answer, destination: request.destination) { title in
+            ReaderAIAnswerSaveView(answer: request.answer, destination: request.destination, titleModel: request.titleModel) { title in
                 try await request.save(title, request.id, request.revisionID)
             }
+        }
+        .onChange(of: savingRestriction) { _, restriction in
+            if restriction != nil { saveRequest = nil }
         }
         .task {
             do {
                 if models.models.isEmpty { try await models.loadModels() }
-                if selectedModel == nil { conversation.modelName = models.selectedModel?.name ?? models.models.first?.name }
+                if selectedModel == nil {
+                    let preferredLocal = models.selectedModel.flatMap { $0.provider == .mlx ? $0 : nil }
+                    conversation.modelName = preferredLocal?.name ?? models.models.first { $0.provider == .mlx && $0.isAvailable }?.name
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -227,11 +254,13 @@ private struct ReaderSourceAIChat: View {
 
     @ViewBuilder
     private func saveMenu(_ answer: ReaderAIAnswer) -> some View {
-        if answerNoteWriter != nil || appendToNote != nil {
+        if let savingRestriction {
+            Text(savingRestriction).font(.caption).foregroundStyle(.secondary)
+        } else if answerNoteWriter != nil || appendToNote != nil {
             Menu("Save Answer", systemImage: "square.and.pencil") {
                 if let answerNoteWriter {
                     Button("Save as New Note") {
-                        saveRequest = SaveRequest(answer: answer, destination: .newNote) { title, id, revision in
+                        saveRequest = SaveRequest(answer: answer, destination: .newNote, titleModel: titleModel) { title, id, revision in
                             try await answerNoteWriter.save(answer, title, id, revision)
                         }
                     }
@@ -294,6 +323,9 @@ private struct ReaderSourceAIChat: View {
             Text("No AI Model Available").font(.caption).foregroundStyle(.secondary)
         } else {
             Picker("AI Model", selection: $conversation.modelName) {
+                if selectedModel == nil {
+                    Text("Choose a Model").tag(nil as String?)
+                }
                 ForEach(models.models, id: \.name) { model in Text(model.displayName).tag(Optional(model.name)) }
             }
             .labelsHidden()

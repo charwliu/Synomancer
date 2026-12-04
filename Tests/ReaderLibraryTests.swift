@@ -2660,6 +2660,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         try checkAIAnswerSource()
+        await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
     }
 
@@ -2689,6 +2690,73 @@ struct ReaderLibraryTests {
         let closed = try answer.appending(to: "旧段落\n~~~\ncode\n~~~~ \n")
         precondition(Data(closed.markdown.utf8).subdata(in: closed.answerBytes) == answer.source)
         print("Reader AI answer preserved decoded Markdown bytes for preview, new notes and appended blocks")
+    }
+
+    @MainActor
+    private final class HeldTitleGeneration {
+        private var start: CheckedContinuation<Void, Never>?
+        private var finish: CheckedContinuation<String?, Never>?
+        private(set) var cancelled = false
+
+        func waitUntilStarted() async {
+            if finish != nil { return }
+            await withCheckedContinuation { start = $0 }
+        }
+
+        func generate() async -> String? {
+            let title = await withCheckedContinuation { continuation in
+                finish = continuation
+                start?.resume()
+                start = nil
+            }
+            cancelled = Task.isCancelled
+            return title
+        }
+
+        func complete(with title: String?) {
+            finish?.resume(returning: title)
+            finish = nil
+        }
+    }
+
+    @MainActor
+    private static func checkAIAnswerTitleDraft() async {
+        let manual = ReaderAIAnswerTitleDraft(initialTitle: "初始标题")
+        let held = HeldTitleGeneration()
+        let initial = Task { await manual.generate { await held.generate() } }
+        await held.waitUntilStarted()
+        precondition(manual.title == "初始标题" && manual.phase == .generating)
+        manual.edit("手动标题")
+        held.complete(with: "迟到的模型标题")
+        await initial.value
+        precondition(held.cancelled && manual.wasEdited && manual.title == "手动标题" && manual.phase == .idle)
+
+        let reopened = ReaderAIAnswerTitleDraft(initialTitle: "初始标题")
+        let old = HeldTitleGeneration()
+        let oldTask = Task { await reopened.generate { await old.generate() } }
+        await old.waitUntilStarted()
+        reopened.cancel()
+        let current = HeldTitleGeneration()
+        let currentTask = Task { await reopened.generate { await current.generate() } }
+        await current.waitUntilStarted()
+        old.complete(with: "已取消的标题")
+        await oldTask.value
+        precondition(old.cancelled && reopened.phase == .generating && reopened.title == "初始标题")
+        current.complete(with: "本次模型标题")
+        await currentTask.value
+        precondition(reopened.phase == .idle && reopened.title == "本次模型标题")
+
+        let dismissed = HeldTitleGeneration()
+        let dismissedTask = Task { await reopened.generate { await dismissed.generate() } }
+        await dismissed.waitUntilStarted()
+        dismissedTask.cancel()
+        dismissed.complete(with: "关闭后返回")
+        await dismissedTask.value
+        precondition(dismissed.cancelled && reopened.phase == .idle && reopened.title == "本次模型标题")
+
+        await reopened.generate { nil }
+        precondition(reopened.phase == .unavailable(nil) && reopened.title == "本次模型标题")
+        print("Reader AI note title followed manual edits, cancellation, retries and late completions")
     }
 
     @MainActor

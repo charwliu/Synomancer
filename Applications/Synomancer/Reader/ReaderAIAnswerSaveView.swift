@@ -19,14 +19,30 @@ struct ReaderAIAnswerSaveView: View {
         case currentNote(String)
     }
 
+    enum TitleModel {
+        case local(String)
+        case external(ReaderAIAnswerTitleGenerator.ExternalModel)
+    }
+
     let answer: ReaderAIAnswer
     let destination: Destination
+    let titleModel: TitleModel?
     let save: @MainActor (String) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var title = ""
+    @State private var title: ReaderAIAnswerTitleDraft
+    @State private var remoteRequest: UUID?
     @State private var saving = false
     @State private var failure: String?
+
+    init(answer: ReaderAIAnswer, destination: Destination, titleModel: TitleModel? = nil,
+         save: @escaping @MainActor (String) async throws -> Void) {
+        self.answer = answer
+        self.destination = destination
+        self.titleModel = titleModel
+        self.save = save
+        _title = State(initialValue: ReaderAIAnswerTitleDraft(initialTitle: answer.suggestedTitle))
+    }
 
     private var isNewNote: Bool {
         if case .newNote = destination { return true }
@@ -39,8 +55,9 @@ struct ReaderAIAnswerSaveView: View {
                 Text(isNewNote ? "Save as New Note" : "Append to This Note").font(.headline)
                 switch destination {
                 case .newNote:
-                    TextField("Note Title", text: $title)
+                    TextField("Note Title", text: Binding(get: { title.title }, set: { title.edit($0) }))
                         .disabled(saving)
+                    titleGenerationStatus
                 case .currentNote(let name):
                     Label(name, systemImage: "note.text")
                 }
@@ -51,7 +68,7 @@ struct ReaderAIAnswerSaveView: View {
                 ReaderMarkdownAnswerView(document: answer.document)
                     .padding(16)
             }
-            .frame(minHeight: 180, idealHeight: 320, maxHeight: 480)
+            .frame(minHeight: 120, idealHeight: 320, maxHeight: 480)
             Divider()
             if let failure {
                 Text(failure)
@@ -62,23 +79,64 @@ struct ReaderAIAnswerSaveView: View {
             HStack {
                 if saving { ProgressView().controlSize(.small) }
                 Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.disabled(saving)
+                Button("Cancel", role: .cancel) {
+                    title.cancel()
+                    dismiss()
+                }
+                .disabled(saving)
                 Button(isNewNote ? "Save Note" : "Append") { confirm() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(saving || (isNewNote && title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                    .disabled(saving || (isNewNote && title.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
             }
             .padding(16)
         }
         .frame(idealWidth: 520)
-        .onAppear { title = answer.suggestedTitle }
+        .task {
+            guard isNewNote, !saving, case .local(let modelID) = titleModel else { return }
+            await title.generate { try await ReaderAIAnswerTitleGenerator.generateLocally(markdown: answer.markdown, modelID: modelID) }
+        }
+        .task(id: remoteRequest) {
+            guard isNewNote, !saving, remoteRequest != nil, case .external(let model) = titleModel else { return }
+            await title.generate { try await model.generate(markdown: answer.markdown) }
+        }
+        .onDisappear { title.cancel() }
         .interactiveDismissDisabled(saving)
+    }
+
+    @ViewBuilder
+    private var titleGenerationStatus: some View {
+        if title.phase == .generating {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Generating title…")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else if !title.wasEdited, !saving {
+            if case .unavailable(let detail) = title.phase {
+                Text(detail ?? String(localized: "Title generation failed. You can enter a title."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if case .external(let model) = titleModel {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(model.displayName)
+                    Text(model.endpoint.absoluteString).textSelection(.enabled)
+                    Text("Only this answer will be sent to generate the title.")
+                    Button("Generate Title with This Service") { remoteRequest = UUID() }
+                }
+                .font(.caption)
+            }
+        }
     }
 
     private func confirm() {
         guard !saving else { return }
         saving = true
         failure = nil
-        let confirmedTitle = title
+        let confirmedTitle = title.title
+        title.cancel()
+        remoteRequest = nil
         Task {
             defer { saving = false }
             do {
