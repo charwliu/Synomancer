@@ -256,14 +256,6 @@ struct ReaderPersonalNote: Identifiable, Sendable {
         current.title.isEmpty ? String(localized: "Untitled Note") : current.title
     }
 
-    func matches(search: String, tagID: UUID?) -> Bool {
-        guard tagID.map(tagIDs.contains) ?? true else { return false }
-        return search.isEmpty || versions.contains { revision in
-            revision.title.localizedStandardContains(search) || revision.markdown.localizedStandardContains(search)
-                || (revision.excerpts ?? []).contains { $0.draft.quote.localizedStandardContains(search) }
-        }
-    }
-
     static func grouped(_ revisions: [ReaderNoteRevision]) throws -> [Self] {
         try Dictionary(grouping: revisions, by: \.noteID).compactMap { noteID, revisions in
             let versions = try ReaderNoteAppendGraph(revisions).versions.sorted {

@@ -2085,11 +2085,12 @@ struct ReaderLibraryTests {
         try await deliver(sent.filter { $0.kind != .noteTagLink && $0.kind != .notePin }, to: pad, cursor: 2)
         try await confirmUploads(sent, on: mac)
         let arrived = try await pad.personalNoteShelf()
-        let matches = arrived.notes.filter {
-            $0.notebookID == notebook.id && $0.matches(search: "读书", tagID: initial.id)
+        let filtered = arrived.notes.filter {
+            $0.notebookID == notebook.id && $0.tagIDs.contains(initial.id)
         }
-        precondition(matches.map(\.id) == [note.noteID])
-        precondition(matches.first?.tagIDs == [initial.id] && matches.first?.isPinned == true)
+        let matches = try await pad.searchPersonalNotes("读书", visibleRevisions: Set(filtered.flatMap { $0.versions.map(\.id) }))
+        precondition(matches.map(\.noteID) == [note.noteID])
+        precondition(filtered.first?.tagIDs == [initial.id] && filtered.first?.isPinned == true)
         precondition(ReaderNoteSort.title.ordered(arrived.notes).map(\.id) == [other.noteID, note.noteID])
 
         try await mac.setNoteTag(initial.id, on: note.noteID, attached: false)
@@ -2132,9 +2133,53 @@ struct ReaderLibraryTests {
         print("Note tags, short search, pinning, independent offline edits and backup restoration passed")
     }
 
+    private static func checkPersonalNoteSearch(in root: URL) async throws {
+        let location = root.appending(path: "Note Search")
+        let library = ReaderLibrary(root: location)
+        let bytes = Data("上文 👩‍💻 e\u{301}\r\n\r\nThe **café** opens soon.\r\n\r\n下文 中文短语。\r\n\r\nThe café opens later.".utf8)
+        let note = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                       title: "Search Fixture", source: bytes)
+        let hidden = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                         title: "Private café opens", source: Data("中文短语".utf8),
+                                                         privateNote: true)
+        let title = try await library.searchPersonalNotes("SEARCH fixture", visibleRevisions: [note.id])
+        precondition(title.count == 1 && title[0].id.target == .title && title[0].sourceBytes(in: note) == nil)
+        let hiddenTitle = try await library.searchPersonalNotes("private", visibleRevisions: [hidden.id])
+        precondition(hiddenTitle.map(\.noteID) == [hidden.noteID])
+        let publicPhrase = try await library.searchPersonalNotes("cafe opens", visibleRevisions: [note.id])
+        precondition(publicPhrase.count == 2 && publicPhrase.allSatisfy { $0.noteID == note.noteID })
+        let projection = ReaderMarkdownDocument(note.markdown)
+        let targets = publicPhrase.compactMap { hit -> String? in
+            guard let bytes = hit.sourceBytes(in: note),
+                  let span = ReaderCitedNote(revision: note, sourceBytes: bytes).sourceRange,
+                  let visible = projection.visibleRange(overlapping: span) else { return nil }
+            return (projection.text as NSString).substring(with: visible).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        precondition(Set(targets) == ["The café opens soon.", "The café opens later."])
+        let short = try await library.searchPersonalNotes("中文", visibleRevisions: [note.id])
+        precondition(short.count == 1 && short[0].id.target == .block(note.blocks[2].id))
+        let literal = try await library.searchPersonalNotes("\" opens", visibleRevisions: [note.id])
+        precondition(literal.isEmpty)
+        let replacement = try await library.savePersonalNote(noteID: note.noteID, revisionID: UUID(), baseID: note.id,
+                                                              title: "Updated", source: Data("全新的关键词。".utf8))
+        let retired = try await library.searchPersonalNotes("cafe opens", visibleRevisions: [note.id, replacement.id])
+        precondition(retired.isEmpty && publicPhrase.allSatisfy { $0.sourceBytes(in: replacement) == nil })
+        let fresh = try await ReaderLibrary(root: location).searchPersonalNotes("关键词", visibleRevisions: [replacement.id])
+        precondition(fresh.count == 1 && fresh[0].id.target == .block(replacement.blocks[0].id))
+
+        let snapshot = try await ReaderBackupArchive.create(from: library.freezeBackup())
+        let restored = ReaderLibrary(root: root.appending(path: "Note Search Restore"))
+        let preview = try await restored.previewRestore(ReaderBackupArchive.read(snapshot.url))
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        let rebuilt = try await restored.searchPersonalNotes("关键词", visibleRevisions: [replacement.id])
+        precondition(rebuilt == fresh)
+        print("Note FTS and short matches preserve revision-bound paragraph targets through edits and backup")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
+        try await checkPersonalNoteSearch(in: root)
         let macRoot = root.appending(path: "Mac Notes")
         let mac = ReaderLibrary(root: macRoot)
         let pad = ReaderLibrary(root: root.appending(path: "iPad Notes"))
@@ -2342,6 +2387,9 @@ struct ReaderLibraryTests {
         let replay = try await library.saveExcerpt(draft, comment: "My comment", to: nil, title: "Book extracts", operation: id)
         precondition(note == replay && note.excerpts?.first?.draft == draft)
         precondition(ReaderMarkdownDocument(note.markdown).blocks.flatMap(\.runs).allSatisfy { $0.link == nil })
+        let excerptHits = try await library.searchPersonalNotes(draft.quote, visibleRevisions: [note.id])
+        let excerptHit = excerptHits.first(where: { $0.id.target == .excerpt(id) })
+        precondition(excerptHit?.sourceBytes(in: note) == note.excerpts?.first?.noteBytes)
 
         let epub = try makeEPUB(in: root, name: "Excerpt EPUB")
         let ebook = try await library.importBook(from: epub)

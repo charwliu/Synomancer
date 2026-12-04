@@ -35,6 +35,9 @@ struct ReaderPersonalNotesView: View {
     @State private var tagRequest: ReaderNoteTagEditor.Request?
     @State private var selection: UUID?
     @State private var query = ""
+    @State private var searchResults: SearchResults?
+    @State private var searchFocus: ReaderCitedNote?
+    @State private var savedSearchPassage: ReaderCitedNote?
     @State private var showsAI = false
     let drafts: ReaderNoteDrafts
     @Binding var requestedNote: UUID?
@@ -43,6 +46,17 @@ struct ReaderPersonalNotesView: View {
     @State private var creating = false
     @State private var pendingSync = false
     @State private var readRequest = UUID()
+
+    private struct SearchRequest: Hashable {
+        let query: String
+        let revisions: Set<UUID>
+    }
+
+    private struct SearchResults {
+        let request: SearchRequest
+        var hits: [UUID: [ReaderNoteSearchHit]] = [:]
+        var failure: String?
+    }
 
     var body: some View {
         NavigationSplitView(preferredCompactColumn: $compactColumn) {
@@ -81,8 +95,15 @@ struct ReaderPersonalNotesView: View {
         .sheet(item: $tagRequest) { request in
             ReaderNoteTagEditor(request: request, apply: updateTag)
         }
+        .sheet(item: $savedSearchPassage) { ReaderCitedNoteView(passage: $0) }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
+        .task(id: searchRequest) { [request = searchRequest] in
+            do {
+                try await Task.sleep(for: .milliseconds(160))
+                await search(request)
+            } catch {}
+        }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             Task { await refresh() }
         }
@@ -203,7 +224,9 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var noteList: some View {
-        let shown = sort.ordered(visibleNotes)
+        let request = searchRequest
+        let results = searchResults.flatMap { $0.request == request ? $0 : nil }
+        let shown = sort.ordered(visibleNotes.filter { request == nil || results?.hits[$0.id] != nil })
         let pinned = shown.filter(\.isPinned)
         let unpinned = shown.filter { !$0.isPinned }
         return VStack(spacing: 0) {
@@ -244,8 +267,18 @@ struct ReaderPersonalNotesView: View {
             Divider()
             if library == nil && error == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let request, let failure = results?.failure {
+                ContentUnavailableView {
+                    Label("Could Not Search Notes", systemImage: "magnifyingglass")
+                } description: {
+                    Text(failure)
+                } actions: {
+                    Button("Retry") { Task { await search(request) } }
+                }
+            } else if request != nil && results == nil {
+                ProgressView("Searching Notes").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if shown.isEmpty {
-                if !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                if request != nil {
                     ContentUnavailableView.search(text: query)
                 } else {
                     ContentUnavailableView(scope == .conflicts ? "No Conflicting Notes" : "No Notes",
@@ -254,12 +287,12 @@ struct ReaderPersonalNotesView: View {
             } else {
                 List(selection: Binding(get: { selection }, set: changeSelection)) {
                     if !pinned.isEmpty {
-                        Section("Pinned Notes") { ForEach(pinned) { noteLink($0) } }
+                        Section("Pinned Notes") { ForEach(pinned) { noteLinks($0, matches: results?.hits[$0.id]) } }
                     }
                     if sort == .modified {
                         ForEach(noteMonths(unpinned)) { month in
                             Section {
-                                ForEach(month.notes) { noteLink($0) }
+                                ForEach(month.notes) { noteLinks($0, matches: results?.hits[$0.id]) }
                             } header: {
                                 HStack {
                                     Text(month.id, format: .dateTime.month(.wide).year())
@@ -270,7 +303,7 @@ struct ReaderPersonalNotesView: View {
                             }
                         }
                     } else {
-                        ForEach(unpinned) { noteLink($0) }
+                        ForEach(unpinned) { noteLinks($0, matches: results?.hits[$0.id]) }
                     }
                 }
                 .listStyle(.plain)
@@ -278,43 +311,61 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private func noteLink(_ note: ReaderPersonalNote) -> some View {
-        NavigationLink(value: note.id) { noteRow(note) }
-            .contextMenu {
-                Button(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin") {
-                    editOrganization { try await $0.setNotePinned(note.id, pinned: !note.isPinned) }
+    @ViewBuilder
+    private func noteLinks(_ note: ReaderPersonalNote, matches: [ReaderNoteSearchHit]?) -> some View {
+        if let matches {
+            ForEach(matches) { hit in
+                Button { openSearchHit(hit, in: note) } label: {
+                    noteRow(note, hit: hit)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                Menu("Tags", systemImage: "tag") {
-                    ForEach(tags) { tag in
-                        let attached = note.tagIDs.contains(tag.id)
-                        Button {
-                            editOrganization { try await $0.setNoteTag(tag.id, on: note.id, attached: !attached) }
-                        } label: {
-                            Label(tag.name, systemImage: attached ? "checkmark" : "tag")
-                        }
-                    }
-                    Button("New Tag", systemImage: "plus") { tagRequest = .init(noteID: note.id) }
-                }
-                Menu("Move to Notebook", systemImage: "folder") {
-                    ForEach(notebooks) { notebook in
-                        Button {
-                            editOrganization { try await $0.moveNote(note.id, to: notebook.id) }
-                        } label: {
-                            Label(notebook.name, systemImage: note.notebookID == notebook.id ? "checkmark" : "folder")
-                        }
-                        .disabled(note.notebookID == notebook.id)
-                    }
-                }
+                .buttonStyle(.plain)
+                .contextMenu { noteActions(note) }
             }
+        } else {
+            NavigationLink(value: note.id) { noteRow(note) }
+                .contextMenu { noteActions(note) }
+        }
     }
 
-    private func noteRow(_ note: ReaderPersonalNote) -> some View {
+    @ViewBuilder
+    private func noteActions(_ note: ReaderPersonalNote) -> some View {
+        Button(note.isPinned ? "Unpin Note" : "Pin Note", systemImage: note.isPinned ? "pin.slash" : "pin") {
+            editOrganization { try await $0.setNotePinned(note.id, pinned: !note.isPinned) }
+        }
+        Menu("Tags", systemImage: "tag") {
+            ForEach(tags) { tag in
+                let attached = note.tagIDs.contains(tag.id)
+                Button {
+                    editOrganization { try await $0.setNoteTag(tag.id, on: note.id, attached: !attached) }
+                } label: {
+                    Label(tag.name, systemImage: attached ? "checkmark" : "tag")
+                }
+            }
+            Button("New Tag", systemImage: "plus") { tagRequest = .init(noteID: note.id) }
+        }
+        Menu("Move to Notebook", systemImage: "folder") {
+            ForEach(notebooks) { notebook in
+                Button {
+                    editOrganization { try await $0.moveNote(note.id, to: notebook.id) }
+                } label: {
+                    Label(notebook.name, systemImage: note.notebookID == notebook.id ? "checkmark" : "folder")
+                }
+                .disabled(note.notebookID == notebook.id)
+            }
+        }
+    }
+
+    private func noteRow(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
         let excerpt = note.current.markdown.prefix(240).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let tagNames = tags.filter { note.tagIDs.contains($0.id) }.map(\.name).joined(separator: " · ")
+        let title = hit.map { $0.title.isEmpty ? String(localized: "Untitled Note") : $0.title } ?? note.displayTitle
+        let summary = hit.map { $0.id.target == .title ? "" : $0.snippet } ?? excerpt
         return VStack(alignment: .leading, spacing: 5) {
-            Text(note.displayTitle).font(.headline).lineLimit(2)
-            if !excerpt.isEmpty {
-                Text(excerpt).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            Text(title).font(.headline).lineLimit(2)
+            if !summary.isEmpty {
+                Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
             }
             HStack(spacing: 8) {
                 Text(note.current.modifiedAt, format: .dateTime.month().day().hour().minute())
@@ -340,16 +391,59 @@ struct ReaderPersonalNotesView: View {
     }
 
     private var visibleNotes: [ReaderPersonalNote] {
-        let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        return notes.filter { note in
+        notes.filter { note in
             switch scope {
             case .privateNotes: guard note.current.isPrivate else { return false }
             case .conflicts: guard note.versions.count > 1, !note.current.isPrivate else { return false }
             case .all, nil: guard !note.current.isPrivate else { return false }
             case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
             }
-            return note.matches(search: search, tagID: selectedTagID)
+            return selectedTagID.map(note.tagIDs.contains) ?? true
         }
+    }
+
+    private var searchRequest: SearchRequest? {
+        let normalized = ReaderSearchText.normalize(query)
+        guard library != nil, !normalized.isEmpty else { return nil }
+        return .init(query: normalized, revisions: Set(visibleNotes.flatMap { $0.versions.map(\.id) }))
+    }
+
+    private func search(_ request: SearchRequest?) async {
+        guard let request, let library else {
+            if !Task.isCancelled { searchResults = nil }
+            return
+        }
+        let account = cloud.libraryRevision
+        searchResults = nil
+        do {
+            let hits = try await library.searchPersonalNotes(request.query, visibleRevisions: request.revisions)
+            guard !Task.isCancelled, account == cloud.libraryRevision, request == searchRequest else { return }
+            searchResults = .init(request: request, hits: Dictionary(grouping: hits, by: \.noteID))
+        } catch {
+            guard !Task.isCancelled, account == cloud.libraryRevision, request == searchRequest else { return }
+            searchResults = .init(request: request, failure: error.localizedDescription)
+        }
+    }
+
+    private func openSearchHit(_ hit: ReaderNoteSearchHit, in note: ReaderPersonalNote) {
+        guard let revision = note.versions.first(where: { $0.id == hit.id.revisionID }) else { return }
+        changeSelection(note.id)
+        guard let editing = drafts.editors[note.id] else { return }
+        if let bytes = hit.sourceBytes(in: revision) {
+            let passage = ReaderCitedNote(revision: revision, sourceBytes: bytes)
+            if editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
+                ReaderMarkdownDocument(revision.markdown).visibleRange(overlapping: $0)
+            }) == nil {
+                savedSearchPassage = passage
+            } else {
+                editing.open(revision)
+                searchFocus = passage
+            }
+        } else {
+            editing.open(revision)
+            searchFocus = nil
+        }
+        compactColumn = .detail
     }
 
     private var selectedNotebook: UUID? {
@@ -424,7 +518,7 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
-            ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions)
+            ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus)
             .id(id)
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
@@ -469,6 +563,7 @@ struct ReaderPersonalNotesView: View {
 
     private func changeSelection(_ id: UUID?) {
         guard selection != id else { return }
+        searchFocus = nil
         if let selection { drafts.editors[selection]?.flush() }
         if let id, drafts.editors[id] == nil {
             guard let library, let note = notes.first(where: { $0.id == id }) else { return }
@@ -684,6 +779,13 @@ private struct ReaderNoteEditor: View {
     @State private var citationError: String?
     let editing: ReaderNoteEditing
     let versions: [ReaderNoteRevision]
+    let searchFocus: ReaderCitedNote?
+
+    private var searchPassage: ReaderCitedNote? {
+        guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }
+        return searchFocus
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
@@ -702,7 +804,9 @@ private struct ReaderNoteEditor: View {
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityIdentifier("NoteTitle")
                 if preview {
-                    ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID)
+                    ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
+                                          sourceFocus: searchPassage?.sourceRange)
+                        .id(searchPassage?.id)
                 } else {
                     TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown))
                         .font(.body.monospaced())
@@ -779,6 +883,9 @@ private struct ReaderNoteEditor: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(exportError ?? "")
+        }
+        .onChange(of: searchFocus?.id, initial: true) { _, id in
+            if id != nil { preview = true }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { editing.flush() }

@@ -1348,6 +1348,7 @@ final class ReaderDatabase {
 }
 
 extension ReaderDatabase {
+
     func latestClosedGeneration(for bookID: String) throws -> Int? {
         try withStatement("SELECT MAX(generation) FROM reader_book_closures WHERE book_id = ?1") { statement in
             try bind(bookID, at: 1, statement)
@@ -1710,6 +1711,8 @@ extension ReaderDatabase {
 }
 
 extension ReaderDatabase {
+    private static let noteSearchCorpus = "1:personal-notes"
+
     private func clearClosedSearchIndex(_ scope: ReaderBookGeneration, format: ReaderFormat) throws {
         let exists = try withStatement("SELECT 1 FROM sqlite_master WHERE name = 'reader_search_passages'") {
             sqlite3_step($0) == SQLITE_ROW
@@ -1747,6 +1750,10 @@ extension ReaderDatabase {
                     original BLOB NOT NULL,
                     normalized TEXT NOT NULL,
                     UNIQUE (corpus, unit, passage)
+                );
+                CREATE TABLE IF NOT EXISTS reader_note_search_revisions (
+                    unit INTEGER PRIMARY KEY,
+                    revision TEXT NOT NULL UNIQUE
                 );
                 CREATE VIRTUAL TABLE IF NOT EXISTS reader_search_words USING fts5(
                     normalized, content = 'reader_search_passages', content_rowid = 'id',
@@ -1791,28 +1798,32 @@ extension ReaderDatabase {
         try transaction {
             guard try !isClosed(.init(bookID: document.bookID, number: document.generation))
             else { throw ReaderFailure.missingBook }
-            try withStatement("INSERT OR IGNORE INTO reader_search_units (corpus, unit) VALUES (?1, ?2)") { statement in
-                try bind(document.key, at: 1, statement)
-                try bindSearchInteger(unit, at: 2, statement)
-                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
-            }
-            guard sqlite3_changes(connection) != 0 else { return }
-            try withStatement("""
-                INSERT INTO reader_search_passages (corpus, unit, passage, original, normalized)
-                VALUES (?1, ?2, ?3, ?4, ?5)
-                """) { statement in
-                try bind(document.key, at: 1, statement)
-                try bindSearchInteger(unit, at: 2, statement)
-                for (passage, text) in passages.enumerated() {
-                    try Task.checkCancellation()
-                    let normalized = ReaderSearchText.normalize(text)
-                    guard !normalized.isEmpty else { continue }
-                    try bindSearchInteger(passage, at: 3, statement)
-                    try bind(Data(text.utf8), at: 4, statement)
-                    try bind(normalized, at: 5, statement)
-                    guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK
-                    else { throw failure }
-                }
+            try writeSearchUnit(unit, passages: passages, corpus: document.key)
+        }
+    }
+
+    private func writeSearchUnit(_ unit: Int, passages: [String], corpus: String) throws {
+        try withStatement("INSERT OR IGNORE INTO reader_search_units (corpus, unit) VALUES (?1, ?2)") { statement in
+            try bind(corpus, at: 1, statement)
+            try bindSearchInteger(unit, at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        guard sqlite3_changes(connection) != 0 else { return }
+        try withStatement("""
+            INSERT INTO reader_search_passages (corpus, unit, passage, original, normalized)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            """) { statement in
+            try bind(corpus, at: 1, statement)
+            try bindSearchInteger(unit, at: 2, statement)
+            for (passage, text) in passages.enumerated() {
+                try Task.checkCancellation()
+                let normalized = ReaderSearchText.normalize(text)
+                guard !normalized.isEmpty else { continue }
+                try bindSearchInteger(passage, at: 3, statement)
+                try bind(Data(text.utf8), at: 4, statement)
+                try bind(normalized, at: 5, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK
+                else { throw failure }
             }
         }
     }
@@ -1826,6 +1837,98 @@ extension ReaderDatabase {
                            unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
         guard !query.isEmpty, limit > 0 else { return [] }
         try prepareSearchSchema()
+        var hits: [ReaderSearchHit] = []
+        try scanSearchPassages(query, corpus: document.key, unit: unit) { unit, passage, text in
+            hits += ReaderSearchText.hits(in: text, normalizedQuery: query, unit: unit, passage: passage,
+                                          limit: firstInPassage ? 1 : limit - hits.count)
+            return hits.count < limit
+        }
+        return hits
+    }
+
+    func searchPersonalNotes(_ query: String, revisions: [ReaderNoteRevision],
+                             visible: Set<UUID>) throws -> [ReaderNoteSearchHit] {
+        guard !query.isEmpty, !visible.isEmpty else { return [] }
+        try prepareSearchSchema()
+        return try transaction {
+            try execute("CREATE TEMP TABLE IF NOT EXISTS reader_note_search_scope (unit INTEGER PRIMARY KEY)")
+            try execute("DELETE FROM reader_note_search_scope")
+            let active = Set(revisions.map(\.id))
+            let units = try pruneNoteSearchRevisions(keeping: active)
+            var visibleUnits: [Int: ReaderNoteRevision] = [:]
+            try withStatement("INSERT INTO reader_note_search_scope (unit) VALUES (?1)") { scope in
+                for revision in revisions where visible.contains(revision.id) {
+                    try Task.checkCancellation()
+                    let unit = try units[revision.id] ?? indexNoteSearchRevision(revision)
+                    visibleUnits[unit] = revision
+                    try bindSearchInteger(unit, at: 1, scope)
+                    guard sqlite3_step(scope) == SQLITE_DONE, sqlite3_reset(scope) == SQLITE_OK else { throw failure }
+                }
+            }
+            var results: [ReaderNoteSearchHit] = []
+            var included = Set<ReaderNoteSearchHit.ID>()
+            try scanSearchPassages(query, corpus: Self.noteSearchCorpus, unit: nil, visibleNotesOnly: true) { unit, passage, text in
+                if let revision = visibleUnits[unit],
+                   let match = ReaderSearchText.hits(in: text, normalizedQuery: query, unit: unit, passage: passage, limit: 1).first,
+                   let hit = ReaderNoteSearchHit(match, revision: revision), included.insert(hit.id).inserted {
+                    results.append(hit)
+                }
+                return true
+            }
+            return results
+        }
+    }
+
+    private func pruneNoteSearchRevisions(keeping active: Set<UUID>) throws -> [UUID: Int] {
+        var units: [UUID: Int] = [:]
+        var retired: [Int] = []
+        try withStatement("SELECT unit, revision FROM reader_note_search_revisions") { statement in
+            while true {
+                try Task.checkCancellation()
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return
+                case SQLITE_ROW:
+                    let unit = Int(sqlite3_column_int64(statement, 0))
+                    if let id = text(statement, 1).flatMap(UUID.init(uuidString:)), active.contains(id) {
+                        units[id] = unit
+                    } else {
+                        retired.append(unit)
+                    }
+                default: throw failure
+                }
+            }
+        }
+        guard !retired.isEmpty else { return units }
+        try withStatement("DELETE FROM reader_note_search_revisions WHERE unit = ?1") { statement in
+            for unit in retired {
+                try Task.checkCancellation()
+                try bindSearchInteger(unit, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK else { throw failure }
+            }
+        }
+        for table in ["reader_search_passages", "reader_search_units"] {
+            try withStatement("""
+                DELETE FROM \(table) WHERE corpus = ?1 AND unit NOT IN (SELECT unit FROM reader_note_search_revisions)
+                """) { statement in
+                try bind(Self.noteSearchCorpus, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+        }
+        return units
+    }
+
+    private func indexNoteSearchRevision(_ revision: ReaderNoteRevision) throws -> Int {
+        let unit = try withStatement("INSERT INTO reader_note_search_revisions (revision) VALUES (?1)") { statement in
+            try bind(revision.id.uuidString, at: 1, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            return Int(sqlite3_last_insert_rowid(connection))
+        }
+        try writeSearchUnit(unit, passages: revision.searchPassages(), corpus: Self.noteSearchCorpus)
+        return unit
+    }
+
+    private func scanSearchPassages(_ query: String, corpus: String, unit: Int?, visibleNotesOnly: Bool = false,
+                                    visit: (Int, Int, String) -> Bool) throws {
         let longQuery = query.unicodeScalars.count >= 3
         let candidate = longQuery ? """
             id IN (
@@ -1840,31 +1943,29 @@ extension ReaderDatabase {
                     AND (?2 IS NULL OR candidate.unit = ?2)
             )
             """ : "instr(normalized, ?3) > 0"
-        let scope = unit == nil ? "?2 IS NULL" : "unit = ?2"
-        return try withStatement("""
+        let scope = visibleNotesOnly ? "unit IN (SELECT unit FROM reader_note_search_scope) AND ?2 IS NULL"
+            : unit == nil ? "?2 IS NULL" : "unit = ?2"
+        try withStatement("""
             SELECT unit, passage, original FROM reader_search_passages
             WHERE corpus = ?1 AND \(scope) AND \(candidate)
             ORDER BY unit, passage
             """) { statement in
-            try bind(document.key, at: 1, statement)
+            try bind(corpus, at: 1, statement)
             if let unit { try bindSearchInteger(unit, at: 2, statement) }
             try bind(longQuery ? ReaderSearchText.quotedFTS(query) : query, at: 3, statement)
-            var hits: [ReaderSearchHit] = []
-            while hits.count < limit {
+            while true {
                 try Task.checkCancellation()
                 switch sqlite3_step(statement) {
-                case SQLITE_DONE: return hits
+                case SQLITE_DONE: return
                 case SQLITE_ROW:
                     guard let original = data(statement, 2), let text = String(data: original, encoding: .utf8)
                     else { throw failure }
-                    hits += ReaderSearchText.hits(in: text, normalizedQuery: query,
-                                                  unit: Int(sqlite3_column_int64(statement, 0)),
-                                                  passage: Int(sqlite3_column_int64(statement, 1)),
-                                                  limit: firstInPassage ? 1 : limit - hits.count)
+                    if !visit(Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)), text) {
+                        return
+                    }
                 default: throw failure
                 }
             }
-            return hits
         }
     }
 

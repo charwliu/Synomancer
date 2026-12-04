@@ -1761,6 +1761,15 @@ actor ReaderLibrary {
         try personalNoteShelf().notes
     }
 
+    func searchPersonalNotes(_ query: String, visibleRevisions: Set<UUID>) throws -> [ReaderNoteSearchHit] {
+        try Task.checkCancellation()
+        let query = ReaderSearchText.normalize(query)
+        guard !query.isEmpty, !visibleRevisions.isEmpty else { return [] }
+        let database = try store()
+        let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
+        return try database.searchPersonalNotes(query, revisions: notes.flatMap(\.versions), visible: visibleRevisions)
+    }
+
     func personalNoteShelf() throws -> ReaderNoteShelf {
         let database = try store()
         let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
