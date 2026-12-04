@@ -19,6 +19,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
         case pdfOCR(fingerprint: String, pageID: String, regions: [CGRect])
         case pdfPosition(fingerprint: String, pageID: String, rect: CGRect?)
         case reflow(ReaderLocation)
+        case web(ReaderLocation)
         case note(ReaderAINoteAnchor)
     }
 
@@ -50,6 +51,12 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
             return location.publicationRevision.map(ReaderCloudMerge.isFingerprint) == true
                 && location.selector.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true
                 && location.quote.map { !$0.isEmpty && $0.utf8.count <= 24_576 } == true
+        case .web(let location):
+            return location.publicationRevision.map(ReaderCloudMerge.isFingerprint) == true
+                && location.selectorVersion == 1 && location.epubRangeEnd == nil && location.kf8Source == nil
+                && location.resource.map { !$0.isEmpty && $0.utf8.count <= 8192 } == true
+                && location.selector.map { $0.hasPrefix("epubcfi(") && $0.utf8.count <= 8192 } == true
+                && location.quote.map { !$0.isEmpty && $0.utf8.count <= 24_576 } == true
         case .note(let anchor):
             return anchor.isValid
         }
@@ -58,7 +65,7 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     func belongs(to source: ReaderAIConversationSource) -> Bool {
         switch (anchor, source) {
         case (.note(let anchor), .note(let id)): anchor.noteID == id
-        case (.pdf, .book), (.pdfOCR, .book), (.pdfPosition, .book), (.reflow, .book): true
+        case (.pdf, .book), (.pdfOCR, .book), (.pdfPosition, .book), (.reflow, .book), (.web, .book): true
         default: false
         }
     }

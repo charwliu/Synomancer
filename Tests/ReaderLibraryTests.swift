@@ -3094,6 +3094,8 @@ struct ReaderLibraryTests {
         try await checkViewportResume(in: root)
         try await checkVerticalPublicationLayout(in: root)
         try await checkFootnoteHistory(in: root)
+        try await checkWebExcerptCitation(in: root, fixedLayout: false)
+        try await checkWebExcerptCitation(in: root, fixedLayout: true)
         try await checkRubySearch(in: root)
         try await checkNativeRubySearch(in: root)
         try checkNativeRubyAccessibility(in: root)
@@ -6426,14 +6428,94 @@ struct ReaderLibraryTests {
     private final class OpenCapture: NSObject, WKScriptMessageHandler {
         var location: ReaderLocation?
         var restored: Bool?
+        var selection: ReaderLocation?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? String,
                   let event = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
-                  event["event"] as? String == "opened", let location = event["location"] else { return }
-            self.location = try? JSONDecoder().decode(ReaderLocation.self, from: JSONSerialization.data(withJSONObject: location))
-            restored = event["restored"] as? Bool
+                  let name = event["event"] as? String, name == "opened" || name == "selection" else { return }
+            let anchor = event["location"].flatMap { value -> ReaderLocation? in
+                guard JSONSerialization.isValidJSONObject(value) else { return nil }
+                return try? JSONDecoder().decode(ReaderLocation.self, from: JSONSerialization.data(withJSONObject: value))
+            }
+            if name == "opened" {
+                location = anchor
+                restored = event["restored"] as? Bool
+            } else {
+                selection = anchor
+            }
         }
+    }
+
+    @MainActor
+    private static func checkWebExcerptCitation(in root: URL, fixedLayout: Bool) async throws {
+        let paragraph = "<p id='quote'>Same <em>Café 🧾</em> across spans.</p>"
+        let layout = fixedLayout ? "Fixed" : "Reflowable"
+        let viewport = fixedLayout ? "<meta name='viewport' content='width=600,height=800' />" : ""
+        let markup = "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Chapter</title>\(viewport)</head><body>\(paragraph)</body></html>"
+        let file = try makeEPUB(in: root, name: "Web Excerpts \(layout)", chapterMarkup: markup, notesMarkup: markup,
+                                notesLinear: true, fixedLayout: fixedLayout)
+        let library = ReaderLibrary(root: root.appending(path: "Web Excerpt Library \(layout)"))
+        let book = try await library.importBook(from: file)
+        let capture = OpenCapture()
+        let browser = try await openPublicationFixture(file, revision: book.id, handler: capture)
+        let selected = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            await window.reader.navigate('location', 'notes.xhtml');
+            const doc = view.renderer.getContents().find(page => page.index === 1)?.doc;
+            const element = doc?.getElementById('quote');
+            if (!element) return false;
+            const range = doc.createRange();
+            range.selectNodeContents(element);
+            const selection = doc.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+            doc.dispatchEvent(new Event('selectionchange'));
+            return true;
+            """, in: nil, contentWorld: .page)
+        for _ in 0..<25 where capture.selection == nil { try await Task.sleep(for: .milliseconds(20)) }
+        guard selected as? Bool == true, let anchor = capture.selection, anchor.resource == "notes.xhtml" else {
+            throw ReaderFailure.storage("WebKit did not capture the selected quote from the second chapter.")
+        }
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(anchor))
+        let quote = "Same Café 🧾 across spans."
+        let read = try await browser.callAsyncJavaScript("return await window.reader.citationText(anchor)",
+                                                        arguments: ["anchor": encoded], in: nil, contentWorld: .page)
+        guard let cited = read as? [String: Any], cited["text"] as? String == quote, cited["index"] as? Int == 1 else {
+            throw ReaderFailure.storage("WebKit did not resolve the exact selection across inline elements.")
+        }
+        let target = ReaderAICitationTarget(label: "Section 2", anchor: .web(anchor), text: quote)
+        let excerpt = ReaderNoteExcerptDraft(book: book, revision: nil, target: target, quote: quote, annotationID: "web-mark")
+        let note = try await library.saveExcerpt(excerpt, comment: "", to: nil, title: "Web Excerpt", operation: UUID())
+        guard let saved = note.excerpts?.first?.draft, saved == excerpt else {
+            throw ReaderFailure.storage("The note did not retain the renderer-specific excerpt anchor.")
+        }
+        let edition = try await library.citedBookEdition(for: saved.citation)
+        precondition(edition.file.fingerprint == book.id)
+        let reopened = try await openPublicationFixture(file, revision: book.id)
+        let replay = try await reopened.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            const pageAt = index => view.renderer.getContents().find(page => page.index === index);
+            if (!pageAt(0)?.doc) return 'fixture did not open the first chapter';
+            if (await window.reader.goToCitation(anchor, 'changed quote')) return 'changed quote accepted';
+            const wrongChapter = { ...anchor, resource: 'chapter.xhtml' };
+            if (await window.reader.citationText(wrongChapter)) return 'chapter mismatch accepted';
+            const broken = { ...anchor, selector: 'epubcfi(/999/999)' };
+            if (await window.reader.citationText(broken)) return 'fell back to matching text';
+            if (!await window.reader.goToCitation(anchor, text)) return 'citation did not open';
+            const layer = pageAt(1)?.overlayer?.element;
+            if (!layer?.querySelector('rect')) return 'second chapter was not highlighted';
+            if (!await window.reader.goToCitation(anchor, text) || layer.childElementCount !== 1) return 'replay duplicated highlight';
+            return 'ok';
+            """, arguments: ["anchor": encoded, "text": quote], in: nil, contentWorld: .page)
+        guard replay as? String == "ok" else {
+            throw ReaderFailure.storage("Web citation replay failed: \(String(describing: replay))")
+        }
+        let wrongEdition = try await openPublicationFixture(file, revision: String(repeating: "f", count: 64))
+        let mismatch = try await wrongEdition.callAsyncJavaScript("return await window.reader.goToCitation(anchor, text)",
+            arguments: ["anchor": encoded, "text": quote], in: nil, contentWorld: .page)
+        precondition(mismatch as? Bool == false)
+        print("Web excerpts verified the \(layout.lowercased()) CFI range and highlighted the second chapter without retargeting repeated text")
     }
 
     @MainActor

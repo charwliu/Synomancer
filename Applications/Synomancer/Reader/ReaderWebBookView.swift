@@ -142,6 +142,13 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                        turnRight: session.turnFromEdge)
             }
         }
+        .overlay(alignment: .bottom) {
+            if isTabActive, session is ReaderWebSession, session.selectedLocation != nil, saveReaderNoteExcerpt != nil {
+                Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.bottom, 12)
+            }
+        }
     }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
@@ -179,7 +186,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 }
             }
             .disabled(session.selectedLocation == nil)
-            if saveReaderNoteExcerpt != nil, session is ReaderEPUBSession {
+            if saveReaderNoteExcerpt != nil {
                 Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
                     .disabled(session.selectedLocation == nil)
             }
@@ -493,7 +500,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                     }
                     .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
                     .contextMenu {
-                        if saveReaderNoteExcerpt != nil, session is ReaderEPUBSession {
+                        if saveReaderNoteExcerpt != nil {
                             Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
                         }
                         Button("Edit Note") {
@@ -524,12 +531,12 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private func saveExcerpt(mark: ReaderTextMark? = nil) {
-        guard isTabActive, let saveReaderNoteExcerpt, let native = session as? ReaderEPUBSession else { return }
+        guard isTabActive, let saveReaderNoteExcerpt else { return }
         Task {
             do {
                 let passage: ReaderAITextPassage?
-                if let mark { passage = try await native.excerptPassage(for: mark) }
-                else { passage = await native.aiSelectionPassage() }
+                if let mark { passage = try await session.excerptPassage(for: mark) }
+                else { passage = await session.aiSelectionPassage() }
                 guard !Task.isCancelled, let passage, let target = passage.citation else { throw ReaderNoteError.invalidExcerpt }
                 let draft = ReaderNoteExcerptDraft(book: book, revision: edition?.id, target: target, quote: passage.text,
                                                    annotationID: mark?.id)
@@ -623,6 +630,11 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         let excerpt: Match.Excerpt?
     }
 
+    private struct CitationText: Decodable {
+        let text: String
+        let index: Int
+    }
+
     private struct Message: Decodable {
         let event: String
         let toc: [Entry]?
@@ -682,10 +694,12 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private var openExternal: ((URL) -> Void)?
     private let library: ReaderLibrary
     private let readingLease: ReaderReadingLease?
+    private let readOnly: Bool
 
-    init(library: ReaderLibrary = .shared, readingLease: ReaderReadingLease? = nil) {
+    init(library: ReaderLibrary = .shared, readingLease: ReaderReadingLease? = nil, readOnly: Bool = false) {
         self.library = library
         self.readingLease = readingLease
+        self.readOnly = readOnly
     }
 
     private var edition: ReaderDerivedEPUB?
@@ -1100,7 +1114,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
                 }
                 var parameters: [String: Any] = ["format": (edition == nil ? book.format : .epub).rawValue, "size": edition?.file.bytes ?? book.bytes,
                                                  "position": position, "revision": edition?.file.fingerprint ?? book.id,
-                                                 "needsCover": edition == nil && book.coverPreview == nil]
+                                                 "needsCover": !readOnly && edition == nil && book.coverPreview == nil]
                 #if os(iOS)
                 parameters["pageCurl"] = UIDevice.current.userInterfaceIdiom == .pad
                 #endif
@@ -1116,10 +1130,10 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             progress = event.progress
             fixed = event.fixed ?? false
             ready = true
-            if let book, let units = event.searchUnits { indexSearchText(in: book, units: units) }
+            if !readOnly, let book, let units = event.searchUnits { indexSearchText(in: book, units: units) }
             if let location = event.location { updateLocation?(location, false, false) }
             if event.restored == true { didRestorePosition?() }
-            Task { await reloadMarks() }
+            if !readOnly { Task { await reloadMarks() } }
         case "selection":
             selectedLocation = event.location
         case "horizontal-overflow":
@@ -1194,6 +1208,53 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             arguments: ["selector": selector], in: nil, contentWorld: .page)
         guard self.browser === browser else { return nil }
         return value as? String
+    }
+
+    func aiSelectionPassage() async -> ReaderAITextPassage? {
+        guard let location = selectedLocation, let browser,
+              let passage = try? await captureCitation(location, in: browser),
+              selectedLocation == location else { return nil }
+        return passage
+    }
+
+    func excerptPassage(for mark: ReaderTextMark) async throws -> ReaderAITextPassage? {
+        guard let book, let browser, mark.bookID == book.id, (mark.libraryGeneration ?? 0) == book.generation.number else { return nil }
+        return try await captureCitation(mark.location, in: browser)
+    }
+
+    private func captureCitation(_ location: ReaderLocation, in browser: WKWebView) async throws -> ReaderAITextPassage? {
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
+        guard let cited = try await citationText(location, arguments: ["anchor": json], in: browser) else { return nil }
+        let label = String(localized: "Section \(cited.index + 1)")
+        let target = ReaderAICitationTarget(label: label, anchor: .web(location), text: cited.text)
+        return target.isValid ? .init(text: cited.text, citation: target) : nil
+    }
+
+    private func citationText(_ location: ReaderLocation, arguments: [String: Any], in browser: WKWebView) async throws -> CitationText? {
+        guard ready, location.publicationRevision == (edition?.file.fingerprint ?? book?.id) else { return nil }
+        let value = try await browser.callAsyncJavaScript("return await window.reader.citationText(anchor)",
+                                                           arguments: arguments, in: nil, contentWorld: .page)
+        guard !Task.isCancelled, self.browser === browser, let value, JSONSerialization.isValidJSONObject(value) else { return nil }
+        let data = try JSONSerialization.data(withJSONObject: value)
+        let cited = try JSONDecoder().decode(CitationText.self, from: data)
+        return (0..<1_000_000).contains(cited.index) && cited.text.utf8.count <= 32_768 ? cited : nil
+    }
+
+    func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
+        guard ready, target.isValid, case .web(let location) = target.anchor, let browser else { return false }
+        #if os(iOS)
+        cancelPageTurn()
+        #endif
+        do {
+            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
+            guard let cited = try await citationText(location, arguments: ["anchor": json], in: browser),
+                  target.matches(cited.text) else { return false }
+            let opened = try await browser.callAsyncJavaScript("return await window.reader.goToCitation(anchor, text)",
+                arguments: ["anchor": json, "text": cited.text], in: nil, contentWorld: .page)
+            return !Task.isCancelled && self.browser === browser && (opened as? Bool == true)
+        } catch {
+            return false
+        }
     }
 
     private func invoke(_ script: String, _ arguments: [String: Any]) {

@@ -695,7 +695,7 @@ actor ReaderLibrary {
         switch reference.target.anchor {
         case .pdf(let fingerprint, _), .pdfOCR(let fingerprint, _, _), .pdfPosition(let fingerprint, _, _):
             guard book.format == .pdf, fingerprint == edition.file.fingerprint else { throw ReaderAINoteCitationError.passageUnavailable }
-        case .reflow(let location):
+        case .reflow(let location), .web(let location):
             guard book.format != .pdf, location.publicationRevision == edition.file.fingerprint
             else { throw ReaderAINoteCitationError.passageUnavailable }
         case .note:

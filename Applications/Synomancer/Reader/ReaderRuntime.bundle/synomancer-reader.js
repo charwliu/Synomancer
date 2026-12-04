@@ -40,6 +40,7 @@ let nativePageCurl = false
 let pageTurnEffect = 'curl'
 let searchChapter
 let indexedSearchOverlay
+let citationOverlay
 const markColors = { yellow: '#efba29', green: '#54b581', blue: '#58a2e6', pink: '#e871a2' }
 
 function cleanMarkup(text, requestedType) {
@@ -283,10 +284,36 @@ function location(detail) {
     }
 }
 
+function textBoundaryRange(range) {
+    const { startContainer, startOffset, endContainer, endOffset } = range
+    if (startContainer.nodeType === Node.TEXT_NODE && endContainer.nodeType === Node.TEXT_NODE) return range
+    const root = range.commonAncestorContainer
+    const walker = (root.ownerDocument ?? root).createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION)
+    let start, end
+    const include = node => {
+        if (!range.intersectsNode(node)) return
+        const lower = node === startContainer ? startOffset : 0
+        const upper = node === endContainer ? endOffset : node.length
+        if (lower >= upper) return
+        start ??= { node, offset: lower }
+        end = { node, offset: upper }
+    }
+    if (root.nodeType === Node.TEXT_NODE || root.nodeType === Node.CDATA_SECTION_NODE) include(root)
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) include(node)
+    if (!start || !end) return null
+    const text = range.cloneRange()
+    text.setStart(start.node, start.offset)
+    text.setEnd(end.node, end.offset)
+    return text
+}
+
 function textSelection(document, index) {
     const selection = document.getSelection()
     if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return undefined
-    const range = selection.getRangeAt(0)
+    // CFIs carry offsets on text nodes. An element with an ID can otherwise
+    // lose its child offsets when the same DOM range is resolved later.
+    const range = textBoundaryRange(selection.getRangeAt(0))
+    if (!range) return undefined
     const excerpt = selectionExcerpt(rangeText(range))
     if (!excerpt.quote) return undefined
     const prefix = excerptSlice(range.startContainer.nodeValue, Math.max(0, range.startOffset - 72), range.startOffset)
@@ -436,6 +463,32 @@ function verifiedRange(doc, structural, position) {
 async function sectionDocument(index) {
     return reader.renderer.getContents().find(item => item.index === index)?.doc
         ?? book.sections[index].createDocument?.()
+}
+
+function citationStructure(position) {
+    if (!ready || position?.publicationRevision !== publicationRevision || position.selectorVersion !== 1
+        || typeof position.selector !== 'string' || !position.selector.startsWith('epubcfi(')
+        || !position.quote || position.epubRangeEnd || position.kf8Source) return null
+    const structural = reader.resolveNavigation(position.selector)
+    const section = book.sections[structural?.index]
+    if (!section || String(section.id) !== position.resource || (section.spineID ?? null) !== (position.spineID ?? null)) return null
+    return structural
+}
+
+function citationRange(doc, structural, position) {
+    const range = verifiedRange(doc, structural, position)
+    return range && !range.collapsed && reader.getCFI(structural.index, range) === position.selector ? range : null
+}
+
+async function citationText(position) {
+    const structural = citationStructure(position)
+    if (!structural) return null
+    const doc = await sectionDocument(structural.index).catch(() => null)
+    if (!doc || !ready || position.publicationRevision !== publicationRevision) return null
+    const range = citationRange(doc, structural, position)
+    if (!range) return null
+    const text = rangeText(range)
+    return text.length <= 32768 && new TextEncoder().encode(text).length <= 32768 ? { text, index: structural.index } : null
 }
 
 // Read offscreen chapters without navigating or changing the user's selection.
@@ -994,6 +1047,52 @@ window.reader = {
         if (typeof resolved?.anchor !== 'function') return null
         const content = reader.renderer.getContents().find(item => item.index === resolved.index)
         return (content?.doc ? resolved.anchor(content.doc)?.toString() : null) ?? null
+    },
+    citationText,
+    async goToCitation(position, text) {
+        const ticket = ++anchorTicket
+        const before = navigationVersion
+        await appearanceQueue.catch(() => {})
+        const structural = citationStructure(position)
+        if (!structural || typeof text !== 'string' || !text.trim() || (await citationText(position))?.text !== text) return false
+        return queueNavigation(async () => {
+            if (ticket !== anchorTicket || before !== navigationVersion) return false
+            const origin = lastLocation
+            prepareJump()
+            const navigating = navigationVersion
+            const isCurrent = () => ticket === anchorTicket && navigating === navigationVersion
+            const { index } = structural
+            silentJumps.add(navigating)
+            let landed
+            try {
+                await reader.renderer.goTo({
+                    index,
+                    anchor: doc => {
+                        if (!isCurrent() || !doc) return null
+                        const range = citationRange(doc, structural, position)
+                        if (!range || rangeText(range) !== text) return null
+                        landed = range
+                        return range
+                    },
+                })
+                if (!isCurrent()) return false
+                const page = reader.renderer.getContents().find(item => item.index === index)
+                if (!landed || page?.doc !== landed.startContainer.ownerDocument || !page.overlayer) {
+                    const previous = origin?.selector && reader.resolveNavigation(navigationTarget(origin))
+                    if (previous) await reader.renderer.goTo(previous)
+                    return false
+                }
+                const key = 'reader-citation'
+                citationOverlay?.remove(key)
+                page.overlayer.add(key, landed, Overlayer.highlight, { color: markColors.yellow })
+                citationOverlay = page.overlayer
+                reader.history.pushState(position.selector)
+                announceLocation(false)
+                return true
+            } finally {
+                silentJumps.delete(navigating)
+            }
+        })
     },
     setMarks(values) {
         if (!ready) return

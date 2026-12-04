@@ -13,6 +13,7 @@ struct ReaderCitedEditionView: View {
     private enum Content {
         case pdf(ReaderCitedPDFView, ReaderReadingLease)
         case reflow(URL, ReaderEPUBSession)
+        case web(URL, ReaderWebSession)
     }
 
     let presentation: ReaderCitedEditionPresentation
@@ -45,6 +46,8 @@ struct ReaderCitedEditionView: View {
                     switch content {
                     case .pdf(let view, _): view
                     case .reflow(let file, let session):
+                        ReaderCitedReflowView(presentation: presentation, file: file, session: session)
+                    case .web(let file, let session):
                         ReaderCitedReflowView(presentation: presentation, file: file, session: session)
                     }
                 } else if let error {
@@ -117,6 +120,8 @@ struct ReaderCitedEditionView: View {
                 let view = try ReaderCitedPDFView(document: document, fingerprint: edition.file.fingerprint,
                                                   pages: pages, target: presentation.reference.target)
                 content = .pdf(view, lease)
+            } else if case .web = presentation.reference.target.anchor {
+                content = .web(file, ReaderWebSession(library: library, readingLease: lease, readOnly: true))
             } else {
                 content = .reflow(file, ReaderEPUBSession(library: library, readingLease: lease, readOnly: true))
             }
@@ -126,15 +131,15 @@ struct ReaderCitedEditionView: View {
     }
 }
 
-private struct ReaderCitedReflowView: View {
+private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
     let presentation: ReaderCitedEditionPresentation
     let file: URL
-    let session: ReaderEPUBSession
+    let session: Session
     @State private var verified = false
     @State private var validationFailed = false
 
     var body: some View {
-        ReaderEPUBReadingSurface(session: session, acceptsArrows: verified, pageMode: true)
+        session.readingSurface(acceptsArrows: verified, pageMode: true)
             .opacity(verified ? 1 : 0)
             .accessibilityHidden(!verified)
             .overlay {
@@ -148,7 +153,11 @@ private struct ReaderCitedReflowView: View {
                 }
             }
             .task {
-                guard case .reflow(let location) = presentation.reference.target.anchor else { return }
+                let location: ReaderLocation
+                switch presentation.reference.target.anchor {
+                case .reflow(let anchor), .web(let anchor): location = anchor
+                default: return
+                }
                 let source = presentation.edition
                 let derived: ReaderDerivedEPUB?
                 if case .epub(let edition) = source.content { derived = edition }

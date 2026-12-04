@@ -77,6 +77,7 @@ protocol ReaderReflowSession: AnyObject {
     func relocateTextMark(_ mark: ReaderTextMark)
     func selectionText(_ selector: String) async -> String?
     func aiSelectionPassage() async -> ReaderAITextPassage?
+    func excerptPassage(for mark: ReaderTextMark) async throws -> ReaderAITextPassage?
     func aiCurrentText() -> ReaderAICurrentText?
     func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage]
     func aiSummarySource() -> ReaderAIBookSummary.Source?
