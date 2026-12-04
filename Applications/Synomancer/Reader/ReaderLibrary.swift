@@ -665,6 +665,45 @@ actor ReaderLibrary {
         return url
     }
 
+    func citedBookEdition(for reference: ReaderAINoteReference) throws -> ReaderCitedBookEdition {
+        guard case .book(let scope, let revisionID) = reference.source, reference.source.isValid,
+              let book = try store().read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.removedAt == nil, try !store().isClosed(scope)
+        else { throw ReaderAINoteCitationError.sourceUnavailable }
+        let content: ReaderCitedBookEdition.Content
+        if let revisionID {
+            if book.format == .pdf {
+                let matches = try pdfRevisions(for: book.id).filter { $0.id.lowercased() == revisionID }
+                guard matches.count == 1, let revision = matches.first else { throw ReaderAINoteCitationError.editionUnavailable }
+                content = .pdf(revision)
+            } else if book.format == .azw3 {
+                let matches = try derivedEPUBs(for: scope).filter { $0.id.lowercased() == revisionID }
+                guard matches.count == 1, let edition = matches.first else { throw ReaderAINoteCitationError.editionUnavailable }
+                content = .epub(edition)
+            } else {
+                throw ReaderAINoteCitationError.editionUnavailable
+            }
+        } else {
+            content = .original
+        }
+        let edition = ReaderCitedBookEdition(book: book, content: content)
+        guard reference.target.isValid else { throw ReaderAINoteCitationError.passageUnavailable }
+        switch reference.target.anchor {
+        case .pdf(let fingerprint, _), .pdfOCR(let fingerprint, _, _):
+            guard book.format == .pdf, fingerprint == edition.file.fingerprint else { throw ReaderAINoteCitationError.passageUnavailable }
+        case .reflow(let location):
+            guard book.format != .pdf, location.publicationRevision == edition.file.fingerprint
+            else { throw ReaderAINoteCitationError.passageUnavailable }
+        }
+        return edition
+    }
+
+    @concurrent
+    static func verifyCitedBookFile(_ url: URL, identity: ReaderFileIdentity) async throws {
+        let (fingerprint, size) = try hashBookFile(url)
+        guard fingerprint == identity.fingerprint, size == identity.bytes else { throw ReaderAINoteCitationError.invalidFile }
+    }
+
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
                          expectedGeneration: Int = 0)
         throws -> ReaderPDFRevision {

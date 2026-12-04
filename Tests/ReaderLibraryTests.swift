@@ -2085,7 +2085,69 @@ struct ReaderLibraryTests {
         precondition(shifted.aiAnswerBlocks?.map(\.operation) == aiBlocks.map(\.operation) &&
                      shifted.aiAnswerBlocks?[0].noteBytes.lowerBound == "New paragraph\n\n".utf8.count)
         try await checkConcurrentNoteAppends(in: root)
+        try await checkHistoricalPDFCitation(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    private static func checkHistoricalPDFCitation(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Historical PDF Citation"))
+        func makePDF(_ name: String, paragraphs: [String]) -> URL {
+            let file = root.appending(path: name)
+            var bounds = CGRect(x: 0, y: 0, width: 350, height: 250)
+            let pdf = CGContext(file as CFURL, mediaBox: &bounds, nil)!
+            for paragraph in paragraphs {
+                pdf.beginPDFPage(nil)
+                pdf.textPosition = CGPoint(x: 40, y: 195)
+                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: paragraph)), pdf)
+                pdf.endPDFPage()
+            }
+            pdf.closePDF()
+            return file
+        }
+        let oldFile = makePDF("Historical Original.pdf", paragraphs: ["Front page", "Only on the deleted page."])
+        let book = try await library.importBook(from: oldFile)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let oldRevision = try await library.savePDFRevision(from: oldFile, bookID: book.id, expectedParent: nil, pages: pages)
+        let latestFile = makePDF("Historical Updated.pdf", paragraphs: ["Replacement front page"])
+        let latest = try await library.savePDFRevision(from: latestFile, bookID: book.id, expectedParent: oldRevision.id,
+                                                       pages: Array(pages.prefix(1)))
+        guard let document = PDFDocument(url: oldFile),
+              let passage = ReaderAIPDFCitation.currentPage(in: document, index: 1, fingerprint: oldRevision.file.fingerprint,
+                                                           pageIDs: pages)?.passage,
+              let target = passage.citation else {
+            throw ReaderFailure.storage("Could not capture the historical PDF page in the fixture.")
+        }
+        let reference = ReaderAINoteReference(id: UUID(), number: 1, answerBytes: 0..<6,
+                                             source: .book(book.generation, revision: oldRevision.id.lowercased()), target: target)
+        let resolved = try await library.citedBookEdition(for: reference)
+        guard resolved.content == .pdf(oldRevision), !resolved.isCurrent, resolved.book.pdfRevisionID == latest.id else {
+            throw ReaderFailure.storage("The citation did not resolve to the historical PDF revision.")
+        }
+        let managed = try await library.file(for: oldRevision)
+        try await ReaderLibrary.verifyCitedBookFile(managed, identity: resolved.file)
+        guard let reopened = PDFDocument(url: managed),
+              let selection = ReaderAIPDFCitation.resolve(target, in: reopened, fingerprint: resolved.file.fingerprint,
+                                                          pageIDs: oldRevision.pages),
+              selection.pages.map({ reopened.index(for: $0) }) == [1],
+              ReaderPDFTranslation.text(for: selection) == passage.text else {
+            throw ReaderFailure.storage("The historical PDF did not restore the captured page and text.")
+        }
+        do {
+            try await ReaderLibrary.verifyCitedBookFile(latestFile, identity: resolved.file)
+            preconditionFailure("A different file was accepted for the historical PDF revision")
+        } catch ReaderAINoteCitationError.invalidFile {}
+        let wrong = ReaderAINoteReference(id: reference.id, number: 1, answerBytes: reference.answerBytes,
+                                         source: .book(book.generation, revision: latest.id.lowercased()), target: target)
+        do {
+            _ = try await library.citedBookEdition(for: wrong)
+            preconditionFailure("A deleted page was mapped onto a newer PDF revision")
+        } catch ReaderAINoteCitationError.passageUnavailable {}
+        try await library.setRemoved(true, for: book.id)
+        do {
+            _ = try await library.citedBookEdition(for: reference)
+            preconditionFailure("A citation reopened a deleted library book")
+        } catch ReaderAINoteCitationError.sourceUnavailable {}
+        print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
     }
 
     private static func checkConcurrentNoteAppends(in root: URL) async throws {
@@ -3679,6 +3741,16 @@ struct ReaderLibraryTests {
                                                     revision: revision, spineID: "chapter", sectionCount: 1, label: "Second section")!
         precondition(!currentText.scope.isPartial && currentText.passage.text == "Two \(passage) then.")
         precondition(currentText.passage.citation?.reflowRange(in: chapter, revision: revision) == subsection)
+        var mismatchedAnchor = ReaderEPUBAnchor.location(in: chapter, range: secondRange, revision: revision,
+                                                        spineID: "chapter", sectionCount: 1)!
+        mismatchedAnchor.selector = "epubcfi(/999/999)"
+        mismatchedAnchor.prefix = "Two"
+        mismatchedAnchor.suffix = "then."
+        let mismatchedCitation = ReaderAICitationTarget(label: "Second occurrence", anchor: .reflow(mismatchedAnchor), text: passage)
+        guard ReaderEPUBAnchor.resolve(mismatchedAnchor, in: chapter, revision: revision) == secondRange,
+              mismatchedCitation.reflowRange(in: chapter, revision: revision, requiringExactAnchor: true) == nil else {
+            throw ReaderFailure.storage("A citation must require the saved anchor even when quote search finds the passage.")
+        }
         let longText = String(repeating: "👩‍💻", count: 1_500)
         let currentSectionFile = try makeEPUB(in: root, name: "Current section",
                                               chapterMarkup: "<html><body><p>\(longText) Friday \(longText)</p></body></html>")
@@ -3697,6 +3769,7 @@ struct ReaderLibraryTests {
                                                  spineID: "chapter", sectionCount: 1)!
         let cite = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: passage)
         precondition(cite.reflowRange(in: chapter, revision: revision) == secondRange)
+        precondition(cite.reflowRange(in: chapter, revision: revision, requiringExactAnchor: true) == secondRange)
         precondition(cite.reflowRange(in: chapter, revision: String(repeating: "b", count: 64)) == nil)
         let mismatch = ReaderAICitationTarget(label: "Chapter", anchor: .reflow(location), text: "A different passage")
         precondition(mismatch.reflowRange(in: chapter, revision: revision) == nil)
@@ -6340,6 +6413,18 @@ struct ReaderLibraryTests {
         try await restored.selectEdition(nil, for: selected)
         let switched = try await restored.snapshot().books.first { $0.id == kindle.id }
         precondition(switched?.epubRevisionID == nil && switched?.preferredEditionID == kindle.id)
+        let native = try ReaderEPUBPackage(file: restoredURL)
+        let chapter = try native.chapter(at: 0)
+        let cited = ReaderAICurrentText.reflow(in: chapter, within: 0..<chapter.text.length, at: 0,
+                                              revision: edition.file.fingerprint, spineID: native.spine[0].resource.id,
+                                              sectionCount: native.spine.count, label: "Converted chapter")!.passage
+        let reference = ReaderAINoteReference(id: UUID(), number: 1, answerBytes: 0..<6,
+                                             source: .book(kindle.generation, revision: edition.id.lowercased()), target: cited.citation!)
+        let historical = try await restored.citedBookEdition(for: reference)
+        precondition(historical.content == .epub(edition) && !historical.isCurrent)
+        try await ReaderLibrary.verifyCitedBookFile(restoredURL, identity: historical.file)
+        precondition(reference.target.reflowRange(in: chapter, revision: historical.file.fingerprint,
+                                                 requiringExactAnchor: true) != nil)
         try await restored.setRemoved(true, for: kindle.id)
         try await restored.closeDeletedBook(kindle.generation)
         try await restored.drainClosedFileCleanup()

@@ -50,10 +50,12 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
 
     func matches(_ text: String) -> Bool { digest == Self.digest(text) }
 
-    func reflowRange(in chapter: ReaderEPUBChapter, revision: String) -> Range<Int>? {
+    func reflowRange(in chapter: ReaderEPUBChapter, revision: String, requiringExactAnchor: Bool = false) -> Range<Int>? {
         guard case .reflow(let location) = anchor,
               location.publicationRevision == revision, location.resource == chapter.reference.path,
-              let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision), !range.isEmpty,
+              let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision,
+                                                   requiringExactAnchor: requiringExactAnchor),
+              !range.isEmpty,
               matches((chapter.text.string as NSString).substring(with: NSRange(range))) else { return nil }
         return range
     }

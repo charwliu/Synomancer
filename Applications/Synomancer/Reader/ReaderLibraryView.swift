@@ -107,6 +107,7 @@ struct ReaderLibraryView: View {
     @State private var bookAI = ReaderBookAIWorkspace()
     @State private var answerNoteWriter = ReaderLibraryView.makeAnswerNoteWriter()
     @State private var noteCitationRequest: ReaderAINoteCitationRequest?
+    @State private var citedEdition: ReaderCitedEditionPresentation?
     @State private var revisionWrites = ReaderPDFRevisionWrites()
     @State private var filter: Shelf? = .all
     @State private var selectingBooks = false
@@ -266,6 +267,7 @@ struct ReaderLibraryView: View {
             bookAI = ReaderBookAIWorkspace()
             answerNoteWriter = Self.makeAnswerNoteWriter()
             noteCitationRequest = nil
+            citedEdition = nil
             snapshot = ReaderLibrarySnapshot()
             snapshotLibrary = nil
             selectingBooks = false
@@ -294,6 +296,9 @@ struct ReaderLibraryView: View {
             }
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
+        .sheet(item: $citedEdition) { presentation in
+            ReaderCitedEditionView(presentation: presentation)
+        }
         .sheet(isPresented: $showingRecoveredNotes) { ReaderRecoveredNotesView() }
         .alert("Library", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK", role: .cancel) { error = nil }
@@ -882,22 +887,22 @@ struct ReaderLibraryView: View {
     }
 
     private func openNoteCitation(_ reference: ReaderAINoteReference) async throws {
-        guard case .book(let scope, let revision) = reference.source, let snapshotLibrary,
-              let account = snapshotRevision, account == cloud.libraryRevision else {
+        guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderAINoteCitationError.sourceUnavailable
         }
-        guard let state = try await snapshotLibrary.readingState(for: scope.bookID),
-              state.book.generation == scope, state.book.removedAt == nil,
-              account == cloud.libraryRevision else { throw ReaderAINoteCitationError.sourceUnavailable }
-        let active = state.book.format == .pdf ? state.book.pdfRevisionID : state.book.epubRevisionID
-        guard active?.lowercased() == revision else { throw ReaderAINoteCitationError.editionChanged }
+        let edition = try await snapshotLibrary.citedBookEdition(for: reference)
+        guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        if !edition.isCurrent {
+            citedEdition = .init(edition: edition, reference: reference, library: snapshotLibrary, account: account)
+            return
+        }
         let id = UUID()
         noteCitationRequest = ReaderAINoteCitationRequest(id: id, reference: reference) { opened in
             guard noteCitationRequest?.id == id, account == cloud.libraryRevision else { return }
             noteCitationRequest = nil
             if !opened { error = ReaderAINoteCitationError.passageUnavailable.localizedDescription }
         }
-        readingTabs.open(state.book)
+        readingTabs.open(edition.book)
     }
 
     private func askToDelete(_ books: [ReaderBook]) {

@@ -43,7 +43,8 @@ enum ReaderEPUBAnchor {
         return true
     }
 
-    static func resolve(_ anchor: ReaderLocation, in chapter: ReaderEPUBChapter, revision: String) -> Range<Int>? {
+    static func resolve(_ anchor: ReaderLocation, in chapter: ReaderEPUBChapter, revision: String,
+                        requiringExactAnchor: Bool = false) -> Range<Int>? {
         guard anchor.epubRangeEnd == nil else { return nil }
         let original = anchor.publicationRevision == nil || anchor.publicationRevision == revision
         let quote = normalize(anchor.quote ?? "")
@@ -60,7 +61,8 @@ enum ReaderEPUBAnchor {
             }
             if let structural, verifies(structural, in: text, anchor: anchor, quote: quote) { return structural }
         }
-        guard !quote.isEmpty, anchor.quoteExtent != nil || anchor.quote?.utf16.count != legacyLimit else { return nil }
+        guard !requiringExactAnchor, !quote.isEmpty,
+              anchor.quoteExtent != nil || anchor.quote?.utf16.count != legacyLimit else { return nil }
         guard let range = uniqueMatch(quote, in: chapter.text.string, anchor: anchor) else { return nil }
         // A saved viewport is a point. Its quote is a hint for finding that point.
         return anchor.progression != nil || anchor.sectionProgression != nil ? range.lowerBound..<range.lowerBound : range

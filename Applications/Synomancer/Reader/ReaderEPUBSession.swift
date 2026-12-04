@@ -75,6 +75,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private let library: ReaderLibrary
     private let readingLease: ReaderReadingLease?
+    private let readOnly: Bool
     private var package: (any ReaderReflowPublication)?
     private var book: ReaderBook?
     private var revision = ""
@@ -110,9 +111,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
 
-    init(library: ReaderLibrary, readingLease: ReaderReadingLease?) {
+    init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
         self.library = library
         self.readingLease = readingLease
+        self.readOnly = readOnly
     }
 
     @concurrent
@@ -223,8 +225,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             self.chapter = chapter
             rebuild()
-            openIndex(package, book: book, format: format)
-            await reloadMarks()
+            if !readOnly {
+                openIndex(package, book: book, format: format)
+                await reloadMarks()
+            }
         } catch {
             if !Task.isCancelled, id == sessionID { self.error = error.localizedDescription }
         }
@@ -250,7 +254,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 ready = true
                 if exactOpeningPosition { didRestorePosition?() }
                 didRestorePosition = nil
-                Task { await reloadMarks() }
+                if !readOnly { Task { await reloadMarks() } }
             }
             publish(reading: reading)
             if spread == nil { loadCompanionIfNeeded(plan, for: address.section, package: package) }
@@ -1263,7 +1267,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
         guard ready, target.isValid, case .reflow(let location) = target.anchor,
-              location.publicationRevision == revision, let index = section(for: location) else { return false }
+              location.publicationRevision == revision, let index = section(for: location),
+              !readOnly || location.spineID == package?.spine[index].resource.id else { return false }
         cancelNavigation()
         let token = navigationID
         do {
@@ -1280,8 +1285,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             let chapter = try await chapter(for: index)
             guard token == navigationID, !Task.isCancelled,
-                  let range = target.reflowRange(in: chapter, revision: revision),
-                  let address = resolved(location, in: chapter) else { return false }
+                  let range = target.reflowRange(in: chapter, revision: revision, requiringExactAnchor: readOnly) else { return false }
+            let address = Address(section: index, offset: range.lowerBound)
             let result = try await move(to: address, chapter: chapter, token: token, recordHistory: true, reading: false)
             guard result != nil, token == navigationID, !Task.isCancelled else { return false }
             selection = range

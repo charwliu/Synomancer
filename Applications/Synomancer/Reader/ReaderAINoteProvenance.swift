@@ -9,6 +9,53 @@ struct ReaderAINoteReference: Codable, Equatable, Identifiable, Sendable {
     let target: ReaderAICitationTarget
 }
 
+struct ReaderCitedBookEdition: Equatable, Sendable {
+    enum Content: Equatable, Sendable {
+        case original
+        case pdf(ReaderPDFRevision)
+        case epub(ReaderDerivedEPUB)
+    }
+
+    let book: ReaderBook
+    let content: Content
+
+    var file: ReaderFileIdentity {
+        switch content {
+        case .original: ReaderFileIdentity(book)
+        case .pdf(let revision): revision.file
+        case .epub(let edition): edition.file
+        }
+    }
+
+    var revisionID: String? {
+        switch content {
+        case .original: nil
+        case .pdf(let revision): revision.id
+        case .epub(let edition): edition.id
+        }
+    }
+
+    var isCurrent: Bool {
+        let current = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
+        return current?.lowercased() == revisionID?.lowercased()
+    }
+}
+
+enum ReaderAINoteCitationError: LocalizedError {
+    case sourceUnavailable, editionUnavailable, fileUnavailable, invalidFile, protectedPDF, passageUnavailable
+
+    var errorDescription: String? {
+        switch self {
+        case .sourceUnavailable: String(localized: "The cited book is unavailable.")
+        case .editionUnavailable: String(localized: "The cited version is missing from this library.")
+        case .fileUnavailable: String(localized: "The cited version could not be downloaded. Try again when connected to iCloud.")
+        case .invalidFile: String(localized: "The file does not match the cited version.")
+        case .protectedPDF: String(localized: "PDF permissions prevent verifying the cited text.")
+        case .passageUnavailable: String(localized: "The original passage could not be verified in this version.")
+        }
+    }
+}
+
 struct ReaderAINoteAnswerBlock: Codable, Equatable, Identifiable, Sendable {
     let operation: UUID
     var noteBytes: Range<Int>
