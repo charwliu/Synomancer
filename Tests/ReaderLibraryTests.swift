@@ -2660,8 +2660,42 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         try checkAIAnswerSource()
+        checkAIQuestionBoundaries()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkAIQuestionBoundaries() {
+        let notePrefix = String(repeating: "甲", count: 12_000)
+        var source = ReaderAISource(title: "独立来源", noteMarkdown: notePrefix + "未发送笔记末尾")
+        let selection = String(repeating: "👩‍💻", count: 6_000)
+        let history = (0..<6).map { index in
+            ReaderAIQuestion.PriorTurn(question: "旧问题 \(index)", excerpt: index.isMultiple(of: 2) ? "旧选区 \(index)" : nil,
+                                       answer: "旧回答 \(index)" + String(repeating: "乙", count: 4_000))
+        }
+        let request = ReaderAIQuestion(source: source, question: "  当前问题 \n", selection: selection + "未发送选区末尾", history: history)!
+        source.noteMarkdown = "预览显示后修改的笔记"
+        precondition(request.question == "当前问题" && request.sourceText == .selection(characters: 6_000))
+        precondition(request.excerpt?.utf8.elementsEqual(selection.utf8) == true)
+        precondition(request.previousTurns == 4 && request.previousExcerpts == 2)
+        precondition(request.messages.map(\.role) == ["system", "user", "assistant", "user", "assistant",
+                                                      "user", "assistant", "user", "assistant", "user"])
+        precondition(!request.messages[0].content.contains("独立来源") && request.messages.last!.content.contains("Note: 独立来源"))
+        precondition(request.messages[2].content.count == 4_000)
+        let sent = request.messages.map(\.content).joined()
+        for excluded in ["旧问题 0", "旧问题 1", "未发送选区末尾", "未发送笔记末尾", "预览显示后修改的笔记"] {
+            precondition(!sent.contains(excluded))
+        }
+        let note = ReaderAIQuestion(source: .init(title: "笔记", noteMarkdown: notePrefix + "截断"), question: "Q", selection: nil, history: [])!
+        precondition(note.sourceText == .note(characters: 12_000) && note.excerpt == notePrefix
+                     && !note.messages.last!.content.contains("截断"))
+
+        precondition(ReaderAIPDFAccess(isEncrypted: nil, isLocked: false, allowsCopying: false) == .needsDocument)
+        precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: true, allowsCopying: false) == .locked)
+        precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: false, allowsCopying: false) == .copyingRestricted)
+        precondition(ReaderAIPDFAccess(isEncrypted: true, isLocked: false, allowsCopying: true) == .localOnly)
+        precondition(ReaderAIPDFAccess(isEncrypted: false, isLocked: false, allowsCopying: true) == .unrestricted)
+        print("Reader AI questions froze disclosed passages and history, and classified PDF access before sending")
     }
 
     private static func checkAIAnswerSource() throws {

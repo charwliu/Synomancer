@@ -4,7 +4,7 @@ enum ChatGenerationService {
     @MainActor static func generate(modelID: String, provider: ModelProvider, messages: [LocalChatMessage],
                                    preferences: UserDefaults = .standard, openAIServiceID: String? = nil,
                                    readOpenAIKey: (String) throws -> String = { try ChatSecrets.read($0) }, temperature: Float? = nil,
-                                   maxLocalTokens: Int = 2048,
+                                   maxLocalTokens: Int = 2048, reuseLocalPromptCache: Bool = true,
                                    onProgress: @escaping @Sendable (String, Double?) -> Void = { _, _ in },
                   onUpdate: @escaping @Sendable (String, Int) -> Void) async throws -> LocalChatResult {
         switch provider {
@@ -13,7 +13,8 @@ enum ChatGenerationService {
             return try await LocalChatService.shared.generate(modelID: modelID, messages: messages, cache: cache,
                 temperature: temperature ?? Float(preferences.object(forKey: LocalQwenMTP.temperatureKey) as? Double ?? 0.6),
                 maxTokens: maxLocalTokens,
-                useMTP: preferences.object(forKey: LocalQwenMTP.enabledKey) as? Bool ?? true, frameReasoning: true, onProgress: onProgress, onUpdate: onUpdate)
+                useMTP: preferences.object(forKey: LocalQwenMTP.enabledKey) as? Bool ?? true, frameReasoning: true,
+                reusePromptCache: reuseLocalPromptCache, onProgress: onProgress, onUpdate: onUpdate)
         case .gemini:
             let configuration = try GeminiConfiguration.load(in: preferences)
             return try await OpenAIChatService.shared.generate(modelID: modelID, messages: messages,

@@ -21,7 +21,7 @@ struct ReaderAIAnswerSaveView: View {
 
     enum TitleModel {
         case local(String)
-        case external(ReaderAIAnswerTitleGenerator.ExternalModel)
+        case external(ReaderAIExternalModel)
     }
 
     let answer: ReaderAIAnswer
@@ -97,7 +97,7 @@ struct ReaderAIAnswerSaveView: View {
         }
         .task(id: remoteRequest) {
             guard isNewNote, !saving, remoteRequest != nil, case .external(let model) = titleModel else { return }
-            await title.generate { try await model.generate(markdown: answer.markdown) }
+            await title.generate { try await ReaderAIAnswerTitleGenerator.generateRemotely(markdown: answer.markdown, model: model) }
         }
         .onDisappear { title.cancel() }
         .interactiveDismissDisabled(saving)

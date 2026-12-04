@@ -2,68 +2,9 @@ import Foundation
 
 @MainActor
 enum ReaderAIAnswerTitleGenerator {
-    @MainActor
-    struct ExternalModel {
-        private enum Service {
-            case openAI(String)
-            case gemini
-        }
-
-        let displayName: String
-        let endpoint: URL
-        private let modelID: String
-        private let service: Service
-
-        init?(model: LanguageModelSD, preferences: UserDefaults = .standard) throws {
-            let baseURL: URL
-            let useResponses: Bool
-            let serviceName: String
-            switch model.provider {
-            case .openai:
-                let id = model.openAIServiceID ?? OpenAIService.legacyID
-                guard let settings = try OpenAIServices.load(in: preferences).first(where: { $0.id == id }),
-                      settings.enabled else { return nil }
-                baseURL = try OpenAIConfiguration.normalizedBaseURL(settings.baseURL)
-                useResponses = settings.useResponses
-                serviceName = settings.name
-                service = .openAI(id)
-            case .gemini:
-                guard preferences.bool(forKey: "geminiEnabled") else { return nil }
-                baseURL = GeminiConfiguration.baseURL
-                useResponses = false
-                serviceName = "Gemini"
-                service = .gemini
-            case .mlx, .ollama:
-                return nil
-            }
-            endpoint = baseURL.appendingPathComponent(OpenAIConfiguration.generationPath(useResponses: useResponses))
-            modelID = model.requestModelID
-            displayName = serviceName + " · " + modelID
-        }
-
-        func generate(markdown: String, preferences: UserDefaults = .standard,
-                      readOpenAIKey: (String) throws -> String = { try ChatSecrets.read($0) }) async throws -> String? {
-            let configuration: OpenAIConfiguration
-            switch service {
-            case .openAI(let id):
-                configuration = try OpenAIConfiguration.load(serviceID: id, in: preferences,
-                                                              expectedGenerationEndpoint: endpoint, readKey: readOpenAIKey)
-            case .gemini:
-                configuration = try GeminiConfiguration.load(in: preferences)
-            }
-            guard configuration.generationEndpoint == endpoint else {
-                throw EndpointChanged()
-            }
-            try Task.checkCancellation()
-            let result = try await OpenAIChatService.shared.generate(modelID: modelID, messages: messages(markdown),
-                                                                    configuration: configuration, temperature: 0.2,
-                                                                    onUpdate: { _, _ in })
-            return title(from: result)
-        }
-    }
-
-    private struct EndpointChanged: LocalizedError {
-        var errorDescription: String? { String(localized: "The model endpoint changed. Reopen the preview to use the new address.") }
+    static func generateRemotely(markdown: String, model: ReaderAIExternalModel) async throws -> String? {
+        let result = try await model.generate(messages: messages(markdown), temperature: 0.2)
+        return title(from: result)
     }
 
     static func generateLocally(markdown: String, modelID: String) async throws -> String? {
