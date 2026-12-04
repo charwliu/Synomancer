@@ -8,7 +8,7 @@
 	<string>$(READER_CLOUD_ENVIRONMENT)</string>
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
-		<string>iCloud.xyz.vixal.Synomancer.Reader</string>
+		<string>iCloud.com.synomancer.notebook</string>
 	</array>
 	<key>com.apple.developer.icloud-services</key>
 	<array>

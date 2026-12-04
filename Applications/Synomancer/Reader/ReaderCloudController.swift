@@ -13,7 +13,7 @@ import UIKit
 @Observable
 final class ReaderCloudController {
     static let shared = ReaderCloudController()
-    static let containerIdentifier = "iCloud.xyz.vixal.Synomancer.Reader"
+    static let containerIdentifier = "iCloud.com.synomancer.notebook"
     private static let enabledKey = "readerCloudSyncEnabled"
 
     private(set) var enabled = UserDefaults.standard.bool(forKey: enabledKey)
