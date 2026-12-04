@@ -238,6 +238,16 @@ final class ReaderEPUBLayout {
         return (chapter.text.string as NSString).substring(with: NSRange(range))
     }
 
+    func accessibilityText(onPage index: Int) -> String {
+        guard pages.indices.contains(index) else { return "" }
+        if !text.hasImageAlternatives { return visibleText(onPage: index) }
+        if let table = pages[index].table {
+            return table.fragment.readingRanges.map { text.accessibleText(in: $0, source: chapter.text.string as NSString) }
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
+        return text.accessibleText(in: pages[index].layoutRange, source: chapter.text.string as NSString)
+    }
+
     func logicalRange(onPage index: Int) -> Range<Int>? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
@@ -288,11 +298,15 @@ final class ReaderEPUBLayout {
         return nil
     }
 
-    private func textHit(at point: CGPoint, on line: Line) -> Hit? {
-        let coordinate = inlineCoordinate(point, on: line)
+    private func layoutHit(at coordinate: CGFloat, on line: Line) -> Int? {
         let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
-        let offset = min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound)
+        return min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound)
+    }
+
+    private func textHit(at point: CGPoint, on line: Line) -> Hit? {
+        let coordinate = inlineCoordinate(point, on: line)
+        guard let offset = layoutHit(at: coordinate, on: line), text.alternative(at: offset) == nil else { return nil }
         let affinity: ReaderEPUBAffinity = offset == line.layoutRange.upperBound ? .before
             : Self.caretAffinity(on: line.line, at: offset, to: coordinate)
         let source = text.sourceOffset(forLayout: offset)
@@ -317,9 +331,7 @@ final class ReaderEPUBLayout {
     func tableCellText(_ cell: ReaderEPUBTableLayout.PlacedCell) -> String {
         let string = chapter.text.string as NSString
         let text = cell.lines.map { line in
-            let lower = self.text.sourceOffset(forLayout: line.layoutRange.lowerBound)
-            let upper = self.text.sourceOffset(forLayout: line.layoutRange.upperBound)
-            return string.substring(with: NSRange(lower..<upper)).trimmingCharacters(in: .whitespacesAndNewlines)
+            self.text.accessibleText(in: line.layoutRange, source: string).trimmingCharacters(in: .whitespacesAndNewlines)
         }.joined(separator: " ")
         return (cell.headings + [text]).filter { !$0.isEmpty }.joined(separator: ", ")
     }
@@ -367,6 +379,14 @@ final class ReaderEPUBLayout {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         if let image = page.floatingImages.first(where: { $0.rect.contains(point) }) { return image.link }
+        if text.hasImageAlternatives, page.table == nil, page.fixedDrawing == nil {
+            for column in page.columns where column.bounds.contains(point) {
+                for line in column.lines where line.bounds.contains(point) {
+                    if let offset = layoutHit(at: inlineCoordinate(point, on: line), on: line),
+                       let alternative = text.alternative(at: offset) { return alternative.link }
+                }
+            }
+        }
         guard let fixed = page.fixedDrawing, fixed.rect.contains(point) else { return nil }
         let source = point.applying(fixed.transform.inverted())
         for layer in fixed.page.layers.reversed() where layer.clip.contains(source) && layer.content.contains(source) {
@@ -441,7 +461,8 @@ final class ReaderEPUBLayout {
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 for run in runs {
                     let range = CTRunGetStringRange(run)
-                    if formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
+                    if text.alternative(at: range.location) != nil ||
+                        formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
                     let lower = max(range.location, start)
                     let upper = min(range.location + range.length, end)
                     guard lower < upper else { continue }
@@ -1119,9 +1140,16 @@ private struct ReaderEPUBLayoutText {
         let layoutOffset: Int
     }
 
+    struct ImageAlternative {
+        let layoutRange: Range<Int>
+        let link: ReaderEPUBChapter.Link?
+        let text: String
+    }
+
     private enum Insertion {
         case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
+        case imageAlternative(String, inline: Bool, link: ReaderEPUBChapter.Link?)
     }
 
     private struct Edit {
@@ -1136,12 +1164,14 @@ private struct ReaderEPUBLayoutText {
 
     private struct OffsetEdit {
         let source: Range<Int>
-        let layoutOffset: Int
+        let layout: Range<Int>
     }
 
     let attributed: NSAttributedString
     private let attachments: [Attachment]
     private let floatingImages: [FloatAttachment]
+    private let imageAlternatives: [ImageAlternative]
+    var hasImageAlternatives: Bool { !imageAlternatives.isEmpty }
     private let rubyMarks: [RubyMark]
     private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
     private let offsets: [OffsetEdit]
@@ -1165,30 +1195,46 @@ private struct ReaderEPUBLayoutText {
         }
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
-            guard let reference = element.image, !element.isFormula else { continue }
+            guard !element.isFormula, element.image != nil || (element.name == "img" && element.attributes["alt"] != nil) else { continue }
             let original: CGSize
-            if let cached = sizes[reference.path] { original = cached }
-            else {
+            if let reference = element.image, let cached = sizes[reference.path] { original = cached }
+            else if let reference = element.image {
                 let decoded = try? ReaderEPUBLayout.imageSize(reference, in: package)
                 original = decoded ?? .zero
                 sizes[reference.path] = original
-            }
-            guard original.width > 0, original.height > 0 else { continue }
+            } else { original = .zero }
             let sourceOffset = element.range.lowerBound
-            if mode == .horizontal, element.name == "img",
-               let float = Self.floatingImage(element, reference: reference, original: original, column: maxAttachmentSize,
-                                             chapter: chapter, css: css, attributes: attributed) {
-                edits.append(Edit(sourceOffset: sourceOffset, value: .floatingImage(float)))
+            let parent = chapter.element(at: Array(element.path.dropLast()))
+            var block = parent.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
+            let insertion: Insertion
+            if let reference = element.image, original.width > 0, original.height > 0 {
+                if mode == .horizontal, element.name == "img",
+                   let float = Self.floatingImage(element, reference: reference, original: original, column: maxAttachmentSize,
+                                                 chapter: chapter, css: css, attributes: attributed) {
+                    edits.append(Edit(sourceOffset: sourceOffset, value: .floatingImage(float)))
+                    continue
+                }
+                let scale = min(1, maxAttachmentSize.width / original.width, maxAttachmentSize.height / original.height)
+                let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
+                insertion = .image(reference, size)
+            } else {
+                guard element.name == "img", let alt = element.attributes["alt"] else { continue }
+                let value = alt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                let style = css.declarations(for: element)
+                guard !value.isEmpty, style["display"] != "none", style["visibility"] != "hidden" else { continue }
+                let container = parent.flatMap { $0.name == "a" ? chapter.element(at: Array($0.path.dropLast())) : $0 }
+                block = block || container?.name == "figure" || style["display"] == "block"
+                let before = block && sourceOffset > 0 && originalText.character(at: sourceOffset - 1) != 0x0a
+                let after = block && sourceOffset < originalText.length && originalText.character(at: sourceOffset) != 0x0a
+                let display = (before ? "\n" : "") + value + (after ? "\n" : "")
+                edits.append(Edit(sourceOffset: sourceOffset,
+                                  value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter))))
                 continue
             }
-            let scale = min(1, maxAttachmentSize.width / original.width, maxAttachmentSize.height / original.height)
-            let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
-            let parent = chapter.element(at: Array(element.path.dropLast()))
-            let block = parent.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
             if block, sourceOffset > 0, originalText.character(at: sourceOffset - 1) != 0x0a {
                 edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
             }
-            edits.append(Edit(sourceOffset: sourceOffset, value: .image(reference, size)))
+            edits.append(Edit(sourceOffset: sourceOffset, value: insertion))
             if block, sourceOffset < originalText.length, originalText.character(at: sourceOffset) != 0x0a {
                 edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
             }
@@ -1202,13 +1248,14 @@ private struct ReaderEPUBLayoutText {
         let output = NSMutableAttributedString()
         var attachments: [Attachment] = []
         var floatingImages: [FloatAttachment] = []
+        var imageAlternatives: [ImageAlternative] = []
         var rubyMarks: [RubyMark] = []
         var formulaMarks: [ReaderEPUBLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
         var offset = 0
         for edit in ordered where edit.sourceOffset >= offset {
             output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
-            offsets.append(OffsetEdit(source: edit.sourceRange, layoutOffset: output.length))
+            let start = output.length
             switch edit.value {
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
@@ -1226,6 +1273,15 @@ private struct ReaderEPUBLayoutText {
                 let index = min(edit.sourceOffset, attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
                 output.append(Self.marker(ascent: 0, advance: 0, mode: mode, attributes: style))
+            case .imageAlternative(let value, let inline, let link):
+                let leading = inline && start > 0 && Self.needsSpace(nextTo: output.mutableString.character(at: start - 1))
+                let trailing = inline && edit.sourceOffset < originalText.length
+                    && Self.needsSpace(nextTo: originalText.character(at: edit.sourceOffset))
+                let display = (leading ? " " : "") + value + (trailing ? " " : "")
+                let replacement = typography.imageAlternative(display, at: edit.sourceOffset)
+                replacement.addAttribute(Self.imageAlternativeKey, value: true, range: NSRange(location: 0, length: replacement.length))
+                output.append(replacement)
+                imageAlternatives.append(ImageAlternative(layoutRange: start..<output.length, link: link, text: display))
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
                 output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: mode))
@@ -1236,11 +1292,13 @@ private struct ReaderEPUBLayoutText {
                 output.append(Self.marker(ascent: item.ascent * item.pageScale, descent: item.descent * item.pageScale,
                                           advance: item.width * item.pageScale, mode: mode, attributes: attributes))
             }
+            offsets.append(OffsetEdit(source: edit.sourceRange, layout: start..<output.length))
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
         self.attachments = attachments
         self.floatingImages = floatingImages
+        self.imageAlternatives = imageAlternatives
         self.rubyMarks = rubyMarks
         self.formulaMarks = formulaMarks
         self.offsets = offsets
@@ -1248,11 +1306,11 @@ private struct ReaderEPUBLayoutText {
     }
 
     func sourceOffset(forLayout offset: Int) -> Int {
-        let index = ReaderEPUBLayout.lowerBound(offsets.count) { offsets[$0].layoutOffset >= offset }
-        if index < offsets.count, offsets[index].layoutOffset == offset { return offsets[index].source.lowerBound }
+        let index = ReaderEPUBLayout.lowerBound(offsets.count) { offsets[$0].layout.upperBound > offset }
+        if index < offsets.count, offsets[index].layout.contains(offset) { return offsets[index].source.lowerBound }
         guard index > 0 else { return offset }
         let previous = offsets[index - 1]
-        return offset + previous.source.upperBound - previous.layoutOffset - 1
+        return offset + previous.source.upperBound - previous.layout.upperBound
     }
 
     func layoutOffset(forSource offset: Int, affinity: ReaderEPUBAffinity) -> Int {
@@ -1262,11 +1320,53 @@ private struct ReaderEPUBLayoutText {
         }
         if index < offsets.count, offsets[index].source.contains(offset) {
             let edit = offsets[index]
-            return edit.layoutOffset + (offset > edit.source.lowerBound && affinity == .before ? 1 : 0)
+            return offset > edit.source.lowerBound && affinity == .before ? edit.layout.upperBound : edit.layout.lowerBound
         }
         guard index > 0 else { return offset }
         let previous = offsets[index - 1]
-        return offset + previous.layoutOffset + 1 - previous.source.upperBound
+        return offset + previous.layout.upperBound - previous.source.upperBound
+    }
+
+    func alternative(at offset: Int) -> ImageAlternative? {
+        let index = ReaderEPUBLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.upperBound > offset }
+        guard index < imageAlternatives.count, imageAlternatives[index].layoutRange.contains(offset) else { return nil }
+        return imageAlternatives[index]
+    }
+
+    func accessibleText(in range: Range<Int>, source: NSString) -> String {
+        let start = ReaderEPUBLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.upperBound > range.lowerBound }
+        var chunks: [String] = []
+        var offset = range.lowerBound
+        func appendSource(upTo end: Int) {
+            let original = sourceOffset(forLayout: offset)..<sourceOffset(forLayout: end)
+            if !original.isEmpty { chunks.append(source.substring(with: NSRange(original))) }
+        }
+        for alternative in imageAlternatives[start...] {
+            if alternative.layoutRange.lowerBound >= range.upperBound { break }
+            let visible = alternative.layoutRange.clamped(to: range)
+            appendSource(upTo: visible.lowerBound)
+            let relative = NSRange(location: visible.lowerBound - alternative.layoutRange.lowerBound, length: visible.count)
+            chunks.append((alternative.text as NSString).substring(with: relative))
+            offset = visible.upperBound
+        }
+        appendSource(upTo: range.upperBound)
+        return chunks.joined()
+    }
+
+    private static let imageAlternativeKey = NSAttributedString.Key("ReaderImageAlternative")
+
+    private static func needsSpace(nextTo unit: UInt16) -> Bool {
+        UnicodeScalar(unit).map { !CharacterSet.whitespacesAndNewlines.contains($0) } ?? true
+    }
+
+    private static func imageLink(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> ReaderEPUBChapter.Link? {
+        var current: ReaderEPUBChapter.Element? = element
+        while let node = current {
+            if let link = node.link { return link }
+            guard !node.path.isEmpty else { break }
+            current = chapter.element(at: Array(node.path.dropLast()))
+        }
+        return nil
     }
 
     func inclusiveLayoutRange(_ range: Range<Int>) -> Range<Int> {

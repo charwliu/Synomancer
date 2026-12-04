@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFloatingImages(in: root)
+        try checkNativeEPUBImageAlternatives(in: root)
         try checkNativeEPUBFonts(in: root)
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
@@ -2612,6 +2613,83 @@ struct ReaderLibraryTests {
         precondition(first.columns[1].lines.contains { $0.bounds.width > first.columns[1].bounds.width * 0.8 })
         precondition(spread.pages.indices.map { spread.visibleText(onPage: $0) }.joined() == spreadChapter.text.string)
         print("Native EPUB left and right image wraps, double columns, bitmap drawing, caption anchors, and deferred pagination passed")
+    }
+
+    private static func checkNativeEPUBImageAlternatives(in root: URL) throws {
+        let long = String(repeating: "Missing image detail \u{1f30a} bridge across the river and mountains. ", count: 16)
+            .trimmingCharacters(in: .whitespaces)
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p id="inline">Before <a href="#tail"><img src="missing.png" alt="Bridge g̈"/></a> after.</p>
+            <figure><img src="unavailable.png" alt="\(long)"/><figcaption id="caption">Caption landmark.</figcaption></figure>
+            <p id="tail">After the illustration.</p>
+            <p><img src="cover.png" alt="Existing image label"/><img src="decoration.png" alt=""/>
+            <img src="suppressed.png" style="display:none" alt="Hidden image label"/></p>
+            </body></html>
+            """
+        let url = try makeEPUB(in: root, name: "Missing illustration alternatives", chapterMarkup: markup)
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        let appearance = ReaderWebAppearance(theme: .dark, columns: .single)
+        let large = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 360, height: 320), appearance: appearance))
+        let original = large.pages.indices.map { large.visibleText(onPage: $0) }.joined()
+        precondition(original == chapter.text.string && !original.contains("Bridge g̈"))
+        let audible = large.pages.indices.map { large.accessibilityText(onPage: $0) }.joined()
+        precondition(audible.contains("Before Bridge g̈ after."))
+        precondition(audible.components(separatedBy: long).count == 2)
+        precondition(!audible.contains("Existing image label") && !audible.contains("Hidden image label"))
+
+        let line = large.pages[0].columns[0].lines[0]
+        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "tail"))
+        var linked: [CGPoint] = []
+        for x in stride(from: line.bounds.minX + 1, to: line.bounds.maxX - 1, by: 1) {
+            let point = CGPoint(x: x, y: line.bounds.midY)
+            if large.graphicalLink(at: point, onPage: 0) == target { linked.append(point) }
+        }
+        precondition(linked.count > 8)
+        let middle = linked[linked.count / 2]
+        precondition(large.hit(at: middle, onPage: 0) == nil)
+        let inline = chapter.element(withFragment: "inline")!.range
+        let selections = large.selectionRects(for: inline, onPage: 0)
+        precondition(!selections.isEmpty && selections.allSatisfy { !$0.contains(middle) })
+        let selected = (chapter.text.string as NSString).substring(with: NSRange(inline))
+        precondition(selected == "Before after.")
+        let after = (chapter.text.string as NSString).range(of: "after.")
+        let afterRect = large.selectionRects(for: after.location..<NSMaxRange(after), onPage: 0).first!
+        let hit = large.hit(at: CGPoint(x: afterRect.midX, y: afterRect.midY), onPage: 0)!
+        precondition((after.location...NSMaxRange(after)).contains(hit.logicalOffset))
+
+        let caption = chapter.element(withFragment: "caption")!.range
+        let cfi = chapter.selector(for: caption)!
+        var larger = appearance
+        larger.textSize = 145
+        let narrow = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 228, height: 235), appearance: larger))
+        let captionPage = narrow.pageIndex(forSelector: cfi)!
+        precondition(captionPage > 1 && narrow.visibleText(onPage: captionPage).contains("Caption"))
+        precondition(chapter.logicalRange(for: cfi) == caption)
+        precondition(narrow.pages.indices.map { narrow.accessibilityText(onPage: $0) }.joined() == audible)
+
+        let altOnly = "缺图 g̈🌊"
+        let damaged = try makeEPUB(in: root, name: "Unreadable image alternative", damagedCover: true, chapterMarkup: """
+            <html><head><style>body { writing-mode: vertical-rl; }</style></head>
+            <body><p><img src="cover.png" alt="\(altOnly)"/></p></body></html>
+            """)
+        let damagedBook = try ReaderEPUBPackage(file: damaged)
+        let damagedChapter = try damagedBook.chapter(at: 0)
+        let vertical = try ReaderEPUBLayout(package: damagedBook, chapter: damagedChapter,
+            configuration: .init(viewport: CGSize(width: 280, height: 260), appearance: appearance))
+        precondition(vertical.writingMode == .verticalRightToLeft && vertical.visibleText(onPage: 0).isEmpty)
+        precondition(vertical.accessibilityText(onPage: 0) == altOnly)
+        let bitmap = CGContext(data: nil, width: 280, height: 260, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        bitmap.translateBy(x: 0, y: 260)
+        bitmap.scaleBy(x: 1, y: -1)
+        vertical.draw(page: 0, in: bitmap)
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        precondition((0..<260).contains { y in (0..<280).contains { x in pixels[y * bitmap.bytesPerRow + x * 4] > 170 } })
+        print("Native EPUB missing illustration alternatives, linked fallback, source selections and CFI, multi-page text, and vertical bitmap passed")
     }
 
     private static func checkNativeEPUBFonts(in root: URL) throws {

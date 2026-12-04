@@ -124,7 +124,7 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate var accessibilityText: String {
-        let text = layout.visibleText(onPage: index)
+        let text = layout.accessibilityText(onPage: index)
         if text.isEmpty { return String(localized: "Page \(index + 1)") }
         return text
     }

@@ -51,6 +51,7 @@ struct ReaderEPUBTypography {
     let attributed: NSAttributedString
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
+    private let defaultAttributes: [NSAttributedString.Key: Any]
 
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
          publication: (any ReaderReflowPublication)? = nil) throws {
@@ -75,6 +76,7 @@ struct ReaderEPUBTypography {
         var stylesByRange: [[Int]: Style] = [:]
         var fontCache: [FontKey: CTFont] = [:]
         let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+        defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         var rubyCursor: [[Int]: Int] = [:]
         var rubyGroups: [Ruby] = []
@@ -116,6 +118,17 @@ struct ReaderEPUBTypography {
         if writingMode != .horizontal { Self.orientVerticalRuns(in: output) }
         attributed = NSAttributedString(attributedString: output)
         self.rubyGroups = rubyGroups
+    }
+
+    func imageAlternative(_ value: String, at offset: Int) -> NSMutableAttributedString {
+        var style = attributed.length == 0 ? defaultAttributes
+            : attributed.attributes(at: min(offset, attributed.length - 1), effectiveRange: nil)
+        style.removeValue(forKey: Self.verticalDescenderLift)
+        style.removeValue(forKey: .init(kCTForegroundColorFromContextAttributeName as String))
+        style[.init(kCTVerticalFormsAttributeName as String)] = writingMode != .horizontal
+        let text = NSMutableAttributedString(string: value, attributes: style)
+        if writingMode != .horizontal { Self.orientVerticalRuns(in: text) }
+        return text
     }
 
     private struct FontKey: Hashable {
