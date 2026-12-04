@@ -2533,6 +2533,21 @@ struct ReaderLibraryTests {
         let lastCharacter = SpeechReadingStream.Position(section: 1, offset: second.text.length - 1)
         let last = try await rest.segment(after: lastCharacter)
         precondition(last?.text == "。" && last?.end.offset == second.text.length)
+        let layout = try ReaderEPUBLayout(package: publication, chapter: second,
+            configuration: .init(viewport: CGSize(width: 420, height: 360), appearance: .init(columns: .single)))
+        let bank = (second.text.string as NSString).range(of: "岸")
+        for cluster in [bank.location..<NSMaxRange(bank), (second.text.length - 1)..<second.text.length] {
+            let rect = layout.selectionRects(for: cluster, onPage: 0).first!
+            for proportion in [0.2, 0.8] {
+                let point = CGPoint(x: rect.minX + rect.width * proportion, y: rect.midY)
+                precondition(layout.sourceCharacter(at: point, onPage: 0) == cluster,
+                             "Narration point must select the same grapheme on either side of its center")
+            }
+        }
+        let bankRect = layout.selectionRects(for: bank.location..<NSMaxRange(bank), onPage: 0).first!
+        let hit = layout.sourceCharacter(at: CGPoint(x: bankRect.maxX - 1, y: bankRect.midY), onPage: 0)!
+        let fromHit = try await rest.segment(after: .init(section: 1, offset: hit.lowerBound))
+        precondition(fromHit?.text == "岸。")
         print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
     }
 

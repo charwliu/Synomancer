@@ -78,11 +78,19 @@ struct ReaderEPUBReadingSurface: View {
         }
         .overlay { selectionHandles }
         .overlay(alignment: .bottom) {
-            if acceptsArrows, session.canTranslateSelection {
-                Button("Translate Selection", systemImage: "translate", action: translateSelection)
-                    .buttonStyle(.glass)
-                    .controlSize(.large)
-                    .padding(.bottom, 12)
+            if acceptsArrows, session.hasCompletedSelection {
+                HStack {
+                    Button("Translate Selection", systemImage: "translate", action: translateSelection)
+                    Menu("Read Aloud", systemImage: "speaker.wave.2") {
+                        Button("Read from Here") { session.readAloudFromSelectionContext() }
+                        Button("Read Selection") {
+                            if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
+                        }
+                    }
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+                .padding(.bottom, 12)
             }
         }
         .onChange(of: handleGestureActive) { _, active in
@@ -125,7 +133,10 @@ struct ReaderEPUBReadingSurface: View {
         var page = ReaderEPUBPageView(layout: layout, index: index)
         if layout === session.layout {
             page.selection = session.selection
-            if acceptsArrows, session.canTranslateSelection { page.onTranslateSelection = translateSelection }
+            if acceptsArrows, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
+                page.onTranslateSelection = translateSelection
+                page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
+            }
             page.rubyMatch = session.rubySearchMatch
             page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
@@ -135,7 +146,24 @@ struct ReaderEPUBReadingSurface: View {
         page.onImageHit = { session.tapImage(at: $0, on: layout) }
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
-        page.onSelection = { if !session.draggingSpineSelection { session.select($0, on: layout) } }
+        #if os(iOS)
+        if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil {
+            page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
+            page.onWordPressEnd = { cancelled in
+                // The enclosing gesture continues across pages. This also handles
+                // a stationary long press that produced no SwiftUI drag.
+                if !gestureActive, grabbedHandle == nil { finishDrag(cancelled: cancelled) }
+            }
+        }
+        #endif
+        page.onSelection = { range, pressedOffset in
+            guard acceptsArrows, !session.draggingSpineSelection else { return }
+            if let pressedOffset, session.retainSelectionForContext(at: pressedOffset, on: layout) { return }
+            session.select(range, on: layout, pressedOffset: pressedOffset)
+        }
+        if acceptsArrows, !session.draggingSpineSelection {
+            page.onReadFromHere = { session.readAloudFromContext(at: $0, on: layout) }
+        }
         if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode,
            layout.pages[index].table?.needsHorizontalScroll != true {
             page.onSwipe = { session.turnWithArrow($0) }
@@ -253,15 +281,26 @@ struct ReaderEPUBReadingSurface: View {
         guard let layout = session.layout else { return }
         if !trackingDrag {
             guard let start = pagePoint(at: origin, in: layout) else { return }
-            let initial: Range<Int>?
-            if beginsAtWord { initial = ReaderEPUBPageView(layout: layout, index: start.index).word(at: start.point) }
-            else { initial = layout.hit(at: start.point, onPage: start.index).map { $0.logicalOffset..<$0.logicalOffset } }
-            guard let initial else { return }
-            session.beginSpineSelection(initial, on: layout)
-            trackingDrag = session.draggingSpineSelection
+            if beginsAtWord {
+                beginWordSelection(at: start.point, index: start.index, in: layout)
+            } else if let hit = layout.hit(at: start.point, onPage: start.index) {
+                session.beginSpineSelection(hit.logicalOffset..<hit.logicalOffset, on: layout)
+                trackingDrag = session.draggingSpineSelection
+            }
         }
         guard trackingDrag else { return }
         updateFocus(at: current, edgePosition: current)
+    }
+
+    private func beginWordSelection(at point: CGPoint, index: Int, in layout: ReaderEPUBLayout) {
+        guard acceptsArrows, !trackingDrag, session.layout === layout else { return }
+        let page = ReaderEPUBPageView(layout: layout, index: index)
+        let character = page.sourceCharacter(at: point)
+        let pressedOffset = character?.lowerBound
+        if let pressedOffset, session.retainSelectionForContext(at: pressedOffset, on: layout) { return }
+        guard let word = page.word(at: point, character: character) else { return }
+        session.beginSpineSelection(word, on: layout, pressedOffset: pressedOffset)
+        trackingDrag = session.draggingSpineSelection
     }
 
     private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {

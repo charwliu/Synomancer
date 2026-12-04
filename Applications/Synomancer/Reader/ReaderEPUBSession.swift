@@ -21,6 +21,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let section: Int
         let initial: Range<Int>
         var focus: ReaderEPUBSpineSelection.Point
+        var pressedOffset: Int?
         var finished = false
         var previous: SavedSelection?
         var stationaryEdge: ReaderEPUBSpineSelection.Point?
@@ -36,6 +37,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let location: ReaderLocation
         let source: ReaderEPUBSpineSelection.Resolved?
         let bounds: ReaderEPUBSpineSelection.Bounds
+        let press: ReaderEPUBSpineSelection.Point?
     }
 
     private struct VerifiedSpineMark {
@@ -97,6 +99,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var selectionDrag: SelectionDrag?
     private var selectionTurning = false
     private var selectedSpine: ReaderEPUBSpineSelection.Resolved?
+    private var selectionPress: ReaderEPUBSpineSelection.Point?
     private var verifiedSpineMarks: [String: VerifiedSpineMark] = [:]
     private var updateLocation: ((ReaderLocation, Bool, Bool) -> Void)?
     private var didRestorePosition: (() -> Void)?
@@ -143,7 +146,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
     var supportsSpineSelection: Bool { package != nil && !fixed }
     var draggingSpineSelection: Bool { selectionDrag != nil }
-    var canTranslateSelection: Bool { selectedLocation != nil && selectionDrag == nil && !selectionTurning }
+    var hasCompletedSelection: Bool { selectedLocation != nil && selectionDrag == nil && !selectionTurning }
     var selectionBounds: ReaderEPUBSpineSelection.Bounds? {
         if let drag = selectionDrag { return .init(drag.anchor, drag.focus) }
         if let selectedSpine { return selectedSpine.bounds }
@@ -807,12 +810,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         address?.pointsToText = false
     }
 
-    func select(_ range: Range<Int>?, on page: ReaderEPUBLayout) {
+    func select(_ range: Range<Int>?, on page: ReaderEPUBLayout, pressedOffset: Int? = nil) {
         guard let requestedRange = range, !requestedRange.isEmpty else { if page === layout { clearSelection() }; return }
         guard activate(page), let chapter, let package else { return }
         let range = chapter.expandingFormulas(in: requestedRange)
         rubySearchMatch = nil
         selectedSpine = nil
+        selectionPress = pressedOffset.flatMap { range.contains($0) ? .init(section: chapter.spineIndex, offset: $0) : nil }
         selection = range
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
                                                       spineID: package.spine[chapter.spineIndex].resource.id,
@@ -826,12 +830,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    func beginSpineSelection(_ range: Range<Int>, on page: ReaderEPUBLayout) {
+    func retainSelectionForContext(at offset: Int, on page: ReaderEPUBLayout) -> Bool {
+        guard layout === page, hasCompletedSelection, selection?.contains(offset) == true else { return false }
+        selectionPress = nil
+        return true
+    }
+
+    func beginSpineSelection(_ range: Range<Int>, on page: ReaderEPUBLayout, pressedOffset: Int? = nil) {
         guard supportsSpineSelection, layout === page else { return }
         cancelNavigation()
         clearSelection()
         let section = page.chapter.spineIndex
-        selectionDrag = SelectionDrag(section: section, initial: range, focus: .init(section: section, offset: range.upperBound))
+        selectionDrag = SelectionDrag(section: section, initial: range, focus: .init(section: section, offset: range.upperBound),
+                                      pressedOffset: pressedOffset)
         updateSelectionPreview()
     }
 
@@ -839,7 +850,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func beginSelectionAdjustment(_ edge: ReaderEPUBSpineSelection.Edge, on page: ReaderEPUBLayout) -> Bool {
         guard supportsSpineSelection, layout === page, selectionDrag == nil, let location = selectedLocation,
               let bounds = selectionBounds, bounds[edge].section == page.chapter.spineIndex else { return false }
-        let previous = SavedSelection(location: location, source: selectedSpine, bounds: bounds)
+        let previous = SavedSelection(location: location, source: selectedSpine, bounds: bounds, press: selectionPress)
         let moving = bounds[edge]
         cancelNavigation()
         clearSelection()
@@ -869,8 +880,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func extendSpineSelection(to offset: Int, on page: ReaderEPUBLayout) {
-        guard layout === page, selectionDrag?.finished == false, !selectionTurning else { return }
-        selectionDrag?.focus = .init(section: page.chapter.spineIndex, offset: offset)
+        guard layout === page, let drag = selectionDrag, !drag.finished, !selectionTurning else { return }
+        let section = page.chapter.spineIndex
+        let insideInitialWord = section == drag.section && drag.stationaryEdge == nil && drag.initial.contains(offset)
+        selectionDrag?.focus = .init(section: section, offset: insideInitialWord ? drag.initial.upperBound : offset)
         updateSelectionPreview()
     }
 
@@ -918,7 +931,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if drag.anchor.section == drag.focus.section {
             guard let selection, !selection.isEmpty else { cancelSpineSelection(); return }
             selectionDrag = nil
-            if let layout { select(selection, on: layout) }
+            if let layout { select(selection, on: layout, pressedOffset: selection == drag.initial ? drag.pressedOffset : nil) }
             return
         }
         guard selectionTask == nil, let package else { return }
@@ -949,6 +962,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let previous = drag.previous {
             selectedLocation = previous.location
             selectedSpine = previous.source
+            selectionPress = previous.press
             if let chapter {
                 selection = ReaderEPUBSpineSelection.visibleRange(from: previous.bounds.start, to: previous.bounds.end, in: chapter)
             }
@@ -962,6 +976,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         selectionTask?.cancel()
         selectionTask = nil
         selectedSpine = nil
+        selectionPress = nil
         selection = nil
         rubySearchMatch = nil
         selectedLocation = nil
@@ -1000,8 +1015,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func readAloud(selection: String? = nil) {
-        guard let chapter, let address, let package, selectionDrag == nil else { return }
-        speechError = nil
+        guard let chapter, let address, selectionDrag == nil else { return }
         let bounds = selectionBounds
         let end: SpeechReadingStream.Position?
         if let selection {
@@ -1013,6 +1027,27 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let visibleStart = layout?.logicalRange(onPage: pageIndex)?.lowerBound ?? address.offset
         let start = SpeechReadingStream.Position(section: bounds?.start.section ?? address.section,
                                                  offset: bounds?.start.offset ?? visibleStart)
+        startNarration(from: start, to: end, in: chapter)
+    }
+
+    func readAloudFromContext(at offset: Int, on page: ReaderEPUBLayout) {
+        let section = page.chapter.spineIndex
+        guard acceptsPageArrows, selectionDrag == nil, page === layout || fixedSpread?.layouts[section] === page,
+              page.chapter.text.isScalarBoundary(offset) else { return }
+        let selectedStart = layout === page && selection?.contains(offset) == true ? selectionBounds?.start : nil
+        startNarration(from: .init(section: selectedStart?.section ?? section, offset: selectedStart?.offset ?? offset),
+                       to: nil, in: page.chapter)
+    }
+
+    func readAloudFromSelectionContext() {
+        guard acceptsPageArrows, hasCompletedSelection, let chapter, let start = selectionPress ?? selectionBounds?.start else { return }
+        startNarration(from: .init(section: start.section, offset: start.offset), to: nil, in: chapter)
+    }
+
+    private func startNarration(from start: SpeechReadingStream.Position, to end: SpeechReadingStream.Position?,
+                                in chapter: ReaderEPUBChapter) {
+        guard let package else { return }
+        speechError = nil
         let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter) { [readingLease] index in
             try await Self.readChapter(index, package, lease: readingLease)
         }
@@ -1134,7 +1169,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func translationSelectionText() -> String {
-        guard canTranslateSelection else { return "" }
+        guard hasCompletedSelection else { return "" }
         if let selectedSpine { return selectedSpine.translationText }
         guard let chapter, let selection else { return "" }
         return chapter.text.translationText(in: selection)

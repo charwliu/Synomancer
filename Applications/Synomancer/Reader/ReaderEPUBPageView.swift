@@ -13,8 +13,12 @@ struct ReaderEPUBPageView: View {
     var onImageHit: ((ReaderPagePoint) -> Void)?
     var onBlankHit: (() -> Void)?
     var onOpenFormula: ((ReaderEPUBLayout.EmbeddedFormula) -> Void)?
-    var onSelection: ((Range<Int>?) -> Void)?
+    var onSelection: ((Range<Int>?, Int?) -> Void)?
     var onTranslateSelection: (() -> Void)?
+    var onReadSelection: (() -> Void)?
+    var onReadFromHere: ((Int) -> Void)?
+    var onWordPress: ((CGPoint) -> Void)?
+    var onWordPressEnd: ((Bool) -> Void)?
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
     var tableFocus: Int?
@@ -47,6 +51,12 @@ struct ReaderEPUBPageView: View {
             .accessibilityActions {
                 if let onTranslateSelection {
                     Button("Translate Selection", action: onTranslateSelection)
+                }
+                if let onReadSelection {
+                    Button("Read Selection", action: onReadSelection)
+                }
+                if let onReadFromHere, let range = layout.logicalRange(onPage: index), !range.isEmpty {
+                    Button("Read from Here") { onReadFromHere(range.lowerBound) }
                 }
                 ForEach(layout.expandableFormulas(onPage: index)) { formula in
                     Button(formula.formula.description) { onOpenFormula?(formula) }
@@ -106,14 +116,20 @@ struct ReaderEPUBPageView: View {
         table == nil ? layout.formula(at: point, onPage: index) : layout.tableFormula(at: point, onPage: index)
     }
 
-    func word(at point: CGPoint) -> Range<Int>? {
+    func word(at point: CGPoint) -> Range<Int>? { word(at: point, character: sourceCharacter(at: point)) }
+
+    func sourceCharacter(at point: CGPoint) -> Range<Int>? {
+        layout.sourceCharacter(at: point, onPage: index, inTableFragment: table != nil)
+    }
+
+    func word(at point: CGPoint, character: Range<Int>?) -> Range<Int>? {
         if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
         let text = layout.chapter.text.string as NSString
         guard text.length > 0 else { return nil }
         let bounds = table.flatMap { _ in layout.tableCell(at: point, onPage: index)?.source.range } ?? 0..<text.length
         guard !bounds.isEmpty else { return nil }
-        let position = min(hit.logicalOffset, bounds.upperBound - 1)
+        let position = min(character?.lowerBound ?? hit.logicalOffset, bounds.upperBound - 1)
         let window = text.rangeOfComposedCharacterSequences(for: NSRange(max(bounds.lowerBound, position - 128)..<min(bounds.upperBound, position + 128)))
         let context = text.substring(with: window)
         let tokenizer = NLTokenizer(unit: .word)
@@ -172,7 +188,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             origin = point
             anchor = page?.textHit(point)?.logicalOffset
             selecting = event.clickCount > 1
-            if selecting, let word = page?.word(at: point) { page?.onSelection?(word) }
+            if selecting, let word = page?.word(at: point) { page?.onSelection?(word, nil) }
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -180,7 +196,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             guard let origin, hypot(point.x - origin.x, point.y - origin.y) > 3,
                   let anchor, let end = page?.textHit(point)?.logicalOffset, anchor != end else { return }
             selecting = true
-            page?.onSelection?(min(anchor, end)..<max(anchor, end))
+            page?.onSelection?(min(anchor, end)..<max(anchor, end), nil)
         }
 
         override func mouseUp(with event: NSEvent) {
@@ -192,16 +208,27 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
 
         override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            guard let page, page.onTranslateSelection != nil, let selection = page.selection,
-                  let hit = page.textHit(point), selection.contains(hit.logicalOffset) else { return super.menu(for: event) }
+            guard let page, let offset = page.sourceCharacter(at: point)?.lowerBound else { return super.menu(for: event) }
             let menu = NSMenu()
-            let translate = menu.addItem(withTitle: String(localized: "Translate Selection"),
-                                         action: #selector(translateSelection), keyEquivalent: "")
-            translate.target = self
-            return menu
+            if page.selection?.contains(offset) == true {
+                if let translate = page.onTranslateSelection {
+                    addAction(String(localized: "Translate Selection"), to: menu, perform: translate)
+                }
+                if let read = page.onReadSelection { addAction(String(localized: "Read Selection"), to: menu, perform: read) }
+            }
+            if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }
+            return menu.items.isEmpty ? super.menu(for: event) : menu
         }
 
-        @objc private func translateSelection() { page?.onTranslateSelection?() }
+        private func addAction(_ title: String, to menu: NSMenu, perform: @escaping () -> Void) {
+            let item = menu.addItem(withTitle: title, action: #selector(performMenuAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = perform
+        }
+
+        @objc private func performMenuAction(_ item: NSMenuItem) {
+            (item.representedObject as? () -> Void)?()
+        }
     }
 }
 #elseif os(iOS)
@@ -237,7 +264,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
     final class Surface: UIView {
         private var page: ReaderEPUBPageView?
-        private var selectedWord: Range<Int>?
+        private var selectedWord: (word: Range<Int>, displayed: Range<Int>)?
         private weak var curl: ReaderWebPageCurl?
 
         func configure(_ next: ReaderEPUBPageView) {
@@ -279,14 +306,30 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         }
 
         @objc func didSelect(_ gesture: UILongPressGestureRecognizer) {
+            guard let page else { return }
             let point = gesture.location(in: self)
+            if let onWordPress = page.onWordPress {
+                switch gesture.state {
+                case .began: onWordPress(point)
+                case .ended: page.onWordPressEnd?(false)
+                case .cancelled: page.onWordPressEnd?(true)
+                default: break
+                }
+                return
+            }
             switch gesture.state {
             case .began:
-                selectedWord = page?.word(at: point)
-                if let selectedWord { page?.onSelection?(selectedWord) }
+                let character = page.sourceCharacter(at: point)
+                selectedWord = page.word(at: point, character: character).map { ($0, $0) }
+                if let selectedWord { page.onSelection?(selectedWord.word, character?.lowerBound) }
             case .changed:
-                if let word = selectedWord, let hit = page?.textHit(point), !hit.isRuby {
-                    page?.onSelection?(min(word.lowerBound, hit.logicalOffset)..<max(word.upperBound, hit.logicalOffset))
+                if let selectedWord, let hit = page.textHit(point), !hit.isRuby {
+                    let word = selectedWord.word
+                    let range = min(word.lowerBound, hit.logicalOffset)..<max(word.upperBound, hit.logicalOffset)
+                    if range != selectedWord.displayed {
+                        self.selectedWord?.displayed = range
+                        page.onSelection?(range, nil)
+                    }
                 }
             case .ended, .cancelled, .failed: selectedWord = nil
             default: break

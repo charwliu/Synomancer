@@ -431,6 +431,21 @@ final class ReaderEPUBLayout {
         return nil
     }
 
+    func sourceCharacter(at point: CGPoint, onPage index: Int, inTableFragment: Bool = false) -> Range<Int>? {
+        let result = inTableFragment ? tableHit(at: point, onPage: index) : hit(at: point, onPage: index)
+        guard let hit = result, !hit.isRuby else { return nil }
+        let source = chapter.text.string as NSString
+        let offset = hit.logicalOffset
+        let candidates = hit.affinity == .before ? [offset - 1, offset] : [offset, offset - 1]
+        for candidate in candidates where (0..<source.length).contains(candidate) {
+            let cluster = source.rangeOfComposedCharacterSequence(at: candidate)
+            let range = chapter.expandingFormulas(in: cluster.location..<NSMaxRange(cluster))
+            let rectangles = inTableFragment ? tableSelectionRects(for: range, onPage: index) : selectionRects(for: range, onPage: index)
+            if rectangles.contains(where: { $0.contains(point) }) { return range }
+        }
+        return nil
+    }
+
     private func rubyHit(at point: CGPoint, on line: Line) -> Hit? {
         for note in rubyPlacements(on: line) where note.bounds.contains(point) {
             let along = line.mode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
