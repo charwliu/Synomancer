@@ -19,7 +19,7 @@ PLIST
 
 sources=(
     ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase
-    ReaderEPUBArchive ReaderEPUBPackage ReaderExternalLink
+    ReaderEPUBArchive ReaderEPUBImport ReaderEPUBPackage ReaderExternalLink
     ReaderLibrary ReaderMarkdownNotes ReaderModels
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter

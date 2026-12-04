@@ -70,11 +70,16 @@ struct ReaderEPUBPackage: Sendable {
     let cover: ReaderEPUBReference?
 
     private let archive: ReaderEPUBArchive
+    private let spineContent: [String: Resource]
     private let navigationPath: String?
     private let ncxPath: String?
 
     init(file: URL) throws {
         let archive = try ReaderEPUBArchive(file: file)
+        let mediaType = Data("application/epub+zip".utf8)
+        guard try archive.data(for: "mimetype", limit: mediaType.count) == mediaType else {
+            throw ReaderEPUBError.invalidPackage
+        }
         if let data = try archive.data(for: "META-INF/encryption.xml") {
             try Self.checkEncryption(data)
         }
@@ -92,7 +97,14 @@ struct ReaderEPUBPackage: Sendable {
         self.version = package.attributes["version"]
 
         let metadata = package.child("metadata")
-        self.title = metadata?.child("title", namespace: Self.dublinCore)?.label
+        let titles = metadata?.children.filter { $0.name == "title" && $0.namespace == Self.dublinCore } ?? []
+        let primaryTitles = Set(metadata?.children.compactMap { child -> String? in
+            guard child.name == "meta", child.attributes["property"] == "title-type", child.label == "main",
+                  let target = child.attributes["refines"], target.hasPrefix("#") else { return nil }
+            return String(target.dropFirst())
+        } ?? [])
+        self.title = titles.first { primaryTitles.contains($0.attributes["id"] ?? "") }?.label
+            ?? titles.compactMap(\.label).first
         self.authors = metadata?.children.filter { $0.name == "creator" && $0.namespace == Self.dublinCore }
             .compactMap(\.label) ?? []
         self.language = metadata?.child("language", namespace: Self.dublinCore)?.label
@@ -131,21 +143,15 @@ struct ReaderEPUBPackage: Sendable {
                              properties: Self.tokens(item.attributes["properties"]))
         }
         guard !self.spine.isEmpty else { throw ReaderEPUBError.invalidPackage }
+        self.spineContent = try Self.resolveSpineContent(self.spine, resources: resources, in: archive)
     }
 
-    func data(for reference: ReaderEPUBReference) throws -> Data? {
-        try archive.data(for: reference.path)
+    func data(for reference: ReaderEPUBReference, limit: Int = ReaderEPUBArchive.resourceLimit) throws -> Data? {
+        try archive.data(for: reference.path, limit: limit)
     }
 
     func contentResource(for item: SpineItem) -> Resource? {
-        var candidate: Resource? = item.resource
-        var visited: Set<String> = []
-        while let resource = candidate, visited.insert(resource.id).inserted {
-            if let reference = resource.reference, archive.contains(reference.path),
-               Self.contentTypes.contains(resource.mediaType) { return resource }
-            candidate = resource.fallbackID.flatMap { resources[$0] }
-        }
-        return nil
+        spineContent[item.resource.id]
     }
 
     struct Navigation: Sendable {
@@ -172,9 +178,36 @@ struct ReaderEPUBPackage: Sendable {
     }
 
     private static let dublinCore = "http://purl.org/dc/elements/1.1/"
-    private static let contentTypes: Set<String> = [
-        "application/xhtml+xml", "text/html", "image/svg+xml", "image/jpeg", "image/png", "image/gif", "image/webp"
-    ]
+    private static let contentTypes: Set<String> = ["application/xhtml+xml", "text/html"]
+
+    private static func resolveSpineContent(_ spine: [SpineItem], resources: [String: Resource], in archive: ReaderEPUBArchive)
+        throws -> [String: Resource]
+    {
+        var matches: [String: Resource] = [:]
+        var visited: Set<String> = []
+        for item in spine where !visited.contains(item.resource.id) {
+            var candidate: Resource? = item.resource
+            var chain: [String] = []
+            var match: Resource?
+            while let resource = candidate {
+                try Task.checkCancellation()
+                // A previously visited resource has either been resolved or is part of this chain.
+                guard visited.insert(resource.id).inserted else {
+                    match = matches[resource.id]
+                    break
+                }
+                chain.append(resource.id)
+                if let reference = resource.reference, archive.hasContent(reference.path),
+                   contentTypes.contains(resource.mediaType) || resource.mediaType.hasPrefix("image/") {
+                    match = resource
+                    break
+                }
+                candidate = resource.fallbackID.flatMap { resources[$0] }
+            }
+            if let match { for id in chain { matches[id] = match } }
+        }
+        return matches
+    }
 
     private static func xml(_ path: String, in archive: ReaderEPUBArchive) throws -> EPUBXML.Node? {
         guard let data = try archive.data(for: path) else { return nil }

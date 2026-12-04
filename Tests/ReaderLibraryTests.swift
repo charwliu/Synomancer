@@ -2181,6 +2181,9 @@ struct ReaderLibraryTests {
         let obfuscated = try makeEPUB(in: root, name: "Obfuscated Font", algorithm: "http://www.idpf.org/2008/embedding")
         let recovered = try await library.importBook(from: obfuscated)
         precondition(recovered.id != book.id && recovered.title == book.title)
+        let brokenCover = try makeEPUB(in: root, name: "Broken Cover", damagedCover: true)
+        let coverless = try await library.importBook(from: brokenCover)
+        precondition(coverless.title == book.title && coverless.coverPreview == nil)
         try await checkGroupedOutline(in: root)
         try await checkChapterResume(in: root)
         try await checkViewportResume(in: root)
@@ -3103,7 +3106,7 @@ struct ReaderLibraryTests {
     }
 
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
-                                 algorithm: String? = nil, largeResource: Bool = false,
+                                 algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
                                  notesLinear: Bool = false, navigationLists: String? = nil) throws -> URL {
         let source = root.appending(path: name)
@@ -3119,7 +3122,9 @@ struct ReaderLibraryTests {
             <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
               <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
                 <dc:identifier id="id">urn:uuid:e52a5ab8-63b9-45fd-8782-3d49e4a639d6</dc:identifier>
-                <dc:title>书内标题</dc:title><dc:creator>Archive Author</dc:creator><dc:language>zh</dc:language>
+                <dc:title id="subtitle">副标题</dc:title><dc:title id="main">书内标题</dc:title>
+                <meta refines="#main" property="title-type">main</meta>
+                <dc:creator>Archive Author</dc:creator><dc:language>zh</dc:language>
                 <meta property="dcterms:modified">2026-12-04T00:00:00Z</meta>
               </metadata>
               <manifest>
@@ -3139,7 +3144,12 @@ struct ReaderLibraryTests {
             </html>
             """
         try Data(navigation.utf8).write(to: source.appending(path: "nav.xhtml"))
-        try makePublicationCover(source.appending(path: "cover.png"))
+        let cover = source.appending(path: "cover.png")
+        if damagedCover {
+            try Data("Unreadable cover".utf8).write(to: cover)
+        } else {
+            try makePublicationCover(cover)
+        }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
         if !omitChapter {
             let chapter = chapterMarkup ?? "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body><p>Sample text</p></body></html>"

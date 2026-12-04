@@ -50,8 +50,8 @@ struct ReaderEPUBArchive: Sendable {
         self.entries = try Self.readDirectory(directory, from: handle)
     }
 
-    func contains(_ path: String) -> Bool {
-        entries[path] != nil
+    func hasContent(_ path: String) -> Bool {
+        (entries[path]?.expanded ?? 0) > 0
     }
 
     func data(for path: String, limit: Int = Self.resourceLimit) throws -> Data? {
