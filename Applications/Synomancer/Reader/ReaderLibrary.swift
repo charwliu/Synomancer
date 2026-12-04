@@ -1832,10 +1832,61 @@ actor ReaderLibrary {
         guard let current = try noteAttachment(attachment.id), current.sameFile(as: attachment) else {
             throw ReaderNoteAttachmentError.notDownloaded
         }
-        let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename)
+        let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename, createDirectory: false)
         guard FileManager.default.fileExists(atPath: url.path) else { throw ReaderNoteAttachmentError.notDownloaded }
         if verify { try Self.verifyNoteAttachment(attachment, at: url) }
         return url
+    }
+
+    func prepareNoteAttachmentPreview(_ attachment: ReaderNoteAttachment) throws -> ReaderNoteAttachmentPreview {
+        let workspace = try ReaderBackupWorkspace()
+        let target = workspace.directory.appending(path: attachment.filename)
+        try store().transaction {
+            let source = try file(for: attachment, verify: false)
+            do { try FileManager.default.linkItem(at: source, to: target) }
+            catch { _ = try Self.copyAndHash(source: source, destination: target) }
+        }
+        try Self.verifyNoteAttachment(attachment, at: target)
+        return .init(workspace: workspace, url: target)
+    }
+
+    func reclaimableNoteAttachmentCaches(after cursor: UUID?, limit: Int) throws -> [ReaderNoteAttachment] {
+        guard limit > 0 else { return [] }
+        let candidates = try store().reclaimableNoteAttachments().sorted { $0.id.uuidString < $1.id.uuidString }
+        var cached: [ReaderNoteAttachment] = []
+        for attachment in candidates where cursor.map({ attachment.id.uuidString > $0.uuidString }) ?? true {
+            try Task.checkCancellation()
+            let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename, createDirectory: false)
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            cached.append(attachment)
+            if cached.count == limit { break }
+        }
+        return cached
+    }
+
+    func reclaimNoteAttachmentCaches(_ verified: [ReaderNoteAttachment]) throws -> Bool {
+        guard !verified.isEmpty else { return false }
+        let database = try store()
+        return try database.transaction {
+            // Sync and editing can both publish new references during CloudKit verification.
+            let candidates = Dictionary(uniqueKeysWithValues: try database.reclaimableNoteAttachments().map { ($0.id, $0) })
+            var changed = false
+            for attachment in verified {
+                try Task.checkCancellation()
+                guard candidates[attachment.id]?.sameFile(as: attachment) == true else { continue }
+                let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename, createDirectory: false)
+                guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let removed = try url.withUnsafeFileSystemRepresentation { path in
+                    guard let path else { throw CocoaError(.fileWriteInvalidFileName) }
+                    if Darwin.unlink(path) == 0 { return true }
+                    let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+                    if code == .ENOENT { return false }
+                    throw POSIXError(code)
+                }
+                changed = changed || removed
+            }
+            return changed
+        }
     }
 
     func installNoteAttachment(_ source: URL, for attachment: ReaderNoteAttachment) throws -> URL {
@@ -1857,11 +1908,11 @@ actor ReaderLibrary {
         return url
     }
 
-    private func noteAttachmentURL(id: UUID, filename: String) throws -> URL {
+    private func noteAttachmentURL(id: UUID, filename: String, createDirectory: Bool = true) throws -> URL {
         guard ReaderNoteAttachment.isSafeFilename(filename) else { throw ReaderNoteAttachmentError.invalidName }
         let directory = try root().appending(path: "Note Attachments", directoryHint: .isDirectory)
             .appending(path: id.uuidString, directoryHint: .isDirectory)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if createDirectory { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
         return directory.appending(path: filename)
     }
 

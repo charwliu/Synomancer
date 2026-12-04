@@ -2428,12 +2428,93 @@ struct ReaderLibraryTests {
         print("Note lifecycle preserved offline drafts and shared attachments after permanent deletion")
     }
 
+    private static func checkNoteAttachmentCacheReclamation(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Retired Attachment Cache"))
+        let owner = UUID()
+        let fixture = root.appending(path: "Cached Source.txt")
+        let bytes = Data("Retain this attachment in recovered and trashed notes.".utf8)
+        try bytes.write(to: fixture)
+        let initial = try await library.savePersonalNote(noteID: owner, revisionID: UUID(), baseID: nil,
+                                                           title: "Source", source: Data())
+        let first = try await library.appendNoteAttachment(ReaderImportSource(fixture), to: initial)
+        let second = try await library.appendNoteAttachment(ReaderImportSource(fixture), to: first)
+        let references = ReaderNoteAttachmentReference.read(second.markdown)
+        let attachments = try await library.noteAttachments(owner)
+        let shared = attachments.first { $0.id == references[0].id }!
+        let orphan = attachments.first { $0.id == references[1].id }!
+        let oldURL = try await library.file(for: orphan)
+        let snapshot = try await library.prepareNoteAttachmentPreview(orphan)
+        let trashID = UUID()
+        _ = try await library.savePersonalNote(noteID: trashID, revisionID: UUID(), baseID: nil,
+                                               title: "Protected attachment", source: Data(shared.markdown.utf8))
+        try await library.trashPersonalNote(trashID)
+        try await library.trashPersonalNote(owner)
+        try await library.retirePersonalNote(owner)
+
+        let awaitingReceipts = try await library.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        precondition(awaitingReceipts.isEmpty)
+        let pending = try await library.pendingCloudChanges()
+        let closure = pending.first { $0.kind == .noteLifecycle && $0.id == owner.uuidString }!
+        func confirm(_ change: ReaderPendingChange) async throws {
+            let upload = try await library.prepareCloudUpload(for: change)
+            precondition(upload != nil)
+            try await library.acknowledgeCloudChange(change, systemFields: Data([1]))
+        }
+        try await confirm(closure)
+        let awaitingAttachment = try await library.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        precondition(awaitingAttachment.isEmpty)
+        for change in pending where change.kind == .noteAttachment { try await confirm(change) }
+        let candidates = try await library.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        precondition(candidates.map(\.id) == [orphan.id])
+        let skippedByCursor = try await library.reclaimableNoteAttachmentCaches(after: orphan.id, limit: 10)
+        precondition(skippedByCursor.isEmpty)
+
+        let newReference = UUID()
+        _ = try await library.savePersonalNote(noteID: newReference, revisionID: UUID(), baseID: nil,
+                                               title: "Concurrent reference", source: Data(orphan.markdown.utf8))
+        let removedDuringEdit = try await library.reclaimNoteAttachmentCaches(candidates)
+        precondition(!removedDuringEdit && FileManager.default.fileExists(atPath: oldURL.path))
+        try await library.trashPersonalNote(newReference)
+        let removedFromTrash = try await library.reclaimNoteAttachmentCaches(candidates)
+        precondition(!removedFromTrash)
+        try await library.retirePersonalNote(newReference)
+        let removed = try await library.reclaimNoteAttachmentCaches(candidates)
+        precondition(removed && !FileManager.default.fileExists(atPath: oldURL.path))
+        precondition((try? Data(contentsOf: snapshot.url)) == bytes)
+        let sharedURL = try await library.file(for: shared)
+        precondition(FileManager.default.fileExists(atPath: sharedURL.path))
+        let repeated = try await library.reclaimNoteAttachmentCaches(candidates)
+        precondition(!repeated)
+        try FileManager.default.createDirectory(at: oldURL, withIntermediateDirectories: false)
+        let sentinel = oldURL.appending(path: "Local data.txt")
+        try bytes.write(to: sentinel)
+        let directoryRemoval = try await library.reclaimNoteAttachmentCaches(candidates)
+        precondition(!directoryRemoval && FileManager.default.fileExists(atPath: sentinel.path))
+        try FileManager.default.removeItem(at: oldURL)
+
+        let draft = try await library.savePersonalNote(noteID: owner, revisionID: UUID(), baseID: second.id,
+                                                        title: "Late draft", source: second.source + Data("\nLate changes.".utf8),
+                                                        editingBase: second)
+        let recovery = try await library.personalNoteShelf()
+        precondition(recovery.recoveries.first?.versions == [draft])
+        _ = try await library.installNoteAttachment(fixture, for: orphan)
+        let retainedForDraft = try await library.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        precondition(retainedForDraft.isEmpty)
+        let recoveredID = try await library.restorePersonalNoteDraft(draft.id, from: owner)
+        let notes = try await library.personalNotes()
+        let recovered = notes.first { $0.id == recoveredID }!.current
+        let exported = try await library.prepareNoteExport(recovered)
+        precondition(exported.source == draft.source && exported.directory != nil)
+        print("Attachment cache reclamation preserved trashed references, open previews and late drafts")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
         try await checkPersonalNoteSearch(in: root)
         try await checkNoteAttachments(in: root)
         try await checkPersonalNoteLifecycle(in: root)
+        try await checkNoteAttachmentCacheReclamation(in: root)
         #if READER_LIBRARY_TESTS
         try await ReaderCloudAssetJournalTests.main()
         #endif

@@ -786,6 +786,32 @@ final class ReaderDatabase {
         try recordPayload(table: "reader_records", kind: record.kind, id: record.id)
     }
 
+    private func noteAttachmentReferenceIDs() throws -> Set<UUID> {
+        Set(try read(.noteRevision, as: ReaderNoteRevision.self)
+            .flatMap { ReaderNoteAttachmentReference.read($0.markdown).map(\.id) })
+    }
+
+    func reclaimableNoteAttachments() throws -> [ReaderNoteAttachment] {
+        let retired = try read(.noteLifecycle, as: ReaderNoteLifecycle.self).filter { $0.phase == .retired }
+        guard !retired.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        let acknowledged = Set(try retired.compactMap { state -> UUID? in
+            guard let payload = try recordPayload(table: "reader_cloud_values", kind: .noteLifecycle, id: state.noteID.uuidString),
+                  try decoder.decode(ReaderNoteLifecycle.self, from: payload).phase == .retired else { return nil }
+            return state.noteID
+        })
+        guard !acknowledged.isEmpty else { return [] }
+        let attachments = try read(.noteAttachment, as: ReaderNoteAttachment.self).filter { acknowledged.contains($0.noteID) }
+        guard !attachments.isEmpty else { return [] }
+        let referenced = try noteAttachmentReferenceIDs()
+        return try attachments.filter { attachment in
+            guard !referenced.contains(attachment.id),
+                  let published = try recordPayload(table: "reader_cloud_values", kind: .noteAttachment, id: attachment.id.uuidString)
+            else { return false }
+            return try decoder.decode(ReaderNoteAttachment.self, from: published).sameFile(as: attachment)
+        }
+    }
+
     func backupCatalogRecords() throws -> [ReaderBackupRecord] {
         let records = try backupRecords()
         let books = Set(try records.filter { $0.kind == .book }.compactMap { try $0.scope() })
@@ -793,15 +819,14 @@ final class ReaderDatabase {
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
         let tags = Set(records.filter { $0.kind == .noteTag }.map(\.id))
         let retired = Set(try read(.noteLifecycle, as: ReaderNoteLifecycle.self).filter { $0.phase == .retired }.map(\.noteID))
-        let attachmentIDs = retired.isEmpty ? [] : Set(try read(.noteRevision, as: ReaderNoteRevision.self)
-            .flatMap { ReaderNoteAttachmentReference.read($0.markdown).map { $0.id.uuidString } })
+        let attachmentIDs = retired.isEmpty ? [] : try noteAttachmentReferenceIDs()
         let publishable = try records.filter { record in
             if record.kind == .noteRevisionRetirement {
                 return try retired.contains(JSONDecoder().decode(ReaderRetiredNoteRevision.self, from: record.payload).noteID)
             }
             if let owner = try record.noteOrganizationOwner() {
                 if record.kind == .noteAttachment, retired.contains(owner.noteID) {
-                    return attachmentIDs.contains(record.id)
+                    return UUID(uuidString: record.id).map(attachmentIDs.contains) ?? false
                 }
                 return (notes.contains(owner.noteID) || retired.contains(owner.noteID))
                     && (owner.tagID.map { tags.contains($0.uuidString) } ?? true)

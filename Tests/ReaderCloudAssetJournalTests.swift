@@ -98,11 +98,15 @@ struct ReaderCloudAssetJournalTests {
             try await transfer.ensureNoteAttachment(attachment, source: source)
             preconditionFailure("An interrupted attachment reported a complete upload")
         } catch SimulatedAssetServer.Failure.interrupted {}
+        let partialManifest = try await transfer.hasNoteAttachmentManifest(attachment)
+        precondition(!partialManifest)
         do {
             try await transfer.downloadNoteAttachment(attachment, to: target)
             preconditionFailure("An attachment without a manifest was downloaded")
         } catch ReaderFailure.cloudFileNotReady {}
         try await transfer.ensureNoteAttachment(attachment, source: source)
+        let completedManifest = try await transfer.hasNoteAttachmentManifest(attachment)
+        precondition(completedManifest)
         var renamed = attachment
         renamed.name = "Renamed.pdf"
         try await transfer.ensureNoteAttachment(renamed, source: nil)

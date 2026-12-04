@@ -93,3 +93,8 @@ struct ReaderNoteExport: Sendable {
     let workspace: ReaderBackupWorkspace?
     var directory: URL? { workspace?.directory }
 }
+
+struct ReaderNoteAttachmentPreview: Sendable {
+    let workspace: ReaderBackupWorkspace
+    let url: URL
+}

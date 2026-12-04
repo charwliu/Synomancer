@@ -149,10 +149,9 @@ struct ReaderCloudAssetTransfer: Sendable {
 
     func ensureNoteAttachment(_ attachment: ReaderNoteAttachment, source: URL?,
                               betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
-        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+        if try await hasNoteAttachmentManifest(attachment) { return }
         let file = attachment.file
         let recordID: (String) -> CKRecord.ID = { noteRecordID(attachment, suffix: $0) }
-        if try await hasManifest(file, id: recordID("manifest")) { return }
         guard let source else { throw ReaderFailure.cloudFileNotReady }
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
@@ -242,11 +241,13 @@ struct ReaderCloudAssetTransfer: Sendable {
     }
 
     func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
+        guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
+        try await readFile(attachment.file, to: destination, recordID: { noteRecordID(attachment, suffix: $0) })
+    }
+
+    func hasNoteAttachmentManifest(_ attachment: ReaderNoteAttachment) async throws -> Bool {
         guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
-        let file = attachment.file
-        guard try await hasManifest(file, id: noteRecordID(attachment, suffix: "manifest"))
-        else { throw ReaderFailure.cloudFileNotReady }
-        try await readFile(file, to: destination, recordID: { noteRecordID(attachment, suffix: $0) })
+        return try await hasManifest(attachment.file, id: noteRecordID(attachment, suffix: "manifest"))
     }
 
     private func readFile(_ file: ReaderFileIdentity, to destination: URL, recordID: (String) -> CKRecord.ID,

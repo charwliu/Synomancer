@@ -899,6 +899,7 @@ private struct ReaderNoteEditor: View {
     @State private var availableAttachments: [UUID: URL] = [:]
     @State private var activeDownloads = Set<UUID>()
     @State private var attachmentPreview: URL?
+    @State private var attachmentPreviewSnapshot: ReaderNoteAttachmentPreview?
     @State private var renamingAttachment: ReaderNoteAttachment?
     @State private var attachmentName = ""
     #if os(iOS)
@@ -1005,6 +1006,9 @@ private struct ReaderNoteEditor: View {
         }
         #endif
         .quickLookPreview($attachmentPreview)
+        .onChange(of: attachmentPreview) { _, url in
+            if url == nil { attachmentPreviewSnapshot = nil }
+        }
         .alert("Attachment Unavailable", isPresented: Binding(
             get: { attachmentError != nil }, set: { if !$0 { attachmentError = nil } })) {
             Button("OK", role: .cancel) {}
@@ -1173,7 +1177,12 @@ private struct ReaderNoteEditor: View {
                 let url = try await cloud.file(for: attachment, library: editing.library)
                 guard account == cloud.libraryRevision else { return }
                 availableAttachments[attachment.id] = url
-                if preview { attachmentPreview = url }
+                if preview {
+                    let snapshot = try await editing.library.prepareNoteAttachmentPreview(attachment)
+                    guard account == cloud.libraryRevision else { return }
+                    attachmentPreviewSnapshot = snapshot
+                    attachmentPreview = snapshot.url
+                }
             } catch {
                 if account == cloud.libraryRevision { attachmentError = error.localizedDescription }
             }
