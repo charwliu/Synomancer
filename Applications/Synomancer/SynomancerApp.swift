@@ -19,6 +19,7 @@ struct SynomancerApp: App {
     @NSApplicationDelegateAdaptor(PanelManager.self) var panelManager
     @Environment(\.openWindow) private var openWindow
 #elseif os(iOS)
+    @UIApplicationDelegateAdaptor(ReaderApplicationDelegate.self) private var applicationDelegate
     @State private var showingLibrary = false
     @State private var showingChat = false
     @State private var queuedBooks: [URL] = []
@@ -45,6 +46,7 @@ struct SynomancerApp: App {
         .handlesExternalEvents(matching: ["*"])
         .commands {
             Menus()
+            ReaderCommands()
         }
 
         WindowGroup("Chat", id: "chat") {
@@ -88,11 +90,11 @@ struct SynomancerApp: App {
             }
             .onOpenURL(perform: openBookInLibrary)
             .task {
-                ReaderCloudController.shared.restore()
                 await LocalChatAPIServer.shared.restore()
             }
             .onChange(of: scenePhase, refreshReaderWhenActive)
         }
+        .commands { ReaderCommands() }
 #endif
         
 #if os(macOS)
@@ -134,3 +136,13 @@ struct SynomancerApp: App {
     }
     #endif
 }
+
+#if os(iOS)
+private final class ReaderApplicationDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+        ReaderCloudController.shared.restore()
+        return true
+    }
+}
+#endif

@@ -1,13 +1,311 @@
 import CoreGraphics
 import Foundation
+import PDFKit
 
 enum ReaderPDFExportData {
+    static func writeSnapshot(of document: PDFDocument, to url: URL, formSource: URL? = nil) throws {
+        let forms = try captureButtons(in: document, source: formSource)
+        let labels = try ReaderPDFPageLabels.ranges(in: document)
+        if !forms.hasWidgets && labels.isEmpty {
+            guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
+        } else {
+            let data = try representation(of: document, restoring: forms, labels: labels)
+            try data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func representation(of document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:],
+                               formSource: URL? = nil) throws -> Data {
+        let labels = try ReaderPDFPageLabels.ranges(in: document)
+        if options[.burnInAnnotationsOption] as? Bool == true {
+            guard let bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
+            let pdf = CGDataProvider(data: bytes as CFData).flatMap { CGPDFDocument($0) }
+            let hasForm = withExtendedLifetime(pdf) {
+                pdf?.catalog.map { CGPDFDictionaryGetDictionary($0, "AcroForm", nil) } ?? false
+            }
+            guard hasForm || !labels.isEmpty else { return bytes }
+            var output = try IncrementalPDF(source: bytes)
+            if hasForm { try output.removeFlattenedForm() }
+            try output.restorePageLabels(labels)
+            return try output.finish()
+        }
+        return try representation(of: document, restoring: captureButtons(in: document, source: formSource), labels: labels, options: options)
+    }
+
+    private static func representation(of document: PDFDocument, restoring forms: PDFButtonAppearances,
+                                       labels: [ReaderPDFPageLabels.LabelRange],
+                                       options: [PDFDocumentWriteOption: Any] = [:]) throws -> Data {
+        guard let bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
+        guard forms.hasWidgets || !labels.isEmpty else { return bytes }
+        var output = try IncrementalPDF(source: bytes)
+        if forms.hasWidgets {
+            let widgets = try output.connectFormWidgets()
+            _ = try output.restoreButtons(forms, canonicalWidgets: widgets)
+            if output.hasChanges { output.normalizePDFKitAnnotations() }
+        }
+        try output.restorePageLabels(labels)
+        return output.hasChanges ? try output.finish() : bytes
+    }
+
+    private static func captureButtons(in document: PDFDocument, source: URL?) throws -> PDFButtonAppearances {
+        var capture = PDFAppearanceCapture()
+        // The live reader can export repeatedly. Read the authored appearances from the
+        // current revision on disk because PDFKit mutates the live ones when it writes.
+        let formSource = source.flatMap { CGPDFDocument($0 as CFURL) }
+        var hasWidgets = false
+        let buttons = try (0..<document.pageCount).flatMap { index -> [PDFButtonAppearance] in
+            guard let page = document.page(at: index) else { return [] }
+            let annotations = page.annotations
+            if annotations.contains(where: { $0.type == "Widget" }) { hasWidgets = true }
+            guard let source = formSource?.page(at: index + 1) ?? page.pageRef,
+                  let pageDictionary = source.dictionary else { return [] }
+            var originals: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(pageDictionary, "Annots", &originals), let originals else { return [] }
+            let candidates = (0..<CGPDFArrayGetCount(originals)).compactMap { position -> PDFButtonAppearance.Source? in
+                var annotation: CGPDFDictionaryRef?
+                guard CGPDFArrayGetDictionary(originals, position, &annotation), let annotation else { return nil }
+                return PDFButtonAppearance.Source(annotation: annotation, position: position)
+            }
+            var used = Set<Int>()
+            return try annotations.enumerated().compactMap { position, button in
+                guard button.widgetFieldType == .button,
+                      button.widgetControlType == .radioButtonControl || button.widgetControlType == .checkBoxControl,
+                      button.buttonWidgetState == .onState || button.buttonWidgetState == .offState else { return nil }
+                let matches = candidates.filter { !used.contains($0.position) && $0.bounds.matches(button.bounds) }
+                let preferred = matches.filter { $0.name == button.buttonWidgetStateString }
+                let original = preferred.count == 1 ? preferred.first
+                    : matches.first { $0.position == position } ?? (matches.count == 1 ? matches.first : nil)
+                guard let original else { return nil }
+                used.insert(original.position)
+                let appearance = try withExtendedLifetime(source) { try capture.appearance(original.appearance) }
+                return PDFButtonAppearance(page: index, position: position, bounds: original.bounds,
+                                           name: original.name, appearance: appearance,
+                                           isOn: button.buttonWidgetState == .onState)
+            }
+        }
+        return PDFButtonAppearances(hasWidgets: hasWidgets, buttons: buttons, resources: capture.resources)
+    }
+
+    static func restoringAnnotationNames(in bytes: Data, names: [Int: [Int: String]]) throws -> Data {
+        var document = try IncrementalPDF(source: bytes)
+        try document.restoreAnnotationNames(names)
+        return try document.finish()
+    }
+
     static func normalized(_ source: Data) -> Data {
         guard source.count <= 256 * 1024 * 1024, var document = try? IncrementalPDF(source: source) else {
             return source
         }
         document.normalizePDFKitAnnotations()
         return (try? document.finish()) ?? source
+    }
+}
+
+// Quartz preserves the source appearance dictionaries until a button's value is changed.
+// At that point it writes one drawing and loses the alternate choices for the next reader.
+private struct PDFButtonAppearance {
+    struct Source {
+        let position: Int
+        let bounds: CGRect
+        let name: String
+        let appearance: CGPDFDictionaryRef
+
+        init?(annotation: CGPDFDictionaryRef, position: Int) {
+            var subtype: UnsafePointer<CChar>?
+            var appearance: CGPDFDictionaryRef?
+            var normal: CGPDFDictionaryRef?
+            var rect: CGPDFArrayRef?
+            guard CGPDFDictionaryGetName(annotation, "Subtype", &subtype), let subtype, String(cString: subtype) == "Widget",
+                  CGPDFDictionaryGetDictionary(annotation, "AP", &appearance), let appearance,
+                  CGPDFDictionaryGetDictionary(appearance, "N", &normal), let normal,
+                  CGPDFDictionaryGetArray(annotation, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4 else { return nil }
+            var coordinates = [CGFloat](repeating: 0, count: 4)
+            for index in coordinates.indices {
+                guard CGPDFArrayGetNumber(rect, index, &coordinates[index]), coordinates[index].isFinite else { return nil }
+            }
+            var names: [String] = []
+            CGPDFDictionaryApplyBlock(normal, { name, value, _ in
+                var stream: CGPDFStreamRef?
+                let name = pdfName(name)
+                if name != "Off", CGPDFObjectGetValue(value, .stream, &stream) { names.append(name) }
+                return true
+            }, nil)
+            guard names.count == 1, let name = names.first else { return nil }
+            self.name = name
+            self.position = position
+            self.appearance = appearance
+            bounds = CGRect(x: coordinates[0], y: coordinates[1],
+                            width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1]).standardized
+        }
+    }
+
+    let page: Int
+    let position: Int
+    let bounds: CGRect
+    let name: String
+    let appearance: PDFAppearanceValue
+    let isOn: Bool
+
+    var state: String { isOn ? name : "Off" }
+}
+
+private struct PDFButtonAppearances {
+    let hasWidgets: Bool
+    let buttons: [PDFButtonAppearance]
+    let resources: [PDFAppearanceResource]
+}
+
+private indirect enum PDFAppearanceValue {
+    case raw(Data)
+    case reference(Int)
+    case array([Self])
+    case dictionary([String: Self])
+}
+
+private struct PDFAppearanceResource {
+    let dictionary: [String: PDFAppearanceValue]
+    let stream: Data?
+}
+
+private extension CGRect {
+    func matches(_ other: CGRect) -> Bool {
+        abs(minX - other.minX) < 0.002 && abs(minY - other.minY) < 0.002
+            && abs(maxX - other.maxX) < 0.002 && abs(maxY - other.maxY) < 0.002
+    }
+}
+
+private func pdfName(_ value: UnsafePointer<CChar>) -> String {
+    let bytes = UnsafeRawBufferPointer(start: value, count: strlen(value))
+    return bytes.map { byte in
+        if (33...126).contains(byte), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(byte) {
+            return String(UnicodeScalar(byte))
+        }
+        return String(format: "#%02X", byte)
+    }.joined()
+}
+
+private struct PDFAppearanceCapture {
+    private var streams: [CGPDFStreamRef: Int] = [:]
+    private var streamBytes = 0
+    private var objectCount = 0
+    private(set) var resources: [PDFAppearanceResource] = []
+
+    mutating func appearance(_ source: CGPDFDictionaryRef) throws -> PDFAppearanceValue {
+        try .dictionary(dictionary(source, depth: 0))
+    }
+
+    private mutating func dictionary(_ source: CGPDFDictionaryRef, depth: Int,
+                                     ignoring: Set<String> = []) throws -> [String: PDFAppearanceValue] {
+        var values: [String: PDFAppearanceValue] = [:]
+        var failure: (any Error)?
+        CGPDFDictionaryApplyBlock(source, { name, object, _ in
+            let key = pdfName(name)
+            guard !ignoring.contains(key) else { return true }
+            do {
+                values[key] = try copy(object, depth: depth + 1)
+                return true
+            } catch {
+                failure = error
+                return false
+            }
+        }, nil)
+        if let failure { throw failure }
+        return values
+    }
+
+    private mutating func copy(_ object: CGPDFObjectRef, depth: Int) throws -> PDFAppearanceValue {
+        guard depth <= 64, objectCount < 100_000 else { throw ReaderFailure.unsupportedPDFEdit }
+        objectCount += 1
+        let type = CGPDFObjectGetType(object)
+        switch type {
+        case .null:
+            return .raw(Data("null".utf8))
+        case .boolean:
+            var value: CGPDFBoolean = 0
+            if CGPDFObjectGetValue(object, type, &value) { return .raw(Data((value == 0 ? "false" : "true").utf8)) }
+        case .integer:
+            var value: CGPDFInteger = 0
+            if CGPDFObjectGetValue(object, type, &value) { return .raw(Data(String(value).utf8)) }
+        case .real:
+            var value: CGPDFReal = 0
+            if CGPDFObjectGetValue(object, type, &value), value.isFinite {
+                return .raw(Data(String(format: "%.16f", locale: Locale(identifier: "en_US_POSIX"), value).utf8))
+            }
+        case .name:
+            var value: UnsafePointer<CChar>?
+            if CGPDFObjectGetValue(object, type, &value), let value { return .raw(Data("/\(pdfName(value))".utf8)) }
+        case .string:
+            var value: CGPDFStringRef?
+            if CGPDFObjectGetValue(object, type, &value), let value { return .raw(hexString(value)) }
+        case .array:
+            var value: CGPDFArrayRef?
+            if CGPDFObjectGetValue(object, type, &value), let value {
+                return try .array((0..<CGPDFArrayGetCount(value)).map { index in
+                    var element: CGPDFObjectRef?
+                    guard CGPDFArrayGetObject(value, index, &element), let element else {
+                        throw ReaderFailure.unsupportedPDFEdit
+                    }
+                    return try copy(element, depth: depth + 1)
+                })
+            }
+        case .dictionary:
+            var value: CGPDFDictionaryRef?
+            if CGPDFObjectGetValue(object, type, &value), let value {
+                return try .dictionary(dictionary(value, depth: depth))
+            }
+        case .stream:
+            var value: CGPDFStreamRef?
+            if CGPDFObjectGetValue(object, type, &value), let value {
+                return try .reference(copyStream(value, depth: depth))
+            }
+        @unknown default:
+            break
+        }
+        throw ReaderFailure.unsupportedPDFEdit
+    }
+
+    private mutating func copyStream(_ source: CGPDFStreamRef, depth: Int) throws -> Int {
+        if let existing = streams[source] { return existing }
+        var format: CGPDFDataFormat = .raw
+        guard let keys = CGPDFStreamGetDictionary(source), let bytes = CGPDFStreamCopyData(source, &format) as Data?,
+              bytes.count <= 256 * 1024 * 1024 - streamBytes else { throw ReaderFailure.unsupportedPDFEdit }
+        streamBytes += bytes.count
+        let index = resources.count
+        streams[source] = index
+        resources.append(.init(dictionary: [:], stream: nil))
+        var values = try dictionary(keys, depth: depth, ignoring: ["Length", "Filter", "DecodeParms"])
+        values["Length"] = .raw(Data(String(bytes.count).utf8))
+        switch format {
+        case .raw: break
+        case .jpegEncoded: values["Filter"] = .raw(Data("/DCTDecode".utf8))
+        case .JPEG2000: values["Filter"] = .raw(Data("/JPXDecode".utf8))
+        @unknown default: throw ReaderFailure.unsupportedPDFEdit
+        }
+        if format != .raw {
+            var parameters: CGPDFObjectRef?
+            var array: CGPDFArrayRef?
+            if CGPDFDictionaryGetArray(keys, "DecodeParms", &array), let array, CGPDFArrayGetCount(array) > 0 {
+                CGPDFArrayGetObject(array, CGPDFArrayGetCount(array) - 1, &parameters)
+            } else {
+                CGPDFDictionaryGetObject(keys, "DecodeParms", &parameters)
+            }
+            if let parameters { values["DecodeParms"] = try copy(parameters, depth: depth + 1) }
+        }
+        resources[index] = .init(dictionary: values, stream: bytes)
+        return index
+    }
+
+    private func hexString(_ string: CGPDFStringRef) -> Data {
+        let digits = Array("0123456789ABCDEF".utf8)
+        var encoded = Data([60])
+        if let bytes = CGPDFStringGetBytePtr(string) {
+            for byte in UnsafeBufferPointer(start: bytes, count: CGPDFStringGetLength(string)) {
+                encoded.append(digits[Int(byte >> 4)])
+                encoded.append(digits[Int(byte & 15)])
+            }
+        }
+        encoded.append(62)
+        return encoded
     }
 }
 
@@ -209,6 +507,7 @@ private struct IncrementalPDF {
     private let objects: [PDFObjectReference: Int]
     private let unwrittenObjects: Set<PDFObjectReference>
     private let trailer: [String: PDFValue]
+    private var catalogFields: [String: Data]?
     private var nextObject: Int
     private var appended: [PDFObjectReference: Data] = [:]
 
@@ -354,6 +653,8 @@ private struct IncrementalPDF {
         appended[page.reference] = serialize(entries)
     }
 
+    var hasChanges: Bool { !appended.isEmpty }
+
     func finish() throws -> Data {
         guard let root = trailer["Root"], !appended.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
         var output = source
@@ -403,6 +704,291 @@ private struct IncrementalPDF {
                 stream.append(data)
                 stream.append(Data("\nendstream".utf8))
                 appended[reference] = stream
+            }
+        }
+    }
+
+    private mutating func setCatalogValue(_ value: Data?, for key: String) throws {
+        guard let root = trailer["Root"], case .reference(let reference) = root.kind else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var fields = try catalogFields ?? dictionary(root).mapValues(raw)
+        fields[key] = value
+        catalogFields = fields
+        appended[reference] = serialize(fields)
+    }
+
+    mutating func restorePageLabels(_ labels: [ReaderPDFPageLabels.LabelRange]) throws {
+        guard !labels.isEmpty else { return }
+        let entries = labels.map { "\($0.index) \($0.rule.pdfDictionary)" }.joined(separator: "\n")
+        let tree = append(Data("<< /Nums [\n\(entries)\n] >>".utf8))
+        try setCatalogValue(Data(tree.token.utf8), for: "PageLabels")
+    }
+
+    mutating func removeFlattenedForm() throws {
+        for page in try pages() {
+            guard let list = page.entries["Annots"], case .array(let annotations) = try resolved(list).kind else { continue }
+            for annotation in annotations where matchesName(try dictionary(annotation)["Subtype"], "Widget") {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+        }
+        try setCatalogValue(nil, for: "AcroForm")
+    }
+
+    // Quartz sometimes writes each widget twice: once in the field tree and once in /Annots.
+    // Only join exact dictionary copies. Names and rectangles can recur across pages.
+    mutating func connectFormWidgets() throws -> [PDFObjectReference: PDFObjectReference] {
+        guard let root = trailer["Root"], let form = try dictionary(root)["AcroForm"],
+              let fields = try dictionary(form)["Fields"] else { return [:] }
+        var canonical = Set<PDFObjectReference>()
+        var byContent: [Data: [PDFObjectReference]] = [:]
+        var visited = Set<PDFObjectReference>()
+        func visit(_ list: PDFValue, depth: Int) throws {
+            guard depth < 64, case .array(let children) = try resolved(list).kind else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            for child in children {
+                guard case .reference(let reference) = child.kind, visited.insert(reference).inserted else { continue }
+                let field = try dictionary(child)
+                if matchesName(field["Subtype"], "Widget") {
+                    canonical.insert(reference)
+                    byContent[serialize(field.mapValues(raw)), default: []].append(reference)
+                }
+                if let kids = field["Kids"] { try visit(kids, depth: depth + 1) }
+            }
+        }
+        try visit(fields, depth: 0)
+        let pages = try pages()
+        var completeAppearances = true
+        var occupied = Set<PDFObjectReference>()
+        var replacements: [PDFObjectReference: PDFObjectReference] = [:]
+        for page in pages {
+            guard let list = page.entries["Annots"], case .array(let annotations) = try resolved(list).kind else { continue }
+            var changed = false
+            var values: [Data] = []
+            for annotation in annotations {
+                var value = raw(annotation)
+                if case .reference(let ref) = annotation.kind {
+                    let widget = try dictionary(annotation)
+                    if matchesName(widget["Subtype"], "Widget") {
+                        if !hasSelectedAppearance(widget) { completeAppearances = false }
+                        let target: PDFObjectReference
+                        if canonical.contains(ref) {
+                            target = ref
+                        } else {
+                            guard let copies = byContent[serialize(widget.mapValues(raw))], copies.count == 1 else {
+                                throw ReaderFailure.unsupportedPDFEdit
+                            }
+                            target = copies[0]
+                            replacements[ref] = target
+                            value = Data(target.token.utf8)
+                            changed = true
+                        }
+                        guard occupied.insert(target).inserted else { throw ReaderFailure.unsupportedPDFEdit }
+                    }
+                }
+                values.append(value)
+            }
+            if changed {
+                var entries = page.entries.mapValues(raw)
+                var list = Data("[".utf8)
+                for value in values { list.append(value); list.append(32) }
+                list.append(93)
+                entries["Annots"] = list
+                appended[page.reference] = serialize(entries)
+            }
+        }
+        // Viewers may regenerate every control when Quartz leaves this flag on, discarding
+        // authored button glyphs. Clear it only when every field widget can already be drawn.
+        var formEntries = try dictionary(form).mapValues(raw)
+        if completeAppearances, !occupied.isEmpty, occupied == canonical, formEntries["NeedAppearances"] == Data("true".utf8) {
+            formEntries["NeedAppearances"] = Data("false".utf8)
+            if case .reference(let ref) = form.kind {
+                appended[ref] = serialize(formEntries)
+            } else {
+                try setCatalogValue(serialize(formEntries), for: "AcroForm")
+            }
+        }
+        return replacements
+    }
+
+    private func hasSelectedAppearance(_ widget: [String: PDFValue]) -> Bool {
+        guard let ap = widget["AP"], let normal = (try? dictionary(ap))?["N"],
+              let entries = try? dictionary(normal) else { return false }
+        if entries["Length"] != nil { return true }
+        guard let state = widget["AS"], case .name(let name) = state.kind,
+              let selected = entries[name], let stream = try? dictionary(selected) else { return false }
+        return stream["Length"] != nil
+    }
+
+    mutating func restoreButtons(_ forms: PDFButtonAppearances,
+                                 canonicalWidgets: [PDFObjectReference: PDFObjectReference]) throws -> Bool {
+        guard !forms.buttons.isEmpty else { return false }
+        struct Widget {
+            let reference: PDFObjectReference
+            let entries: [String: PDFValue]
+            let button: PDFButtonAppearance
+        }
+        let pages = try pages()
+        var groups: [PDFObjectReference: [Widget]] = [:]
+        for (index, buttons) in Dictionary(grouping: forms.buttons, by: \.page) {
+            guard pages.indices.contains(index), let entry = pages[index].entries["Annots"],
+                  case .array(let annotations) = try resolved(entry).kind else { throw ReaderFailure.unsupportedPDFEdit }
+            var used = Set<PDFObjectReference>()
+            let widgets = try annotations.compactMap { annotation -> (PDFObjectReference, [String: PDFValue])? in
+                guard case .reference(let reference) = annotation.kind else { return nil }
+                let entries = try dictionary(annotation)
+                guard let subtype = entries["Subtype"], case .name("Widget") = subtype.kind else { return nil }
+                return (canonicalWidgets[reference] ?? reference, entries)
+            }
+            for button in buttons {
+                let matches = widgets.filter {
+                    !used.contains($0.0) && bounds(in: $0.1)?.matches(button.bounds) == true
+                }
+                let position = annotations.indices.contains(button.position) ? annotations[button.position] : nil
+                let expected: PDFObjectReference? = if let position, case .reference(let reference) = position.kind {
+                    canonicalWidgets[reference] ?? reference
+                } else { nil }
+                guard let match = matches.first(where: { $0.0 == expected }) ?? (matches.count == 1 ? matches.first : nil)
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                let (reference, entries) = match
+                used.insert(reference)
+                let owner: PDFObjectReference
+                if entries["T"] == nil, let parent = entries["Parent"], case .reference(let field) = parent.kind {
+                    owner = field
+                } else {
+                    owner = reference
+                }
+                groups[owner, default: []].append(Widget(reference: reference, entries: entries, button: button))
+            }
+        }
+
+        var references: [Int: PDFObjectReference] = [:]
+        var changed = false
+        for (owner, widgets) in groups.sorted(by: { $0.key.number < $1.key.number }) {
+            let field = try object(owner)
+            guard case .dictionary(let entries) = field.kind else { throw ReaderFailure.unsupportedPDFEdit }
+            let sharesField = widgets.first?.reference != owner
+            if sharesField {
+                guard let kids = entries["Kids"], case .array(let children) = try resolved(kids).kind else { continue }
+                let references = Set(children.compactMap { child -> PDFObjectReference? in
+                    if case .reference(let reference) = child.kind { return reference }
+                    return nil
+                })
+                // Leave groups that lack an authored appearance for one of their controls to PDFKit.
+                guard references == Set(widgets.map(\.reference)), references.count == children.count else { continue }
+            }
+            let active = Set(widgets.filter { $0.button.isOn }.map { $0.button.state })
+            guard active.count <= 1 else { throw ReaderFailure.unsupportedPDFEdit }
+            let state = active.first ?? "Off"
+            if sharesField, !matchesName(entries["V"], state) {
+                var dictionary = entries.mapValues(raw)
+                dictionary["V"] = Data("/\(state)".utf8)
+                appended[owner] = serialize(dictionary)
+                changed = true
+            }
+
+            for widget in widgets {
+                let button = widget.button
+                let appearanceIsPresent = hasButtonAppearance(widget.entries, named: button.name)
+                guard !appearanceIsPresent || !matchesName(widget.entries["AS"], button.state)
+                        || (sharesField ? widget.entries["V"] != nil : !matchesName(widget.entries["V"], state))
+                else { continue }
+                var dictionary = widget.entries.mapValues(raw)
+                if !appearanceIsPresent {
+                    dictionary["AP"] = importAppearance(button.appearance, resources: forms.resources, references: &references)
+                }
+                dictionary["AS"] = Data("/\(button.state)".utf8)
+                dictionary["V"] = sharesField ? nil : Data("/\(state)".utf8)
+                appended[widget.reference] = serialize(dictionary)
+                changed = true
+            }
+        }
+        return changed
+    }
+
+    private func hasButtonAppearance(_ widget: [String: PDFValue], named name: String) -> Bool {
+        guard let entry = widget["AP"], let appearance = try? dictionary(entry),
+              let normal = appearance["N"], let states = try? dictionary(normal) else { return false }
+        return states.keys.contains { decodeName(Array($0.utf8)) == decodeName(Array(name.utf8)) }
+    }
+
+    private func matchesName(_ value: PDFValue?, _ name: String) -> Bool {
+        guard let value, case .name(let current) = value.kind else { return false }
+        return decodeName(Array(current.utf8)) == decodeName(Array(name.utf8))
+    }
+
+    private func bounds(in entries: [String: PDFValue]) -> CGRect? {
+        guard let entry = entries["Rect"], let resolved = try? resolved(entry),
+              case .array(let values) = resolved.kind, values.count == 4 else { return nil }
+        let coordinates = values.compactMap { Double(String(decoding: raw($0), as: UTF8.self)) }
+        guard coordinates.count == 4, coordinates.allSatisfy(\.isFinite) else { return nil }
+        return CGRect(x: coordinates[0], y: coordinates[1],
+                      width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1]).standardized
+    }
+
+    private mutating func importAppearance(_ value: PDFAppearanceValue, resources: [PDFAppearanceResource],
+                                           references: inout [Int: PDFObjectReference]) -> Data {
+        switch value {
+        case .raw(let bytes):
+            return bytes
+        case .array(let elements):
+            var bytes = Data("[".utf8)
+            for element in elements {
+                bytes.append(32)
+                bytes.append(importAppearance(element, resources: resources, references: &references))
+            }
+            bytes.append(Data(" ]".utf8))
+            return bytes
+        case .dictionary(let entries):
+            let values = entries.mapValues { importAppearance($0, resources: resources, references: &references) }
+            return serialize(values)
+        case .reference(let index):
+            if let reference = references[index] { return Data(reference.token.utf8) }
+            let reference = append(Data())
+            references[index] = reference
+            let resource = resources[index]
+            var bytes = importAppearance(.dictionary(resource.dictionary), resources: resources, references: &references)
+            if let stream = resource.stream {
+                bytes.append(Data("\nstream\n".utf8))
+                bytes.append(stream)
+                bytes.append(Data("\nendstream".utf8))
+            }
+            appended[reference] = bytes
+            return Data(reference.token.utf8)
+        }
+    }
+
+    mutating func restoreAnnotationNames(_ names: [Int: [Int: String]]) throws {
+        let pages = try pages()
+        for (pageIndex, positions) in names {
+            guard pages.indices.contains(pageIndex), let entry = pages[pageIndex].entries["Annots"],
+                  case .array(let annotations) = try resolved(entry).kind else { throw ReaderFailure.unsupportedPDFEdit }
+            var rewritten: [Int: Data] = [:]
+            for (index, name) in positions {
+                guard annotations.indices.contains(index), name.utf8.allSatisfy({
+                    (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) || $0 == 45
+                }) else { throw ReaderFailure.unsupportedPDFEdit }
+                let annotation = annotations[index]
+                var fields = try dictionary(annotation).mapValues(raw)
+                fields["NM"] = Data("(\(name))".utf8)
+                let updated = serialize(fields)
+                if case .reference(let ref) = annotation.kind {
+                    appended[ref] = updated
+                } else {
+                    rewritten[index] = updated
+                }
+            }
+            if !rewritten.isEmpty {
+                var array = Data("[".utf8)
+                for (index, annotation) in annotations.enumerated() {
+                    array.append(Data(" ".utf8))
+                    array.append(rewritten[index] ?? raw(annotation))
+                }
+                array.append(Data(" ]".utf8))
+                var fields = pages[pageIndex].entries.mapValues(raw)
+                fields["Annots"] = array
+                appended[pages[pageIndex].reference] = serialize(fields)
             }
         }
     }

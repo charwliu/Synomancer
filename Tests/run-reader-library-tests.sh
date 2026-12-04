@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+build_dir=".build/ReaderLibraryTests"
+reader_dir="Applications/Synomancer/Reader"
+app="$build_dir/ReaderLibraryTests.app/Contents"
+mkdir -p "$app/MacOS" "$app/Resources"
+/usr/bin/ditto "$reader_dir/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
+cat > "$app/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>xyz.vixal.Synomancer.ReaderLibraryTests</string>
+  <key>CFBundleExecutable</key><string>ReaderLibraryTests</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+PLIST
+
+sources=(
+    ReaderBackup ReaderBookGeneration ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderExternalLink
+    ReaderLibrary ReaderMarkdownNotes ReaderModels
+    ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
+    ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
+    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderWebAppearance ReaderWebResources
+)
+reader_files=()
+for source in "${sources[@]}"; do
+    reader_files+=("$reader_dir/$source.swift")
+done
+
+xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
+    Tests/ReaderLibraryTests.swift "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
+
+if [[ "${1:-}" == "--full-volume" && "$#" -eq 1 ]]; then
+    case_dir=$(mktemp -d "$PWD/$build_dir/full-volume.XXXXXX")
+    volume_name="ReaderQA-${case_dir##*.}"
+    image="$case_dir/ReaderQA.dmg"
+    attachment="$case_dir/attachment.plist"
+    device=""
+    cleanup() {
+        if [[ -n "$device" ]] && ! hdiutil detach "$device"; then
+            printf 'Could not detach the test image %s\n' "$image" >&2
+            exit 1
+        fi
+        rm -f "$attachment" "$image"
+        rmdir "$case_dir"
+    }
+    trap cleanup EXIT
+    hdiutil create -size 96m -fs APFS -volname "$volume_name" "$image"
+    hdiutil attach -plist -nobrowse -noverify -owners off "$image" > "$attachment"
+    device=$(/usr/bin/plutil -extract system-entities.0.dev-entry raw -o - "$attachment")
+    set -- --full-volume "/Volumes/$volume_name"
+fi
+
+"$app/MacOS/ReaderLibraryTests" "$@"

@@ -1,0 +1,268 @@
+import Foundation
+import PDFKit
+
+enum ReaderPDFTranslation {
+    // PDFKit uses the same menu-item identifier for Look Up and Translate on macOS.
+    // Match the complete command form, leaving arbitrary selected words inside the quotes.
+    static func isSystemTranslationTitle(_ title: String) -> Bool {
+        switch title {
+        case "Translate", "翻译", "翻譯", "翻訳": return true
+        default:
+            return (title.hasPrefix("Translate “") && title.hasSuffix("”"))
+                || (title.hasPrefix("翻译“") && title.hasSuffix("”"))
+                || (title.hasPrefix("翻譯「") && title.hasSuffix("」"))
+                || (title.hasPrefix("“") && title.hasSuffix("”を翻訳"))
+        }
+    }
+
+    struct Line {
+        let text: String
+        let page: Int
+        // Coordinates follow the displayed page, with y increasing downwards.
+        let bounds: CGRect?
+        var startsParagraph = false
+    }
+
+    static func text(for selection: PDFSelection) -> String {
+        guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
+        let raw = normalizedBreaks(selection.string ?? "")
+        var cursor = raw.startIndex
+        var pageTexts: [Int: NSString] = [:]
+        let lines = selection.selectionsByLine().flatMap { selection -> [Line] in
+            guard let page = selection.pages.first, let pageIndex = page.document?.index(for: page),
+                  let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { return [] }
+            var blankBefore = false
+            if let match = raw.range(of: text, range: cursor..<raw.endIndex) {
+                let between = raw[cursor..<match.lowerBound]
+                blankBefore = between.allSatisfy(\.isWhitespace) && between.filter(\.isNewline).count >= 2
+                cursor = match.upperBound
+            }
+            let selected = selection.bounds(for: page)
+            if pageTexts[pageIndex] == nil { pageTexts[pageIndex] = page.string.map { $0 as NSString } }
+            if let pageText = pageTexts[pageIndex], let row = displayed(selected, rotation: page.rotation) {
+                let fragments = fragments(in: selection, page: page, source: pageText, row: row)
+                if fragments.count > 1 {
+                    return fragments.map { value, bounds in
+                        Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
+                    }
+                }
+            }
+            // A selection can start midway through a physical line. Use the line's
+            // full geometry for indentation and columns, while keeping only selected text.
+            let at = CGPoint(x: selected.midX, y: selected.midY)
+            let fullLine = page.selectionForLine(at: at)?.bounds(for: page)
+            let bounds = fullLine.flatMap { usable($0) && $0.intersects(selected) ? $0 : nil } ?? selected
+            return [Line(text: text, page: pageIndex, bounds: displayed(bounds, rotation: page.rotation),
+                         startsParagraph: blankBefore)]
+        }
+        return lines.isEmpty ? textWithoutGeometry(raw) : text(from: lines)
+    }
+
+    private static func fragments(in selection: PDFSelection, page: PDFPage, source: NSString, row: CGRect)
+        -> [(String, CGRect)] {
+        let minimumGutter = row.height * 2.4
+        guard row.width > minimumGutter else { return [] }
+        var fragments: [(String, CGRect)] = []
+        for rangeIndex in 0..<selection.numberOfTextRanges(on: page) {
+            let range = selection.range(at: rangeIndex, on: page)
+            guard range.location != NSNotFound, range.location <= source.length,
+                  range.length <= source.length - range.location else { return [] }
+            let end = NSMaxRange(range)
+            var start = range.location
+            var index = start
+            var bounds: CGRect?
+            var lastGlyph: CGRect?
+            var wideGlyphs: [(index: Int, center: CGFloat)] = []
+            func append(upTo endpoint: Int) {
+                guard let bounds, endpoint > start else { return }
+                let value = source.substring(with: NSRange(location: start, length: endpoint - start))
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty {
+                    fragments.append((value, CGRect(x: bounds.minX, y: row.minY, width: bounds.width, height: row.height)))
+                }
+            }
+            while index < end {
+                let composed = source.rangeOfComposedCharacterSequence(at: index)
+                let span = NSIntersectionRange(composed, range)
+                defer { index = NSMaxRange(span) }
+                let value = source.substring(with: span)
+                // PDFKit may insert spaces in its text ranges that are absent from
+                // the character-bounds index. Keep text and geometry in the same range.
+                guard !value.allSatisfy(\.isWhitespace),
+                      let selectedGlyph = page.selection(for: span),
+                      let glyph = displayed(selectedGlyph.bounds(for: page), rotation: page.rotation),
+                      (row.minY...row.maxY).contains(glyph.midY) else { continue }
+                if glyph.width >= minimumGutter {
+                    wideGlyphs.append((index, glyph.midX))
+                    continue
+                }
+                // PDFKit can include even two columns in one selection line and
+                // distribute the gutter across a space or surrounding glyphs.
+                if let lastGlyph,
+                   max(lastGlyph.minX - glyph.maxX, glyph.minX - lastGlyph.maxX) >= minimumGutter {
+                    let forward = lastGlyph.midX < glyph.midX
+                    let gutter = forward ? (lastGlyph.maxX + glyph.minX) / 2 : (glyph.maxX + lastGlyph.minX) / 2
+                    let split = wideGlyphs.first { forward ? $0.center > gutter : $0.center < gutter }?.index ?? index
+                    append(upTo: split)
+                    start = split
+                    bounds = nil
+                }
+                bounds = bounds.map { $0.union(glyph) } ?? glyph
+                lastGlyph = glyph
+                wideGlyphs.removeAll(keepingCapacity: true)
+            }
+            append(upTo: end)
+        }
+        return fragments
+    }
+
+    static func text(from lines: [Line]) -> String {
+        let pages = Dictionary(grouping: lines, by: \.page)
+        return pages.keys.sorted().flatMap { page in
+            columns(in: pages[page] ?? []).flatMap(paragraphs)
+        }.joined(separator: "\n\n")
+    }
+
+    private static func paragraphs(in lines: [Line]) -> [String] {
+        let advances = zip(lines, lines.dropFirst()).compactMap { before, after -> CGFloat? in
+            guard !after.startsParagraph, let a = before.bounds, let b = after.bounds else { return nil }
+            let height = max(a.height, b.height)
+            let advance = b.midY - a.midY
+            return abs(a.minX - b.minX) < height * 0.7 && advance > height * 0.4 && advance < height * 2.15
+                ? advance : nil
+        }.sorted()
+        let normalAdvance = advances.count >= 2 ? advances[(advances.count - 1) / 2] : 0
+        var result: [String] = []
+        var previous: Line?
+        for line in lines {
+            let value = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !value.isEmpty else { previous = nil; continue }
+            if let previous, !line.startsParagraph, continues(previous, line, normalAdvance: normalAdvance) {
+                append(value, to: &result[result.count - 1])
+            } else {
+                result.append(value)
+            }
+            previous = line
+        }
+        return result
+    }
+
+    private static func continues(_ before: Line, _ after: Line, normalAdvance: CGFloat) -> Bool {
+        guard let a = before.bounds, let b = after.bounds else { return true }
+        let height = max(a.height, b.height)
+        let advance = b.midY - a.midY
+        let aligned = b.minX <= a.minX + height * 0.8
+        let overlaps = min(a.maxX, b.maxX) > max(a.minX, b.minX)
+        return aligned && overlaps && advance > height * 0.35 && advance <= max(height * 1.75, normalAdvance * 1.4)
+            && min(a.height, b.height) >= height * 0.68
+    }
+
+    private static func columns(in lines: [Line]) -> [[Line]] {
+        let placed = lines.compactMap { line in line.bounds.map { (line, $0) } }
+        guard placed.count == lines.count, placed.count >= 4 else { return [lines] }
+        if let gutter = separatingGutter(in: placed.map { $0.1 }) {
+            return [placed.filter { $0.1.midX < gutter }.map { $0.0 },
+                    placed.filter { $0.1.midX > gutter }.map { $0.0 }]
+        }
+
+        // A full-width heading can interrupt a pair of columns. Infer their gutter
+        // from side-by-side rows, then read each band of columns before its next heading.
+        var rows: [[(Line, CGRect)]] = []
+        for item in placed.sorted(by: { $0.1.midY < $1.1.midY }) {
+            if let baseline = rows.last?.first?.1,
+               abs(baseline.midY - item.1.midY) < min(baseline.height, item.1.height) * 0.5 {
+                rows[rows.count - 1].append(item)
+            } else {
+                rows.append([item])
+            }
+        }
+        let paired = rows.filter { $0.count >= 2 }
+        guard paired.count >= 2, let gutter = separatingGutter(in: paired.flatMap { $0.map { $0.1 } })
+        else { return [lines] }
+
+        var result: [[Line]] = []
+        var left: [Line] = [], right: [Line] = [], spanning: [Line] = []
+        for row in rows {
+            if row.contains(where: { $0.1.minX < gutter && $0.1.maxX > gutter }) {
+                if !left.isEmpty { result.append(left); left.removeAll() }
+                if !right.isEmpty { result.append(right); right.removeAll() }
+                spanning.append(contentsOf: row.map { $0.0 })
+            } else {
+                if !spanning.isEmpty { result.append(spanning); spanning.removeAll() }
+                for (line, bounds) in row {
+                    if bounds.midX < gutter { left.append(line) } else { right.append(line) }
+                }
+            }
+        }
+        return result + [left, right, spanning].filter { !$0.isEmpty }
+    }
+
+    private static func separatingGutter(in bounds: [CGRect]) -> CGFloat? {
+        let rectangles = bounds.sorted { $0.minX < $1.minX }
+        let heights = rectangles.map(\.height).sorted()
+        let minimumGutter = heights[heights.count / 2]
+        var left = rectangles[0]
+        for index in 1..<rectangles.count {
+            let next = rectangles[index]
+            let gap = next.minX - left.maxX
+            if gap >= minimumGutter, index >= 2, rectangles.count - index >= 2 {
+                let right = rectangles[index...].reduce(CGRect.null) { $0.union($1) }
+                if min(left.maxY, right.maxY) - max(left.minY, right.minY) >= minimumGutter {
+                    return left.maxX + gap / 2
+                }
+            }
+            left = left.union(next)
+        }
+        return nil
+    }
+
+    private static func append(_ next: String, to paragraph: inout String) {
+        guard let end = paragraph.last, let start = next.first else { return }
+        let continuesHyphenatedWord = (end == "-" || end == "\u{2010}" || end == "\u{2011}")
+            && paragraph.dropLast().last?.isLetter == true && start.isLetter
+        if end == "\u{00AD}" {
+            paragraph.removeLast()
+        } else if !continuesHyphenatedWord && !isCJK(end) && !isCJK(start) {
+            paragraph.append(" ")
+        }
+        paragraph.append(contentsOf: next)
+    }
+
+    private static func isCJK(_ character: Character) -> Bool {
+        guard let scalar = character.unicodeScalars.first else { return false }
+        switch scalar.value {
+        case 0x2E80...0x30FF, 0x31C0...0x31FF, 0x3400...0x9FFF, 0xAC00...0xD7AF,
+             0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF01...0xFF65, 0x20000...0x323AF:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func textWithoutGeometry(_ raw: String) -> String {
+        let lines = raw.components(separatedBy: "\n").map { Line(text: $0, page: 0, bounds: nil) }
+        return text(from: lines)
+    }
+
+    private static func normalizedBreaks(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n\n")
+    }
+
+    private static func usable(_ rect: CGRect) -> Bool {
+        !rect.isNull && !rect.isEmpty && [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite)
+    }
+
+    private static func displayed(_ rect: CGRect, rotation: Int) -> CGRect? {
+        guard usable(rect) else { return nil }
+        switch ((rotation % 360) + 360) % 360 {
+        case 90: return CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width)
+        case 180: return CGRect(x: -rect.maxX, y: rect.minY, width: rect.width, height: rect.height)
+        case 270: return CGRect(x: -rect.maxY, y: -rect.maxX, width: rect.height, height: rect.width)
+        default: return CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
+        }
+    }
+}

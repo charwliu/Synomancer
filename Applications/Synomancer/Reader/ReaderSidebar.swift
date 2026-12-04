@@ -70,46 +70,88 @@ struct ReaderSearchStatus: View {
     }
 }
 
-struct ReaderSidebarLayout<Reader: View, Panel: View>: View {
+struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Binding var section: ReaderSidebarSection?
     let sections: [ReaderSidebarSection]
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
+    @ViewBuilder let tools: () -> Tools
     @Environment(\.readerTabIsActive) private var isActive
+    @Environment(\.readerTabBar) private var tabBar
+    @Environment(\.readerBookToolbar) private var bookToolbar
     @Environment(\.readerControls) private var controls
+    @Environment(\.layoutDirection) private var layoutDirection
+    #if os(macOS)
+    @Environment(\.readerPDFPane) private var pane
+    @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    #endif
     @State private var width: CGFloat = 0
     @State private var preferredWidth: CGFloat?
     @GestureState private var adjustment: CGFloat = 0
 
-    private var docked: Bool { width >= 640 }
-    private var visible: Bool { section != nil && isActive && controls?.hidden != true }
-    private var baseWidth: CGFloat { preferredWidth ?? min(350, width * 0.32) }
+    private var baseWidth: CGFloat { clamped(preferredWidth ?? min(350, width * 0.32)) }
     private var sidebarWidth: CGFloat { clamped(baseWidth + adjustment) }
+
+    private var isVisible: Bool {
+        #if os(macOS)
+        pane?.isVisible ?? isActive
+        #else
+        isActive
+        #endif
+    }
 
     var body: some View {
         HStack(spacing: 0) {
-            reader().frame(maxWidth: .infinity, maxHeight: .infinity)
-            if docked && visible {
+            readerColumn.environment(\.layoutDirection, layoutDirection)
+            if let section, isVisible, width > 0 {
                 resizeHandle
-                sidebar.frame(width: sidebarWidth)
+                sidebar(section)
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .background(.background, ignoresSafeAreaEdges: .vertical)
+                    .environment(\.layoutDirection, layoutDirection)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-        .sheet(isPresented: Binding(get: { visible && width > 0 && !docked }, set: { presented in
-            if !presented && isActive && !docked && controls?.hidden != true { section = nil }
-        })) {
-            sidebar
-                .frame(minWidth: 280, minHeight: 380)
-                #if os(iOS)
-                .presentationDetents([.medium, .large])
-                #endif
+    }
+
+    private var readerColumn: some View {
+        VStack(spacing: 0) {
+            if isActive, controls?.hidden != true { toolbar }
+            if let tabBar { tabBar }
+            reader().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    private var toolbar: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 12) {
+                if let bookToolbar { bookToolbar }
+                tools()
+                #if os(macOS)
+                if let comparisonMenu { comparisonMenu }
+                #endif
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+        }
+        .scrollIndicators(.hidden)
+        .scrollBounceBehavior(.basedOnSize)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityIdentifier("ReaderToolbar")
     }
 
     private var resizeHandle: some View {
         Rectangle().fill(.quaternary)
             .frame(width: 1)
+            .ignoresSafeArea(.container, edges: .vertical)
             .frame(width: 10)
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
@@ -123,35 +165,48 @@ struct ReaderSidebarLayout<Reader: View, Panel: View>: View {
             }
     }
 
-    private var sidebar: some View {
-        let current = section ?? .contents
+    private func sidebar(_ current: ReaderSidebarSection) -> some View {
+        let selected = Binding(get: { section ?? current }, set: { section = $0 })
+        let compact = sidebarWidth < 210
         return VStack(spacing: 0) {
             HStack {
-                Label(current.title, systemImage: current.icon).font(.headline)
+                if compact {
+                    Picker("Reader Sections", selection: selected) {
+                        ForEach(sections) { item in
+                            Label(item.title, systemImage: item.icon).tag(item)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.menu)
+                } else {
+                    Label(current.title, systemImage: current.icon).font(.headline)
+                }
                 Spacer()
                 Button("Close Reader Sidebar", systemImage: "xmark") { section = nil }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
             .padding([.horizontal, .top], 12)
-            Picker("Reader Sections", selection: Binding(get: { current }, set: { section = $0 })) {
-                ForEach(sections) { item in
-                    Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(item)
+            if !compact {
+                Picker("Reader Sections", selection: selected) {
+                    ForEach(sections) { item in
+                        Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(item)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .padding(10)
             }
-            .pickerStyle(.segmented)
-            .padding(10)
             Divider()
-            panel(current) { if !docked { section = nil } }
+            panel(current) {}
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(.background)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("ReaderSidebar")
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        min(max(248, proposed), min(470, width * 0.5))
+        let maximum = min(470, max(0, (width - 10) * 0.5))
+        return min(max(min(248, maximum), proposed), maximum)
     }
 }
 

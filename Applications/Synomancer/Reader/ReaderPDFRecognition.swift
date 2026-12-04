@@ -15,6 +15,7 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
     let text: String
     let bounds: CGRect
     var baseline: Baseline?
+    var confidence: Float?
 }
 
 struct ReaderPDFRecognitionTarget: Sendable {
@@ -23,24 +24,95 @@ struct ReaderPDFRecognitionTarget: Sendable {
     let region: CGRect?
 }
 
+struct ReaderPDFRecognitionProfile: Equatable, Sendable {
+    let languages: [String]
+    let revision: Int
+
+    var cacheIdentifier: String { "1:\(revision):\(languages.joined(separator: ","))" }
+}
+
+struct ReaderPDFRecognitionCacheKey: Sendable {
+    let fingerprint: String
+    let target: ReaderPDFRecognitionTarget
+    let profile: ReaderPDFRecognitionProfile
+
+    var regionIdentifier: String {
+        guard let region = target.region else { return "" }
+        return [region.minX, region.minY, region.width, region.height]
+            .map { String($0 == 0 ? 0 : Double($0).bitPattern, radix: 16) }
+            .joined(separator: ":")
+    }
+}
+
+actor ReaderPDFSessionRecognition {
+    private let document: PDFDocument
+
+    init(source: URL, password: String?) throws {
+        try Task.checkCancellation()
+        guard let document = PDFDocument(url: source), document.isEncrypted else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        if document.isLocked, let password { _ = document.unlock(withPassword: password) }
+        guard !document.isLocked, document.allowsCopying else { throw ReaderFailure.unsupportedPDFEdit }
+        self.document = document
+    }
+
+    func recognize(target: ReaderPDFRecognitionTarget, languages: [String]) throws -> [ReaderPDFRecognizedLine] {
+        try recognize(target: target, profile: ReaderPDFRecognition.profile(for: languages))
+    }
+
+    func recognize(target: ReaderPDFRecognitionTarget, profile: ReaderPDFRecognitionProfile) throws -> [ReaderPDFRecognizedLine] {
+        try autoreleasepool { try ReaderPDFRecognition.recognize(in: document, target: target, profile: profile) }
+    }
+}
+
 enum ReaderPDFRecognition {
     static let preferredLanguages = ["zh-Hans", "en-US"]
+    private static let configuration = {
+        let request = makeRequest()
+        return (available: (try? request.supportedRecognitionLanguages()) ?? [],
+                systemDefault: request.recognitionLanguages, revision: request.revision)
+    }()
+
+    static var availableLanguages: [String] { configuration.available }
+
+    static func profile(for requested: [String]) -> ReaderPDFRecognitionProfile {
+        let available = Set(configuration.available)
+        var seen = Set<String>()
+        let selected = requested.filter { available.contains($0) && seen.insert($0).inserted }
+        let preferred = preferredLanguages.filter(available.contains)
+        let fallback = preferred.isEmpty ? configuration.systemDefault : preferred
+        return .init(languages: selected.isEmpty ? fallback : selected, revision: configuration.revision)
+    }
 
     static func recognize(source: URL, target: ReaderPDFRecognitionTarget, languages: [String])
         throws -> [ReaderPDFRecognizedLine] {
-        guard let document = PDFDocument(url: source), !document.isEncrypted, document.allowsCopying,
+        try recognize(source: source, target: target, profile: profile(for: languages))
+    }
+
+    static func recognize(source: URL, target: ReaderPDFRecognitionTarget, profile: ReaderPDFRecognitionProfile)
+        throws -> [ReaderPDFRecognizedLine] {
+        guard let document = PDFDocument(url: source), !document.isEncrypted else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        return try recognize(in: document, target: target, profile: profile)
+    }
+
+    fileprivate static func recognize(in document: PDFDocument, target: ReaderPDFRecognitionTarget,
+                                      profile: ReaderPDFRecognitionProfile)
+        throws -> [ReaderPDFRecognizedLine] {
+        try Task.checkCancellation()
+        guard !document.isLocked, document.allowsCopying,
               (0..<document.pageCount).contains(target.index),
               let page = document.page(at: target.index), let cgPage = page.pageRef else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         let image = try makeImage(cgPage, region: target.region)
         try Task.checkCancellation()
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
-        request.usesLanguageCorrection = true
-        let supported = Set(try request.supportedRecognitionLanguages())
-        let selected = languages.filter(supported.contains)
-        if !selected.isEmpty { request.recognitionLanguages = selected }
+        let request = makeRequest()
+        request.revision = profile.revision
+        request.automaticallyDetectsLanguage = profile.languages.count > 1
+        if !profile.languages.isEmpty { request.recognitionLanguages = profile.languages }
         let handler = VNImageRequestHandler(cgImage: image.bitmap)
         try handler.perform([request])
         try Task.checkCancellation()
@@ -71,9 +143,16 @@ enum ReaderPDFRecognition {
             let baseline = ReaderPDFRecognizedLine.Baseline(
                 start: start, end: end, height: hypot(top.x - bottom.x, top.y - bottom.y))
             lines.append(ReaderPDFRecognizedLine(pageID: target.pageID, text: text, bounds: coordinates,
-                                                 baseline: baseline))
+                                                 baseline: baseline, confidence: candidate.confidence))
         }
         return lines
+    }
+
+    private static func makeRequest() -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = true
+        return request
     }
 
     static func matches(_ line: ReaderPDFRecognizedLine, query: String) -> Bool {
@@ -101,7 +180,14 @@ enum ReaderPDFRecognition {
         let toPage: CGAffineTransform
     }
 
-    private static func makeImage(_ page: CGPDFPage, region: CGRect?) throws -> PageImage {
+    struct RasterGeometry {
+        let target: CGRect
+        let pixels: CGRect
+        let clip: CGRect
+        let pageToBitmap: CGAffineTransform
+    }
+
+    static func rasterGeometry(_ page: CGPDFPage, region: CGRect?) throws -> RasterGeometry {
         let crop = page.getBoxRect(.cropBox)
         let target = crop.intersection(region ?? crop)
         guard !target.isEmpty, !target.isNull,
@@ -114,23 +200,33 @@ enum ReaderPDFRecognition {
         guard scale > 0 else { throw ReaderFailure.unsupportedPDFEdit }
         let width = max(1, Int((sideways ? crop.height : crop.width) * scale))
         let height = max(1, Int((sideways ? crop.width : crop.height) * scale))
-        let pixels = CGRect(x: 0, y: 0, width: width, height: height)
-        guard let surface = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+        let fullRaster = CGRect(x: 0, y: 0, width: width, height: height)
+        let pageToFull = page.getDrawingTransform(.cropBox, rect: fullRaster, rotate: 0, preserveAspectRatio: true)
+        guard pageToFull.isInvertible else { throw ReaderFailure.unsupportedPDFEdit }
+        let targetPixels = target.applying(pageToFull).intersection(fullRaster)
+        guard !targetPixels.isEmpty, !targetPixels.isNull else { throw ReaderFailure.unsupportedPDFEdit }
+        let raster = targetPixels.integral
+        let pixels = CGRect(origin: .zero, size: raster.size)
+        let offset = CGAffineTransform(translationX: -raster.minX, y: -raster.minY)
+        return RasterGeometry(target: target, pixels: pixels, clip: targetPixels.applying(offset),
+                              pageToBitmap: pageToFull.concatenating(offset))
+    }
+
+    private static func makeImage(_ page: CGPDFPage, region: CGRect?) throws -> PageImage {
+        let geometry = try rasterGeometry(page, region: region)
+        guard let surface = CGContext(data: nil, width: Int(geometry.pixels.width), height: Int(geometry.pixels.height),
+                                      bitsPerComponent: 8, bytesPerRow: 0,
                                       space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        let transform = page.getDrawingTransform(.cropBox, rect: pixels, rotate: 0, preserveAspectRatio: true)
-        guard transform.isInvertible else { throw ReaderFailure.unsupportedPDFEdit }
-        let clip = target.applying(transform).intersection(pixels)
-        guard !clip.isEmpty, !clip.isNull else { throw ReaderFailure.unsupportedPDFEdit }
         surface.setFillColor(CGColor(gray: 1, alpha: 1))
-        surface.fill(pixels)
-        surface.clip(to: clip)
-        surface.concatenate(transform)
+        surface.fill(geometry.pixels)
+        surface.clip(to: geometry.clip)
+        surface.concatenate(geometry.pageToBitmap)
         surface.drawPDFPage(page)
         guard let bitmap = surface.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
-        return PageImage(bitmap: bitmap, target: target, toPage: transform.inverted())
+        return PageImage(bitmap: bitmap, target: geometry.target, toPage: geometry.pageToBitmap.inverted())
     }
 
     static func normalizedRotation(_ value: Int32) -> Int32 { ((value % 360) + 360) % 360 }

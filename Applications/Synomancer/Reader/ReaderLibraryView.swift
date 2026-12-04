@@ -1,5 +1,16 @@
+import CoreTransferable
 import Observation
 import SwiftUI
+import UniformTypeIdentifiers
+
+private struct ReaderCollectionDrag: Codable, Transferable {
+    let collectionID: String
+    let bookID: String
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: .json)
+    }
+}
 
 @MainActor
 @Observable
@@ -31,11 +42,14 @@ struct ReaderLibraryView: View {
     var onClose: (() -> Void)? = nil
     @State private var presentation = ReaderLibraryPresentation.shared
     @State private var cloud = ReaderCloudController.shared
+    @State private var editingEditions: ReaderBook?
     @State private var snapshot = ReaderLibrarySnapshot()
+    @State private var snapshotLibrary: ReaderLibrary?
     @State private var snapshotRevision: UUID?
     @State private var snapshotRequest = UUID()
     @State private var readingTabs = ReaderTabs()
     @State private var controls = ReaderControls()
+    @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var revisionWrites = ReaderPDFRevisionWrites()
     @State private var filter: Shelf? = .all
@@ -59,6 +73,14 @@ struct ReaderLibraryView: View {
     @State private var bookAuthor = ""
     @State private var showingSync = false
     @State private var showingBackup = false
+    @State private var showingRecoveredNotes = false
+    @State private var pendingDeletion: PermanentDeletion?
+
+    private struct PermanentDeletion {
+        let books: [ReaderBook]
+        let libraryRevision: UUID
+        let library: ReaderLibrary
+    }
 
     private enum Shelf: Hashable {
         case all, reading, ebooks, pdf, wantToRead, finished, downloaded, deleted, collection(String)
@@ -92,22 +114,32 @@ struct ReaderLibraryView: View {
 
     private var isImmersive: Bool { controls.hidden && selection != .library }
 
+    private var tabBar: ReaderTabBar? {
+        guard !isImmersive, snapshotRevision == cloud.libraryRevision, !readingTabs.books.isEmpty else { return nil }
+        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) })
+    }
+
     var body: some View {
+        libraryContent
+            .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
+            .focusedSceneValue(\.readerBookCommands, bookCommands)
+            .focusedSceneValue(\.readerImportBooks, importBooksCommand)
+    }
+
+    private var importBooksCommand: ReaderCommandActions.Action {
+        { importing = true }
+    }
+
+    private var libraryContent: some View {
         VStack(spacing: 0) {
-            if !isImmersive, snapshotRevision == cloud.libraryRevision, !readingTabs.books.isEmpty {
-                ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) })
-            }
+            if selection == .library, let tabBar { tabBar }
             ZStack {
                 if selection == .library { libraryPane }
                 ForEach(readingTabs.books) { book in
                     let isActive = selection == .book(book.id)
-                    NavigationStack { readingPane(book) }
-                        #if os(macOS)
-                        .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .windowToolbar)
-                        #else
-                        .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .navigationBar)
-                        #endif
+                    readingPane(book)
                         .environment(\.readerTabIsActive, isActive)
+                        .environment(\.readerTabBar, isActive ? tabBar : nil)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .opacity(isActive ? 1 : 0)
                         .allowsHitTesting(isActive)
@@ -118,6 +150,7 @@ struct ReaderLibraryView: View {
         }
         .environment(\.readerControls, controls)
         #if os(macOS)
+        .toolbarVisibility(selection == .library ? .automatic : .hidden, for: .windowToolbar)
         .onExitCommand { controls.show() }
         #else
         .statusBarHidden(isImmersive)
@@ -143,15 +176,28 @@ struct ReaderLibraryView: View {
             positionWriter.cancelPending()
             revisionWrites = ReaderPDFRevisionWrites()
             snapshot = ReaderLibrarySnapshot()
+            snapshotLibrary = nil
             selectingBooks = false
             selectedBooks.removeAll()
             filter = .all
+            pendingDeletion = nil
+            editingEditions = nil
+            showingRecoveredNotes = false
             perform(sync: false) {}
         }
         .onChange(of: filter) { selectedBooks.removeAll() }
+        .onChange(of: collections.map(\.id)) { _, ids in
+            if let activeCollection, !ids.contains(activeCollection) { filter = .all }
+        }
         .onChange(of: visibleBooks.map(\.id)) { _, visible in selectedBooks.formIntersection(visible) }
         .task { cloud.restore() }
+        .sheet(item: $editingEditions) { book in
+            if let snapshotLibrary {
+                ReaderEditionsView(book: book, library: snapshotLibrary) { perform {} }
+            }
+        }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
+        .sheet(isPresented: $showingRecoveredNotes) { ReaderRecoveredNotesView() }
         .task(id: presentation.generation) {
             do { try await loadSnapshot() }
             catch { self.error = error.localizedDescription }
@@ -163,6 +209,14 @@ struct ReaderLibraryView: View {
             Button("OK", role: .cancel) { error = nil }
         } message: {
             Text(error ?? "")
+        }
+        .alert("Permanently Delete Books?", isPresented: Binding(
+            get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
+        ), presenting: pendingDeletion) { request in
+            Button("Cancel", role: .cancel) { pendingDeletion = nil }
+            Button("Delete Permanently", role: .destructive) { permanentlyDelete(request) }
+        } message: { request in
+            Text(permanentDeletionMessage(request))
         }
         .alert(collectionToRename == nil ? "New Collection" : "Rename Collection", isPresented: $editingCollection) {
             TextField("Name", text: $collectionName)
@@ -221,6 +275,10 @@ struct ReaderLibraryView: View {
                     shelf("Finished", icon: "checkmark.circle", tag: .finished)
                     shelf("Downloaded", icon: "arrow.down.circle", tag: .downloaded)
                     shelf("Recently Deleted", icon: "trash", tag: .deleted)
+                    if snapshot.hasRecoveredNotes {
+                        Button("Recovered Notes", systemImage: "note.text") { showingRecoveredNotes = true }
+                            .buttonStyle(.plain)
+                    }
                 }
                 Section("Collections") {
                     ForEach(collections) { collection in
@@ -276,7 +334,11 @@ struct ReaderLibraryView: View {
             Button("iCloud Library", systemImage: cloud.isSyncing ? "arrow.trianglehead.clockwise.rotate.90.icloud" : "icloud") {
                 showingSync.toggle()
             }
-            .popover(isPresented: $showingSync) { syncPanel }
+            .popover(isPresented: $showingSync) {
+                ReaderCloudSettingsView()
+                    .padding()
+                    .frame(width: 320)
+            }
             Button("Library Backup", systemImage: "externaldrive") { showingBackup = true }
             if isImporting { ProgressView().controlSize(.small).accessibilityLabel("Importing books") }
             if selectingBooks { selectedBookActions }
@@ -286,7 +348,6 @@ struct ReaderLibraryView: View {
                 if !selectingBooks { selectedBooks.removeAll() }
             }.disabled(!selectingBooks && visibleBooks.isEmpty)
             Button("Import Books", systemImage: "plus") { importing = true }
-                .keyboardShortcut("o", modifiers: .command)
             Button(thumbnails ? "List View" : "Grid View", systemImage: thumbnails ? "list.bullet" : "square.grid.2x2") {
                 thumbnails.toggle()
             }
@@ -315,6 +376,9 @@ struct ReaderLibraryView: View {
             if filter == .deleted {
                 Button("Restore", systemImage: "arrow.uturn.backward") {
                     perform { try await ReaderLibrary.shared.setRemoved(false, for: ids) }
+                }
+                Button("Delete Permanently", systemImage: "trash", role: .destructive) {
+                    askToDelete(visibleBooks.filter { ids.contains($0.id) })
                 }
             } else {
                 #if os(macOS)
@@ -347,25 +411,6 @@ struct ReaderLibraryView: View {
         }.disabled(selectedBooks.isEmpty)
     }
 
-    private var syncPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("Sync Library with iCloud", isOn: Binding(get: { cloud.enabled }, set: { cloud.setEnabled($0) }))
-            Text("Access this library on your Mac and iPad when both use the same Apple Account.")
-                .font(.caption).foregroundStyle(.secondary)
-            if let issue = cloud.status {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
-            } else if let date = cloud.lastSuccess {
-                Text("Synced \(date, format: .relative(presentation: .named))")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            if cloud.enabled {
-                Button("Sync Now") { cloud.syncNow() }.disabled(cloud.isSyncing)
-            }
-        }
-        .padding()
-        .frame(width: 300, alignment: .leading)
-    }
-
     @ViewBuilder
     private var booksView: some View {
         if visibleBooks.isEmpty {
@@ -383,66 +428,110 @@ struct ReaderLibraryView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 145, maximum: 210), spacing: 24)], spacing: 24) {
                     ForEach(visibleBooks) { book in
-                        Button { choose(book) } label: {
-                            VStack(alignment: .leading, spacing: 7) {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(book.format == .pdf ? Color.teal.opacity(0.14) : Color.indigo.opacity(0.13))
-                                    .aspectRatio(0.73, contentMode: .fit)
-                                    .overlay { cover(for: book) }
-                                    .clipShape(.rect(cornerRadius: 8))
-                                    .overlay(alignment: .bottomLeading) {
-                                        Text(book.format.rawValue.uppercased())
-                                            .font(.caption.monospaced().weight(.semibold))
-                                            .padding(10)
-                                            .foregroundStyle(.secondary)
+                        reorderable(book) {
+                            Button { choose(book) } label: {
+                                VStack(alignment: .leading, spacing: 7) {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(book.format == .pdf ? Color.teal.opacity(0.14) : Color.indigo.opacity(0.13))
+                                        .aspectRatio(0.73, contentMode: .fit)
+                                        .overlay { cover(for: book) }
+                                        .clipShape(.rect(cornerRadius: 8))
+                                        .overlay(alignment: .bottomLeading) {
+                                            Text(book.format.rawValue.uppercased())
+                                                .font(.caption.monospaced().weight(.semibold))
+                                                .padding(10)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .overlay(alignment: .topTrailing) {
+                                            if selectingBooks { selectionIcon(book).padding(8) }
+                                        }
+                                    Text(book.title).font(.headline).lineLimit(2)
+                                    if !book.author.isEmpty {
+                                        Text(book.author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
                                     }
-                                    .overlay(alignment: .topTrailing) {
-                                        if selectingBooks { selectionIcon(book).padding(8) }
-                                    }
-                                Text(book.title).font(.headline).lineLimit(2)
-                                if !book.author.isEmpty {
-                                    Text(book.author).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                                    bookProgress(book)
+                                    downloadIndicator(book)
                                 }
-                                bookProgress(book)
-                                downloadIndicator(book)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu { bookMenu(book) }
-                        .accessibilityAddTraits(selectedBooks.contains(book.id) ? .isSelected : [])
-                        .draggable(book.id)
-                        .dropDestination(for: String.self) { ids, _ in
-                            guard !selectingBooks, let collection = activeCollection, let id = ids.first else { return false }
-                            sort = .manual
-                            perform { try await ReaderLibrary.shared.moveBook(id, before: book.id, in: collection) }
-                            return true
+                            .buttonStyle(.plain)
+                            .contextMenu { bookMenu(book) }
+                            .accessibilityAddTraits(selectedBooks.contains(book.id) ? .isSelected : [])
                         }
                     }
                 }
                 .padding(24)
             }
-        } else {
-            List(visibleBooks) { book in
-                Button { choose(book) } label: {
-                    HStack {
-                        if selectingBooks { selectionIcon(book) }
-                        Image(systemName: book.format == .pdf ? "doc.richtext" : "book.closed")
-                        VStack(alignment: .leading) {
-                            Text(book.title).font(.headline)
-                            if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary) }
+        } else if let collectionID = activeCollection {
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visibleBooks) { book in
+                        HStack(spacing: 8) {
+                            libraryRow(book)
+                            if !selectingBooks {
+                                Image(systemName: "line.3.horizontal")
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(.rect)
+                                    .accessibilityLabel("Reorder \(book.title)")
+                                    .draggable(ReaderCollectionDrag(collectionID: collectionID, bookID: book.id))
+                            }
                         }
-                        Spacer()
-                        Text(book.format.rawValue.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        bookProgress(book)
-                        downloadIndicator(book)
+                        .frame(minHeight: 44)
+                        .contentShape(.rect)
+                        .dropDestination(for: ReaderCollectionDrag.self) { items, _ in
+                            _ = moveDroppedBook(items.first, before: book.id, in: collectionID)
+                        }
+                        Divider()
                     }
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selectedBooks.contains(book.id) ? .isSelected : [])
-                .contextMenu { bookMenu(book) }
+                .padding(.horizontal, 16)
             }
+        } else {
+            List(visibleBooks, rowContent: libraryRow)
         }
+    }
+
+    private func libraryRow(_ book: ReaderBook) -> some View {
+        Button { choose(book) } label: {
+            HStack {
+                if selectingBooks { selectionIcon(book) }
+                Image(systemName: book.format == .pdf ? "doc.richtext" : "book.closed")
+                VStack(alignment: .leading) {
+                    Text(book.title).font(.headline)
+                    if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary) }
+                }
+                Spacer()
+                Text(book.format.rawValue.uppercased()).font(.caption.monospaced()).foregroundStyle(.secondary)
+                bookProgress(book)
+                downloadIndicator(book)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selectedBooks.contains(book.id) ? .isSelected : [])
+        .contextMenu { bookMenu(book) }
+    }
+
+    @ViewBuilder
+    private func reorderable<Content: View>(_ book: ReaderBook, @ViewBuilder content: () -> Content) -> some View {
+        if !selectingBooks, let collectionID = activeCollection {
+            content()
+                .draggable(ReaderCollectionDrag(collectionID: collectionID, bookID: book.id))
+                .dropDestination(for: ReaderCollectionDrag.self) { items, _ in
+                    _ = moveDroppedBook(items.first, before: book.id, in: collectionID)
+                }
+        } else {
+            content()
+        }
+    }
+
+    private func moveDroppedBook(_ item: ReaderCollectionDrag?, before bookID: String, in collectionID: String) -> Bool {
+        guard activeCollection == collectionID, !selectingBooks,
+              let item, item.collectionID == collectionID, item.bookID != bookID else { return false }
+        sort = .manual
+        perform { try await ReaderLibrary.shared.moveBook(item.bookID, before: bookID, in: collectionID) }
+        return true
     }
 
     @ViewBuilder
@@ -457,10 +546,11 @@ struct ReaderLibraryView: View {
     }
 
     private func coverImage(_ data: Data) -> Image? {
+        guard ReaderPublicationMetadata.isDisplayableCover(data) else { return nil }
         #if os(macOS)
-        NSImage(data: data).map(Image.init(nsImage:))
+        return NSImage(data: data).map(Image.init(nsImage:))
         #else
-        UIImage(data: data).map(Image.init(uiImage:))
+        return UIImage(data: data).map(Image.init(uiImage:))
         #endif
     }
 
@@ -487,12 +577,15 @@ struct ReaderLibraryView: View {
             } else if snapshot.cloudBooks.contains(book.id) {
                 Image(systemName: "icloud.and.arrow.down")
                     .foregroundStyle(.secondary).accessibilityLabel("Available in iCloud")
+            } else if cloud.enabled && book.originalFileUploaded == false {
+                Image(systemName: "icloud.and.arrow.up")
+                    .foregroundStyle(.secondary).accessibilityLabel("Waiting for Original Upload")
             }
         }
     }
 
     private func isDownloading(_ book: ReaderBook) -> Bool {
-        cloud.downloading.contains(book.id) || (book.pdfRevisionID.map(cloud.downloadingRevisions.contains) ?? false)
+        cloud.downloading.contains(book.id) || ((book.pdfRevisionID ?? book.epubRevisionID).map(cloud.downloadingRevisions.contains) ?? false)
     }
 
     @ViewBuilder
@@ -501,6 +594,7 @@ struct ReaderLibraryView: View {
             Button("Restore", systemImage: "arrow.uturn.backward") {
                 perform { try await ReaderLibrary.shared.setRemoved(false, for: book.id) }
             }
+            Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
             Button("Open", systemImage: "book") { open(book) }
             if cloud.enabled {
@@ -517,6 +611,9 @@ struct ReaderLibraryView: View {
                     }.disabled(isDownloading(book))
                 }
             }
+            if book.format == .azw3 {
+                Button("Reading Editions", systemImage: "books.vertical") { editingEditions = book }
+            }
             Button("Edit Book Details", systemImage: "pencil") {
                 bookToEdit = book.id
                 bookTitle = book.title
@@ -525,7 +622,12 @@ struct ReaderLibraryView: View {
             }
             Menu("Mark As") {
                 ForEach(ReaderStatus.allCases) { status in
-                    Button(status.name) { perform { try await ReaderLibrary.shared.setStatus(status, for: book.id) } }
+                    Button(status.name) {
+                        perform {
+                            try await ReaderLibrary.shared.setStatus(status, for: book.id,
+                                                                    expectedGeneration: book.generation.number)
+                        }
+                    }
                 }
             }
             if !collections.isEmpty {
@@ -580,7 +682,7 @@ struct ReaderLibraryView: View {
 
     private var visibleBooks: [ReaderBook] {
         let members = Dictionary(uniqueKeysWithValues: snapshot.entries.filter { $0.collectionID == activeCollection }
-            .map { ($0.bookID, $0.order) })
+            .map { ($0.bookID, $0.position) })
         return snapshot.books.filter { book in
             guard query.isEmpty || book.title.localizedStandardContains(query)
                     || book.author.localizedStandardContains(query) else { return false }
@@ -600,11 +702,14 @@ struct ReaderLibraryView: View {
             }
         }.sorted { lhs, rhs in
             switch sort {
-            case .recent: (lhs.lastReadAt ?? lhs.addedAt, lhs.id) > (rhs.lastReadAt ?? rhs.addedAt, rhs.id)
-            case .added: (lhs.addedAt, lhs.id) > (rhs.addedAt, rhs.id)
-            case .title: lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
-            case .author: lhs.author.localizedStandardCompare(rhs.author) == .orderedAscending
-            case .manual: (members[lhs.id] ?? 0, lhs.id) < (members[rhs.id] ?? 0, rhs.id)
+            case .recent: return (lhs.lastReadAt ?? lhs.addedAt, lhs.id) > (rhs.lastReadAt ?? rhs.addedAt, rhs.id)
+            case .added: return (lhs.addedAt, lhs.id) > (rhs.addedAt, rhs.id)
+            case .title: return lhs.title.localizedStandardCompare(rhs.title) == .orderedAscending
+            case .author: return lhs.author.localizedStandardCompare(rhs.author) == .orderedAscending
+            case .manual:
+                let left = members[lhs.id] ?? Data()
+                let right = members[rhs.id] ?? Data()
+                return left == right ? lhs.id < rhs.id : left.lexicographicallyPrecedes(right)
             }
         }
     }
@@ -617,6 +722,33 @@ struct ReaderLibraryView: View {
 
     private func open(_ book: ReaderBook) {
         readingTabs.open(book)
+    }
+
+    private func askToDelete(_ books: [ReaderBook]) {
+        let deleted = books.filter { $0.removedAt != nil }
+        guard !deleted.isEmpty, let snapshotLibrary, snapshotRevision == cloud.libraryRevision else { return }
+        pendingDeletion = PermanentDeletion(books: deleted, libraryRevision: cloud.libraryRevision, library: snapshotLibrary)
+    }
+
+    private func permanentDeletionMessage(_ request: PermanentDeletion) -> String {
+        let message: String
+        if request.books.count == 1, let book = request.books.first {
+            message = String(localized: "“\(book.title)” will be removed from your library. You can find unsent notes in Recovered Notes.")
+        } else {
+            message = String(localized: "\(request.books.count) books will be removed from your library. You can find unsent notes in Recovered Notes.")
+        }
+        if cloud.enabled, request.books.contains(where: { $0.generation.number == 0 }) {
+            return message + "\n\n" + String(localized: "Shared files from older versions may remain in iCloud.")
+        }
+        return message
+    }
+
+    private func permanentlyDelete(_ request: PermanentDeletion) {
+        pendingDeletion = nil
+        perform {
+            guard request.libraryRevision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await request.library.closeDeletedBooks(Set(request.books.map(\.generation)))
+        }
     }
 
     private func choose(_ book: ReaderBook) {
@@ -651,27 +783,65 @@ struct ReaderLibraryView: View {
         let revision = cloud.libraryRevision
         let request = UUID()
         snapshotRequest = request
-        let latest = try await ReaderLibrary.shared.snapshot()
+        let library = try await ReaderLibrary.shared.currentLibrary()
+        if snapshotRevision != revision { await recoverPDFEdits(in: library, libraryRevision: revision) }
+        let latest = try await library.snapshot()
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
         snapshot = latest
+        snapshotLibrary = library
         readingTabs.reconcile(with: latest.books)
         snapshotRevision = revision
+        do { try await library.drainClosedFileCleanup() }
+        catch is CancellationError {}
+        catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }
+    }
+
+    private func recoverPDFEdits(in library: ReaderLibrary, libraryRevision: UUID) async {
+        let writes = revisionWrites
+        var resumed = false
+        do {
+            try await library.cleanUnqueuedPDFEditFiles()
+            for edit in try await library.pendingPDFEdits() {
+                guard libraryRevision == cloud.libraryRevision, !Task.isCancelled else { return }
+                guard writes.begin(edit.scope.bookID) else { continue }
+                defer { writes.end(edit.scope.bookID) }
+                do {
+                    _ = try await library.commitPDFEdit(edit)
+                    resumed = true
+                    NotificationCenter.default.post(name: .readerPDFEditsChanged, object: edit.scope.bookID)
+                } catch ReaderFailure.missingBook {
+                    // A recently deleted PDF can resume its edit after restoring the book.
+                } catch is CancellationError { return }
+                catch {
+                    if libraryRevision == cloud.libraryRevision { self.error = error.localizedDescription }
+                }
+            }
+        } catch is CancellationError { return }
+        catch { if libraryRevision == cloud.libraryRevision { self.error = error.localizedDescription } }
+        if resumed, libraryRevision == cloud.libraryRevision {
+            cloud.requestSync()
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        }
     }
 
     private func importBooks(_ urls: [URL], openSingle: Bool) {
         isImporting = true
+        let revision = cloud.libraryRevision
         perform {
             defer { isImporting = false }
             var failures: [String] = []
             var importedBook: ReaderBook?
             for url in urls {
+                guard revision == cloud.libraryRevision else { return }
                 do {
                     let book = try await ReaderLibrary.shared.importBook(from: url)
                     if openSingle && urls.count == 1 { importedBook = book }
-                } catch {
+                } catch is CancellationError { return }
+                catch {
                     failures.append("\(url.lastPathComponent) — \(error.localizedDescription)")
                 }
             }
+            guard revision == cloud.libraryRevision else { return }
             if let importedBook {
                 try await loadSnapshot()
                 open(importedBook)
@@ -683,4 +853,5 @@ struct ReaderLibraryView: View {
 
 extension Notification.Name {
     static let readerLibraryChanged = Self("Synomancer.readerLibraryChanged")
+    static let readerPDFEditsChanged = Self("Synomancer.readerPDFEditsChanged")
 }

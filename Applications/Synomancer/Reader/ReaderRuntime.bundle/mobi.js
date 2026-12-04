@@ -896,14 +896,16 @@ class MOBI6 {
 
 // handlers for `kindle:` uris
 const kindleResourceRegex = /kindle:(flow|embed):(\w+)(?:\?mime=(\w+\/[-+.\w]+))?/
-const kindlePosRegex = /kindle:pos:fid:(\w+):off:(\w+)/
+const kindlePosRegex = /^kindle:pos:fid:([0-9a-v]+):off:([0-9a-v]+)$/i
 const parseResourceURI = str => {
     const [resourceType, id, type] = str.match(kindleResourceRegex).slice(1)
     return { resourceType, id: parseInt(id, 32), type }
 }
 const parsePosURI = str => {
-    const [fid, off] = str.match(kindlePosRegex).slice(1)
-    return { fid: parseInt(fid, 32), off: parseInt(off, 32) }
+    const match = kindlePosRegex.exec(str)
+    if (!match) return
+    const fid = parseInt(match[1], 32), off = parseInt(match[2], 32)
+    if (Number.isSafeInteger(fid) && Number.isSafeInteger(off)) return { fid, off }
 }
 const makePosURI = (fid = 0, off = 0) =>
     `kindle:pos:fid:${fid.toString(32).toUpperCase().padStart(4, '0')
@@ -948,6 +950,7 @@ class KF8 {
     #tables = {}
     #sections
     #fullRawLength
+    #rawRead = Promise.resolve()
     #rawHead = new Uint8Array()
     #rawTail = new Uint8Array()
     #lastLoadedHead = -1
@@ -1115,7 +1118,13 @@ class KF8 {
     // NOTE: there doesn't seem to be a way to access text randomly?
     // how to know the decompressed size of the records without decompressing?
     // 4096 is just the maximum size
-    async loadRaw(start, end) {
+    loadRaw(start, end) {
+        // Rendering, link resolution and indexing can all extend the same record cache.
+        const read = this.#rawRead.then(() => this.#readRaw(start, end))
+        this.#rawRead = read.then(() => {}, () => {})
+        return read
+    }
+    async #readRaw(start, end) {
         // here we load either from the front or back until we have reached the
         // required offsets; at worst you'd have to load half the book at once
         const distanceHead = end - this.#rawHead.length
@@ -1124,18 +1133,20 @@ class KF8 {
         // load from the start
         if (distanceHead < 0 || distanceHead < distanceEnd) {
             while (this.#rawHead.length < end) {
-                const index = ++this.#lastLoadedHead
+                const index = this.#lastLoadedHead + 1
                 const data = await this.mobi.loadText(index)
                 this.#rawHead = concatTypedArray(this.#rawHead, data)
+                this.#lastLoadedHead = index
             }
             return this.#rawHead.slice(start, end)
         }
         // load from the end
         while (this.#fullRawLength - this.#rawTail.length > start) {
             const index = this.mobi.headers.palmdoc.numTextRecords - 1
-                - (++this.#lastLoadedTail)
+                - (this.#lastLoadedTail + 1)
             const data = await this.mobi.loadText(index)
             this.#rawTail = concatTypedArray(data, this.#rawTail)
+            this.#lastLoadedTail++
         }
         const rawTailStart = this.#fullRawLength - this.#rawTail.length
         return this.#rawTail.slice(start - rawTailStart, end - rawTailStart)
@@ -1203,25 +1214,30 @@ class KF8 {
         }
     }
     async resolveHref(href) {
-        const { fid, off } = parsePosURI(href)
+        const pos = parsePosURI(href)
+        if (!pos) return
+        const { fid, off } = pos
         const index = this.getIndexByFID(fid)
         if (index < 0) return
 
-        const saved = this.#fragmentSelectors.get(fid)?.get(off)
-        if (saved) return { index, anchor: doc => doc.querySelector(saved) }
-
         const { skel, frags } = this.#sections[index]
         const frag = frags.find(frag => frag.index === fid)
+        if (off >= frag.length) return
+
+        const saved = this.#fragmentSelectors.get(fid)?.get(off)
+        if (saved) return { index, anchor: doc => doc.querySelector(saved), requiresFragment: true }
+
         const offset = skel.offset + skel.length + frag.offset
         const fragRaw = await this.loadRaw(offset, offset + frag.length)
         const str = this.mobi.decode(fragRaw.slice(off))
         const selector = getFragmentSelector(str)
         this.#setFragmentSelector(fid, off, selector)
-        const anchor = doc => doc.querySelector(selector)
-        return { index, anchor }
+        const anchor = selector ? doc => doc.querySelector(selector) : () => 0
+        return { index, anchor, requiresFragment: Boolean(selector) }
     }
     splitTOCHref(href) {
         const pos = parsePosURI(href)
+        if (!pos) return
         const index = this.getIndexByFID(pos.fid)
         return [index, pos]
     }

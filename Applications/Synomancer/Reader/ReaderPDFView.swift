@@ -1,6 +1,10 @@
 import PDFKit
 import SwiftUI
+import Translation
 import UniformTypeIdentifiers
+#if os(iOS)
+import PencilKit
+#endif
 
 struct ReaderPDFView: View {
     let file: URL
@@ -10,22 +14,32 @@ struct ReaderPDFView: View {
     let onLocation: (ReaderLocation, Bool, Bool) -> Void
     var initialLocation: ReaderLocation? = nil
     var bookmarkPanel: ReaderBookmarkPanel? = nil
+    var readingLease: ReaderReadingLease? = nil
+    var resumeRequest: ReaderPositionRequest? = nil
+    var onPositionRestored: ((ReaderLocation) -> Void)? = nil
+    var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerControls) private var controls
+    @Environment(\.openURL) private var openURL
     @Environment(\.readerPDFRevisionWrites) private var revisionWrites
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
+    #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
+    @State private var pdfView = ReaderPDFNavigationView(frame: .zero)
+    #if os(iOS)
+    @State private var pencilOverlay = ReaderPDFPencilOverlay()
     #endif
-    @State private var pdfView = ReaderPDFNavigationView()
     @State private var document: PDFDocument?
     @State private var pageIndex = 0
     @State private var password = ""
     @State private var locked = false
     @State private var invalidPassword = false
-    @State private var hasSignatureFields = false
+    @State private var protection: ReaderPDFEditing.Protection?
     @State private var query = ""
+    @FocusState private var searchFocused: Bool
+    @State private var commandOwner = UUID()
     @State private var matches: [PDFSelection] = []
     @State private var isSearching = false
     @State private var textIndex = ReaderSearchSession()
@@ -37,6 +51,9 @@ struct ReaderPDFView: View {
     @State private var restoring = false
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
+    @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
+    @State private var pendingSnapshotAnnotations: Set<String> = []
+    @State private var annotationLoad = UUID()
     @State private var showingNote = false
     @State private var noteText = ""
     @State private var noteToEdit: ReaderPDFMark?
@@ -44,7 +61,6 @@ struct ReaderPDFView: View {
     @State private var drawTool: ReaderPDFDrawingTool?
     @State private var drawColor: ReaderPDFMark.Color = .blue
     @State private var drawingSamples: [CGPoint] = []
-    @State private var pencilPagePoints: [CGPoint] = []
     @State private var drawingPage: String?
     @State private var signaturePaths: [[CGPoint]] = []
     @State private var showingSignature = false
@@ -54,6 +70,9 @@ struct ReaderPDFView: View {
     @State private var markRedo: [[ReaderPDFMarkEdit]] = []
     @State private var markFilter: ReaderPDFMark.Kind?
     @State private var selectedText = false
+    @State private var selectedTranslationText = ""
+    @State private var showingTranslation = false
+    @State private var translationAnchor = UnitPoint.top
     @State private var exporting = false
     @State private var exportDocument: ReaderPDFExport?
     @State private var preparingPrint: Task<Void, Never>?
@@ -69,12 +88,17 @@ struct ReaderPDFView: View {
     @State private var savingRevision = false
     @State private var undoRevisions: [String?] = []
     @State private var redoRevisions: [String?] = []
+    @State private var pendingEdit: ReaderPendingPDFEdit?
+    @State private var confirmingDiscardEdit = false
     @State private var importingPDF = false
     @State private var splitExports: [ReaderPDFExport] = []
     @State private var exportingSplit = false
     @State private var hasForms = false
-    @State private var recognizedLines: [ReaderPDFRecognizedLine] = []
+    @AppStorage("readerPDFRecognitionLanguages") private var recognitionLanguages = ""
+    @Environment(\.locale) private var locale
+    @State private var recognizedPages: [String: [ReaderPDFRecognizedLine]] = [:]
     @State private var latestRecognition: [Int: [ReaderPDFRecognizedLine]] = [:]
+    @State private var privateRecognition: Task<ReaderPDFSessionRecognition, Error>?
     @State private var preparingSearchablePDF = false
     @State private var ocrTask: Task<Void, Never>?
     @State private var ocrProgress: Double?
@@ -99,16 +123,21 @@ struct ReaderPDFView: View {
 
     private var documentFingerprint: String { revision?.file.fingerprint ?? book.id }
 
-    private var canRecognize: Bool {
-        document?.allowsCopying == true && document?.isEncrypted == false && !locked
+    private var canExtractText: Bool { !locked && document?.allowsCopying == true }
+
+    private var canRecognize: Bool { canExtractText && (document?.isEncrypted == false || privateRecognition != nil) }
+
+    private var recognitionProfile: ReaderPDFRecognitionProfile {
+        ReaderPDFRecognition.profile(for: recognitionLanguages.split(separator: ",").map(String.init))
     }
 
     private var canManagePages: Bool {
-        !locked && !hasSignatureFields && document?.isEncrypted == false && document?.allowsDocumentAssembly == true
+        pendingEdit == nil && !locked && protection == nil
+            && document?.allowsDocumentAssembly == true
     }
 
     private var canAnnotate: Bool {
-        !locked && !hasSignatureFields && document?.isEncrypted == false && document?.allowsCommenting == true
+        !locked && protection == nil && document?.allowsCommenting == true
     }
 
     private var canPrint: Bool {
@@ -117,6 +146,27 @@ struct ReaderPDFView: View {
     }
 
     private var revisionIsBusy: Bool { savingRevision || revisionWrites?.contains(book.id) == true }
+
+    private var canSaveForm: Bool {
+        !locked && hasForms && document?.allowsFormFieldEntry == true && protection == nil
+            && !revisionIsBusy && !writingMarks && pendingEdit == nil
+    }
+
+    private var bookCommands: ReaderCommandActions? {
+        guard isTabActive, document != nil, !locked else { return nil }
+        let exportOriginalOnly = protection != nil
+        var actions = ReaderCommandActions(owner: commandOwner,
+                                           exportTitle: exportOriginalOnly ? "Export Original PDF" : "Export PDF Copy")
+        actions.find = showSearch
+        actions.goToPage = { showingPageJump = true }
+        if jumpHistory.canGoBack { actions.back = { goThroughHistory(back: true) } }
+        if jumpHistory.canGoForward { actions.forward = { goThroughHistory(back: false) } }
+        if canAnnotate && selectedText && !writingMarks { actions.highlight = { addMark(.highlight) } }
+        if canSaveForm { actions.saveForm = { performEdit(nil) } }
+        if exportOriginalOnly { actions.export = exportOriginal }
+        else { actions.export = { prepareExport() } }
+        return actions
+    }
 
     #if os(macOS)
     private var printCommand: ReaderPrintKey.Value? {
@@ -128,16 +178,22 @@ struct ReaderPDFView: View {
     private var presentedDocument: some View {
         ReaderSidebarLayout(section: $sidebarSection, sections: sidebarSections) {
             documentView
+                .translationPresentation(isPresented: $showingTranslation, text: selectedTranslationText,
+                                         attachmentAnchor: .point(translationAnchor))
         } panel: { section, didNavigate in
             sidebar(section, didNavigate: didNavigate)
+        } tools: {
+            readerToolbar
         }
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
-            if isTabActive { controls?.toggle() }
+            guard isTabActive else { return }
+            navigationInput.lastAction = nil
+            controls?.toggle()
         }
+        .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
         #if os(macOS)
         .focusedSceneValue(\.readerPrint, printCommand)
         #endif
-        .toolbar { readerToolbar }
         .sheet(isPresented: $showingPageJump) {
             if let document {
                 let labels = (0..<document.pageCount).map { document.page(at: $0)?.label }
@@ -160,6 +216,9 @@ struct ReaderPDFView: View {
             Button("OK", role: .cancel) { operationError = nil }
         } message: {
             Text(operationError ?? "")
+        }
+        .confirmationDialog("Discard Pending PDF Edit?", isPresented: $confirmingDiscardEdit, presenting: pendingEdit) { edit in
+            Button("Discard Pending PDF Edit", role: .destructive) { discardPendingEdit(edit) }
         }
         .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .pdf,
                       defaultFilename: book.title) { result in
@@ -192,25 +251,43 @@ struct ReaderPDFView: View {
     var body: some View {
         presentedDocument
         .task(id: book.pdfRevisionID) {
+            let opening = document == nil
             let preferred = document == nil ? (initialLocation ?? book.location) : nil
             if document == nil { load() }
             if revision?.id != book.pdfRevisionID, !savingRevision {
                 await reloadRevision(book.pdfRevisionID, keeping: preferred)
             }
             await refreshRevisions()
+            if opening, let pendingEdit { retryPendingEdit(pendingEdit) }
             await loadMarks()
             await loadRecognition()
+        }
+        .onChange(of: recognitionProfile) { _, _ in
+            ocrTask?.cancel()
+            recognizedPages.removeAll()
+            latestRecognition.removeAll()
+            Task { await loadRecognition() }
         }
         .onChange(of: mode) { _, value in
             changePageLayout(to: value)
         }
+        .onChange(of: book.nativePDFAnnotationVersion) { _, version in
+            if version == ReaderPDFAnnotations.originalVersion, !revisionIsBusy {
+                Task { await reloadRevision(book.pdfRevisionID) }
+            }
+        }
         .onChange(of: jump) { _, value in
             if let position = value?.location { go(to: position) }
         }
+        .onChange(of: resumeRequest) { _, request in
+            if let request { resume(request) }
+        }
         .onChange(of: isTabActive) { _, active in
             if !active {
+                navigationInput.lastAction = nil
                 preparingPrint?.cancel()
                 showingPageJump = false
+                showingTranslation = false
                 #if os(macOS)
                 if let responder = pdfView.window?.firstResponder as? NSView, responder.isDescendant(of: pdfView) {
                     _ = pdfView.window?.makeFirstResponder(nil)
@@ -226,8 +303,13 @@ struct ReaderPDFView: View {
             }
             #endif
         }
+        .onChange(of: showingTranslation) { _, visible in
+            if !visible { selectedTranslationText = "" }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
+            guard !pdfView.isFitting else { return }
             storeCurrentPage()
+            pdfView.requestFitUpdate()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             selectedText = !(pdfView.currentSelection?.string?.isEmpty ?? true)
@@ -237,6 +319,9 @@ struct ReaderPDFView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             Task { await loadMarks() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerPDFEditsChanged)) { event in
+            if event.object as? String == book.id { Task { await refreshRevisions() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFDocumentDidFindMatch)) { event in
             guard event.object as? PDFDocument === document,
@@ -250,6 +335,16 @@ struct ReaderPDFView: View {
             document?.cancelFindString()
             textIndex.stop()
             ocrTask?.cancel()
+            showingTranslation = false
+            selectedTranslationText = ""
+            privateRecognition?.cancel()
+            privateRecognition = nil
+            if document?.isEncrypted == true {
+                recognizedPages.removeAll()
+                matches.removeAll()
+                query = ""
+                ocrQuery = ""
+            }
             preparingPrint?.cancel()
         }
     }
@@ -271,25 +366,142 @@ struct ReaderPDFView: View {
             } else if document == nil {
                 ContentUnavailableView("Could Not Read PDF", systemImage: "doc")
             } else {
-                platformPDFView.overlay { editingOverlay }
+                platformPDFView
+                    #if os(macOS)
+                    .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, turn: turnWithArrow))
+                    .background {
+                        ReaderTrackpadPageInput(enabled: canUsePageArrows && (mode == .singlePage || mode == .twoUp),
+                                               canTurn: canTurnWithTrackpad) { right in
+                            pane?.activate()
+                            turnWithArrow(right)
+                        }
+                    }
+                    #endif
+                    .overlay { editingOverlay }
+                    .overlay {
+                        if showsPageEdgeControls {
+                            ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
+                                                   canGoToNext: canTurnPage(true)) { right in
+                                #if os(macOS)
+                                pane?.activate()
+                                #endif
+                                turnWithArrow(right)
+                            }
+                        }
+                    }
+
             }
         }
     }
 
+    private var canUsePageArrows: Bool {
+        #if os(macOS)
+        guard pane?.isVisible != false else { return false }
+        #endif
+        return isTabActive && drawTool == nil && !choosingOCRRegion
+    }
+
+    private var showsPageEdgeControls: Bool {
+        #if os(macOS)
+        let visible = pane?.isVisible ?? isTabActive
+        #else
+        let visible = isTabActive
+        #endif
+        return visible && drawTool == nil && !choosingOCRRegion
+    }
+
+    #if os(macOS)
+    private var canFocusPageArrows: Bool { canUsePageArrows && pane?.isReading != false }
+    #endif
+
+    private func turnWithArrow(_ right: Bool) {
+        if mode == .singlePageContinuous {
+            guard let page = adjacentContinuousPage(right) else { return }
+            navigate { pdfView.go(toReaderPage: page) }
+            return
+        }
+        navigate {
+            if right { pdfView.goToNextPage(nil) }
+            else { pdfView.goToPreviousPage(nil) }
+        }
+    }
+
+    private func canTurnPage(_ right: Bool) -> Bool {
+        if mode == .singlePageContinuous { return adjacentContinuousPage(right) != nil }
+        return right ? pdfView.canGoToNextPage : pdfView.canGoToPreviousPage
+    }
+
+    private func adjacentContinuousPage(_ right: Bool) -> PDFPage? {
+        guard let document, let page = pdfView.currentPage else { return nil }
+        let current = document.index(for: page)
+        guard (0..<document.pageCount).contains(current) else { return nil }
+        let adjacent = current + (right ? 1 : -1)
+        return (0..<document.pageCount).contains(adjacent) ? document.page(at: adjacent) : nil
+    }
+
+    #if os(macOS)
+    private func canTurnWithTrackpad() -> Bool {
+        guard let page = pdfView.currentPage else { return false }
+        if mode == .twoUp { return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1 }
+        let width = pdfView.convert(page.bounds(for: pdfView.displayBox), from: page).width
+        return width <= pdfView.bounds.width + 1
+    }
+    #endif
+
     private var platformPDFView: ReaderPDFPlatformView {
+        let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
         let toggleControls: (() -> Void)? = if isTabActive && drawTool == nil && !choosingOCRRegion, let controls {
-            { [weak controls] in controls?.toggle() }
+            { [weak controls, weak navigationInput] in
+                navigationInput?.lastAction = nil
+                controls?.toggle()
+            }
         } else { nil }
         #if os(macOS)
-        return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, toggleControls: toggleControls, pane: pane) {
+        let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
+                                     translateSelection: translate, toggleControls: toggleControls,
+                                     pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
         }
         #else
-        let receiver: ((ReaderPDFPencilEvent) -> Void)?
-        if drawTool == .pencil { receiver = { event in pencilStroke(event) } }
-        else { receiver = nil }
-        return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, toggleControls: toggleControls, onPencil: receiver)
+        let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
+        if isTabActive && drawTool == .pencil && canAnnotate {
+            pencilStrokeHandler = { paths, page in pencilStroke(paths, on: page) }
+        } else {
+            pencilStrokeHandler = nil
+        }
+        let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
+                                     translateSelection: translate, toggleControls: toggleControls,
+                                     pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
+                                     turnWithArrow: keyboardTurn,
+                                     didNavigate: canUsePageArrows ? { navigationInput.lastAction = .now } : nil)
         #endif
+    }
+
+    private func translateSelection() {
+        guard isTabActive, canExtractText, let selection = pdfView.currentSelection else { return }
+        let text = ReaderPDFTranslation.text(for: selection)
+        guard !text.isEmpty else { return }
+        translationAnchor = selectionAnchor(for: selection)
+        selectedTranslationText = text
+        showingTranslation = true
+    }
+
+    private func selectionAnchor(for selection: PDFSelection) -> UnitPoint {
+        let viewport = pdfView.bounds
+        guard !viewport.isEmpty else { return .top }
+        for page in selection.pages {
+            let rect = pdfView.convert(selection.bounds(for: page), from: page).intersection(viewport)
+            guard !rect.isNull, !rect.isEmpty else { continue }
+            #if os(macOS)
+            let y = pdfView.isFlipped ? rect.minY - viewport.minY : viewport.maxY - rect.maxY
+            #else
+            let y = rect.minY - viewport.minY
+            #endif
+            return UnitPoint(x: (rect.midX - viewport.minX) / viewport.width, y: y / viewport.height)
+        }
+        return .top
     }
 
     private var sidebarSections: [ReaderSidebarSection] {
@@ -314,56 +526,63 @@ struct ReaderPDFView: View {
         }
     }
 
-    @ToolbarContentBuilder
-    private var readerToolbar: some ToolbarContent {
-        if isTabActive, let document, !locked, controls?.hidden != true {
-            ToolbarItem(placement: .principal) {
-                Picker("PDF Tool Mode", selection: $tools) {
-                    ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
-                }
-                .pickerStyle(.segmented)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .accessibilityIdentifier("PDFToolMode")
+    @ViewBuilder
+    private var readerToolbar: some View {
+        if let document, !locked {
+            ReaderSidebarToggle(section: $sidebarSection)
+            Picker("PDF Tool Mode", selection: $tools) {
+                ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
             }
-            ToolbarItemGroup {
-                ReaderSidebarToggle(section: $sidebarSection)
-                Button("Search PDF", systemImage: "magnifyingglass") {
-                    sidebarSection = sidebarSection == .search ? nil : .search
-                }.keyboardShortcut("f")
-                switch tools {
-                case .read:
-                    historyMenu
-                    displayMenu
-                case .annotate:
-                    annotationMenu
-                case .edit:
-                    editingMenu
-                    if canRecognize { ocrMenu }
-                case .fillAndSign:
-                    signMenu(document)
-                case .export:
-                    exportMenu(document)
-                }
-                Button("Previous Page", systemImage: "chevron.left") { navigate { pdfView.goToPreviousPage(nil) } }
-                    .disabled(!pdfView.canGoToPreviousPage)
-                Button("\(document.page(at: pageIndex)?.label ?? String(pageIndex + 1)) / \(document.pageCount)") {
-                    showingPageJump = true
-                }
-                .accessibilityLabel("Go to page")
-                Button("Next Page", systemImage: "chevron.right") { navigate { pdfView.goToNextPage(nil) } }
-                    .disabled(!pdfView.canGoToNextPage)
+            .pickerStyle(.segmented)
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("PDFToolMode")
+            if let pendingEdit {
+                Menu("Pending PDF Edit", systemImage: "clock.arrow.circlepath") {
+                    Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }
+                    Button("Discard Pending PDF Edit", role: .destructive) { confirmingDiscardEdit = true }
+                }.disabled(revisionIsBusy)
             }
+            Button("Search PDF", systemImage: "magnifyingglass") {
+                if sidebarSection == .search { sidebarSection = nil }
+                else { showSearch() }
+            }
+            #if os(iOS)
+            .keyboardShortcut("f")
+            #endif
+            switch tools {
+            case .read:
+                historyMenu
+                displayMenu
+            case .annotate:
+                annotationMenu
+            case .edit:
+                editingMenu
+                if canRecognize { ocrMenu }
+            case .fillAndSign:
+                signMenu
+            case .export:
+                exportMenu
+            }
+            let pageLabel = document.page(at: pageIndex)?.label ?? String(pageIndex + 1)
+            Button {
+                showingPageJump = true
+            } label: {
+                Text("\(pageLabel) / \(document.pageCount)")
+                    .monospacedDigit()
+            }
+            .accessibilityLabel("Go to page")
+            .accessibilityValue(pageLabel == String(pageIndex + 1)
+                ? Text("Page \(pageIndex + 1) of \(document.pageCount)")
+                : Text("Page label \(pageLabel), page \(pageIndex + 1) of \(document.pageCount)"))
         }
     }
 
     private var historyMenu: some View {
         Menu("Jump History", systemImage: "arrow.turn.up.left") {
             Button("Go Back", systemImage: "arrow.left") { goThroughHistory(back: true) }
-                .keyboardShortcut("[", modifiers: .command)
                 .disabled(!jumpHistory.canGoBack)
             Button("Go Forward", systemImage: "arrow.right") { goThroughHistory(back: false) }
-                .keyboardShortcut("]", modifiers: .command)
                 .disabled(!jumpHistory.canGoForward)
         }
         .disabled(!jumpHistory.canGoBack && !jumpHistory.canGoForward)
@@ -376,7 +595,8 @@ struct ReaderPDFView: View {
                 Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
                 Text("Two Pages").tag(PDFDisplayMode.twoUp)
             }
-            Button("Fit Page") { changeZoom { pdfView.autoScales = true } }
+            Button("Fit Page") { changeZoom { pdfView.fit(.page) } }
+            Button("Fit Width") { changeZoom { pdfView.fit(.width) } }
             Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
             Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
         }
@@ -441,17 +661,19 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func signMenu(_ document: PDFDocument) -> some View {
+    private var signMenu: some View {
         Menu("Form and Signature Tools", systemImage: "signature") {
-            Button("Save Form Changes") { performEdit(nil) }
-                .keyboardShortcut("s", modifiers: .command)
-                .disabled(!hasForms || !document.allowsFormFieldEntry || document.isEncrypted || hasSignatureFields || revisionIsBusy)
+            if let protection { Text(String(localized: protection.message)) }
+            Button("Save Form Changes") { performEdit(nil) }.disabled(!canSaveForm)
+                #if os(iOS)
+                .keyboardShortcut("s")
+                #endif
             Button("Add Handwritten Signature") { showingSignature = true }
                 .disabled(!canAnnotate)
         }
     }
 
-    private func exportMenu(_ document: PDFDocument) -> some View {
+    private var exportMenu: some View {
         Menu("Export and Print", systemImage: "square.and.arrow.up") {
             if preparingPrint != nil {
                 Button("Cancel Preparing to Print", systemImage: "xmark") { preparingPrint?.cancel() }
@@ -460,7 +682,9 @@ struct ReaderPDFView: View {
             }
             Divider()
             Button("Export Original PDF") { exportOriginal() }
-            if !document.isEncrypted && !hasSignatureFields {
+            if let protection {
+                Text(String(localized: protection.message))
+            } else {
                 Button("Export PDF Copy") { prepareExport() }
                 Button("Export Flattened Copy") { prepareExport(flattened: true) }
             }
@@ -485,10 +709,18 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func showSearch() {
+        sidebarSection = .search
+        searchFocused = true
+    }
+
     private func searchPanel(didNavigate: @escaping () -> Void) -> some View {
         VStack {
             HStack {
-                TextField("Search in PDF", text: $query).onSubmit(search)
+                TextField("Search in PDF", text: $query)
+                    .focused($searchFocused)
+                    .onSubmit(search)
+                    .task { searchFocused = true }
                 if isSearching || textIndex.isWorking {
                     Button("Cancel") {
                         document?.cancelFindString()
@@ -522,17 +754,23 @@ struct ReaderPDFView: View {
                         didNavigate()
                     } label: {
                         VStack(alignment: .leading) {
-                            Text(match.string ?? String(localized: "Match")).lineLimit(2)
+                            Text(canExtractText ? match.string ?? String(localized: "Match") : String(localized: "Match"))
+                                .lineLimit(2)
                             if let page = match.pages.first, let label = page.label {
                                 Text(label).font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
                 }
-                let recognized = recognizedLines.filter { ReaderPDFRecognition.matches($0, query: ocrQuery) }
+                let lines = pageIDs.lazy.flatMap { recognizedPages[$0] ?? [] }
+                let recognized = if ocrQuery.isEmpty {
+                    Array(lines)
+                } else {
+                    Array(lines.filter { ReaderPDFRecognition.matches($0, query: ocrQuery) }.prefix(500))
+                }
                 if !recognized.isEmpty {
                     Section("Scan Recognition") {
-                        ForEach(recognized.prefix(500)) { line in
+                        ForEach(recognized) { line in
                             ocrResult(line, navigate: didNavigate)
                         }
                     }
@@ -544,6 +782,23 @@ struct ReaderPDFView: View {
 
     private var ocrMenu: some View {
         Menu("Scan Recognition", systemImage: "text.viewfinder") {
+            if privateRecognition != nil { Text("Recognition results are available while this PDF is open.") }
+            Menu("Recognition Languages", systemImage: "globe") {
+                let selected = recognitionProfile.languages
+                Button("Reset Recognition Languages") { recognitionLanguages = "" }
+                    .disabled(recognitionLanguages.isEmpty)
+                Divider()
+                ForEach(ReaderPDFRecognition.availableLanguages, id: \.self) { language in
+                    Toggle(isOn: Binding(get: { selected.contains(language) }, set: { enabled in
+                        let other = selected.filter { $0 != language }
+                        recognitionLanguages = (enabled ? other + [language] : other).joined(separator: ",")
+                    })) {
+                        Text(verbatim: locale.localizedString(forIdentifier: language) ?? language)
+                    }
+                    .disabled(selected == [language])
+                }
+            }
+            .disabled(ReaderPDFRecognition.availableLanguages.isEmpty)
             if let fraction = ocrProgress {
                 Text(fraction, format: .percent.precision(.fractionLength(0)))
                 Button("Cancel Recognition", role: .cancel) { ocrTask?.cancel() }
@@ -561,8 +816,8 @@ struct ReaderPDFView: View {
                 }.disabled(activePageID == nil)
                 Button("Recognize Entire PDF") { recognize(Set(pageIDs)) }
             }
-            Button("View Recognized Text", action: openRecognizedText).disabled(recognizedLines.isEmpty)
-            if !hasSignatureFields {
+            Button("View Recognized Text", action: openRecognizedText).disabled(recognizedPages.isEmpty)
+            if protection == nil {
                 Button("Export Last Recognition as Searchable PDF") { prepareSearchableExport() }
                     .disabled(latestRecognition.isEmpty || ocrTask != nil || preparingSearchablePDF)
             }
@@ -601,7 +856,7 @@ struct ReaderPDFView: View {
                 UIPasteboard.general.string = line.text
                 #endif
             }
-            if document?.allowsCommenting == true && !hasSignatureFields {
+            if canAnnotate {
                 Button("Highlight Text") {
                     guard let index = pageIDs.firstIndex(of: line.pageID) else { return }
                     persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: line.pageID,
@@ -661,6 +916,12 @@ struct ReaderPDFView: View {
                     Text(kind.name).tag(Optional(kind))
                 }
             }.padding([.top, .horizontal], 10)
+            if !pendingSnapshotAnnotations.isEmpty {
+                Label("Some annotations are waiting to sync", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding([.top, .horizontal], 10)
+            }
             List(marks.filter { markFilter == nil || $0.kind == markFilter }
                 .sorted { ($0.pageIndex, $0.createdAt) < ($1.pageIndex, $1.createdAt) }) { mark in
                 Button {
@@ -679,8 +940,9 @@ struct ReaderPDFView: View {
                         }
                     }
                 }
+                .accessibilityValue(mark.contents.isEmpty ? Text("") : Text(mark.kind.name))
                 .contextMenu {
-                    if mark.kind.hasEditableText {
+                    if mark.hasEditableText {
                         Button("Edit Annotation Text") {
                             noteToEdit = mark
                             noteText = mark.contents
@@ -718,28 +980,31 @@ struct ReaderPDFView: View {
 
     private func unlock() {
         guard let document else { return }
-        let success = document.unlock(withPassword: password)
+        let enteredPassword = password
+        let success = document.unlock(withPassword: enteredPassword)
         password = ""
         invalidPassword = !success
         if success {
             locked = false
-            showDocument(document, source: file, revision: nil, preferred: initialLocation ?? book.location)
+            showDocument(document, source: file, revision: nil, preferred: initialLocation ?? book.location,
+                         recognitionPassword: enteredPassword)
         }
     }
 
     private func showDocument(_ document: PDFDocument, source: URL, revision: ReaderPDFRevision?,
-                              preferred: ReaderLocation?) {
+                              preferred: ReaderLocation?, recognitionPassword: String? = nil) {
         endDrawing()
         restoring = true
-        let scale = pdfView.document != nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
-        #if os(macOS)
+        let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
-        #endif
         self.document?.cancelFindString()
         self.revision = revision
         self.document = document
         pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
+        snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
+                                                                   from: document, pages: pageIDs)
+        pendingSnapshotAnnotations = []
         jumpHistory.retainPages(pageIDs)
         selectedPageIDs.formIntersection(Set(pageIDs))
         renderedMarks.removeAll()
@@ -747,7 +1012,7 @@ struct ReaderPDFView: View {
         matches.removeAll()
         isSearching = false
         if !document.isEncrypted && document.allowsCopying {
-            let pages = ReaderPDFSearchPages(file: source)
+            let pages = ReaderPDFSearchPages(file: source, readingLease: readingLease)
             let corpus = ReaderSearchDocument(bookID: book.id, fingerprint: documentFingerprint, format: .pdf,
                                               generation: book.generation.number)
             textIndex.open(.init(document: corpus, unitCount: document.pageCount, library: library) { index in
@@ -757,57 +1022,72 @@ struct ReaderPDFView: View {
             textIndex.stop()
         }
         ocrTask?.cancel()
-        recognizedLines.removeAll()
-        latestRecognition.removeAll()
-        hasSignatureFields = ReaderPDFEditing.isProtected(document)
-        hasForms = (0..<document.pageCount).contains { index in
-            document.page(at: index)?.annotations.contains {
-                $0.widgetFieldType == .text || $0.widgetFieldType == .choice || $0.widgetFieldType == .button
-            } ?? false
+        privateRecognition?.cancel()
+        privateRecognition = nil
+        if document.isEncrypted && document.allowsCopying {
+            privateRecognition = Task.detached(priority: .utility) {
+                try ReaderPDFSessionRecognition(source: source, password: recognitionPassword)
+            }
         }
+        recognizedPages.removeAll()
+        latestRecognition.removeAll()
+        protection = ReaderPDFEditing.protection(for: document)
+        if book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
+           document.allowsCommenting, protection == nil {
+            if revision == nil {
+                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation)
+            } else if let original = PDFDocument(url: file) {
+                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation, original: original)
+            }
+        }
+        hasForms = ReaderPDFEditing.configureFormWidgets(in: document,
+                                                        readOnly: protection != nil || !document.allowsFormFieldEntry)
         pdfView.prepareNavigation {
             pdfView.applyReaderPageLayout(mode)
+            #if os(iOS)
+            // PDFKit requests page overlays when the document becomes visible.
+            pdfView.pageOverlayViewProvider = pencilOverlay
+            #endif
             pdfView.document = document
             if let scale {
                 pdfView.autoScales = false
                 pdfView.scaleFactor = min(pdfView.maxScaleFactor, max(pdfView.minScaleFactor, scale))
-            } else {
+            } else if pdfView.fitMode == nil {
                 pdfView.autoScales = true
             }
         }
         let index = preferred.flatMap {
             ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
         }
-        go(to: index ?? preferred?.pageIndex ?? 0)
+        go(to: index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred))
+        pdfView.refreshFit()
         storeCurrentPage()
         restoring = false
+        if let index, revision?.id == book.pdfRevisionID, let displayed = displayedLocation(), displayed.pageIndex == index {
+            onPositionRestored?(displayed)
+        }
     }
 
     private func changePageLayout(to layout: PDFDisplayMode) {
         restoring = true
         defer { restoring = false }
-        #if os(macOS)
         navigationInput.lastAction = nil
-        #endif
         pdfView.prepareNavigation { pdfView.applyReaderPageLayout(layout) }
+        pdfView.refreshFit()
         storeCurrentPage()
     }
 
     private func changeZoom(_ action: () -> Void) {
         restoring = true
         defer { restoring = false }
-        #if os(macOS)
         navigationInput.lastAction = nil
-        #endif
         pdfView.prepareNavigation(action)
         storeCurrentPage()
     }
 
-    private func navigate(recordingJump: Bool = false, _ action: () -> Void) {
+    private func navigate(recordingJump: Bool = false, recordsReading: Bool = true, _ action: () -> Void) {
         let origin = recordingJump && !restoring ? currentViewport() : nil
-        #if os(macOS)
-        if !restoring { navigationInput.lastAction = .now }
-        #endif
+        if !restoring { navigationInput.lastAction = recordsReading ? .now : nil }
         pdfView.prepareNavigation(action)
         storeCurrentPage()
         if let origin, let destination = currentViewport() {
@@ -815,10 +1095,10 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func go(to index: Int) {
+    private func go(to index: Int, recordsReading: Bool = true) {
         guard let document, document.pageCount > 0,
               let page = document.page(at: min(max(index, 0), document.pageCount - 1)) else { return }
-        navigate(recordingJump: true) { pdfView.go(to: page) }
+        navigate(recordingJump: true, recordsReading: recordsReading) { pdfView.go(toReaderPage: page) }
     }
 
     private func followInternalLink(_ destination: PDFDestination) {
@@ -856,33 +1136,58 @@ struct ReaderPDFView: View {
         if let index = pageIDs.firstIndex(of: id) { go(to: index) }
     }
 
-    private func go(to position: ReaderLocation) {
+    private func index(for position: ReaderLocation) -> Int? {
         guard let index = ReaderPDFAnchor.index(in: pageIDs, id: position.pdfPageID, legacyIndex: position.pageIndex)
         else {
             operationError = String(localized: "That page was removed from the current PDF revision.")
+            return nil
+        }
+        return index
+    }
+
+    private func go(to position: ReaderLocation) {
+        if let index = index(for: position) { go(to: index) }
+    }
+
+    private func resume(_ request: ReaderPositionRequest) {
+        var target: ReaderLocation?
+        var reachedEnd = false
+        defer { onResume?(request.id, target, reachedEnd) }
+        guard !locked, let document, let index = index(for: request.location), let page = document.page(at: index) else { return }
+        go(to: index, recordsReading: false)
+        guard pdfView.currentPage === page || pdfView.visiblePages.contains(where: { $0 === page }) else {
+            operationError = String(localized: "Could not display the requested PDF page.")
             return
         }
-        go(to: index)
+        target = pageLocation(at: index, in: document)
+        reachedEnd = index + 1 == document.pageCount
+    }
+
+    private func displayedLocation() -> ReaderLocation? {
+        guard let document, let page = pdfView.currentPage else { return nil }
+        return pageLocation(at: document.index(for: page), in: document)
+    }
+
+    private func pageLocation(at index: Int, in document: PDFDocument) -> ReaderLocation? {
+        guard pageIDs.indices.contains(index) else { return nil }
+        return ReaderLocation(pageIndex: index, pdfPageID: pageIDs[index],
+                              progression: Double(index + 1) / Double(document.pageCount))
     }
 
     private func storeCurrentPage() {
-        guard let document, let page = pdfView.currentPage else { return }
-        let index = document.index(for: page)
-        guard pageIDs.indices.contains(index) else { return }
+        guard let document, let location = displayedLocation(), let index = location.pageIndex else { return }
         pageIndex = index
-        activePageID = pageIDs[index]
-        let fraction = Double(index + 1) / Double(max(document.pageCount, 1))
-        var userNavigation = !restoring
-        #if os(macOS)
-        let changed = reportedPageID != pageIDs[index]
-        reportedPageID = pageIDs[index]
-        if pane != nil {
-            let isRecentInput = navigationInput.lastAction.map { $0.duration(to: .now) < .milliseconds(500) } ?? false
-            userNavigation = userNavigation && changed && isRecentInput
-        }
+        let pageID = location.pdfPageID
+        activePageID = pageID
+        let changed = reportedPageID != pageID
+        reportedPageID = pageID
+        #if os(iOS)
+        let userMomentum = navigationInput.lastAction != nil && pdfView.hasScrollMomentum
+        #else
+        let userMomentum = false
         #endif
-        onLocation(ReaderLocation(pageIndex: index, pdfPageID: pageIDs[index], progression: fraction),
-                   index + 1 == document.pageCount, userNavigation)
+        let userNavigation = !restoring && changed && (navigationInput.isRecent || userMomentum)
+        onLocation(location, index + 1 == document.pageCount, userNavigation)
     }
 
     private func search() {
@@ -938,48 +1243,69 @@ struct ReaderPDFView: View {
     }
 
     private func loadRecognition() async {
-        guard canRecognize else { return }
+        guard canRecognize, let document, !document.isEncrypted else { return }
         let fingerprint = documentFingerprint
+        let profile = recognitionProfile
         do {
-            let lines = try await library.cachedPDFRecognition(fingerprint)
-            guard fingerprint == documentFingerprint, !Task.isCancelled else { return }
-            recognizedLines = lines
+            let pages = try await library.cachedPDFRecognition(fingerprint, profile: profile)
+            guard self.document === document, fingerprint == documentFingerprint,
+                  profile == recognitionProfile, !Task.isCancelled else { return }
+            recognizedPages.merge(pages) { current, cached in ReaderPDFRecognition.merge(current, adding: cached) }
         } catch { operationError = error.localizedDescription }
     }
 
     private func recognize(_ ids: Set<String>, region: CGRect? = nil) {
-        guard canRecognize, ocrTask == nil else { return }
+        guard canRecognize, ocrTask == nil, let document else { return }
         let targets = pageIDs.enumerated().compactMap { index, id in
             ids.contains(id) ? ReaderPDFRecognitionTarget(pageID: id, index: index, region: region) : nil
         }
         guard !targets.isEmpty else { return }
         let fingerprint = documentFingerprint
         let revision = self.revision
+        let privateRecognition = self.privateRecognition
+        let profile = recognitionProfile
         ocrProgress = 0
-        ocrTask = Task {
+        ocrTask = Task(priority: .utility) {
             defer { ocrTask = nil; ocrProgress = nil }
             do {
                 var batch: [Int: [ReaderPDFRecognizedLine]] = [:]
+                let privateSession = try await privateRecognition?.value
                 let source: URL
                 if let revision { source = try await library.file(for: revision) }
                 else { source = file }
                 for (index, target) in targets.enumerated() {
                     try Task.checkCancellation()
-                    let worker = Task.detached(priority: .userInitiated) {
-                        try ReaderPDFRecognition.recognize(
-                            source: source, target: target, languages: ReaderPDFRecognition.preferredLanguages)
+                    let lines: [ReaderPDFRecognizedLine]
+                    if let privateSession {
+                        lines = try await privateSession.recognize(target: target, profile: profile)
+                    } else {
+                        let key = ReaderPDFRecognitionCacheKey(fingerprint: fingerprint, target: target, profile: profile)
+                        if let cached = try await library.cachedPDFRecognitionResult(key, for: book.generation) {
+                            lines = cached
+                        } else {
+                            let worker = Task.detached(priority: .utility) {
+                                try autoreleasepool {
+                                    try ReaderPDFRecognition.recognize(source: source, target: target, profile: profile)
+                                }
+                            }
+                            let result = try await withTaskCancellationHandler {
+                                try await worker.value
+                            } onCancel: { worker.cancel() }
+                            lines = try await library.savePDFRecognitionResult(result, key: key, for: book.generation)
+                        }
                     }
-                    let lines = try await withTaskCancellationHandler {
-                        try await worker.value
-                    } onCancel: { worker.cancel() }
-                    guard fingerprint == documentFingerprint else { return }
                     try Task.checkCancellation()
-                    recognizedLines = try await library.savePDFRecognition(lines, fingerprint: fingerprint)
-                    if !lines.isEmpty { batch[target.index] = lines }
+                    guard self.document === document, fingerprint == documentFingerprint,
+                          profile == recognitionProfile else { return }
+                    if !lines.isEmpty {
+                        recognizedPages[target.pageID] = ReaderPDFRecognition.merge(
+                            recognizedPages[target.pageID] ?? [], adding: lines)
+                        if !document.isEncrypted { batch[target.index] = lines }
+                    }
                     ocrProgress = Double(index + 1) / Double(targets.count)
                 }
                 latestRecognition = batch
-                if !recognizedLines.isEmpty { openRecognizedText() }
+                if !recognizedPages.isEmpty { openRecognizedText() }
             } catch is CancellationError {
                 return
             } catch { operationError = error.localizedDescription }
@@ -1004,7 +1330,6 @@ struct ReaderPDFView: View {
     private func clearDrawingSamples() {
         drawingPage = nil
         drawingSamples.removeAll(keepingCapacity: true)
-        pencilPagePoints.removeAll(keepingCapacity: true)
     }
 
     private func appendDrawingPoint(_ point: CGPoint) {
@@ -1022,26 +1347,18 @@ struct ReaderPDFView: View {
     }
 
     #if os(iOS)
-    private func pencilStroke(_ event: ReaderPDFPencilEvent) {
-        guard drawTool == .pencil else { return }
-        let points: [CGPoint]
-        let finished: Bool
-        switch event {
-        case .sample(let positions): points = positions; finished = false
-        case .end(let positions): points = positions; finished = true
-        case .cancel: clearDrawingSamples(); return
+    private func pencilStroke(_ paths: [[CGPoint]], on page: PDFPage) {
+        guard drawTool == .pencil, canAnnotate, let document, page.document === document else { return }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index) else { return }
+        let crop = page.bounds(for: .cropBox)
+        let marks = paths.compactMap { path -> ReaderPDFMark? in
+            guard let ink = ReaderPDFStrokeGeometry.ink([path], in: crop) else { return nil }
+            let mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
+                                     bounds: ink.bounds, kind: .ink, contents: "", color: drawColor, paths: ink.paths)
+            return mark.hasValidGeometry ? mark : nil
         }
-        for point in points {
-            appendDrawingPoint(point)
-            guard let drawingPage, let index = pageIDs.firstIndex(of: drawingPage),
-                  let page = document?.page(at: index) else { continue }
-            let pagePoint = pdfView.convert(point, to: page)
-            if pencilPagePoints.count >= ReaderPDFMark.maximumPathPoints {
-                pencilPagePoints = ReaderPDFStrokeGeometry.sampled(pencilPagePoints, maximum: 1_024)
-            }
-            if pencilPagePoints.last != pagePoint { pencilPagePoints.append(pagePoint) }
-        }
-        if finished { submitDrawing() }
+        persist(marks)
     }
     #endif
 
@@ -1055,14 +1372,12 @@ struct ReaderPDFView: View {
         let pageBounds = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
         let paths: [[CGPoint]]?
         let bounds: CGRect
-        func clamped(_ point: CGPoint) -> CGPoint {
-            CGPoint(x: min(max(point.x, crop.minX), crop.maxX), y: min(max(point.y, crop.minY), crop.maxY))
-        }
         switch drawTool {
-        case .pencil, .freehand, .arrow, .signature:
+        case .pencil:
+            return
+        case .freehand, .arrow, .signature:
             let rawPaths: [[CGPoint]]
             switch drawTool {
-            case .pencil: rawPaths = [pencilPagePoints]
             case .freehand: rawPaths = [drawingSamples.map { pdfView.convert(viewPoint($0), to: page) }]
             case .arrow: rawPaths = [[pdfView.convert(viewPoint(start), to: page),
                                       pdfView.convert(viewPoint(end), to: page)]]
@@ -1072,12 +1387,10 @@ struct ReaderPDFView: View {
                 rawPaths = fitted.map { $0.map { pdfView.convert(viewPoint($0), to: page) } }
             default: return
             }
-            let strokes = rawPaths.map { $0.map(clamped) }
-            let trace = ReaderPDFStrokeGeometry.bounds(of: strokes)
-            guard !trace.isNull, max(trace.width, trace.height) >= 0.5 else { return }
             let padding: CGFloat = drawTool == .arrow ? 10 : 3
-            bounds = trace.insetBy(dx: -padding, dy: -padding).intersection(crop)
-            paths = strokes
+            guard let ink = ReaderPDFStrokeGeometry.ink(rawPaths, in: crop, padding: padding) else { return }
+            bounds = ink.bounds
+            paths = ink.paths
         case .rectangle, .ellipse, .textBox:
             bounds = pageBounds.intersection(crop)
             guard bounds.width >= 4, bounds.height >= 4 else { return }
@@ -1095,7 +1408,7 @@ struct ReaderPDFView: View {
             noteText = ""
             showingNote = true
         } else {
-            if drawTool != .pencil && drawTool != .freehand { endDrawing() }
+            if drawTool != .freehand { endDrawing() }
             persist([mark])
         }
     }
@@ -1131,7 +1444,7 @@ struct ReaderPDFView: View {
         let contents = String(text.prefix(4_000))
         let existing = noteToEdit ?? textBoxDraft
         let fontSize: CGFloat?
-        if let existing, existing.kind == .textBox {
+        if let existing, existing.kind == .textBox, existing.nativeStyle == nil {
             guard let size = ReaderPDFAnnotations.textSize(for: contents, in: existing.bounds) else {
                 operationError = ReaderFailure.pdfTextBoxOverflow.localizedDescription
                 return
@@ -1213,14 +1526,33 @@ struct ReaderPDFView: View {
         ReaderCloudController.shared.requestSync()
     }
 
-    private func loadMarks() async {
-        guard let document, !document.isEncrypted else { return }
+    @discardableResult
+    private func loadMarks() async -> Bool {
+        guard let document, !document.isEncrypted else { return false }
+        let load = UUID()
+        annotationLoad = load
+        let manifest = (revision?.embeddedAnnotations ?? []).filter { snapshotAnnotations[$0.id] != nil }
         do {
-            let updated = try await library.pdfMarks(for: book.id)
-            guard self.document === document, marks != updated else { return }
+            let presentation = try await library.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+            guard self.document === document, annotationLoad == load, !Task.isCancelled else { return false }
+            if pendingSnapshotAnnotations != presentation.waitingFor {
+                for item in manifest {
+                    guard let annotation = snapshotAnnotations[item.id],
+                          let index = pageIDs.firstIndex(of: item.pageID),
+                          let page = document.page(at: index) else { continue }
+                    let visible = page.annotations.contains { $0 === annotation }
+                    if presentation.waitingFor.contains(item.id) {
+                        if !visible { page.addAnnotation(annotation) }
+                    } else if visible {
+                        page.removeAnnotation(annotation)
+                    }
+                }
+                pendingSnapshotAnnotations = presentation.waitingFor
+            }
+            guard marks != presentation.marks else { return true }
             for (_, annotation) in renderedMarks { annotation.page?.removeAnnotation(annotation) }
             renderedMarks.removeAll()
-            marks = updated
+            marks = presentation.marks
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
             for mark in marks {
                 guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
@@ -1229,23 +1561,39 @@ struct ReaderPDFView: View {
                 page.addAnnotation(annotation)
                 renderedMarks[mark.id] = annotation
             }
-        } catch { operationError = error.localizedDescription }
+            return true
+        } catch {
+            operationError = error.localizedDescription
+            return false
+        }
     }
 
     private func prepareExport(flattened: Bool = false) {
-        guard let document, !document.isEncrypted, !hasSignatureFields,
-              let representation = document.dataRepresentation(
-                options: flattened ? [PDFDocumentWriteOption.burnInAnnotationsOption: true] : [:]) else {
-            operationError = String(localized: "Could not prepare a valid PDF copy.")
-            return
+        Task {
+            guard let document, protection == nil, !writingMarks,
+                  await loadMarks(), self.document === document, !writingMarks else { return }
+            let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
+            guard let representation = committedPDFData(document, options: options) else {
+                operationError = String(localized: "Could not prepare a valid PDF copy.")
+                return
+            }
+            let bytes = ReaderPDFExportData.normalized(representation)
+            guard PDFDocument(data: bytes)?.pageCount == document.pageCount else {
+                operationError = String(localized: "Could not prepare a valid PDF copy.")
+                return
+            }
+            exportDocument = ReaderPDFExport(data: bytes)
+            exporting = true
         }
-        let bytes = ReaderPDFExportData.normalized(representation)
-        guard PDFDocument(data: bytes)?.pageCount == document.pageCount else {
-            operationError = String(localized: "Could not prepare a valid PDF copy.")
-            return
-        }
-        exportDocument = ReaderPDFExport(data: bytes)
-        exporting = true
+    }
+
+    private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
+        finishFormEditing()
+        let provisional = pendingSnapshotAnnotations.compactMap { snapshotAnnotations[$0] }
+            .compactMap { annotation in annotation.page.map { ($0, annotation) } }
+        for (page, annotation) in provisional { page.removeAnnotation(annotation) }
+        defer { for (page, annotation) in provisional { page.addAnnotation(annotation) } }
+        return try? ReaderPDFExportData.representation(of: document, options: options, formSource: document.documentURL)
     }
 
     private func printPDF() {
@@ -1254,7 +1602,7 @@ struct ReaderPDFView: View {
         preparingPrint = Task {
             defer { preparingPrint = nil }
             do {
-                await loadMarks()
+                guard await loadMarks() else { return }
                 try Task.checkCancellation()
                 guard self.document === document else { throw ReaderFailure.pdfRevisionChanged }
                 let job = try ReaderPDFPrintJob(title: book.title)
@@ -1294,28 +1642,26 @@ struct ReaderPDFView: View {
                     String(localized: "Page Removed · \(mark.kind.name)")
                 }
                 return ReaderMarkdownNotes.Entry(reference: reference,
-                                                 quote: mark.kind.hasEditableText ? nil : mark.contents,
-                                                 note: mark.kind.hasEditableText ? mark.contents : nil)
+                                                 quote: mark.hasEditableText ? nil : mark.contents,
+                                                 note: mark.hasEditableText ? mark.contents : nil)
             }
         notesExport = ReaderMarkdownNotes(title: book.title, entries: entries)
         exportingNotes = true
     }
 
     private func prepareSearchableExport() {
-        guard canRecognize, !hasSignatureFields, !latestRecognition.isEmpty,
-              !preparingSearchablePDF, let pageCount = document?.pageCount else { return }
+        guard canRecognize, protection == nil, !latestRecognition.isEmpty,
+              !preparingSearchablePDF, let document else { return }
+        let pageCount = document.pageCount
         let fingerprint = documentFingerprint
-        let revision = self.revision
         let batch = latestRecognition
         preparingSearchablePDF = true
         Task {
             defer { preparingSearchablePDF = false }
             do {
-                let source: URL
-                if let revision { source = try await library.file(for: revision) }
-                else { source = file }
+                guard !writingMarks, await loadMarks(), self.document === document, !writingMarks,
+                      let input = committedPDFData(document) else { return }
                 let bytes = try await Task.detached(priority: .userInitiated) {
-                    let input = try Data(contentsOf: source, options: .mappedIfSafe)
                     let output = try ReaderPDFTextLayer.write(into: input, lines: batch)
                     guard PDFDocument(data: output)?.pageCount == pageCount else {
                         throw ReaderFailure.unsupportedPDFEdit
@@ -1334,12 +1680,19 @@ struct ReaderPDFView: View {
     }
 
     private func refreshRevisions() async {
-        do { revisions = try await library.pdfRevisions(for: book.id) }
+        do {
+            revisions = try await library.pdfRevisions(for: book.id)
+            pendingEdit = try await library.pendingPDFEdits(for: book.id).first
+        }
         catch { operationError = error.localizedDescription }
     }
 
     private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil) async {
-        let preferred = location ?? currentLocation()
+        let initialViewport = currentLocation()
+        func positionToKeep() -> ReaderLocation {
+            let current = currentLocation()
+            return current == initialViewport ? location ?? current : current
+        }
         do {
             if let id {
                 guard let item = try await library.pdfRevision(id, for: book.id) else {
@@ -1349,10 +1702,10 @@ struct ReaderPDFView: View {
                 try Task.checkCancellation()
                 guard let source = PDFDocument(url: url), source.pageCount == item.pages.count,
                       !source.isEncrypted else { throw ReaderFailure.invalidCloudData }
-                showDocument(source, source: url, revision: item, preferred: preferred)
+                showDocument(source, source: url, revision: item, preferred: positionToKeep())
             } else if let original = PDFDocument(url: file) {
                 guard !original.isLocked else { throw ReaderFailure.unsupportedPDFEdit }
-                showDocument(original, source: file, revision: nil, preferred: preferred)
+                showDocument(original, source: file, revision: nil, preferred: positionToKeep())
             }
             await loadMarks()
             await loadRecognition()
@@ -1369,62 +1722,105 @@ struct ReaderPDFView: View {
         #endif
     }
 
-    private func copyWithoutManagedMarks(_ document: PDFDocument) throws -> PDFDocument {
-        // A revision stores the PDF structure and form values. The sidecar remains authoritative for reader marks.
+    private func writePDFEditInput(_ document: PDFDocument, to url: URL,
+                                   fallback: [ReaderPDFEmbeddedAnnotation]) throws {
+        // The edit transaction captures committed marks from SQLite. Keep any provisional objects for that transaction.
         let detached = renderedMarks.values.compactMap { annotation in annotation.page.map { ($0, annotation) } }
         for (page, annotation) in detached { page.removeAnnotation(annotation) }
         defer {
             for (page, annotation) in detached { page.addAnnotation(annotation) }
         }
-        guard let data = document.dataRepresentation(), let copy = PDFDocument(data: data),
-              !copy.isEncrypted, copy.pageCount == document.pageCount else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
-        return copy
+        try ReaderPDFAnnotations.writeSnapshot(document, to: url, pages: pageIDs, manifest: fallback,
+                                               formSource: document.documentURL)
     }
 
     private func performEdit(_ change: ReaderPDFEditing.Change?) {
-        guard !revisionIsBusy, let document, !locked, !hasSignatureFields,
-              !document.isEncrypted, pageIDs.count == document.pageCount,
-              change != nil ? canManagePages : document.allowsFormFieldEntry else { return }
+        guard !revisionIsBusy, let document, pageIDs.count == document.pageCount,
+              change != nil ? canManagePages : canSaveForm else { return }
         let writes = revisionWrites
         guard writes?.begin(book.id) != false else { return }
         finishFormEditing()
         let expected = revision?.id
         let pageIDs = self.pageIDs
         let location = currentLocation()
+        let (command, inserted) = ReaderPDFEditing.command(for: change)
         savingRevision = true
         Task {
             defer { savingRevision = false; writes?.end(book.id) }
-            let stage = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).pdf")
-            defer { try? FileManager.default.removeItem(at: stage) }
+            let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            defer { try? FileManager.default.removeItem(at: directory) }
             do {
-                let copy = try copyWithoutManagedMarks(document)
-                let resultingPages = if let change {
-                    try ReaderPDFEditing.apply(change, document: copy, pageIDs: pageIDs)
-                } else {
-                    pageIDs
+                guard await loadMarks(), self.document === document else { return }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+                let input = directory.appending(path: ReaderPendingPDFEdit.inputName)
+                let fallback = (revision?.embeddedAnnotations ?? []).filter {
+                    pendingSnapshotAnnotations.contains($0.id)
                 }
-                guard copy.write(to: stage) else { throw ReaderFailure.unsupportedPDFEdit }
-                let saved = try await library.savePDFRevision(
-                    from: stage, bookID: book.id, expectedParent: expected, pages: resultingPages,
-                    expectedGeneration: book.generation.number)
-                let managed = try await library.file(for: saved)
-                guard let reopened = PDFDocument(url: managed), reopened.pageCount == resultingPages.count else {
-                    throw ReaderFailure.unsupportedPDFEdit
+                try writePDFEditInput(document, to: input, fallback: fallback)
+                let insertion = try inserted.map { source in
+                    let file = directory.appending(path: ReaderPendingPDFEdit.insertedName)
+                    guard !ReaderPDFEditing.isProtected(source), source.allowsDocumentAssembly else {
+                        throw ReaderFailure.unsupportedPDFEdit
+                    }
+                    try ReaderPDFExportData.writeSnapshot(of: source, to: file)
+                    return file
                 }
-                undoRevisions.append(expected)
-                redoRevisions.removeAll()
-                showDocument(reopened, source: managed, revision: saved, preferred: location)
-                await refreshRevisions()
-                await loadMarks()
-                await loadRecognition()
-                announceRevision()
+                let edit = try await library.queuePDFEdit(command, input: input, inserted: insertion, scope: book.generation,
+                                                          expectedParent: expected, pages: pageIDs, fallback: fallback)
+                pendingEdit = edit
+                NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
+                try await savePendingEdit(edit, at: location)
             } catch ReaderFailure.pdfRevisionChanged {
                 if let latest = (try? await library.snapshot())?.books.first(where: { $0.id == book.id }) {
                     await reloadRevision(latest.pdfRevisionID)
                 }
                 operationError = ReaderFailure.pdfRevisionChanged.localizedDescription
+            } catch { operationError = error.localizedDescription }
+        }
+    }
+
+    private func retryPendingEdit(_ edit: ReaderPendingPDFEdit) {
+        guard !revisionIsBusy, edit.scope == book.generation else { return }
+        let writes = revisionWrites
+        guard writes?.begin(book.id) != false else { return }
+        let location = currentLocation()
+        savingRevision = true
+        Task {
+            defer { savingRevision = false; writes?.end(book.id) }
+            do { try await savePendingEdit(edit, at: location) }
+            catch { operationError = error.localizedDescription }
+        }
+    }
+
+    private func savePendingEdit(_ edit: ReaderPendingPDFEdit, at location: ReaderLocation) async throws {
+        let saved = try await library.commitPDFEdit(edit)
+        pendingEdit = nil
+        announceRevision()
+        if saved.selected {
+            undoRevisions.append(edit.parentID)
+            redoRevisions.removeAll()
+            await reloadRevision(saved.revision.id, keeping: location)
+        } else {
+            let latest = try await library.snapshot()
+            if let current = latest.books.first(where: { $0.generation == book.generation && $0.removedAt == nil }) {
+                await reloadRevision(current.pdfRevisionID, keeping: location)
+            }
+            operationError = String(localized: "The pending PDF edit was saved as a separate revision.")
+        }
+        await refreshRevisions()
+    }
+
+    private func discardPendingEdit(_ edit: ReaderPendingPDFEdit) {
+        let writes = revisionWrites
+        guard !revisionIsBusy, writes?.begin(book.id) != false else { return }
+        savingRevision = true
+        Task {
+            defer { savingRevision = false; writes?.end(book.id) }
+            do {
+                try await library.discardPDFEdit(edit)
+                await refreshRevisions()
+                NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
             } catch { operationError = error.localizedDescription }
         }
     }
@@ -1470,32 +1866,42 @@ struct ReaderPDFView: View {
 
     private func announceRevision() {
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
         ReaderCloudController.shared.requestSync()
     }
 
     private func extractPages(_ ids: Set<String>) {
-        do {
-            exportDocument = try exportPageSubset(ids)
-            exporting = true
-        } catch { operationError = error.localizedDescription }
+        Task {
+            guard let document, !writingMarks, await loadMarks(), self.document === document,
+                  !writingMarks, let source = committedPDFData(document) else { return }
+            do {
+                exportDocument = try exportPageSubset(ids, source: source)
+                exporting = true
+            } catch { operationError = error.localizedDescription }
+        }
     }
 
     private func splitAtCurrentPage() {
-        guard pageIndex > 0, pageIndex < pageIDs.count else { return }
-        do {
-            splitExports = [
-                try exportPageSubset(Set(pageIDs[..<pageIndex]), filename: "Pages 1-\(pageIndex).pdf"),
-                try exportPageSubset(Set(pageIDs[pageIndex...]), filename: "Pages \(pageIndex + 1)-\(pageIDs.count).pdf"),
-            ]
-            exportingSplit = true
-        } catch { operationError = error.localizedDescription }
+        Task {
+            guard let document, !writingMarks, await loadMarks(), self.document === document,
+                  !writingMarks, pageIndex > 0, pageIndex < pageIDs.count,
+                  let source = committedPDFData(document) else { return }
+            do {
+                splitExports = [
+                    try exportPageSubset(Set(pageIDs[..<pageIndex]), source: source, filename: "Pages 1-\(pageIndex).pdf"),
+                    try exportPageSubset(Set(pageIDs[pageIndex...]), source: source,
+                                         filename: "Pages \(pageIndex + 1)-\(pageIDs.count).pdf"),
+                ]
+                exportingSplit = true
+            } catch { operationError = error.localizedDescription }
+        }
     }
 
-    private func exportPageSubset(_ ids: Set<String>, filename: String? = nil) throws -> ReaderPDFExport {
-        guard canManagePages, let document, let source = document.dataRepresentation(),
+    private func exportPageSubset(_ ids: Set<String>, source: Data, filename: String? = nil) throws -> ReaderPDFExport {
+        guard canManagePages,
               let copy = PDFDocument(data: source) else { throw ReaderFailure.unsupportedPDFEdit }
         let selected = try ReaderPDFEditing.apply(.retain(ids), document: copy, pageIDs: pageIDs)
-        guard let representation = copy.dataRepresentation() else { throw ReaderFailure.unsupportedPDFEdit }
+        let representation = try ReaderPDFExportData.representation(of: copy)
         let output = ReaderPDFExportData.normalized(representation)
         guard PDFDocument(data: output)?.pageCount == selected.count
         else { throw ReaderFailure.unsupportedPDFEdit }
@@ -1534,30 +1940,53 @@ private extension Notification.Name {
 
 private struct ReaderPDFOutlineItem: View {
     let item: PDFOutline
+    var depth = 1
     let navigate: (PDFDestination) -> Void
 
     var body: some View {
+        let destination = item.destination
+        let page = destination?.page
+        let document = item.document
+        let index = page.flatMap { target in
+            document.flatMap { target.document === $0 ? $0.index(for: target) : nil }
+        }
+        let number = index.flatMap { (0..<(document?.pageCount ?? 0)).contains($0) ? $0 + 1 : nil }
+        let label = page?.label.flatMap { $0.isEmpty ? nil : $0 } ?? number.map(String.init)
+        let title = item.label ?? String(localized: "Section")
+        let value: Text = if let number, let document, let label, label != String(number) {
+            Text("Level \(depth), page label \(label), page \(number) of \(document.pageCount)")
+        } else if let number, let document {
+            Text("Level \(depth), page \(number) of \(document.pageCount)")
+        } else {
+            Text("Level \(depth)")
+        }
+        let row = HStack {
+            Text(title)
+            Spacer()
+            if let label { Text(label).monospacedDigit().foregroundStyle(.secondary) }
+        }
+        let button = Button {
+            if let destination { navigate(destination) }
+        } label: {
+            row.contentShape(Rectangle())
+        }
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(value)
+        .disabled(number == nil)
         if item.numberOfChildren == 0 {
             button
         } else {
             DisclosureGroup {
-                if item.destination != nil { button }
+                if number != nil { button }
                 ForEach(0..<item.numberOfChildren, id: \.self) { index in
                     if let child = item.child(at: index) {
-                        ReaderPDFOutlineItem(item: child, navigate: navigate)
+                        ReaderPDFOutlineItem(item: child, depth: depth + 1, navigate: navigate)
                     }
                 }
             } label: {
-                Text(item.label ?? String(localized: "Section"))
+                row.accessibilityElement(children: .ignore).accessibilityLabel(Text(title)).accessibilityValue(value)
             }
         }
-    }
-
-    private var button: some View {
-        Button(item.label ?? String(localized: "Section")) {
-            if let destination = item.destination { navigate(destination) }
-        }
-        .disabled(item.destination == nil)
     }
 }
 
@@ -1569,45 +1998,74 @@ private extension PDFView {
     }
 }
 
-#if os(macOS)
 @MainActor
 private final class ReaderPDFNavigationInput {
     var lastAction: ContinuousClock.Instant?
+
+    var isRecent: Bool {
+        lastAction.map { $0.duration(to: .now) < .milliseconds(500) } ?? false
+    }
 }
 
+#if os(macOS)
 private struct ReaderPDFPlatformView: NSViewRepresentable {
     let view: ReaderPDFNavigationView
     let followLink: (PDFDestination) -> Void
+    let openWebLink: (URL) -> Void
+    let translateSelection: (() -> Void)?
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
+    let showsPageEdgeControls: Bool
+    let turnWithArrow: ((Bool) -> Void)?
     let didNavigate: () -> Void
 
     @MainActor
     final class Coordinator {
-        weak var view: PDFView?
+        weak var view: ReaderPDFNavigationView?
         var pane: ReaderPDFPaneContext?
         var didNavigate: (() -> Void)?
         var toggleControls: (() -> Void)?
+        var turnWithArrow: ((Bool) -> Void)?
+        private var showsPageEdgeControls = false
         private var monitor: Any?
         private var clickOrigin: CGPoint?
         private var clickTime: TimeInterval?
         private var pendingToggle: Task<Void, Never>?
 
-        func update(view: PDFView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    toggleControls: (() -> Void)?) {
+        func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
+                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool, turnWithArrow: ((Bool) -> Void)?) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
             self.toggleControls = toggleControls
-            if pane?.isVisible != true && toggleControls == nil {
+            self.turnWithArrow = turnWithArrow
+            self.showsPageEdgeControls = showsPageEdgeControls
+            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil {
                 stop()
             } else if monitor == nil {
-                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown,
+                monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                                       .scrollWheel, .keyDown, .magnify]) { [weak self] event in
+                    if let self, self.handleArrow(event) { return nil }
                     self?.receive(event)
                     return event
                 }
             }
+        }
+
+        private func handleArrow(_ event: NSEvent) -> Bool {
+            guard event.type == .keyDown, let turnWithArrow, let view, let window = view.window, event.window === window,
+                  !view.isHiddenOrHasHiddenAncestor,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let responder = window.firstResponder as? NSView, responder.isDescendant(of: view),
+                  !(responder is NSTextView) else { return false }
+            let key = event.charactersIgnoringModifiers
+            let right = key == String(KeyEquivalent.rightArrow.character)
+            guard right || key == String(KeyEquivalent.leftArrow.character) else { return false }
+            if !event.isARepeat {
+                pane?.activate()
+                turnWithArrow(right)
+            }
+            return true
         }
 
         func stop() {
@@ -1619,6 +2077,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
             }
+        }
+
+        private func canToggleReadingControls(at point: CGPoint, in view: PDFView) -> Bool {
+            // The window monitor also sees clicks on the SwiftUI buttons over this PDFView.
+            if showsPageEdgeControls && ReaderPageEdgeControls.contains(point, in: view.bounds) { return false }
+            return view.canToggleReadingControls(at: point)
         }
 
         private func receive(_ event: NSEvent) {
@@ -1642,16 +2106,19 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 pendingToggle?.cancel()
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
                 let canToggle = plainClick && pane?.isReading != false && toggleControls != nil
-                    && view.canToggleReadingControls(at: point)
+                    && canToggleReadingControls(at: point, in: view)
                 clickOrigin = canToggle ? point : nil
                 clickTime = canToggle ? event.timestamp : nil
                 pane?.activate()
-                didNavigate?()
+                if let parent = view.superview, view.hitTest(parent.convert(event.locationInWindow, from: nil)) is NSScroller {
+                    didNavigate?()
+                }
+            case .leftMouseDragged:
+                if pane?.isReading != false { didNavigate?() }
             case .leftMouseUp:
-                if pane?.isReading == true { didNavigate?() }
                 defer { clickOrigin = nil; clickTime = nil }
                 guard let origin = clickOrigin, let time = clickTime, hypot(point.x - origin.x, point.y - origin.y) < 6,
-                      event.timestamp - time < 0.5, view.canToggleReadingControls(at: point) else { return }
+                      event.timestamp - time < 0.5, canToggleReadingControls(at: point, in: view) else { return }
                 pendingToggle = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval)) } catch { return }
                     self?.toggleControls?()
@@ -1659,10 +2126,11 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .scrollWheel:
                 pendingToggle?.cancel()
                 if event.momentumPhase.isEmpty { pane?.activate() }
-                if pane?.isReading == true && !event.modifierFlags.contains(.command) { didNavigate?() }
+                if pane?.isReading != false && !event.modifierFlags.contains(.command) { didNavigate?() }
             case .rightMouseDown, .magnify:
                 pendingToggle?.cancel()
                 pane?.activate()
+                if event.type == .magnify { view.beginManualZoom() }
             default: break
             }
         }
@@ -1672,80 +2140,197 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     func makeNSView(context: Context) -> ReaderPDFNavigationView { view }
     func updateNSView(_ view: ReaderPDFNavigationView, context: Context) {
         view.followInternalLink = followLink
-        context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate, toggleControls: toggleControls)
+        view.openExternalLink = openWebLink
+        view.translateSelection = translateSelection
+        context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
+                                   toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
+                                   turnWithArrow: turnWithArrow)
     }
 
     static func dismantleNSView(_ view: ReaderPDFNavigationView, coordinator: Coordinator) {
         view.followInternalLink = nil
+        view.openExternalLink = nil
+        view.translateSelection = nil
         coordinator.stop()
     }
 }
 #else
-enum ReaderPDFPencilEvent {
-    case sample([CGPoint])
-    case end([CGPoint])
-    case cancel
+private final class ReaderPDFPencilCanvas: PKCanvasView {
+    weak var page: PDFPage?
+    var consumedStrokes = 0
+    var isUsingTool = false
 }
 
-private final class ReaderPDFPencilGesture: UIGestureRecognizer {
-    var receive: ((ReaderPDFPencilEvent) -> Void)?
+private final class ReaderPDFPencilPageOverlay: UIView {
+    weak var page: PDFPage?
+    var canvas: ReaderPDFPencilCanvas?
+}
 
-    init() {
-        super.init(target: nil, action: nil)
-        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
-        requiresExclusiveTouchType = true
-        isEnabled = false
+@MainActor
+private final class ReaderPDFPencilOverlay: NSObject, PKCanvasViewDelegate, @preconcurrency PDFPageOverlayViewProvider {
+    private weak var pencilView: PDFView?
+    private var onPencil: (([[CGPoint]], PDFPage) -> Void)?
+    private var pencilColor: ReaderPDFMark.Color = .black
+    private let overlays = NSHashTable<ReaderPDFPencilPageOverlay>.weakObjects()
+
+    func configure(in view: PDFView, color: ReaderPDFMark.Color, onStroke: (([[CGPoint]], PDFPage) -> Void)?) {
+        let enabled = onStroke != nil
+        let changed = (onPencil != nil) != enabled || pencilColor != color
+        onPencil = onStroke
+        pencilView = enabled ? view : nil
+        pencilColor = color
+        if changed {
+            for overlay in overlays.allObjects { updateCanvas(in: overlay) }
+        }
+        if view.isInMarkupMode != enabled { view.isInMarkupMode = enabled }
     }
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch = touches.first else { return }
-        state = .began
-        receive?(.sample([touch.location(in: view)]))
+    private var pencilTool: PKInkingTool {
+        let color: UIColor = switch pencilColor {
+        case .black: .black
+        case .blue: .systemBlue
+        case .red: .systemRed
+        case .green: .systemGreen
+        }
+        return PKInkingTool(.pen, color: color, width: 2)
     }
 
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch = touches.first else { return }
-        state = .changed
-        receive?(.sample(positions(for: touch, in: event)))
+    func pdfView(_ view: PDFView, overlayViewFor page: PDFPage) -> UIView? {
+        let overlay = ReaderPDFPencilPageOverlay(frame: .zero)
+        overlay.page = page
+        overlay.accessibilityElementsHidden = true
+        overlay.isUserInteractionEnabled = false
+        return overlay
     }
 
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
-        guard let touch = touches.first else { return }
-        state = .ended
-        receive?(.end(positions(for: touch, in: event)))
+    func pdfView(_ view: PDFView, willDisplayOverlayView overlay: UIView, for page: PDFPage) {
+        guard let overlay = overlay as? ReaderPDFPencilPageOverlay else { return }
+        overlays.add(overlay)
+        updateCanvas(in: overlay)
     }
 
-    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
-        state = .cancelled
-        receive?(.cancel)
+    func pdfView(_ view: PDFView, willEndDisplayingOverlayView overlay: UIView, for page: PDFPage) {
+        guard let overlay = overlay as? ReaderPDFPencilPageOverlay else { return }
+        if let canvas = overlay.canvas { canvasViewDrawingDidChange(canvas) }
+        removeCanvas(from: overlay)
+        overlays.remove(overlay)
     }
 
-    private func positions(for touch: UITouch, in event: UIEvent) -> [CGPoint] {
-        (event.coalescedTouches(for: touch) ?? [touch]).map { $0.location(in: view) }
+    private func updateCanvas(in overlay: ReaderPDFPencilPageOverlay) {
+        guard onPencil != nil else { removeCanvas(from: overlay); return }
+        if let canvas = overlay.canvas {
+            canvas.tool = pencilTool
+            return
+        }
+        let canvas = ReaderPDFPencilCanvas(frame: overlay.bounds)
+        canvas.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        canvas.page = overlay.page
+        canvas.backgroundColor = .clear
+        canvas.isOpaque = false
+        canvas.isScrollEnabled = false
+        canvas.pinchGestureRecognizer?.isEnabled = false
+        canvas.drawingPolicy = .pencilOnly
+        canvas.tool = pencilTool
+        canvas.delegate = self
+        overlay.isUserInteractionEnabled = true
+        overlay.addSubview(canvas)
+        overlay.canvas = canvas
+    }
+
+    private func removeCanvas(from overlay: ReaderPDFPencilPageOverlay) {
+        overlay.isUserInteractionEnabled = false
+        overlay.canvas?.delegate = nil
+        overlay.canvas?.removeFromSuperview()
+        overlay.canvas = nil
+    }
+
+    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+        (canvasView as? ReaderPDFPencilCanvas)?.isUsingTool = true
+    }
+
+    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
+        (canvasView as? ReaderPDFPencilCanvas)?.isUsingTool = false
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard let canvas = canvasView as? ReaderPDFPencilCanvas, let page = canvas.page,
+              let view = pencilView, canvas.isDescendant(of: view), page.document === view.document else { return }
+        let strokes = canvas.drawing.strokes
+        guard strokes.count > canvas.consumedStrokes else { return }
+        let paths = strokes.dropFirst(canvas.consumedStrokes).compactMap { stroke -> [CGPoint]? in
+            let last = CGFloat(stroke.path.count - 1)
+            guard last > 0 else { return nil }
+            let segments = min(Int(last) * 2, ReaderPDFMark.maximumPathPoints - 1)
+            return (0...segments).map { index in
+                let point = stroke.path.interpolatedLocation(at: CGFloat(index) * last / CGFloat(segments))
+                    .applying(stroke.transform)
+                return view.convert(canvas.convert(point, to: view), to: page)
+            }
+        }
+        canvas.consumedStrokes = strokes.count
+        if !canvas.isUsingTool {
+            canvas.consumedStrokes = 0
+            canvas.drawing = PKDrawing()
+        }
+        onPencil?(paths, page)
     }
 }
 
-private struct ReaderPDFPlatformView: UIViewRepresentable {
+private final class ReaderPDFMenuController: UIViewController {
+    let pdf: ReaderPDFNavigationView
+    let surface: ReaderPageKeySurface
+
+    init(pdf: ReaderPDFNavigationView) {
+        self.pdf = pdf
+        surface = ReaderPageKeySurface(pdf)
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func loadView() { view = surface }
+
+    override func buildMenu(with builder: any UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        pdf.updateSelectionMenu(builder)
+    }
+}
+
+private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let view: ReaderPDFNavigationView
     let followLink: (PDFDestination) -> Void
+    let openWebLink: (URL) -> Void
+    let translateSelection: (() -> Void)?
     let toggleControls: (() -> Void)?
-    let onPencil: ((ReaderPDFPencilEvent) -> Void)?
+    let pencilOverlay: ReaderPDFPencilOverlay
+    let pencilColor: ReaderPDFMark.Color
+    let onPencil: (([[CGPoint]], PDFPage) -> Void)?
+    let turnWithArrow: ((Bool) -> Void)?
+    let didNavigate: (() -> Void)?
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        let pencil = ReaderPDFPencilGesture()
         let tap = UITapGestureRecognizer()
+        let pan = UIPanGestureRecognizer()
         var toggleControls: (() -> Void)?
+        var didNavigate: (() -> Void)?
+        weak var surface: ReaderPageKeySurface?
 
         override init() {
             super.init()
             tap.addTarget(self, action: #selector(didTap))
             tap.delegate = self
             tap.cancelsTouchesInView = false
+            pan.addTarget(self, action: #selector(didPan))
+            pan.delegate = self
+            pan.maximumNumberOfTouches = 1
+            pan.cancelsTouchesInView = false
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard toggleControls != nil, touch.type != .pencil, let view = tap.view as? PDFView,
-                  view.canToggleReadingControls(at: touch.location(in: view)) else { return false }
+            guard touch.type != .pencil, let view = gestureRecognizer.view as? PDFView else { return false }
+            if gestureRecognizer === tap {
+                guard toggleControls != nil, view.canToggleReadingControls(at: touch.location(in: view)) else { return false }
+            }
             var target = touch.view
             while let node = target, node !== view {
                 if node is UIControl || node is UITextView { return false }
@@ -1756,7 +2341,7 @@ private struct ReaderPDFPlatformView: UIViewRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            (otherGestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired ?? 1 > 1
+            gestureRecognizer === tap && ((otherGestureRecognizer as? UITapGestureRecognizer)?.numberOfTapsRequired ?? 1) > 1
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -1764,28 +2349,46 @@ private struct ReaderPDFPlatformView: UIViewRepresentable {
             true
         }
 
-        @objc private func didTap() { toggleControls?() }
+        @objc private func didTap() {
+            surface?.focusReader()
+            toggleControls?()
+        }
+
+        @objc private func didPan() {
+            if pan.state == .began || pan.state == .changed || pan.state == .ended { didNavigate?() }
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> ReaderPDFNavigationView {
-        view.addGestureRecognizer(context.coordinator.pencil)
+    func makeUIViewController(context: Context) -> ReaderPDFMenuController {
+        let controller = ReaderPDFMenuController(pdf: view)
+        context.coordinator.surface = controller.surface
         view.addGestureRecognizer(context.coordinator.tap)
-        return view
+        view.addGestureRecognizer(context.coordinator.pan)
+        return controller
     }
 
-    func updateUIView(_ view: ReaderPDFNavigationView, context: Context) {
+    func updateUIViewController(_ controller: ReaderPDFMenuController, context: Context) {
         view.followInternalLink = followLink
-        context.coordinator.pencil.receive = onPencil
-        context.coordinator.pencil.isEnabled = onPencil != nil
+        view.openExternalLink = openWebLink
+        view.translateSelection = translateSelection
+        pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
+        context.coordinator.didNavigate = didNavigate
+        context.coordinator.pan.isEnabled = didNavigate != nil
+        controller.surface.configure(turnWithArrow)
     }
 
-    static func dismantleUIView(_ view: ReaderPDFNavigationView, coordinator: Coordinator) {
+    static func dismantleUIViewController(_ controller: ReaderPDFMenuController, coordinator: Coordinator) {
+        controller.surface.configure(nil)
+        let view = controller.pdf
         view.followInternalLink = nil
+        view.openExternalLink = nil
+        view.translateSelection = nil
         view.removeGestureRecognizer(coordinator.tap)
-        view.removeGestureRecognizer(coordinator.pencil)
+        view.removeGestureRecognizer(coordinator.pan)
+        (view.pageOverlayViewProvider as? ReaderPDFPencilOverlay)?.configure(in: view, color: .black, onStroke: nil)
     }
 }
 #endif

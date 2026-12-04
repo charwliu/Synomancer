@@ -166,22 +166,13 @@ class History extends EventTarget {
     }
     replaceState(x) {
         const index = this.#index
-        this.#arr[index] = x
+        if (index >= 0) this.#arr[index] = x
     }
-    back() {
-        const index = this.#index
-        if (index <= 0) return
-        const detail = { state: this.#arr[index - 1] }
-        this.#index = index - 1
-        this.dispatchEvent(new CustomEvent('popstate', { detail }))
-        this.dispatchEvent(new Event('index-change'))
-    }
-    forward() {
-        const index = this.#index
-        if (index >= this.#arr.length - 1) return
-        const detail = { state: this.#arr[index + 1] }
-        this.#index = index + 1
-        this.dispatchEvent(new CustomEvent('popstate', { detail }))
+    async move(step, navigate) {
+        const index = this.#index + step
+        if (index < 0 || index >= this.#arr.length) return
+        if (!await navigate(this.#arr[index])) return
+        this.#index = index
         this.dispatchEvent(new Event('index-change'))
     }
     get canGoBack() {
@@ -213,6 +204,7 @@ const languageInfo = lang => {
 export class View extends HTMLElement {
     #root = this.attachShadow({ mode: 'closed' })
     #sectionProgress
+    #lastLinearIndex
     #tocProgress
     #pageProgress
     #searchResults = new Map()
@@ -223,18 +215,12 @@ export class View extends HTMLElement {
     isFixedLayout = false
     lastLocation
     history = new History()
-    constructor() {
-        super()
-        this.history.addEventListener('popstate', ({ detail }) => {
-            const resolved = this.resolveNavigation(detail.state)
-            this.renderer.goTo(resolved)
-        })
-    }
     async open(book) {
         if (typeof book === 'string'
         || typeof book.arrayBuffer === 'function'
         || book.isDirectory) book = await makeBook(book)
         this.book = book
+        this.#lastLinearIndex = book.sections.findLastIndex(section => section.linear !== 'no')
         this.language = languageInfo(book.metadata?.language)
 
         if (book.splitTOCHref && book.getTOCFragment) {
@@ -326,15 +312,16 @@ export class View extends HTMLElement {
     #emit(name, detail, cancelable) {
         return this.dispatchEvent(new CustomEvent(name, { detail, cancelable }))
     }
-    #onRelocate({ reason, range, index, fraction, size }) {
+    #onRelocate({ reason, range, index, fraction, size, pagePoint, sectionProgression, reachedSectionEnd }) {
         const progress = this.#sectionProgress?.getProgress(index, fraction, size) ?? {}
         const tocItem = this.#tocProgress?.getProgress(index, range)
         const pageItem = this.#pageProgress?.getProgress(index, range)
         const cfi = this.getCFI(index, range)
-        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range }
+        const reachedPublicationEnd = index === this.#lastLinearIndex && reachedSectionEnd === true
+        this.lastLocation = { ...progress, tocItem, pageItem, cfi, range, pagePoint, sectionProgression, reachedPublicationEnd }
         if (reason === 'snap' || reason === 'page' || reason === 'scroll')
-            this.history.replaceState(cfi)
-        this.#emit('relocate', this.lastLocation)
+            this.history.replaceState(pagePoint ? { selector: cfi, pagePoint } : cfi)
+        this.#emit('relocate', { ...this.lastLocation, index, reason })
     }
     #onLoad({ doc, index }) {
         // set language and dir if not already set
@@ -351,7 +338,8 @@ export class View extends HTMLElement {
         const { book } = this
         const section = book.sections[index]
         doc.addEventListener('click', e => {
-            const a = e.target.closest('a[href]')
+            const element = e.target.nodeType === Node.ELEMENT_NODE ? e.target : e.target.parentElement
+            const a = element?.closest('a[href]')
             if (!a) return
             e.preventDefault()
             const href_ = a.getAttribute('href')
@@ -446,6 +434,13 @@ export class View extends HTMLElement {
     resolveNavigation(target) {
         try {
             if (typeof target === 'number') return { index: target }
+            if (typeof target.selector === 'string') {
+                const resolved = this.resolveNavigation(target.selector)
+                return resolved && { ...resolved, pagePoint: target.pagePoint }
+            }
+            if (Number.isInteger(target.index) && Number.isFinite(target.sectionProgression)) {
+                return { index: target.index, anchor: { sectionProgression: Math.min(1, Math.max(0, target.sectionProgression)) } }
+            }
             if (typeof target.fraction === 'number') {
                 const [index, anchor] = this.#sectionProgress.getSection(target.fraction)
                 return { index, anchor }
@@ -457,21 +452,33 @@ export class View extends HTMLElement {
             console.error(`Could not resolve target ${target}`)
         }
     }
-    async goTo(target) {
-        const resolved = this.resolveNavigation(target)
+    async #navigateTo(target) {
         try {
-            await this.renderer.goTo(resolved)
-            this.history.pushState(target)
+            const resolved = await this.resolveNavigation(target)
+            const index = resolved?.index
+            if (!Number.isInteger(index) || !this.book.sections[index]) return
+            if (resolved.requiresFragment) {
+                const loaded = this.renderer.getContents().find(item => item.index === index)?.doc
+                const doc = loaded ?? await this.book.sections[index].createDocument?.()
+                if (!doc || !resolved.anchor(doc)) return
+            }
+            if (await this.renderer.goTo(resolved) === false) return
             return resolved
-        } catch(e) {
-            console.error(e)
-            console.error(`Could not go to ${target}`)
+        } catch {
+            console.warn('Could not navigate to the publication target')
         }
+    }
+    async goTo(target) {
+        const resolved = await this.#navigateTo(target)
+        if (resolved) this.history.pushState(target)
+        return resolved
+    }
+    goThroughHistory(step) {
+        return this.history.move(step, target => this.#navigateTo(target))
     }
     async goToFraction(frac) {
         const [index, anchor] = this.#sectionProgress.getSection(frac)
-        await this.renderer.goTo({ index, anchor })
-        this.history.pushState({ fraction: frac })
+        if (await this.renderer.goTo({ index, anchor }) !== false) this.history.pushState({ fraction: frac })
     }
     async select(target) {
         try {

@@ -4,20 +4,36 @@ import Foundation
 
 enum ReaderCloudEvent: Sendable {
     case libraryChanged
+    case progressChanged
+    case legacyAssetQueued
+    case catalogRetryNeeded(any Error)
     case accountChanged
     case report(String)
 }
 
 actor ReaderCloudSession: CKSyncEngineDelegate {
+    struct SyncResult: Sendable {
+        let complete: Bool
+        let cleanupPending: Bool
+        let continueOriginalUploads: Bool
+        let nextLegacyAssetAttempt: Date?
+    }
+
     static let catalogZone = CKRecordZone.ID(zoneName: "ReaderLibraryV1", ownerName: CKCurrentUserDefaultName)
     private static let recordType = "ReaderCatalogItemV1"
+    private static let editionRecordType = "ReaderDerivedEPUBV1"
+    private static let generationRecordType = "ReaderCatalogGenerationV1"
 
     private let library: ReaderLibrary
     private let account: String
+    private var catalogCheckpoint: String { "\(account):catalog" }
     private let assets: ReaderCloudAssets
     private let notify: @Sendable (ReaderCloudEvent) async -> Void
     private var engine: CKSyncEngine?
+    private var catalogPull: (id: UUID, task: Task<Void, Error>)?
     private var readyToSend: [CKRecord.ID: ReaderPendingChange] = [:]
+    // The engine can deliver individual save failures to its delegate during a send.
+    private var activeSend: (ids: Set<CKRecord.ID>, failure: CKError?)?
     private var busy = false
     private var stopped = false
     private var failedInDelegate: (any Error)?
@@ -31,32 +47,41 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         self.notify = notify
     }
 
-    func synchronize() async throws -> Bool {
-        guard !stopped, !busy else { return false }
+    func synchronize() async throws -> SyncResult {
+        guard !stopped, !busy else {
+            return .init(complete: false, cleanupPending: false, continueOriginalUploads: false, nextLegacyAssetAttempt: nil)
+        }
         busy = true
         defer { busy = false }
         do {
             let engine = try await connect()
-            try await engine.fetchChanges(.init(scope: .zoneIDs([Self.catalogZone])))
+            try await fetchCatalogChanges(using: engine)
             try check(engine)
-            var transferError: (any Error)?
-            for _ in 0..<12 {
-                let changes = try await library.pendingCloudChanges()
-                if changes.isEmpty { break }
+            _ = try await sendChanges(.catalog, using: engine)
+            let journal = assets.journal
+            for scope in try await library.pendingCloudAssetCleanup() {
                 try check(engine)
-                let prepared = try await prepare(changes, for: engine)
-                transferError = prepared.error
-                guard !prepared.ids.isEmpty else { break }
-                if !prepared.mutations.isEmpty {
-                    engine.state.add(pendingRecordZoneChanges: prepared.mutations)
-                    try await engine.sendChanges(.init(scope: .recordIDs(prepared.ids)))
+                if try await journal.reap(scope) {
                     try check(engine)
+                    try await library.finishCloudAssetCleanup(scope)
+                    await notify(.libraryChanged)
                 }
-                let remaining = try await library.pendingCloudChanges()
-                if remaining == changes { break }
             }
-            if let transferError { throw transferError }
-            return try await library.pendingCloudChanges(limit: 1).isEmpty
+            let originalError = try await uploadOriginals(using: engine)
+            let revisionError = try await sendChanges(.revisions, using: engine)
+            let catalogError = try await sendChanges(.catalog, using: engine)
+            if let error = originalError ?? revisionError ?? catalogError { throw error }
+            try await migrateLegacyAssets(using: engine)
+            try check(engine)
+            if try await library.finishCloudSyncIfDrained() {
+                try check(engine)
+                return .init(complete: true, cleanupPending: false, continueOriginalUploads: false, nextLegacyAssetAttempt: nil)
+            }
+            let hasOriginals = try await !library.pendingCloudOriginalUploads(limit: 1).isEmpty
+            let hasCleanup = try await !library.pendingCloudAssetCleanup(limit: 1).isEmpty
+            let nextLegacyAssetAttempt = try await library.nextLegacyCloudAssetAttempt()
+            return .init(complete: false, cleanupPending: hasCleanup, continueOriginalUploads: hasOriginals,
+                         nextLegacyAssetAttempt: nextLegacyAssetAttempt)
         } catch {
             if (error as? CKError)?.code == .changeTokenExpired {
                 failedInDelegate = error
@@ -65,11 +90,12 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             if failedInDelegate != nil {
                 if let engine {
                     self.engine = nil
+                    cancelCatalogPull()
                     readyToSend = [:]
                     await engine.cancelOperations()
                 }
                 if shouldResetCheckpoint {
-                    try await library.resetCloudCheckpoint(account)
+                    try await library.resetCloudCheckpoint(account, discardInbox: false)
                     shouldResetCheckpoint = false
                 }
                 failedInDelegate = nil
@@ -78,17 +104,159 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         }
     }
 
+    private func sendChanges(_ batch: ReaderCloudChangeBatch, using engine: CKSyncEngine) async throws -> (any Error)? {
+        var transferError: (any Error)?
+        for _ in 0..<12 {
+            let changes = try await library.pendingCloudChanges(batch: batch)
+            if changes.isEmpty { return nil }
+            try check(engine)
+            let prepared = try await prepare(changes, for: engine)
+            transferError = prepared.error
+            if !prepared.mutations.isEmpty {
+                activeSend = (Set(prepared.ids), nil)
+                defer { activeSend = nil }
+                engine.state.add(pendingRecordZoneChanges: prepared.mutations)
+                do {
+                    try await engine.sendChanges(.init(scope: .recordIDs(prepared.ids)))
+                } catch {
+                    try check(engine)
+                    if let failure = activeSend?.failure,
+                       let wait = ReaderCloudRetry.delay(for: failure, minimum: 0),
+                       wait >= (ReaderCloudRetry.delay(for: error, minimum: 0) ?? 0) {
+                        throw failure
+                    }
+                    throw error
+                }
+                try check(engine)
+                if let failure = activeSend?.failure { throw failure }
+            }
+            if try await library.pendingCloudChanges(batch: batch) == changes { break }
+        }
+        return transferError
+    }
+
+    private func uploadOriginals(using engine: CKSyncEngine) async throws -> (any Error)? {
+        var transferError: (any Error)?
+        for book in try await library.pendingCloudOriginalUploads() {
+            try check(engine)
+            do {
+                let source = try await library.file(for: book)
+                try await upload(ReaderFileIdentity(book), for: book.generation, from: source, using: engine)
+                try check(engine)
+                try await library.confirmCloudOriginal(book.generation)
+            } catch ReaderFailure.cloudBookGenerationClosed {
+                try check(engine)
+                try await fetchCatalogChanges(using: engine, followingNotification: true)
+            } catch {
+                try check(engine)
+                if error is CancellationError { throw error }
+                if case ReaderFailure.cloudAccountChanged = error { throw error }
+                if ReaderCloudRetry.delay(for: error, minimum: 0) != nil { throw error }
+                transferError = error
+            }
+        }
+        return transferError
+    }
+
+    private func upload(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, from source: URL,
+                        using engine: CKSyncEngine) async throws {
+        try await assets.transfer.ensureFile(file, for: scope, source: source) {
+            try await self.check(engine)
+            _ = try await self.sendChanges(.catalog, using: engine)
+        }
+    }
+
+    private func fetchCatalogChanges(using engine: CKSyncEngine, followingNotification: Bool = false) async throws {
+        try check(engine)
+        if followingNotification, let current = catalogPull {
+            // The in-flight request may already have read the cursor before this notification arrived.
+            try await current.task.value
+            try check(engine)
+        }
+        if let current = catalogPull {
+            try await current.task.value
+            return
+        }
+        let id = UUID()
+        let task = Task {
+            defer {
+                if catalogPull?.id == id { catalogPull = nil }
+            }
+            try await pullCatalogRestoringExpiredCursor(using: engine)
+        }
+        catalogPull = (id, task)
+        try await task.value
+    }
+
+    private func cancelCatalogPull() {
+        catalogPull?.task.cancel()
+        catalogPull = nil
+    }
+
+    private func pullCatalogRestoringExpiredCursor(using engine: CKSyncEngine) async throws {
+        do {
+            try await pullCatalog(using: engine)
+        } catch let error as CKError where error.code == .changeTokenExpired {
+            try check(engine)
+            try await library.resetCloudCheckpoint(catalogCheckpoint)
+            try await pullCatalog(using: engine)
+        }
+    }
+
+    private func pullCatalog(using engine: CKSyncEngine) async throws {
+        let database = assets.container.privateCloudDatabase
+        var token: CKServerChangeToken?
+        if let saved = try await library.cloudCheckpoint(catalogCheckpoint) {
+            guard let checkpoint = try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: saved)
+            else { throw ReaderFailure.invalidCloudData }
+            token = checkpoint
+        }
+        let fields = ["operationVersion", "tombstone", "body"]
+        var more: Bool
+        repeat {
+            try check(engine)
+            try await assets.validateAccount()
+            let changes = try await database.recordZoneChanges(inZoneWith: Self.catalogZone, since: token, desiredKeys: fields)
+            try await assets.validateAccount()
+            try check(engine)
+            let updates = try changes.modificationResultsByID.values.compactMap { result -> ReaderRemoteRecord? in
+                let record = try result.get().record
+                return Self.isCatalogRecord(record) ? try Self.decode(record) : nil
+            }
+            let deletions = Self.makeDeletions(changes.deletions.map(\.recordID))
+            token = changes.changeToken
+            let checkpoint = try NSKeyedArchiver.archivedData(withRootObject: changes.changeToken, requiringSecureCoding: true)
+            if try await library.applyCloudCatalogPage(updates + deletions, account: catalogCheckpoint, checkpoint: checkpoint) {
+                await notify(.libraryChanged)
+            }
+            more = changes.moreComing
+        } while more
+    }
+
     func download(_ book: ReaderBook) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: book) { return existing }
         let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staged) }
-        try await assets.download(ReaderFileIdentity(book), to: staged)
+        let file = ReaderFileIdentity(book)
+        let source = try await assets.transfer.download(file, for: book.generation, to: staged)
         try await assets.validateAccount()
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         let url = try await library.installCloudFile(staged, for: book)
+        if source == .legacy { await queueLegacyAsset(file, for: book.generation) }
         await notify(.libraryChanged)
         return url
+    }
+
+    func download(_ edition: ReaderDerivedEPUB) async throws -> URL {
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        if let existing = try? await library.file(for: edition) { return existing }
+        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: staged) }
+        _ = try await assets.transfer.download(edition.file, for: edition.generation, to: staged)
+        try await assets.validateAccount()
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        return try await library.installCloudEdition(staged, for: edition)
     }
 
     func download(_ revision: ReaderPDFRevision) async throws -> URL {
@@ -96,22 +264,71 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         if let existing = try? await library.file(for: revision) { return existing }
         let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: staged) }
-        try await assets.download(revision.file, to: staged)
+        let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+        let source = try await assets.transfer.download(revision.file, for: scope, to: staged)
         try await assets.validateAccount()
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        return try await library.installCloudRevision(staged, for: revision)
+        let url = try await library.installCloudRevision(staged, for: revision)
+        if source == .legacy { await queueLegacyAsset(revision.file, for: scope) }
+        return url
     }
 
-    func downloadBackupFile(_ identity: ReaderFileIdentity, to destination: URL) async throws {
+    func downloadBackupFile(_ identity: ReaderFileIdentity, scopes: [ReaderBookGeneration], to destination: URL)
+        async throws {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        try await assets.validateAccount()
-        try await assets.download(identity, to: destination)
-        try await assets.validateAccount()
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        var seen = Set<ReaderBookGeneration>()
+        for scope in scopes where seen.insert(scope).inserted {
+            do {
+                let source = try await assets.transfer.download(identity, for: scope, to: destination)
+                try await assets.validateAccount()
+                guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+                if source == .legacy { await queueLegacyAsset(identity, for: scope) }
+                return
+            } catch ReaderFailure.cloudFileNotReady {
+                try? FileManager.default.removeItem(at: destination)
+            } catch ReaderFailure.cloudBookGenerationClosed {
+                try? FileManager.default.removeItem(at: destination)
+            }
+        }
+        throw ReaderFailure.cloudFileNotReady
+    }
+
+    private func queueLegacyAsset(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration) async {
+        guard !stopped, scope.number == 0 else { return }
+        do {
+            if try await library.queueLegacyCloudAsset(.init(bookID: scope.bookID, file: file)) {
+                await notify(.legacyAssetQueued)
+            }
+        } catch {
+            if !stopped { await notify(.report(error.localizedDescription)) }
+        }
+    }
+
+    private func migrateLegacyAssets(using engine: CKSyncEngine) async throws {
+        for asset in try await library.pendingLegacyCloudAssets(limit: 2) {
+            try check(engine)
+            do {
+                if try await library.canMigrateLegacyCloudAsset(asset) {
+                    do { try await assets.transfer.migrateLegacyFile(asset.file, for: asset.scope) }
+                    catch ReaderFailure.cloudBookGenerationClosed {}
+                }
+                try check(engine)
+                try await library.finishLegacyCloudAsset(asset)
+            } catch {
+                try check(engine)
+                if error is CancellationError { throw error }
+                if case ReaderFailure.cloudAccountChanged = error { throw error }
+                let retry = ReaderCloudRetry.delay(for: error, minimum: 60)
+                try await library.deferLegacyCloudAsset(asset, until: Date(timeIntervalSinceNow: retry ?? 60))
+                await notify(.report(error.localizedDescription))
+                if retry != nil { throw error }
+            }
+        }
     }
 
     func stop() async {
         stopped = true
+        cancelCatalogPull()
         readyToSend = [:]
         if let engine {
             self.engine = nil
@@ -127,11 +344,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         let existing = try await database.recordZones(for: ids)
         for id in ids {
             guard let record = existing[id] else { throw ReaderFailure.invalidCloudData }
-            do { _ = try record.get() }
+            let zone: CKRecordZone
+            do { zone = try record.get() }
             catch let error as CKError where error.code == .zoneNotFound || error.code == .unknownItem {
                 try await assets.validateAccount()
-                _ = try await database.save(CKRecordZone(zoneID: id))
+                zone = try await database.save(CKRecordZone(zoneID: id))
             }
+            guard zone.capabilities.contains(.atomic) else { throw ReaderFailure.invalidCloudData }
         }
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         let checkpoint = try await library.cloudCheckpoint(account)
@@ -151,22 +370,39 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         for change in changes {
             try check(engine)
             do {
-                guard try await library.cloudUpload(for: change) != nil else { continue }
+                guard let original = try await library.cloudUpload(for: change) else { continue }
                 if change.kind == .book, let bytes = change.payload {
                     let book = try JSONDecoder().decode(ReaderBook.self, from: bytes)
-                    if let required = book.pdfRevisionID, try await !library.isPDFRevisionOnCloud(required) { continue }
-                    if try await library.cloudSystemFields(for: change)?.isEmpty != false {
-                        let source = try await library.file(for: book)
-                        try await assets.ensureFile(ReaderFileIdentity(book), source: source)
+                    if original.systemFields?.isEmpty != false, book.originalFileUploaded != false {
+                        try await library.stageOriginalUploadBeforePublishing(change, for: book)
+                        continue
                     }
+                    if let required = book.epubRevisionID, try await !library.isEPUBRevisionOnCloud(required) { continue }
+                    if book.originalFileUploaded != false, let required = book.pdfRevisionID,
+                       try await !library.isPDFRevisionOnCloud(required) { continue }
+                }
+                if change.kind == .epubRevision, let bytes = change.payload {
+                    let edition = try JSONDecoder().decode(ReaderDerivedEPUB.self, from: bytes)
+                    let source = try await library.file(for: edition)
+                    try await upload(edition.file, for: edition.generation, from: source, using: engine)
                 }
                 if change.kind == .pdfRevision, let bytes = change.payload {
                     let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: bytes)
                     if let parent = revision.parentID, try await !library.isPDFRevisionOnCloud(parent) { continue }
                     let source = try await library.file(for: revision)
-                    try await assets.ensureFile(revision.file, source: source)
+                    let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
+                    try await upload(revision.file, for: scope, from: source, using: engine)
                 }
                 try check(engine)
+                if let payload = change.payload {
+                    let closing = change.kind == .bookClosure
+                    let scope = closing ? try JSONDecoder().decode(ReaderBookClosure.self, from: payload).scope
+                        : try change.scope()
+                    if let scope {
+                        try await publish(change, scope: scope, closing: closing, engine: engine)
+                        continue
+                    }
+                }
                 let id = try Self.recordID(change)
                 readyToSend[id] = change
                 ids.append(id)
@@ -175,10 +411,33 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 try check(engine)
                 if error is CancellationError { throw error }
                 if case ReaderFailure.cloudAccountChanged = error { throw error }
+                if ReaderCloudRetry.delay(for: error, minimum: 0) != nil { throw error }
                 transferError = error
             }
         }
         return (ids, mutations, transferError)
+    }
+
+    private func publish(_ change: ReaderPendingChange, scope: ReaderBookGeneration, closing: Bool, engine: CKSyncEngine)
+        async throws {
+        guard let upload = try await library.prepareCloudUpload(for: change) else { return }
+        try check(engine)
+        let record = try Self.encode(change, fields: upload.systemFields)
+        let journal = assets.journal
+        do {
+            let receipt = try Self.decode(try await journal.publish(record, for: scope, closing: closing))
+            try check(engine)
+            try await library.acknowledgeCloudChange(receipt.change, systemFields: receipt.systemFields)
+            if closing || change.kind == .book || change.kind.isFileRevision { await notify(.libraryChanged) }
+        } catch let conflict as ReaderCloudWriteConflict where conflict.id == record.recordID {
+            let server = if let snapshot = conflict.server { snapshot } else {
+                try await journal.records.fetch(conflict.id, nil)
+            }
+            guard let server else { throw conflict }
+            try check(engine)
+            try await library.resolveCloudConflict(Self.decode(server))
+            await notify(.libraryChanged)
+        }
     }
 
     private func check(_ instance: CKSyncEngine) throws {
@@ -203,7 +462,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             guard case .saveRecord(let id) = request, let change = readyToSend[id], id.zoneID == Self.catalogZone
             else { continue }
             do {
-                let upload = try await library.cloudUpload(for: change)
+                let upload = try await library.prepareCloudUpload(for: change)
                 guard !stopped, engine === syncEngine, failedInDelegate == nil else { return nil }
                 guard let upload else {
                     readyToSend.removeValue(forKey: id)
@@ -228,29 +487,35 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             case .accountChange(let change):
                 if case .signIn(let user) = change.changeType, user == assets.identity { return }
                 stopped = true
+                cancelCatalogPull()
                 await notify(.accountChanged)
             case .fetchedRecordZoneChanges(let changes):
-                let updates = try changes.modifications.map(\.record)
-                    .filter { $0.recordID.zoneID == Self.catalogZone && $0.recordType == Self.recordType }
-                    .map(Self.decode)
-                let deletions = Self.makeDeletions(changes.deletions.map(\.recordID))
-                try await library.stageCloudChanges(updates + deletions)
+                if changes.modifications.contains(where: { Self.decodeID($0.record.recordID) != nil })
+                    || changes.deletions.contains(where: { Self.decodeID($0.recordID) != nil }) {
+                    // Commit within the engine's background wake, before returning to the system.
+                    do {
+                        try await fetchCatalogChanges(using: syncEngine, followingNotification: true)
+                    } catch {
+                        guard !stopped, engine === syncEngine, !Task.isCancelled else { return }
+                        await notify(.report(error.localizedDescription))
+                        await notify(.catalogRetryNeeded(error))
+                    }
+                }
             case .stateUpdate(let update):
                 let bytes = try JSONEncoder().encode(update.stateSerialization)
-                if try await library.advanceCloudCheckpoint(account, to: bytes) {
-                    await notify(.libraryChanged)
-                }
+                try await library.saveCloudEngineCheckpoint(account, to: bytes)
             case .sentRecordZoneChanges(let changes):
                 var uploadedReadingFile = false
-                for saved in changes.savedRecords where saved.recordType == Self.recordType {
+                for saved in changes.savedRecords where Self.isCatalogRecord(saved) {
                     let receipt = try Self.decode(saved)
                     try await library.acknowledgeCloudChange(receipt.change, systemFields: receipt.systemFields)
                     readyToSend.removeValue(forKey: saved.recordID)
-                    if receipt.change.kind == .book || receipt.change.kind == .pdfRevision {
+                    if receipt.change.kind == .book || receipt.change.kind.isFileRevision {
                         uploadedReadingFile = true
                     }
                 }
                 if uploadedReadingFile { await notify(.libraryChanged) }
+                else if !changes.savedRecords.isEmpty { await notify(.progressChanged) }
                 for failed in changes.failedRecordSaves {
                     if failed.error.code == .serverRecordChanged, let record = failed.error.serverRecord {
                         try await library.resolveCloudConflict(Self.decode(record))
@@ -258,6 +523,11 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                         await notify(.libraryChanged)
                     } else {
                         readyToSend.removeValue(forKey: failed.record.recordID)
+                        if activeSend?.ids.contains(failed.record.recordID) == true,
+                           let wait = ReaderCloudRetry.delay(for: failed.error, minimum: 0) {
+                            let previous = activeSend?.failure.flatMap { ReaderCloudRetry.delay(for: $0, minimum: 0) }
+                            if wait > (previous ?? -1) { activeSend?.failure = failed.error }
+                        }
                         await notify(.report(failed.error.localizedDescription))
                     }
                 }
@@ -285,19 +555,31 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         return (kind, String(parts[1]))
     }
 
+    private static func isCatalogRecord(_ record: CKRecord) -> Bool {
+        record.recordType == recordType || record.recordType == generationRecordType || record.recordType == editionRecordType
+    }
+
+    private static func type(for change: ReaderPendingChange) throws -> String {
+        if change.kind == .epubRevision { return editionRecordType }
+        if change.kind == .bookClosure { return generationRecordType }
+        return try (change.scope()?.number ?? 0) > 0 ? generationRecordType : recordType
+    }
+
     private static func encode(_ change: ReaderPendingChange, fields: Data?) throws -> CKRecord {
         try ReaderCloudMerge.decode(change)
         let id = try recordID(change)
+        let type = try type(for: change)
         let record: CKRecord
         if let fields, !fields.isEmpty {
             let decoder = try NSKeyedUnarchiver(forReadingFrom: fields)
             decoder.requiresSecureCoding = true
             defer { decoder.finishDecoding() }
-            guard let decoded = CKRecord(coder: decoder), decoded.recordID == id, decoded.recordType == recordType
+            guard let decoded = CKRecord(coder: decoder), decoded.recordID == id, isCatalogRecord(decoded),
+                  change.payload == nil || decoded.recordType == type
             else { throw ReaderFailure.invalidCloudData }
             record = decoded
         } else {
-            record = CKRecord(recordType: recordType, recordID: id)
+            record = CKRecord(recordType: type, recordID: id)
         }
         record["operationVersion"] = change.version
         record["tombstone"] = (change.payload == nil) as NSNumber
@@ -306,7 +588,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     }
 
     private static func decode(_ record: CKRecord) throws -> ReaderRemoteRecord {
-        guard record.recordType == recordType, let (kind, key) = decodeID(record.recordID),
+        guard isCatalogRecord(record), let (kind, key) = decodeID(record.recordID),
               let version = record["operationVersion"] as? String,
               let removed = (record["tombstone"] as? NSNumber)?.boolValue else { throw ReaderFailure.invalidCloudData }
         let payload = removed ? nil : record["body"] as? Data
@@ -314,7 +596,8 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         let id = kind == .book ? String(key.prefix { $0 != ":" }) : key
         let change = ReaderPendingChange(kind: kind, id: id, version: version, payload: payload)
         try ReaderCloudMerge.decode(change)
-        guard try change.catalogRecordKey() == key else { throw ReaderFailure.invalidCloudData }
+        guard try change.catalogRecordKey() == key,
+              try removed || record.recordType == type(for: change) else { throw ReaderFailure.invalidCloudData }
         let coder = NSKeyedArchiver(requiringSecureCoding: true)
         record.encodeSystemFields(with: coder)
         coder.finishEncoding()

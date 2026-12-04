@@ -4,10 +4,15 @@ import PDFKit
 actor ReaderPDFSearchPages {
     private let file: URL
     private var document: PDFDocument?
+    private let readingLease: ReaderReadingLease?
 
-    init(file: URL) { self.file = file }
+    init(file: URL, readingLease: ReaderReadingLease? = nil) {
+        self.file = file
+        self.readingLease = readingLease
+    }
 
     func passages(on index: Int) throws -> [String] {
+        defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
         let source: PDFDocument
         if let document {

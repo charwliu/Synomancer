@@ -315,12 +315,18 @@ const getMetadata = opf => {
 const parseNav = (doc, resolve = f => f) => {
     const { $, $$, $$$ } = childGetter(doc, NS.XHTML)
     const resolveHref = href => href ? decodeURI(resolve(href)) : null
+    const labelText = node => {
+        if (node.nodeType === 3 || node.nodeType === 4) return node.nodeValue
+        if (node.nodeType !== 1 || node.getAttribute('aria-hidden') === 'true') return ''
+        if (node.hasAttribute('aria-label')) return node.getAttribute('aria-label')
+        if (node.localName === 'img') return node.getAttribute('alt') ?? node.getAttribute('title') ?? ''
+        return Array.from(node.childNodes, labelText).join('')
+    }
     const parseLI = getType => $li => {
         const $a = $($li, 'a') ?? $($li, 'span')
         const $ol = $($li, 'ol')
         const href = resolveHref($a?.getAttribute('href'))
-        const label = getElementText($a) || $a?.getAttribute('title')
-        // TODO: get and concat alt/title texts in content
+        const label = $a && (normalizeWhitespace(labelText($a)) || $a.getAttribute('title'))
         const result = { label, href, subitems: parseOL($ol) }
         if (getType) result.type = $a?.getAttributeNS(NS.EPUB, 'type')?.split(/\s/)
         return result
@@ -350,7 +356,7 @@ const parseNCX = (doc, resolve = f => f) => {
         const $label = $(el, 'navLabel')
         const $content = $(el, 'content')
         const label = getElementText($label)
-        const href = resolveHref($content.getAttribute('src'))
+        const href = resolveHref($content?.getAttribute('src'))
         if (el.localName === 'navPoint') {
             const els = $$(el, 'navPoint')
             return { label, href, subitems: els.length ? els.map(parseItem) : null }
@@ -985,6 +991,7 @@ ${doc.querySelector('parsererror').innerText}`)
             }
             return {
                 id: item.href,
+                spineID: idref,
                 load: () => this.#loader.loadItem(item),
                 unload: () => this.#loader.unloadItem(item),
                 createDocument: () => this.loadDocument(item),
@@ -1051,7 +1058,7 @@ ${doc.querySelector('parsererror').innerText}`)
         if (!item) return null
         const index = this.resources.spine.findIndex(({ idref }) => idref === item.id)
         const anchor = hash ? doc => getHTMLFragment(doc, hash) : () => 0
-        return { index, anchor }
+        return { index, anchor, requiresFragment: Boolean(hash) }
     }
     splitTOCHref(href) {
         return href?.split('#') ?? []

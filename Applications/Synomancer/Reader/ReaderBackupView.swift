@@ -201,6 +201,7 @@ private extension ReaderRecordKind {
         case .bookmark: String(localized: "Bookmark")
         case .pdfMark: String(localized: "PDF Annotation")
         case .textMark: String(localized: "Highlight or Note")
+        case .epubRevision: String(localized: "Derived EPUB")
         case .pdfRevision: String(localized: "PDF Revision")
         }
     }

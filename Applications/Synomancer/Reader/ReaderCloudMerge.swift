@@ -24,10 +24,26 @@ enum ReaderCloudMerge {
         switch change.kind {
         case .book:
             let book = try decoder.decode(ReaderBook.self, from: payload)
-            guard isFingerprint(book.id), (1...ReaderLibrary.maximumBookSize).contains(book.bytes) else {
+            guard isFingerprint(book.id), (1...ReaderLibrary.maximumBookSize).contains(book.bytes),
+                  (book.coverPreview?.count ?? 0) <= ReaderPublicationMetadata.maximumCoverBytes,
+                  (book.language?.utf8.count ?? 0) <= 128,
+                  book.manualStatusRevision.map({ $0.sequence > 0 }) ?? true else {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let edition = book.preferredEditionID,
+               book.format != .azw3 || (edition != book.id && UUID(uuidString: edition) == nil) {
                 throw ReaderFailure.invalidCloudData
             }
             if let revision = book.pdfRevisionID, (UUID(uuidString: revision) == nil || book.format != .pdf) {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let version = book.nativePDFAnnotationVersion, version < 1 || book.format != .pdf {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let revision = book.positionRevision, book.location == nil || !revision.isValid {
+                throw ReaderFailure.invalidCloudData
+            }
+            if let revision = book.alternatePositionRevision, book.alternateLocation == nil || !revision.isValid {
                 throw ReaderFailure.invalidCloudData
             }
             id = book.id
@@ -35,7 +51,7 @@ enum ReaderCloudMerge {
             id = try decoder.decode(ReaderCollection.self, from: payload).id
         case .membership:
             let membership = try decoder.decode(ReaderCollectionEntry.self, from: payload)
-            guard membership.order.isFinite, isFingerprint(membership.bookID) else {
+            guard membership.order.isFinite, isFingerprint(membership.bookID), membership.hasValidOrderKey else {
                 throw ReaderFailure.invalidCloudData
             }
             id = membership.id
@@ -44,7 +60,7 @@ enum ReaderCloudMerge {
         case .pdfMark:
             let mark = try decoder.decode(ReaderPDFMark.self, from: payload)
             guard isFingerprint(mark.bookID), (0..<ReaderPDFRevision.maximumPages).contains(mark.pageIndex),
-                  mark.pageID.map(ReaderPDFAnchor.valid) ?? true, mark.hasValidGeometry,
+                  mark.pageID.map(ReaderPDFAnchor.valid) ?? true, mark.hasValidGeometry, mark.hasValidNativeIdentity,
                   mark.contents.utf8.count <= 32 * 1024 else { throw ReaderFailure.invalidCloudData }
             id = mark.id
         case .textMark:
@@ -52,6 +68,12 @@ enum ReaderCloudMerge {
             guard isFingerprint(mark.bookID), mark.location.selector != nil, mark.note.utf8.count <= 32 * 1024
             else { throw ReaderFailure.invalidCloudData }
             id = mark.id
+        case .epubRevision:
+            let edition = try decoder.decode(ReaderDerivedEPUB.self, from: payload)
+            guard UUID(uuidString: edition.id) != nil, edition.generation.isValid, edition.file.isValid,
+                  !edition.converter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  edition.converter.utf8.count <= 256 else { throw ReaderFailure.invalidCloudData }
+            id = edition.id
         case .pdfRevision:
             let revision = try decoder.decode(ReaderPDFRevision.self, from: payload)
             guard UUID(uuidString: revision.id) != nil, isFingerprint(revision.bookID), revision.file.isValid,
@@ -59,7 +81,8 @@ enum ReaderCloudMerge {
                   revision.parentID != revision.id, !revision.pages.isEmpty,
                   revision.pages.count <= ReaderPDFRevision.maximumPages,
                   Set(revision.pages).count == revision.pages.count,
-                  revision.pages.allSatisfy(ReaderPDFAnchor.valid) else {
+                  revision.pages.allSatisfy(ReaderPDFAnchor.valid),
+                  ReaderPDFEmbeddedAnnotation.valid(revision.embeddedAnnotations ?? [], on: revision.pages) else {
                 throw ReaderFailure.invalidCloudData
             }
             id = revision.id
@@ -77,10 +100,24 @@ enum ReaderCloudMerge {
             return Result(payload: ours.number > theirs.number ? local.payload : remote.payload)
         }
         if equivalent(local.payload, remote.payload) { return Result(payload: remote.payload) }
-        if base != nil, equivalent(local.payload, base) { return Result(payload: remote.payload) }
-        if base != nil, equivalent(remote.payload, base) { return Result(payload: local.payload) }
+        if base != nil, equivalent(local.payload, base) {
+            let payload = if local.kind == .book {
+                try reconcilingReadingState(in: remote.payload, with: local.payload)
+            } else if local.kind == .membership {
+                try keepingCollectionOrderKey(in: remote.payload, from: base)
+            } else {
+                remote.payload
+            }
+            return Result(payload: payload)
+        }
+        if base != nil, equivalent(remote.payload, base) {
+            if local.kind == .book {
+                return Result(payload: try reconcilingReadingState(in: local.payload, with: remote.payload))
+            }
+            return Result(payload: local.kind == .membership ? try keepingCollectionOrderKey(in: local.payload, from: base) : local.payload)
+        }
         let localWins = local.version > remote.version
-        if local.kind == .pdfRevision { return Result(payload: remote.payload ?? local.payload) }
+        if local.kind.isFileRevision { return Result(payload: remote.payload ?? local.payload) }
         guard let localPayload = local.payload, let remotePayload = remote.payload else {
             // An explicit re-add based on the current tombstone takes the normal save path.
             if let remaining = local.payload ?? remote.payload, keepsConflict(local.kind),
@@ -113,22 +150,200 @@ enum ReaderCloudMerge {
                 fields[key] = theirs[key]
             }
         }
+        if local.kind == .membership {
+            // The key and the older client's numeric position represent one move.
+            let left = collectionOrder(in: ours, keepingKeyFrom: before)
+            let right = collectionOrder(in: theirs, keepingKeyFrom: before)
+            let baseline = collectionOrder(in: before, keepingKeyFrom: [:])
+            let selected = if left == baseline { right }
+                else if right == baseline || localWins { left }
+                else { right }
+            fields["order"] = selected.order
+            fields["orderKey"] = selected.key
+        }
         if local.kind == .book {
+            let editedLocally = (ours["metadataEdited"] as? Bool) == true
+            let editedRemotely = (theirs["metadataEdited"] as? Bool) == true
+            if editedLocally != editedRemotely {
+                let edited = editedLocally ? ours : theirs
+                for key in ["title", "author", "metadataEdited"] { fields[key] = edited[key] }
+            }
             if ours["removedAt"] != before["removedAt"], theirs["removedAt"] != before["removedAt"],
                let deletion = [ours["removedAt"], theirs["removedAt"]].compactMap({ $0 as? NSNumber })
                 .max(by: { $0.doubleValue < $1.doubleValue }) {
                 fields["removedAt"] = deletion
             }
-            if ours["location"] != theirs["location"], ours["location"] != before["location"],
+            if ours["positionRevision"] == nil, theirs["positionRevision"] == nil,
+               ours["alternatePositionRevision"] == nil, theirs["alternatePositionRevision"] == nil,
+               ours["location"] != theirs["location"], ours["location"] != before["location"],
                theirs["location"] != before["location"], ours["location"] != nil, theirs["location"] != nil {
                 let winner = localWins ? ours : theirs
                 let alternate = localWins ? theirs : ours
                 fields["location"] = winner["location"]
                 fields["lastReadAt"] = winner["lastReadAt"]
                 fields["alternateLocation"] = alternate["location"]
+                fields["alternateLastReadAt"] = alternate["lastReadAt"]
+            }
+            if ours["positionRevision"] != nil || theirs["positionRevision"] != nil ||
+                ours["alternatePositionRevision"] != nil || theirs["alternatePositionRevision"] != nil ||
+                ours["manualStatusRevision"] != nil || theirs["manualStatusRevision"] != nil {
+                try reconcileReadingState(in: &fields, incoming: ours, previous: theirs)
             }
         }
         return Result(payload: try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys))
+    }
+
+    static func keepingCollectionOrderKey(in payload: Data?, from prior: Data?) throws -> Data? {
+        guard let payload, let prior else { return payload }
+        var fields = try dictionary(payload)
+        guard fields["orderKey"] == nil || fields["orderKey"] is NSNull,
+              let key = collectionOrder(in: fields, keepingKeyFrom: try dictionary(prior)).key else { return payload }
+        fields["orderKey"] = key
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    private static func collectionOrder(in fields: [String: NSObject], keepingKeyFrom base: [String: NSObject])
+        -> (order: NSObject?, key: NSObject?) {
+        let order = fields["order"]
+        let key = fields["orderKey"].flatMap { $0 is NSNull ? nil : $0 }
+        return (order, key ?? (order == base["order"] ? base["orderKey"] : nil))
+    }
+
+    static func reconcilingReadingState(in payload: Data?, with previous: Data?) throws -> Data? {
+        guard let payload, let previous else { return payload }
+        let original = try dictionary(payload)
+        let prior = try dictionary(previous)
+        guard sameBookGeneration(original, prior) else { return payload }
+        var fields = original
+        try reconcileReadingState(in: &fields, incoming: original, previous: prior)
+        guard fields != original else { return payload }
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    private static let positionKeys = [
+        (location: "location", revision: "positionRevision", date: "lastReadAt"),
+        (location: "alternateLocation", revision: "alternatePositionRevision", date: "alternateLastReadAt")
+    ]
+
+    private static func sameBookGeneration(_ lhs: [String: NSObject], _ rhs: [String: NSObject]) -> Bool {
+        lhs["id"] == rhs["id"] && lhs["format"] == rhs["format"] &&
+            (lhs["libraryGeneration"] as? Int ?? 0) == (rhs["libraryGeneration"] as? Int ?? 0)
+    }
+
+    private static func completingLocator(_ current: [String: NSObject], from saved: [String: NSObject]) -> [String: NSObject] {
+        saved.merging(current) { prior, value in
+            guard let prior = prior as? [String: NSObject], let value = value as? [String: NSObject] else { return value }
+            return completingLocator(value, from: prior) as NSDictionary
+        }
+    }
+
+    // A reading event is immutable. Older readers can omit locator extensions and
+    // a conflict can move the same event between the primary and alternate slots.
+    private static func fillPositionFields(in fields: inout [String: NSObject], from prior: [String: NSObject]) {
+        for target in positionKeys {
+            guard let location = fields[target.location] as? [String: NSObject] else { continue }
+            let version = (fields[target.revision] as? NSDictionary)?["version"] as? NSDictionary
+            let matches = positionKeys.compactMap { source -> [String: NSObject]? in
+                guard let saved = prior[source.location] as? [String: NSObject] else { return nil }
+                if let version {
+                    guard let revision = prior[source.revision] as? NSDictionary,
+                          version == revision["version"] as? NSDictionary else { return nil }
+                } else {
+                    // An unstamped metadata edit can retain only an older subset of the locator.
+                    guard fields[target.date] == prior[source.date],
+                          ["selector", "pdfPageID", "pageIndex", "resource"].contains(where: { location[$0] != nil }),
+                          completingLocator(location, from: saved) == saved else { return nil }
+                    return saved
+                }
+                return completingLocator(location, from: saved)
+            }
+            guard matches.count == 1, let complete = matches.first else { continue }
+            fields[target.location] = complete as NSDictionary
+        }
+    }
+
+    static func keepingPositionFields(in payload: Data, from previous: Data?) throws -> Data {
+        guard let previous else { return payload }
+        let original = try dictionary(payload)
+        let prior = try dictionary(previous)
+        guard sameBookGeneration(original, prior) else { return payload }
+        var fields = original
+        fillPositionFields(in: &fields, from: prior)
+        return fields == original ? payload : try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    private static func reconcileReadingState(in fields: inout [String: NSObject], incoming: [String: NSObject],
+                                              previous: [String: NSObject]) throws {
+        var left = incoming
+        var right = previous
+        fillPositionFields(in: &left, from: previous)
+        fillPositionFields(in: &right, from: incoming)
+        let books = try [left, right].map {
+            try JSONDecoder().decode(ReaderBook.self, from: JSONSerialization.data(withJSONObject: $0))
+        }
+        try reconcilePositions(in: &fields, using: books)
+        // The typed reconciliation selects and orders the candidates. Restore the
+        // full wire locator for each selected event, including fields unknown to this build.
+        fillPositionFields(in: &fields, from: left)
+        fillPositionFields(in: &fields, from: right)
+        try reconcileReadingStatus(in: &fields, using: books)
+    }
+
+    static func restoringReadingStatus(in payload: Data?, over current: Data?) throws -> Data? {
+        guard let payload, let current else { return payload }
+        let decoder = JSONDecoder()
+        var restored = try decoder.decode(ReaderBook.self, from: payload)
+        let previous = try decoder.decode(ReaderBook.self, from: current)
+        if restored.status != previous.status {
+            try restored.markStatus(restored.status, after: previous.manualStatusRevision)
+        } else {
+            restored.manualStatusRevision = [restored.manualStatusRevision, previous.manualStatusRevision].compactMap { $0 }.max()
+        }
+        var fields = try dictionary(payload)
+        try writeReadingStatus(restored, to: &fields)
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    private static func reconcileReadingStatus(in fields: inout [String: NSObject], using books: [ReaderBook]) throws {
+        let latestManual = books.compactMap(\.manualStatusRevision).max()
+        // Before the first manual change, concurrent reading events can also advance
+        // a book to finished. Legacy records without event stamps still use field merging.
+        guard latestManual != nil || books.allSatisfy({
+            $0.positionRevision != nil && ($0.status == .reading || $0.status == .finished)
+        }) else { return }
+        // Automatic progress can advance the status only under the manual revision it observed.
+        let winner = books.filter { $0.manualStatusRevision == latestManual }.max {
+            $0.status.readingProgressOrder < $1.status.readingProgressOrder
+        }
+        if let winner { try writeReadingStatus(winner, to: &fields) }
+    }
+
+    private static func writeReadingStatus(_ book: ReaderBook, to fields: inout [String: NSObject]) throws {
+        fields["status"] = book.status.rawValue as NSString
+        fields["manualStatusRevision"] = try book.manualStatusRevision.map {
+            try dictionary(JSONEncoder().encode($0)) as NSDictionary
+        }
+    }
+
+    private static func reconcilePositions(in fields: inout [String: NSObject], using books: [ReaderBook]) throws {
+        let candidates = books.flatMap(\.readingPositions)
+        let stamped = candidates.filter { $0.revision != nil }
+        guard !stamped.isEmpty else { return }
+        let compatible = candidates.map { candidate in
+            guard candidate.revision == nil else { return candidate }
+            // Older readers retain the position but omit its revision when they save book metadata.
+            return stamped.first { $0.location == candidate.location &&
+                (candidate.lastReadAt == nil || $0.lastReadAt == candidate.lastReadAt)
+            } ?? candidate
+        }
+        let result = try ReaderPositionCandidate.reconcile(compatible)
+        guard var book = books.first else { return }
+        book.setReadingPositions(result)
+        let updated = try dictionary(JSONEncoder().encode(book))
+        for key in ["location", "positionRevision", "lastReadAt", "alternateLocation",
+                    "alternatePositionRevision", "alternateLastReadAt"] {
+            fields[key] = updated[key]
+        }
     }
 
     static func equivalent(_ first: Data?, _ second: Data?) -> Bool {
@@ -137,6 +352,30 @@ enum ReaderCloudMerge {
             return false
         }
         return lhs == rhs
+    }
+
+    static func keepingBookDetails(in payload: Data?, from previous: Data?) throws -> Data? {
+        guard let payload, let previous else { return payload }
+        let prior = try dictionary(previous)
+        var fields = try dictionary(payload)
+        guard prior["format"] == fields["format"],
+              (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0) else { return payload }
+        let incoming = fields
+        for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID"] where fields[key] == nil || fields[key] is NSNull {
+            fields[key] = prior[key]
+        }
+        let uploadKey = "originalFileUploaded"
+        if let uploaded = prior[uploadKey] as? Bool, uploaded || fields[uploadKey] == nil || fields[uploadKey] is NSNull {
+            fields[uploadKey] = NSNumber(value: uploaded)
+        }
+        // Importing the original PDF annotations is a one-way transition within a generation.
+        let annotationKey = "nativePDFAnnotationVersion"
+        if let version = prior[annotationKey] as? NSNumber, fields["format"] as? String == "pdf",
+           ((fields[annotationKey] as? NSNumber)?.intValue ?? 0) < version.intValue {
+            fields[annotationKey] = version
+        }
+        guard fields != incoming else { return payload }
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
     }
 
     static func isFingerprint(_ id: String) -> Bool {
@@ -157,6 +396,7 @@ enum ReaderCloudMerge {
         let seed = "\(local.id):\(versions.joined(separator: ":")):conflict"
         let id = SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
         copy["id"] = id as NSString
+        copy.removeValue(forKey: "nativeOriginID")
         return ReaderPendingChange(kind: local.kind, id: id, version: losingVersion,
                                    payload: try JSONSerialization.data(withJSONObject: copy, options: .sortedKeys))
     }

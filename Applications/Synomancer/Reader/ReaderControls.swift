@@ -1,5 +1,10 @@
 import Observation
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 @MainActor
 @Observable
@@ -13,3 +18,241 @@ final class ReaderControls {
 extension EnvironmentValues {
     @Entry var readerControls: ReaderControls? = nil
 }
+
+struct ReaderPageEdgeControls: View {
+    private static let edgePadding: CGFloat = 4
+    private static let buttonSize: CGFloat = 44
+
+    var rightToLeft = false
+    var canGoToPrevious = true
+    var canGoToNext = true
+    let turnRight: (Bool) -> Void
+
+    var body: some View {
+        HStack {
+            arrow(onRight: false)
+            Spacer(minLength: 0)
+            arrow(onRight: true)
+        }
+        .padding(.horizontal, Self.edgePadding)
+        .frame(maxHeight: .infinity)
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
+    private func arrow(onRight: Bool) -> some View {
+        let advances = onRight != rightToLeft
+        let enabled = advances ? canGoToNext : canGoToPrevious
+        let title = advances ? LocalizedStringResource("Next Page") : LocalizedStringResource("Previous Page")
+        return Button {
+            turnRight(onRight)
+        } label: {
+            Image(systemName: onRight ? "chevron.right" : "chevron.left")
+                .font(.system(size: 15, weight: .semibold))
+                .frame(width: 34, height: 34)
+                .background(.regularMaterial, in: Circle())
+                .overlay { Circle().strokeBorder(.primary.opacity(0.12)) }
+                .frame(width: Self.buttonSize, height: Self.buttonSize)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.35)
+        .disabled(!enabled)
+        .help(Text(title))
+        .accessibilityLabel(Text(title))
+    }
+
+    #if os(macOS)
+    static func contains(_ point: CGPoint, in bounds: CGRect) -> Bool {
+        let radius = buttonSize / 2
+        let inset = edgePadding + radius
+        let horizontalDistance = min(abs(point.x - bounds.minX - inset), abs(point.x - bounds.maxX + inset))
+        return hypot(horizontalDistance, point.y - bounds.midY) <= radius
+    }
+    #endif
+}
+
+struct ReaderPageArrowKeys: ViewModifier {
+    let enabled: Bool
+    let turn: (Bool) -> Void
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusable(enabled)
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
+                guard enabled, press.modifiers.isEmpty else { return .ignored }
+                if press.phase == .down { turn(press.key == .rightArrow) }
+                return .handled
+            }
+            .onChange(of: enabled, initial: true) { _, active in focused = active }
+    }
+}
+
+#if os(iOS)
+final class ReaderPageKeySurface: UIView {
+    private var turn: ((Bool) -> Void)?
+
+    init(_ content: UIView) {
+        super.init(frame: .zero)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(content)
+        NSLayoutConstraint.activate([
+            content.leadingAnchor.constraint(equalTo: leadingAnchor),
+            content.trailingAnchor.constraint(equalTo: trailingAnchor),
+            content.topAnchor.constraint(equalTo: topAnchor),
+            content.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var canBecomeFirstResponder: Bool { turn != nil }
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard turn != nil, !hasEditingField(self) else { return super.keyCommands }
+        return [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow].map { input in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(turnPage(_:)))
+            command.wantsPriorityOverSystemBehavior = true
+            command.allowsAutomaticMirroring = false
+            return command
+        }
+    }
+
+    func configure(_ action: ((Bool) -> Void)?) {
+        let shouldFocus = turn == nil && action != nil
+        turn = action
+        if action == nil, isFirstResponder { resignFirstResponder() }
+        if shouldFocus { focusAfterLayout() }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { focusAfterLayout() }
+    }
+
+    func focusReader() {
+        if window != nil, canBecomeFirstResponder, !isFirstResponder { becomeFirstResponder() }
+    }
+
+    private func focusAfterLayout() {
+        Task { [weak self] in self?.focusReader() }
+    }
+
+    private func hasEditingField(_ view: UIView) -> Bool {
+        if view.isFirstResponder, view is UITextField || view is UITextView { return true }
+        return view.subviews.contains { hasEditingField($0) }
+    }
+
+    @objc private func turnPage(_ command: UIKeyCommand) {
+        if !hasEditingField(self) { turn?(command.input == UIKeyCommand.inputRightArrow) }
+    }
+}
+#endif
+
+#if os(macOS)
+struct ReaderTrackpadPageGesture {
+    enum Action: Equatable { case pass, consume, turn(right: Bool) }
+    private enum Axis { case undecided, horizontal, vertical }
+    private var axis = Axis.undecided
+    private var distance = CGSize.zero
+    private var ended = false
+
+    mutating func scroll(horizontal: CGFloat, vertical: CGFloat, phase: NSEvent.Phase,
+                         momentum: NSEvent.Phase) -> Action {
+        if !momentum.isEmpty { return axis == .horizontal ? .consume : .pass }
+        if phase.isEmpty { return .pass }
+        if phase.contains(.began) || phase.contains(.mayBegin) { self = .init() }
+        if ended { return axis == .horizontal ? .consume : .pass }
+        if phase.contains(.cancelled) {
+            let captured = axis == .horizontal
+            self = .init()
+            return captured ? .consume : .pass
+        }
+        if axis != .vertical {
+            distance.width += horizontal
+            distance.height += vertical
+        }
+        if axis == .undecided, max(abs(distance.width), abs(distance.height)) >= 8 {
+            if abs(distance.width) > 1.3 * abs(distance.height) { axis = .horizontal }
+            else if abs(distance.height) > 1.3 * abs(distance.width) { axis = .vertical }
+        }
+        ended = phase.contains(.ended)
+        guard axis == .horizontal else { return .pass }
+        if ended, abs(distance.width) >= 36 {
+            return .turn(right: distance.width < 0)
+        }
+        return .consume
+    }
+}
+
+struct ReaderTrackpadPageInput: NSViewRepresentable {
+    let enabled: Bool
+    let canTurn: () -> Bool
+    let turn: (Bool) -> Void
+
+    @MainActor
+    final class Coordinator {
+        weak var view: NSView?
+        var canTurn: (() -> Bool)?
+        var turn: ((Bool) -> Void)?
+        private var gesture = ReaderTrackpadPageGesture()
+        private var monitor: Any?
+
+        func start() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self else { return event }
+                return receive(event)
+            }
+        }
+
+        func stop() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            gesture = .init()
+        }
+
+        private func receive(_ event: NSEvent) -> NSEvent? {
+            guard let view, let window = view.window, let location = location(of: event, in: window),
+                  !view.isHiddenOrHasHiddenAncestor, view.bounds.contains(view.convert(location, from: nil)),
+                  event.hasPreciseScrollingDeltas,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  canTurn?() == true else {
+                gesture = .init()
+                return event
+            }
+            let horizontal = event.isDirectionInvertedFromDevice ? event.scrollingDeltaX : -event.scrollingDeltaX
+            switch gesture.scroll(horizontal: horizontal, vertical: event.scrollingDeltaY,
+                                  phase: event.phase, momentum: event.momentumPhase) {
+            case .pass: return event
+            case .consume: return nil
+            case .turn(let right):
+                turn?(right)
+                return nil
+            }
+        }
+
+        private func location(of event: NSEvent, in window: NSWindow) -> CGPoint? {
+            if event.window === window { return event.locationInWindow }
+            // Events without an associated window report screen coordinates.
+            guard event.windowNumber == 0, window.isKeyWindow else { return nil }
+            return window.convertPoint(fromScreen: event.locationInWindow)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.view = view
+        context.coordinator.canTurn = canTurn
+        context.coordinator.turn = turn
+        if enabled { context.coordinator.start() }
+        else { context.coordinator.stop() }
+    }
+
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.stop() }
+}
+#endif

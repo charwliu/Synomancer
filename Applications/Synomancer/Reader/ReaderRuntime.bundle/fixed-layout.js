@@ -1,3 +1,8 @@
+import { validPagePoint } from './reader-anchors.js'
+
+const centerPoint = Object.freeze({ x: 0.5, y: 0.5 })
+const unitCoordinate = value => Math.round(Math.min(1, Math.max(0, value)) * 10000) / 10000
+
 const parseViewport = str => str
     ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
     ?.filter(x => x)
@@ -43,6 +48,13 @@ export class FixedLayout extends HTMLElement {
     #center
     #side
     #zoom
+    #magnification = 1
+    #pinch
+    #horizontalOverflow = false
+    #point = centerPoint
+    #scrollOffset = { left: 0, top: 0 }
+    #didScroll
+    #spreadQueue = Promise.resolve()
     constructor() {
         super()
 
@@ -52,18 +64,23 @@ export class FixedLayout extends HTMLElement {
             width: 100%;
             height: 100%;
             display: flex;
-            justify-content: center;
-            align-items: center;
+            direction: ltr;
+            justify-content: safe center;
+            align-items: safe center;
             overflow: auto;
+            touch-action: pan-y;
         }`)
 
         this.#observer.observe(this)
+        this.addEventListener('scroll', () => this.#readScrollPosition())
     }
     attributeChangedCallback(name, _, value) {
         switch (name) {
             case 'zoom':
                 this.#zoom = value !== 'fit-width' && value !== 'fit-page'
                     ? parseFloat(value) : value
+                this.#magnification = 1
+                this.#pinch = null
                 this.#render()
                 break
         }
@@ -73,6 +90,7 @@ export class FixedLayout extends HTMLElement {
         const src = srcOptionIsString ? srcOption : srcOption?.src
         const onZoom = srcOptionIsString ? null : srcOption?.onZoom
         const element = document.createElement('div')
+        element.style.position = 'relative'
         element.setAttribute('dir', 'ltr')
         const iframe = document.createElement('iframe')
         element.append(iframe)
@@ -93,17 +111,31 @@ export class FixedLayout extends HTMLElement {
                 const doc = iframe.contentDocument
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
-                resolve({
+                const frame = {
                     element, iframe, index,
                     width: parseFloat(width),
                     height: parseFloat(height),
                     onZoom,
-                })
+                }
+                this.dispatchEvent(new CustomEvent('create-overlayer', {
+                    detail: {
+                        doc, index,
+                        attach: overlayer => {
+                            frame.overlayer = overlayer
+                            element.append(overlayer.element)
+                            doc.fonts?.ready.then(() => {
+                                if (element.isConnected) overlayer.redraw()
+                            })
+                        },
+                    },
+                }))
+                resolve(frame)
             }, { once: true })
             iframe.src = src
         })
     }
-    #render(side = this.#side) {
+    #render(focus) {
+        const side = this.#side
         if (!side) return
         const left = this.#left ?? {}
         const right = this.#center ?? this.#right ?? {}
@@ -115,7 +147,7 @@ export class FixedLayout extends HTMLElement {
         const blankWidth = left.width ?? right.width ?? 0
         const blankHeight = left.height ?? right.height ?? 0
 
-        const scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
+        const baseScale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
             ? this.#zoom
             : (this.#zoom === 'fit-width'
                 ? (portrait || this.#center
@@ -131,9 +163,10 @@ export class FixedLayout extends HTMLElement {
                             left.height ?? blankHeight,
                             right.height ?? blankHeight)))
             ) || 1
+        const scale = (Number.isFinite(baseScale) && baseScale > 0 ? baseScale : 1) * this.#magnification
 
         const transform = frame => {
-            let { element, iframe, width, height, blank, onZoom } = frame
+            const { element, iframe, width, height, blank, onZoom, overlayer } = frame
             if (!iframe) return
             if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
             const iframeScale = onZoom ? scale : 1
@@ -144,6 +177,15 @@ export class FixedLayout extends HTMLElement {
                 transformOrigin: 'top left',
                 display: blank ? 'none' : 'block',
             })
+            if (overlayer) {
+                Object.assign(overlayer.element.style, {
+                    width: iframe.style.width,
+                    height: iframe.style.height,
+                    transform: iframe.style.transform,
+                    transformOrigin: iframe.style.transformOrigin,
+                })
+                if (onZoom) overlayer.redraw()
+            }
             Object.assign(element.style, {
                 width: `${(width ?? blankWidth) * scale}px`,
                 height: `${(height ?? blankHeight) * scale}px`,
@@ -162,6 +204,125 @@ export class FixedLayout extends HTMLElement {
             transform(left)
             transform(right)
         }
+        const horizontalOverflow = this.scrollWidth > this.clientWidth + 1
+        const touchAction = horizontalOverflow ? 'pan-x pan-y' : 'pan-y'
+        this.style.touchAction = touchAction
+        for (const { doc } of this.getContents()) {
+            if (doc?.documentElement) doc.documentElement.style.touchAction = touchAction
+        }
+        this.#scrollToPoint(focus)
+        if (horizontalOverflow !== this.#horizontalOverflow) {
+            this.#horizontalOverflow = horizontalOverflow
+            this.dispatchEvent(new CustomEvent('horizontal-overflow', { detail: horizontalOverflow }))
+        }
+    }
+
+    #activeFrame() {
+        return this.#center ?? (this.#side === 'left' ? this.#left : this.#right)
+    }
+
+    #selectVisibleFrame(x) {
+        const active = this.#activeFrame()
+        for (const [side, frame] of [['left', this.#left], ['right', this.#right]]) {
+            if (!frame || frame.blank || frame === active) continue
+            const bounds = frame.element.getBoundingClientRect()
+            if (bounds.width && x >= bounds.left && x <= bounds.right) {
+                this.#side = side
+                return frame
+            }
+        }
+        return active
+    }
+
+    #viewportCenter() {
+        const viewport = this.getBoundingClientRect()
+        return {
+            x: viewport.left + this.clientLeft + this.clientWidth / 2,
+            y: viewport.top + this.clientTop + this.clientHeight / 2,
+        }
+    }
+
+    #scrollToPoint(focus) {
+        const frame = this.#activeFrame()
+        if (!frame || frame.blank) return
+        const page = frame.element.getBoundingClientRect()
+        if (!page.width || !page.height) return
+        const { x, y } = focus?.center ?? this.#viewportCenter()
+        const point = focus?.point ?? this.#point
+        this.scrollLeft += page.left + page.width * point.x - x
+        this.scrollTop += page.top + page.height * point.y - y
+        this.#scrollOffset = { left: this.scrollLeft, top: this.scrollTop }
+    }
+
+    beginMagnifying(center) {
+        if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return false
+        const frame = this.#selectVisibleFrame(center.x)
+        const page = frame?.element.getBoundingClientRect()
+        if (!page?.width || !page.height) return false
+        clearTimeout(this.#didScroll)
+        this.#pinch = { initialMagnification: this.#magnification, index: frame.index,
+            point: { x: unitCoordinate((center.x - page.left) / page.width),
+                y: unitCoordinate((center.y - page.top) / page.height) } }
+        return true
+    }
+
+    magnifyBy(ratio, center) {
+        const gesture = this.#pinch
+        const frame = this.#activeFrame()
+        if (!gesture || frame?.index !== gesture.index || !Number.isFinite(ratio) || ratio <= 0) return
+        if (!Number.isFinite(center.x) || !Number.isFinite(center.y)) return
+        this.#magnification = Math.min(6, Math.max(1, gesture.initialMagnification * ratio))
+        this.#render({ center, point: gesture.point })
+        const page = frame.element.getBoundingClientRect()
+        const viewport = this.#viewportCenter()
+        if (page.width && page.height) {
+            this.#point = {
+                x: this.scrollWidth > this.clientWidth + 1 ? unitCoordinate((viewport.x - page.left) / page.width) : gesture.point.x,
+                y: this.scrollHeight > this.clientHeight + 1 ? unitCoordinate((viewport.y - page.top) / page.height) : gesture.point.y,
+            }
+            this.#reportLocation('anchor')
+        }
+    }
+
+    endMagnifying() {
+        this.#pinch = null
+    }
+
+    resetMagnification() {
+        this.endMagnifying()
+        this.#magnification = 1
+        this.#render()
+    }
+
+    #readScrollPosition() {
+        const offset = { left: this.scrollLeft, top: this.scrollTop }
+        if (offset.left === this.#scrollOffset.left && offset.top === this.#scrollOffset.top) return
+        const movedHorizontally = offset.left !== this.#scrollOffset.left
+        const movedVertically = offset.top !== this.#scrollOffset.top
+        this.#scrollOffset = offset
+        if (this.#pinch) return
+        const { x, y } = this.#viewportCenter()
+        const active = this.#activeFrame()
+        const frame = this.#selectVisibleFrame(x)
+        const page = frame?.element.getBoundingClientRect()
+        if (!page?.width || !page.height) return
+        this.#point = {
+            x: movedHorizontally || frame !== active ? unitCoordinate((x - page.left) / page.width) : this.#point.x,
+            y: movedVertically || frame !== active ? unitCoordinate((y - page.top) / page.height) : this.#point.y,
+        }
+        this.#reportLocation('anchor')
+        clearTimeout(this.#didScroll)
+        this.#didScroll = setTimeout(() => this.#reportLocation('scroll'), 160)
+    }
+
+    pointForTextRange(range, index) {
+        const frame = [this.#center, this.#left, this.#right].find(item => item?.index === index)
+        const rect = range?.getBoundingClientRect?.()
+        const width = frame?.iframe.clientWidth
+        const height = frame?.iframe.clientHeight
+        if (!rect || !width || !height || (!rect.width && !rect.height)) return null
+        return { x: unitCoordinate((rect.left + rect.right) / 2 / width),
+            y: unitCoordinate((rect.top + rect.bottom) / 2 / height) }
     }
     async #showSpread({ left, right, center, side }) {
         this.#root.replaceChildren()
@@ -184,6 +345,8 @@ export class FixedLayout extends HTMLElement {
         if (this.#center || this.#left?.blank) return
         if (this.#portrait && this.#left?.element?.style?.display === 'none') {
             this.#side = 'left'
+            this.#point = centerPoint
+            clearTimeout(this.#didScroll)
             this.#render()
             this.#reportLocation('page')
             return true
@@ -193,6 +356,8 @@ export class FixedLayout extends HTMLElement {
         if (this.#center || this.#right?.blank) return
         if (this.#portrait && this.#right?.element?.style?.display === 'none') {
             this.#side = 'right'
+            this.#point = centerPoint
+            clearTimeout(this.#didScroll)
             this.#render()
             this.#reportLocation('page')
             return true
@@ -251,7 +416,7 @@ export class FixedLayout extends HTMLElement {
     }
     #reportLocation(reason) {
         this.dispatchEvent(new CustomEvent('relocate', { detail:
-            { reason, range: null, index: this.index, fraction: 0, size: 1 } }))
+            { reason, range: null, index: this.index, pagePoint: this.#point, fraction: 0, size: 1, reachedSectionEnd: true } }))
     }
     getSpreadOf(section) {
         const spreads = this.#spreads
@@ -262,22 +427,30 @@ export class FixedLayout extends HTMLElement {
             if (center === section) return { index, side: 'center' }
         }
     }
-    async goToSpread(index, side, reason) {
+    goToSpread(index, side, reason, destination) {
+        const navigate = () => this.#navigateToSpread(index, side, reason, destination)
+        this.#spreadQueue = this.#spreadQueue.catch(() => {}).then(navigate)
+        return this.#spreadQueue
+    }
+
+    async #navigateToSpread(index, side, reason, destination) {
         if (index < 0 || index > this.#spreads.length - 1) return
+        const point = validPagePoint(destination?.pagePoint) ? destination.pagePoint : centerPoint
         if (index === this.#index) {
-            if (side !== this.#side) {
-                this.#side = side
-                this.#render()
-                this.#reportLocation(reason)
-            }
+            this.endMagnifying()
+            clearTimeout(this.#didScroll)
+            this.#point = point
+            this.#side = side
+            this.#render()
+            this.#finishNavigation(reason, destination)
             return
         }
-        this.#index = index
         const spread = this.#spreads[index]
+        let frames
         if (spread.center) {
             const index = this.book.sections.indexOf(spread.center)
             const src = await spread.center?.load?.()
-            await this.#showSpread({ center: { index, src } })
+            frames = { center: { index, src } }
         } else {
             const indexL = this.book.sections.indexOf(spread.left)
             const indexR = this.book.sections.indexOf(spread.right)
@@ -285,7 +458,30 @@ export class FixedLayout extends HTMLElement {
             const srcR = await spread.right?.load?.()
             const left = { index: indexL, src: srcL }
             const right = { index: indexR, src: srcR }
-            await this.#showSpread({ left, right, side })
+            frames = { left, right, side }
+        }
+        clearTimeout(this.#didScroll)
+        this.endMagnifying()
+        this.#index = index
+        this.#point = point
+        await this.#showSpread(frames)
+        this.#finishNavigation(reason, destination)
+    }
+
+    #finishNavigation(reason, destination) {
+        if (destination?.anchor && !validPagePoint(destination.pagePoint)) {
+            const frame = this.#activeFrame()
+            if (frame && !frame.blank) {
+                // A page-level CFI may have no text range.
+                try {
+                    const range = destination.anchor(frame.iframe.contentDocument)
+                    const point = this.pointForTextRange(range, frame.index)
+                    if (point) {
+                        this.#point = point
+                        this.#scrollToPoint()
+                    }
+                } catch {}
+            }
         }
         this.#reportLocation(reason)
     }
@@ -296,10 +492,11 @@ export class FixedLayout extends HTMLElement {
     async goTo(target) {
         const { book } = this
         const resolved = await target
-        const section = book.sections[resolved.index]
-        if (!section) return
+        const section = book.sections[resolved?.index]
+        if (!section) return false
         const { index, side } = this.getSpreadOf(section)
-        await this.goToSpread(index, side)
+        await this.goToSpread(index, side, 'navigation', resolved)
+        return this.index === resolved.index
     }
     async next() {
         const s = this.rtl ? this.#goLeft() : this.#goRight()
@@ -311,10 +508,11 @@ export class FixedLayout extends HTMLElement {
     }
     getContents() {
         return [this.#center, this.#left, this.#right].filter(frame => frame && !frame.blank)
-            .map(({ iframe, index }) => ({ doc: iframe.contentDocument, index }))
+            .map(({ iframe, index, overlayer }) => ({ doc: iframe.contentDocument, index, overlayer }))
     }
     destroy() {
         this.#observer.unobserve(this)
+        clearTimeout(this.#didScroll)
     }
 }
 

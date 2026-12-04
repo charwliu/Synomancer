@@ -8,8 +8,76 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     let pages: [String]
     let createdAt: Date
     var libraryGeneration: Int?
+    var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
 
     static let maximumPages = 12_000
+}
+
+struct ReaderPDFEmbeddedAnnotation: Codable, Hashable, Sendable {
+    let id: String
+    let pageID: String
+    let version: String
+    var nativeOriginID: String?
+    var embeddedID: String?
+
+    var name: String { embeddedID ?? id }
+
+    var isValid: Bool {
+        (UUID(uuidString: id) != nil || ReaderCloudMerge.isFingerprint(id))
+            && (UUID(uuidString: name) != nil || ReaderCloudMerge.isFingerprint(name))
+            && (nativeOriginID.map(ReaderCloudMerge.isFingerprint) ?? true)
+            && ReaderPDFAnnotationVersion.counter(of: version) != nil
+    }
+
+    static func valid(_ entries: [Self], on pages: [String]) -> Bool {
+        let pageIDs = Set(pages)
+        return Set(entries.map(\.id)).count == entries.count
+            && Set(entries.map(\.name)).count == entries.count
+            && entries.allSatisfy { $0.isValid && pageIDs.contains($0.pageID) }
+    }
+}
+
+enum ReaderPDFAnnotationVersion {
+    static func counter(of version: String) -> UInt64? {
+        guard version.utf8.count == 54, version.hasPrefix("p"), version.dropFirst(17).first == "-",
+              UUID(uuidString: String(version.dropFirst(18))) != nil,
+              let count = UInt64(version.dropFirst().prefix(16), radix: 16), count > 0 else { return nil }
+        return count
+    }
+
+    static func next(after versions: [String]) throws -> String {
+        let count = versions.compactMap(counter(of:)).max() ?? 0
+        guard count < UInt64.max else { throw ReaderFailure.invalidCloudData }
+        return String(format: "p%016llx-", count + 1) + UUID().uuidString
+    }
+}
+
+struct ReaderPDFAnnotationPresentation: Sendable {
+    let marks: [ReaderPDFMark]
+    let waitingFor: Set<String>
+}
+
+struct ReaderPendingPDFEdit: Codable, Identifiable, Sendable {
+    let id: UUID
+    let scope: ReaderBookGeneration
+    let parentID: String?
+    let command: ReaderPDFEditing.Command
+    let pages: [String]
+    let input: ReaderFileIdentity
+    let inserted: ReaderFileIdentity?
+    let createdAt: Date
+    var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
+    var prepared: ReaderPDFRevision?
+
+    static let directory = "Pending PDF Edits"
+    static let inputName = "Input.pdf"
+    static let insertedName = "Inserted.pdf"
+    static let outputName = "Output.pdf"
+}
+
+struct ReaderPDFEditResult: Sendable {
+    let revision: ReaderPDFRevision
+    let selected: Bool
 }
 
 struct ReaderFileIdentity: Codable, Equatable, Sendable {
@@ -44,10 +112,26 @@ enum ReaderPDFAnchor {
         return nil
     }
 
-    static func valid(_ value: String) -> Bool {
+    static func pageID(for location: ReaderLocation) -> String? {
+        location.pdfPageID ?? location.pageIndex.map(originalID(at:))
+    }
+
+    static func nearbyIndex(in pages: [String], location: ReaderLocation?) -> Int {
+        guard !pages.isEmpty, let location else { return 0 }
+        if let fraction = location.progression, fraction.isFinite, (0...1).contains(fraction) {
+            return max(0, Int(ceil(fraction * Double(pages.count))) - 1)
+        }
+        return min(max(0, location.pageIndex ?? 0), pages.count - 1)
+    }
+
+    static func originalIndex(of value: String) -> Int? {
         if let number = value.split(separator: "-").last, value.hasPrefix("original-"),
            let index = Int(number), index >= 0, index < ReaderPDFRevision.maximumPages,
-           value == originalID(at: index) { return true }
-        return UUID(uuidString: value) != nil
+           value == originalID(at: index) { return index }
+        return nil
+    }
+
+    static func valid(_ value: String) -> Bool {
+        originalIndex(of: value) != nil || UUID(uuidString: value) != nil
     }
 }

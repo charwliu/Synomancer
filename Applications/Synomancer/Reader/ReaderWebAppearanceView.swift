@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderWebAppearanceView: View {
     @Binding var appearance: ReaderWebAppearance
     let fixed: Bool
+    let resetMagnification: () -> Void
 
     var body: some View {
         Form {
@@ -24,6 +25,7 @@ struct ReaderWebAppearanceView: View {
                     Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)
                     Text("Actual Size").tag(ReaderWebAppearance.FixedZoom.actualSize)
                 }
+                Button("Reset Zoom", action: resetMagnification)
             } else {
                 Picker("Theme", selection: $appearance.theme) {
                     Text("Light").tag(ReaderWebAppearance.Theme.light)

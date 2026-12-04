@@ -7,10 +7,13 @@ struct ReaderSearchDocument: Sendable {
     let format: ReaderFormat
     var generation = 0
 
-    // Increment when passage boundaries or normalization change.
-    var key: String {
-        let legacy = "1:\(format.rawValue):\(bookID):\(fingerprint)"
-        return generation == 0 ? legacy : "\(legacy):\(generation)"
+    // Advance the affected formats when passage boundaries or normalization change.
+    var key: String { "\(format == .pdf ? 1 : 2):\(keySuffix)" }
+    var matchingVersions: String { "*:\(keySuffix)" }
+
+    private var keySuffix: String {
+        let source = "\(format.rawValue):\(bookID):\(fingerprint)"
+        return generation == 0 ? source : "\(source):\(generation)"
     }
 }
 

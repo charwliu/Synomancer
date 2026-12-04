@@ -1,4 +1,6 @@
+import CryptoKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 enum ReaderFormat: String, Codable, CaseIterable, Sendable {
@@ -26,6 +28,28 @@ enum ReaderStatus: String, Codable, CaseIterable, Identifiable, Sendable {
         case .finished: String(localized: "Finished")
         }
     }
+
+    var readingProgressOrder: Int {
+        switch self {
+        case .unread: 0
+        case .wantToRead: 1
+        case .reading: 2
+        case .finished: 3
+        }
+    }
+}
+
+struct ReaderManualStatusRevision: Codable, Comparable, Sendable {
+    let sequence: Int64
+    let id: UUID
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.sequence, lhs.id.uuidString) < (rhs.sequence, rhs.id.uuidString)
+    }
+}
+
+struct ReaderStatusObservation: Equatable, Sendable {
+    let manualRevision: ReaderManualStatusRevision?
 }
 
 struct ReaderLocation: Codable, Equatable, Sendable {
@@ -34,10 +58,159 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var pdfPageID: String?
     var selector: String?
     var resource: String?
+    var spineID: String?
+    var chapterPath: String?
+    var selectorVersion: Int?
+    var publicationRevision: String?
     var quote: String?
+    var quoteExtent: ReaderQuoteExtent?
     var prefix: String?
     var suffix: String?
     var progression: Double?
+    var sectionProgression: Double?
+    var reachedPublicationEnd: Bool?
+    var pagePoint: ReaderPagePoint?
+
+    var mayHaveTruncatedQuote: Bool {
+        guard let quote else { return false }
+        let count = quote.utf16.count
+        // Before quoteExtent, a selection stored at most 768 UTF-16 units.
+        return quoteExtent.map { $0.length > count } ?? (count == 768)
+    }
+}
+
+struct ReaderQuoteExtent: Codable, Equatable, Sendable {
+    let length: Int
+    let tail: String
+    let checksum: UInt32
+}
+
+struct ReaderPagePoint: Codable, Equatable, Sendable {
+    let x: Double
+    let y: Double
+}
+
+struct ReaderPositionRequest: Equatable {
+    let id = UUID()
+    let location: ReaderLocation
+}
+
+struct ReaderPositionVersion: Codable, Equatable, Sendable {
+    let deviceID: String
+    let sequence: Int64
+
+    var isValid: Bool { Self.validDevice(deviceID) && sequence > 0 }
+
+    static func validDevice(_ value: String) -> Bool {
+        if UUID(uuidString: value)?.uuidString == value { return true }
+        return value.hasPrefix("legacy-") && ReaderCloudMerge.isFingerprint(String(value.dropFirst(7)))
+    }
+}
+
+struct ReaderPositionRevision: Codable, Equatable, Sendable {
+    let version: ReaderPositionVersion
+    let basedOn: ReaderPositionVersion?
+    let observed: [String: Int64]
+
+    var isValid: Bool {
+        version.isValid &&
+            observed.allSatisfy { ReaderPositionVersion.validDevice($0.key) && $0.value > 0 } &&
+            observed[version.deviceID, default: 0] < version.sequence &&
+            (basedOn.map { $0.isValid && observed[$0.deviceID, default: 0] >= $0.sequence } ?? true)
+    }
+}
+
+struct ReaderPositionCandidate: Codable, Equatable, Sendable {
+    let location: ReaderLocation
+    let lastReadAt: Date?
+    let revision: ReaderPositionRevision?
+
+    func version() throws -> ReaderPositionVersion {
+        if let revision { return revision.version }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let fingerprint = SHA256.hash(data: try encoder.encode(self)).map { String(format: "%02x", $0) }.joined()
+        return ReaderPositionVersion(deviceID: "legacy-\(fingerprint)", sequence: 1)
+    }
+
+    func observe(in versions: inout [String: Int64]) throws {
+        versions.merge(revision?.observed ?? [:], uniquingKeysWith: max)
+        let version = try version()
+        versions[version.deviceID] = max(versions[version.deviceID, default: 0], version.sequence)
+    }
+
+    static func reconcile(_ candidates: [Self]) throws -> [Self] {
+        let stamped = try candidates.map { ($0, try $0.version()) }
+        let remaining = stamped.filter { item in
+            !stamped.contains { other in
+                guard item.1 != other.1 else { return false }
+                return (item.1.deviceID == other.1.deviceID && item.1.sequence < other.1.sequence) ||
+                    (other.0.revision?.observed[item.1.deviceID] ?? 0) >= item.1.sequence
+            }
+        }.sorted { left, right in
+            let lhs = left.0.lastReadAt ?? .distantPast
+            let rhs = right.0.lastReadAt ?? .distantPast
+            if lhs != rhs { return lhs > rhs }
+            return (left.1.deviceID, left.1.sequence) > (right.1.deviceID, right.1.sequence)
+        }
+        guard candidates.isEmpty || !remaining.isEmpty else { throw ReaderFailure.invalidCloudData }
+        var result: [Self] = []
+        for (candidate, _) in remaining {
+            if !result.contains(where: { $0.location == candidate.location }) {
+                result.append(candidate)
+                if result.count == 2 { break }
+            }
+        }
+        return result
+    }
+}
+
+struct ReaderPositionBasis: Equatable, Sendable {
+    var current: ReaderPositionCandidate?
+    var resolving: ReaderPositionCandidate?
+}
+
+struct ReaderPublicationMetadata: Sendable {
+    static let maximumCoverBytes = 48 * 1024
+
+    static func isDisplayableCover(_ data: Data) -> Bool {
+        guard data.count <= maximumCoverBytes, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              let dimensions = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = dimensions[kCGImagePropertyPixelWidth] as? Int,
+              let height = dimensions[kCGImagePropertyPixelHeight] as? Int else { return false }
+        return (1...144).contains(width) && (1...320).contains(height)
+    }
+
+    let title: String?
+    let author: String?
+    let language: String?
+    let coverPreview: Data?
+
+    init(title: String?, author: String?, language: String? = nil, coverPreview: Data? = nil) {
+        self.title = title
+        self.author = author
+        self.language = language
+        self.coverPreview = coverPreview
+    }
+
+    init(title: String?, author: String?, language: String?, encodedCover: String?) {
+        let cover = encodedCover.flatMap { encoded in
+            encoded.utf8.count <= Self.maximumCoverBytes / 3 * 4 ? Data(base64Encoded: encoded) : nil
+        }
+        self.init(title: title, author: author, language: language, coverPreview: cover)
+    }
+}
+
+struct ReaderDerivedEPUB: Codable, Equatable, Identifiable, Sendable {
+    static let directory = "Derived EPUBs"
+    let id: String
+    let bookID: String
+    let file: ReaderFileIdentity
+    let converter: String
+    let createdAt: Date
+    let libraryGeneration: Int?
+    var generation: ReaderBookGeneration { .init(bookID: bookID, number: libraryGeneration ?? 0) }
 }
 
 struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
@@ -47,18 +220,76 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     let addedAt: Date
     var title: String
     var author: String
+    var originalTitle: String?
+    var originalAuthor: String?
+    var language: String?
     var status: ReaderStatus = .unread
+    var manualStatusRevision: ReaderManualStatusRevision?
     var lastReadAt: Date?
     var location: ReaderLocation?
     var alternateLocation: ReaderLocation?
+    var positionRevision: ReaderPositionRevision?
+    var alternatePositionRevision: ReaderPositionRevision?
+    var alternateLastReadAt: Date?
     var removedAt: Date?
     var requiresPassword = false
     var coverPreview: Data?
     var metadataEdited: Bool?
+    // A missing value is a record written by clients that uploaded before publishing the book.
+    var originalFileUploaded: Bool?
     var pdfRevisionID: String?
+    // Selecting the original explicitly survives updates from clients that omit this field.
+    var preferredEditionID: String?
+    var epubRevisionID: String? { preferredEditionID == id ? nil : preferredEditionID }
     var libraryGeneration: Int?
+    var nativePDFAnnotationVersion: Int?
+
+    mutating func markStatus(_ status: ReaderStatus, after previous: ReaderManualStatusRevision? = nil) throws {
+        let latest = max(manualStatusRevision?.sequence ?? 0, previous?.sequence ?? 0)
+        guard latest < Int64.max else { throw ReaderFailure.invalidCloudData }
+        self.status = status
+        manualStatusRevision = .init(sequence: latest + 1, id: UUID())
+    }
+
+    mutating func applyPublicationMetadata(_ metadata: ReaderPublicationMetadata) {
+        if let title = metadata.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty {
+            let original = String(title.prefix(512))
+            originalTitle = original
+            if metadataEdited != true { self.title = original }
+        }
+        if let author = metadata.author?.trimmingCharacters(in: .whitespacesAndNewlines), !author.isEmpty {
+            let original = String(author.prefix(512))
+            originalAuthor = original
+            if metadataEdited != true { self.author = original }
+        }
+        if let language = metadata.language, !language.isEmpty, language.utf8.count <= 128 { self.language = language }
+        if let cover = metadata.coverPreview, !cover.isEmpty, cover.count <= ReaderPublicationMetadata.maximumCoverBytes {
+            coverPreview = cover
+        }
+    }
 
     var generation: ReaderBookGeneration { .init(bookID: id, number: libraryGeneration ?? 0) }
+
+    var primaryPosition: ReaderPositionCandidate? {
+        location.map { .init(location: $0, lastReadAt: lastReadAt, revision: positionRevision) }
+    }
+
+    var alternatePosition: ReaderPositionCandidate? {
+        alternateLocation.map { .init(location: $0, lastReadAt: alternateLastReadAt, revision: alternatePositionRevision) }
+    }
+
+    var readingPositions: [ReaderPositionCandidate] { [primaryPosition, alternatePosition].compactMap { $0 } }
+
+    mutating func setReadingPositions(_ positions: [ReaderPositionCandidate]) {
+        let primary = positions.first
+        let alternate = positions.dropFirst().first
+        location = primary?.location
+        positionRevision = primary?.revision
+        lastReadAt = primary?.lastReadAt
+        alternateLocation = alternate?.location
+        alternatePositionRevision = alternate?.revision
+        alternateLastReadAt = alternate?.lastReadAt
+    }
 }
 
 struct ReaderCollection: Codable, Identifiable, Equatable, Sendable {
@@ -71,6 +302,25 @@ struct ReaderCollectionEntry: Codable, Identifiable, Equatable, Sendable {
     let bookID: String
     var order: Double
     var libraryGeneration: Int?
+    var orderKey: Data?
+
+    var position: Data { orderKey ?? ReaderCollectionOrder.legacyKey(for: self) }
+    var hasValidOrderKey: Bool {
+        guard let orderKey else { return true }
+        return orderKey.count > bookID.utf8.count + 1 && orderKey.last == 128
+            && orderKey.dropLast().suffix(bookID.utf8.count).elementsEqual(bookID.utf8)
+    }
+
+    mutating func place(between lower: Self?, and upper: Self?) {
+        orderKey = ReaderCollectionOrder.key(between: lower?.position, and: upper?.position, bookID: bookID)
+        order = ReaderCollectionOrder.legacyOrder(between: lower?.order, and: upper?.order)
+    }
+
+    static func comesBefore(_ first: Self, _ second: Self) -> Bool {
+        let left = first.position
+        let right = second.position
+        return left == right ? first.id < second.id : left.lexicographicallyPrecedes(right)
+    }
 
     var id: String {
         let legacy = "\(collectionID):\(bookID)"
@@ -138,14 +388,34 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var fontSize: CGFloat?
     var createdAt = Date()
     var libraryGeneration: Int?
+    var nativeOriginID: String?
+    var nativeStyle: ReaderPDFAnnotationStyle?
+    var quadrilateralPoints: [CGPoint]?
 
     static let maximumPathPoints = 2_048
+    var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
+
+    static func originalIdentity(pageID: String, annotation: String) -> String {
+        SHA256.hash(data: Data("\(pageID)\u{0}\(annotation)".utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func nativeID(_ origin: String, for scope: ReaderBookGeneration) -> String {
+        let seed = "\(scope.key)\u{0}\(origin)"
+        return SHA256.hash(data: Data(seed.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
 
     var hasValidGeometry: Bool {
         guard !bounds.isNull, !bounds.isEmpty,
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({
                   $0.isFinite && abs($0) <= 10_000_000
-              }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true else { return false }
+              }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
+              nativeStyle?.isValid ?? true else { return false }
+        if let points = quadrilateralPoints {
+            guard [.highlight, .underline, .strikeOut].contains(kind),
+                  !points.isEmpty, points.count.isMultiple(of: 4), points.count <= Self.maximumPathPoints,
+                  points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 10_000_000 && abs($0.y) <= 10_000_000 })
+            else { return false }
+        }
         switch kind {
         case .ink, .signature, .arrow:
             guard let paths, !paths.isEmpty, paths.count <= 64 else { return false }
@@ -162,6 +432,48 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         default:
             return paths == nil
         }
+    }
+
+    var hasValidNativeIdentity: Bool {
+        guard let nativeOriginID else { return true }
+        return ReaderCloudMerge.isFingerprint(nativeOriginID)
+            && pageID == ReaderPDFAnchor.originalID(at: pageIndex)
+            && id == Self.nativeID(nativeOriginID, for: .init(bookID: bookID, number: libraryGeneration ?? 0))
+    }
+}
+
+struct ReaderPDFAnnotationStyle: Codable, Equatable, Sendable {
+    struct Color: Codable, Equatable, Sendable {
+        let red: CGFloat
+        let green: CGFloat
+        let blue: CGFloat
+        let alpha: CGFloat
+
+        var isValid: Bool { [red, green, blue, alpha].allSatisfy { (0...1).contains($0) } }
+    }
+
+    var color: Color?
+    var interiorColor: Color?
+    var fontColor: Color?
+    var fontName: String?
+    var fontSize: CGFloat?
+    var alignment: Int?
+    var author: String?
+    var displayed: Bool
+    var printed: Bool
+    var noteIcon: Int?
+    var startLine: Int?
+    var endLine: Int?
+    var lineWidth: CGFloat?
+    var borderStyle: Int?
+    var dashPattern: [CGFloat]?
+
+    var isValid: Bool {
+        [color, interiorColor, fontColor].compactMap { $0 }.allSatisfy(\.isValid)
+            && (fontName?.utf8.count ?? 0) <= 128 && (author?.utf8.count ?? 0) <= 512
+            && (fontSize.map { (1...300).contains($0) } ?? true)
+            && (lineWidth.map { (0...512).contains($0) } ?? true)
+            && (dashPattern.map { $0.count <= 32 && $0.allSatisfy { (0...1024).contains($0) } } ?? true)
     }
 }
 
@@ -205,22 +517,58 @@ struct ReaderLibrarySnapshot: Sendable {
     var localBooks: Set<String> = []
     var localOriginals: Set<String> = []
     var cloudBooks: Set<String> = []
+    var hasRecoveredNotes = false
+}
+
+struct ReaderCloudProgress: Equatable, Sendable {
+    let pendingRecords: Int
+    let pendingFiles: Int
+    let cleanupPending: Bool
+    let lastSuccess: Date?
 }
 
 enum ReaderFailure: LocalizedError {
     case invalidFormat
     case protectedBook
     case oversizedBook
+    case insufficientStorage
+    case importPermissionDenied
+    case publicationValidationTimedOut
+    case publicationResourceLimit
     case missingBook
     case invalidCloudData
     case unavailableCloudAccount
     case cloudFileNotReady
+    case cloudBookGenerationClosed
     case cloudAccountChanged
+    case recoveredNoteLocationUnavailable
     case pdfRevisionChanged
+    case pdfEditPending
     case pdfMarkChanged
     case pdfTextBoxOverflow
+    case invalidEdition
+    case editionChanged
     case unsupportedPDFEdit
     case storage(String)
+
+    static func importFailure(from error: Error) -> Error {
+        let failure = error as NSError
+        switch (failure.domain, failure.code) {
+        case (NSCocoaErrorDomain, CocoaError.fileWriteOutOfSpace.rawValue),
+             (NSPOSIXErrorDomain, Int(POSIXErrorCode.ENOSPC.rawValue)),
+             (NSPOSIXErrorDomain, Int(POSIXErrorCode.EDQUOT.rawValue)):
+            return Self.insufficientStorage
+        case (NSCocoaErrorDomain, CocoaError.fileReadNoPermission.rawValue),
+             (NSCocoaErrorDomain, CocoaError.fileWriteNoPermission.rawValue),
+             (NSPOSIXErrorDomain, Int(POSIXErrorCode.EACCES.rawValue)),
+             (NSPOSIXErrorDomain, Int(POSIXErrorCode.EPERM.rawValue)):
+            return Self.importPermissionDenied
+        default:
+            guard let underlying = failure.userInfo[NSUnderlyingErrorKey] as? Error,
+                  let mapped = importFailure(from: underlying) as? Self else { return error }
+            return mapped
+        }
+    }
 
     var errorDescription: String? {
         switch self {
@@ -230,6 +578,14 @@ enum ReaderFailure: LocalizedError {
             String(localized: "This book is protected by DRM. Choose a DRM-free copy.")
         case .oversizedBook:
             String(localized: "This book exceeds the supported file size.")
+        case .insufficientStorage:
+            String(localized: "There is not enough storage. Free up space and try again.")
+        case .importPermissionDenied:
+            String(localized: "Permission to read this book or write to the library was denied.")
+        case .publicationValidationTimedOut:
+            String(localized: "Checking the book took too long. Try importing it again.")
+        case .publicationResourceLimit:
+            String(localized: "This book contains more or larger resources than the reader can open.")
         case .missingBook:
             String(localized: "The book file is unavailable on this device.")
         case .invalidCloudData:
@@ -238,14 +594,22 @@ enum ReaderFailure: LocalizedError {
             String(localized: "Sign in to iCloud on this device to sync your library.")
         case .cloudFileNotReady:
             String(localized: "This book has not finished uploading to iCloud.")
+        case .cloudBookGenerationClosed:
+            String(localized: "This copy of the book has been permanently deleted.")
         case .cloudAccountChanged:
             String(localized: "The iCloud account changed. Open the library to resume syncing.")
+        case .recoveredNoteLocationUnavailable:
+            String(localized: "The original page is unavailable in this version. You can export the recovered note.")
         case .pdfRevisionChanged:
             String(localized: "This PDF changed in another window or device. Reopen the latest revision before editing.")
+        case .pdfEditPending:
+            String(localized: "Finish or discard the pending PDF edit before making another edit.")
         case .pdfMarkChanged:
             String(localized: "An annotation changed in another window or device. Try again with the latest annotations.")
         case .pdfTextBoxOverflow:
             String(localized: "Use a larger text box or shorten the text.")
+        case .invalidEdition: String(localized: "Choose a valid EPUB and enter the converter name and version.")
+        case .editionChanged: String(localized: "The reading edition changed. Reopen the edition list and try again.")
         case .unsupportedPDFEdit:
             String(localized: "This PDF cannot be rewritten with the requested changes.")
         case .storage(let message):

@@ -2,7 +2,13 @@ import Foundation
 import SQLite3
 
 enum ReaderRecordKind: String, Codable, Sendable {
-    case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, bookClosure
+    case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
+
+    var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
+}
+
+enum ReaderCloudChangeBatch: Int32, Sendable {
+    case all, catalog, revisions
 }
 
 struct ReaderPendingChange: Equatable, Sendable {
@@ -27,6 +33,7 @@ final class ReaderDatabase {
             url.path, &handle, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_FULLMUTEX, nil)
         guard result == SQLITE_OK, let handle else {
             if let handle { sqlite3_close(handle) }
+            if result == SQLITE_FULL { throw ReaderFailure.insufficientStorage }
             throw ReaderFailure.storage(String(localized: "Could not open the book library."))
         }
         connection = handle
@@ -73,6 +80,15 @@ final class ReaderDatabase {
             )
             """)
         try execute("""
+            CREATE TABLE IF NOT EXISTS reader_cloud_submissions (
+                kind TEXT NOT NULL,
+                id TEXT NOT NULL,
+                version TEXT NOT NULL,
+                base_version TEXT NOT NULL,
+                PRIMARY KEY (kind, id, version)
+            )
+            """)
+        try execute("""
             CREATE TABLE IF NOT EXISTS reader_cloud_inbox (
                 sequence INTEGER PRIMARY KEY,
                 kind TEXT NOT NULL,
@@ -103,10 +119,207 @@ final class ReaderDatabase {
                 payload BLOB NOT NULL,
                 PRIMARY KEY (book_id, generation, kind, id)
             );
+            CREATE TABLE IF NOT EXISTS reader_recovered_book_titles (
+                book_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                PRIMARY KEY (book_id, generation)
+            );
+            CREATE TABLE IF NOT EXISTS reader_closed_files (
+                kind TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                PRIMARY KEY (kind, filename)
+            );
+            CREATE TABLE IF NOT EXISTS reader_cloud_asset_cleanup (
+                book_id TEXT NOT NULL,
+                generation INTEGER NOT NULL,
+                PRIMARY KEY (book_id, generation)
+            );
+            CREATE TABLE IF NOT EXISTS reader_legacy_cloud_assets (
+                book_id TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                length INTEGER NOT NULL,
+                retry_after REAL NOT NULL DEFAULT 0,
+                PRIMARY KEY (book_id, fingerprint)
+            );
+            CREATE TABLE IF NOT EXISTS reader_pending_pdf_edits (
+                book_id TEXT PRIMARY KEY NOT NULL,
+                payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_pdf_recognition (
+                fingerprint TEXT NOT NULL,
+                page_id TEXT NOT NULL,
+                payload BLOB NOT NULL,
+                PRIMARY KEY (fingerprint, page_id)
+            );
+            CREATE TABLE IF NOT EXISTS reader_pdf_recognition_requests (
+                fingerprint TEXT NOT NULL,
+                page_id TEXT NOT NULL,
+                profile TEXT NOT NULL,
+                region TEXT NOT NULL,
+                payload BLOB NOT NULL,
+                PRIMARY KEY (fingerprint, profile, page_id, region)
+            );
+            CREATE TABLE IF NOT EXISTS reader_position_clock (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                device_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL
+            );
             """)
     }
 
     deinit { sqlite3_close(connection) }
+
+    func nextPositionVersion(observing versions: [String: Int64], known: [ReaderPositionVersion])
+        throws -> ReaderPositionVersion {
+        let current = try withStatement("SELECT device_id, sequence FROM reader_position_clock WHERE id = 1") {
+            statement -> ReaderPositionVersion? in
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let deviceID = text(statement, 0) else { throw failure }
+                return .init(deviceID: deviceID, sequence: sqlite3_column_int64(statement, 1))
+            default: throw failure
+            }
+        }
+        let deviceID = current?.deviceID ?? UUID().uuidString
+        let saved = known.lazy.filter { $0.deviceID == deviceID }.map(\.sequence).max() ?? 0
+        let previous = max(current?.sequence ?? 0, versions[deviceID, default: 0], saved)
+        guard previous < Int64.max else { throw ReaderFailure.invalidCloudData }
+        let version = ReaderPositionVersion(deviceID: deviceID, sequence: previous + 1)
+        try withStatement("""
+            INSERT INTO reader_position_clock (id, device_id, sequence) VALUES (1, ?1, ?2)
+            ON CONFLICT(id) DO UPDATE SET sequence = excluded.sequence
+            """) { statement in
+            try bind(version.deviceID, at: 1, statement)
+            guard sqlite3_bind_int64(statement, 2, version.sequence) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        return version
+    }
+
+    func hasPDFRecognition(_ fingerprint: String) throws -> Bool {
+        try withStatement("SELECT 1 FROM reader_pdf_recognition WHERE fingerprint = ?1 LIMIT 1") { statement in
+            try bind(fingerprint, at: 1, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return false
+            case SQLITE_ROW: return true
+            default: throw failure
+            }
+        }
+    }
+
+    func pdfRecognition(_ fingerprint: String) throws -> [String: [ReaderPDFRecognizedLine]] {
+        try withStatement("SELECT page_id, payload FROM reader_pdf_recognition WHERE fingerprint = ?1") { statement in
+            try bind(fingerprint, at: 1, statement)
+            let decoder = JSONDecoder()
+            var pages: [String: [ReaderPDFRecognizedLine]] = [:]
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pages
+                case SQLITE_ROW:
+                    guard let pageID = text(statement, 0), let payload = data(statement, 1) else { throw failure }
+                    pages[pageID] = try decoder.decode([ReaderPDFRecognizedLine].self, from: payload)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func pdfRecognitionPage(_ pageID: String, fingerprint: String) throws -> [ReaderPDFRecognizedLine] {
+        try withStatement("""
+            SELECT payload FROM reader_pdf_recognition WHERE fingerprint = ?1 AND page_id = ?2
+            """) { statement in
+            try bind(fingerprint, at: 1, statement)
+            try bind(pageID, at: 2, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return []
+            case SQLITE_ROW:
+                guard let payload = data(statement, 0) else { throw failure }
+                return try JSONDecoder().decode([ReaderPDFRecognizedLine].self, from: payload)
+            default: throw failure
+            }
+        }
+    }
+
+    func writePDFRecognitionPage(_ lines: [ReaderPDFRecognizedLine], pageID: String, fingerprint: String) throws {
+        try withStatement("""
+            INSERT INTO reader_pdf_recognition (fingerprint, page_id, payload) VALUES (?1, ?2, ?3)
+            ON CONFLICT(fingerprint, page_id) DO UPDATE SET payload = excluded.payload
+            """) { statement in
+            try bind(fingerprint, at: 1, statement)
+            try bind(pageID, at: 2, statement)
+            try bind(JSONEncoder().encode(lines), at: 3, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func pdfRecognitionResults(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
+        throws -> [String: [ReaderPDFRecognizedLine]] {
+        try withStatement("""
+            SELECT page_id, payload FROM reader_pdf_recognition_requests
+            WHERE fingerprint = ?1 AND profile = ?2 ORDER BY page_id, region
+            """) { statement in
+            try bind(fingerprint, at: 1, statement)
+            try bind(profile.cacheIdentifier, at: 2, statement)
+            let decoder = JSONDecoder()
+            var pages: [String: [ReaderPDFRecognizedLine]] = [:]
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pages
+                case SQLITE_ROW:
+                    guard let page = text(statement, 0), let payload = data(statement, 1) else { throw failure }
+                    let lines = try decoder.decode([ReaderPDFRecognizedLine].self, from: payload)
+                    if !lines.isEmpty { pages[page] = ReaderPDFRecognition.merge(pages[page] ?? [], adding: lines) }
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func pdfRecognitionResult(_ key: ReaderPDFRecognitionCacheKey) throws -> [ReaderPDFRecognizedLine]? {
+        try withStatement("""
+            SELECT payload FROM reader_pdf_recognition_requests
+            WHERE fingerprint = ?1 AND profile = ?2 AND page_id = ?3 AND region = ?4
+            """) { statement in
+            try bindPDFRecognitionKey(key, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let payload = data(statement, 0) else { throw failure }
+                return try JSONDecoder().decode([ReaderPDFRecognizedLine].self, from: payload)
+            default: throw failure
+            }
+        }
+    }
+
+    func writePDFRecognitionResult(_ lines: [ReaderPDFRecognizedLine], key: ReaderPDFRecognitionCacheKey) throws {
+        try withStatement("""
+            INSERT INTO reader_pdf_recognition_requests (fingerprint, profile, page_id, region, payload)
+            VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING
+            """) { statement in
+            try bindPDFRecognitionKey(key, statement)
+            try bind(JSONEncoder().encode(lines), at: 5, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    private func bindPDFRecognitionKey(_ key: ReaderPDFRecognitionCacheKey, _ statement: OpaquePointer) throws {
+        try bind(key.fingerprint, at: 1, statement)
+        try bind(key.profile.cacheIdentifier, at: 2, statement)
+        try bind(key.target.pageID, at: 3, statement)
+        try bind(key.regionIdentifier, at: 4, statement)
+    }
+
+    private func clearPDFRecognition(_ fingerprint: String) throws {
+        for table in ["reader_pdf_recognition", "reader_pdf_recognition_requests"] {
+            try withStatement("DELETE FROM \(table) WHERE fingerprint = ?1") { statement in
+                try bind(fingerprint, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
 
     func webAppearance(for bookID: String) throws -> ReaderWebAppearance {
         try withStatement("SELECT payload FROM reader_web_appearance WHERE book_id = ?1") { statement in
@@ -138,14 +351,21 @@ final class ReaderDatabase {
     }
 
     func canEvictBook(_ id: String) throws -> Bool {
-        try pendingVersion(kind: .book, id: id) == nil
-            && cloudSystemFields(kind: .book, id: id)?.isEmpty == false
+        guard try pendingVersion(kind: .book, id: id) == nil,
+              try cloudSystemFields(kind: .book, id: id)?.isEmpty == false,
+              let current = try read(.book, id: id, as: ReaderBook.self), current.originalFileUploaded != false,
+              let payload = try recordPayload(table: "reader_cloud_values", kind: .book, id: id)
+        else { return false }
+        return try JSONDecoder().decode(ReaderBook.self, from: payload).originalFileUploaded != false
     }
 
     func uploadedReadingFiles() throws -> (books: Set<String>, revisions: Set<String>) {
         try withStatement("""
-            SELECT kind, id FROM reader_cloud_base
-            WHERE kind IN ('book', 'pdfRevision') AND length(system_fields) > 0
+            SELECT base.kind, base.id FROM reader_cloud_base base
+            LEFT JOIN reader_cloud_values value ON value.kind = base.kind AND value.id = base.id
+            WHERE base.kind IN ('book', 'pdfRevision', 'epubRevision') AND length(base.system_fields) > 0
+              AND (base.kind IN ('pdfRevision', 'epubRevision') OR (value.payload IS NOT NULL
+                AND COALESCE(json_extract(CAST(value.payload AS TEXT), '$.originalFileUploaded'), 1) != 0))
             """) { statement in
             var books = Set<String>()
             var revisions = Set<String>()
@@ -162,12 +382,45 @@ final class ReaderDatabase {
         }
     }
 
+    func booksAwaitingOriginalUpload(includeUnpublished: Bool) throws -> [ReaderBook] {
+        try withStatement("""
+            SELECT book.payload FROM reader_records book
+            LEFT JOIN reader_cloud_base base ON base.kind = book.kind AND base.id = book.id
+            WHERE book.kind = 'book' AND (
+                (length(base.system_fields) > 0
+                    AND json_extract(CAST(book.payload AS TEXT), '$.originalFileUploaded') = 0)
+                OR (?1 AND coalesce(length(base.system_fields), 0) = 0)
+            )
+            ORDER BY book.rowid
+            """) { statement in
+            guard sqlite3_bind_int(statement, 1, includeUnpublished ? 1 : 0) == SQLITE_OK else { throw failure }
+            var books: [ReaderBook] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return books
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 0) else { throw ReaderFailure.invalidCloudData }
+                    books.append(try JSONDecoder().decode(ReaderBook.self, from: payload))
+                default: throw failure
+                }
+            }
+        }
+    }
+
     func updateTextMark(_ id: String, note: String, color: ReaderTextMark.Color) throws {
+        try updateTextMarkFields(id, ["note": note, "color": color.rawValue])
+    }
+
+    func relocateTextMark(_ id: String, to location: ReaderLocation) throws {
+        let anchor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
+        try updateTextMarkFields(id, ["location": anchor])
+    }
+
+    private func updateTextMarkFields(_ id: String, _ updated: [String: Any]) throws {
         guard let previous = try recordPayload(table: "reader_records", kind: .textMark, id: id),
               var fields = try JSONSerialization.jsonObject(with: previous) as? [String: Any]
         else { return }
-        fields["note"] = note
-        fields["color"] = color.rawValue
+        for (key, value) in updated { fields[key] = value }
         let value = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
         try writePayload(value, kind: .textMark, id: id)
         try recordChange(.textMark, id: id)
@@ -184,6 +437,13 @@ final class ReaderDatabase {
             throw error
         }
     }
+
+    #if READER_LIBRARY_TESTS
+    func preventPageGrowthForTesting() throws {
+        // SQLite clamps the limit to the pages that already exist.
+        try execute("PRAGMA main.max_page_count = 1")
+    }
+    #endif
 
     func read<Value: Decodable>(_ kind: ReaderRecordKind, as type: Value.Type) throws -> [Value] {
         try withStatement("SELECT payload FROM reader_records WHERE kind = ?") { statement in
@@ -213,7 +473,12 @@ final class ReaderDatabase {
     }
 
     func save<Value: Encodable>(_ value: Value, kind: ReaderRecordKind, id: String) throws {
-        try savePayload(JSONEncoder().encode(value), kind: kind, id: id)
+        var payload = try JSONEncoder().encode(value)
+        if let book = value as? ReaderBook, kind == .book, book.location != nil || book.alternateLocation != nil {
+            let prior = try recordPayload(table: "reader_records", kind: kind, id: id)
+            payload = try ReaderCloudMerge.keepingPositionFields(in: payload, from: prior)
+        }
+        try savePayload(payload, kind: kind, id: id)
     }
 
     func savePayload(_ payload: Data, kind: ReaderRecordKind, id: String) throws {
@@ -223,8 +488,60 @@ final class ReaderDatabase {
         try recordChange(kind, id: id)
     }
 
+    func pendingPDFEdits(for bookID: String? = nil) throws -> [ReaderPendingPDFEdit] {
+        try withStatement("SELECT payload FROM reader_pending_pdf_edits WHERE ?1 IS NULL OR book_id = ?1 ORDER BY rowid") {
+            statement in
+            if let bookID { try bind(bookID, at: 1, statement) }
+            else if sqlite3_bind_null(statement, 1) != SQLITE_OK { throw failure }
+            var edits: [ReaderPendingPDFEdit] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return edits
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 0) else { throw failure }
+                    edits.append(try JSONDecoder().decode(ReaderPendingPDFEdit.self, from: payload))
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func queuePDFEdit(_ edit: ReaderPendingPDFEdit) throws {
+        try withStatement("INSERT INTO reader_pending_pdf_edits (book_id, payload) VALUES (?1, ?2)") { statement in
+            try bind(edit.scope.bookID, at: 1, statement)
+            try bind(JSONEncoder().encode(edit), at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func finishPDFEdit(_ edit: ReaderPendingPDFEdit) throws {
+        try queueClosedFile(.init(kind: .pendingPDFEdit, filename: edit.id.uuidString, fingerprint: edit.scope.bookID))
+        if let file = edit.prepared?.file {
+            try queueClosedFile(.init(kind: .revision, filename: "\(file.fingerprint).pdf", fingerprint: file.fingerprint))
+        }
+        try withStatement("DELETE FROM reader_pending_pdf_edits WHERE book_id = ?1") { statement in
+            try bind(edit.scope.bookID, at: 1, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func updatePDFEdit(_ edit: ReaderPendingPDFEdit) throws {
+        try withStatement("UPDATE reader_pending_pdf_edits SET payload = ?2 WHERE book_id = ?1") { statement in
+            try bind(edit.scope.bookID, at: 1, statement)
+            try bind(JSONEncoder().encode(edit), at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_changes(connection) == 1 else { throw failure }
+        }
+    }
+
     func backupRecords() throws -> [ReaderBackupRecord] {
-        try withStatement("SELECT kind, id, payload FROM reader_records WHERE kind != 'bookClosure' ORDER BY kind, id") { statement in
+        try withStatement("""
+            SELECT entry.kind, entry.id, entry.payload FROM reader_records entry
+            WHERE entry.kind != 'bookClosure' AND (entry.kind != 'membership' OR EXISTS(
+                SELECT 1 FROM reader_records collection WHERE collection.kind = 'collection'
+                    AND collection.id = json_extract(CAST(entry.payload AS TEXT), '$.collectionID')
+            ))
+            ORDER BY entry.kind, entry.id
+            """) { statement in
             var records: [ReaderBackupRecord] = []
             while true {
                 switch sqlite3_step(statement) {
@@ -243,19 +560,79 @@ final class ReaderDatabase {
         try recordPayload(table: "reader_records", kind: record.kind, id: record.id)
     }
 
+    func backupCatalogRecords() throws -> [ReaderBackupRecord] {
+        var rows = try backupRecords().map { row -> ReaderBackupRecord in
+            var record = row
+            if record.kind == .pdfMark { record.annotationVersion = try pdfAnnotationVersion(record.id) }
+            return record
+        }
+        var annotationIDs = Set(rows.lazy.filter { $0.kind == .pdfMark }.map(\.id))
+        for revision in try read(.pdfRevision, as: ReaderPDFRevision.self) {
+            for annotation in revision.embeddedAnnotations ?? [] {
+                guard annotationIDs.insert(annotation.id).inserted,
+                      let deleted = try pdfAnnotationVersion(annotation.id) else { continue }
+                var fields: [String: Any] = ["bookID": revision.bookID]
+                fields["libraryGeneration"] = revision.libraryGeneration
+                fields["nativeOriginID"] = annotation.nativeOriginID
+                rows.append(.init(kind: .pdfMark, id: annotation.id,
+                                  payload: try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys),
+                                  annotationVersion: deleted, annotationDeleted: true))
+            }
+        }
+        return rows
+    }
+
+    func restorePDFAnnotation(_ record: ReaderBackupRecord, current: Data?, replacing: Bool) throws {
+        let previous = try pdfAnnotationVersion(record.id)
+        let archived = record.annotationVersion
+        let deleted = record.annotationDeleted == true
+        if !replacing {
+            if current != nil || (!deleted && previous != nil) { return }
+            if let previous,
+               (archived.flatMap(ReaderPDFAnnotationVersion.counter(of:)) ?? 0)
+                    <= (ReaderPDFAnnotationVersion.counter(of: previous) ?? 0) { return }
+        }
+        try writePayload(deleted ? nil : record.payload, kind: .pdfMark, id: record.id)
+        if previous == nil, let archived {
+            try writePending(.pdfMark, id: record.id, version: archived)
+        } else {
+            try recordChange(.pdfMark, id: record.id, after: archived)
+        }
+    }
+
+    func hasRecordHistory(_ kind: ReaderRecordKind, id: String) throws -> Bool {
+        try withStatement("""
+            SELECT id FROM reader_records WHERE kind = ?1 AND id = ?2
+            UNION ALL SELECT id FROM reader_outbox WHERE kind = ?1 AND id = ?2
+            UNION ALL SELECT id FROM reader_cloud_base WHERE kind = ?1 AND id = ?2
+            LIMIT 1
+            """) { statement in
+            try bind(kind.rawValue, at: 1, statement)
+            try bind(id, at: 2, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return true
+            case SQLITE_DONE: return false
+            default: throw failure
+            }
+        }
+    }
+
     func remove(_ kind: ReaderRecordKind, id: String) throws {
         try writePayload(nil, kind: kind, id: id)
         try recordChange(kind, id: id)
     }
 
-    func pendingChanges(limit: Int) throws -> [ReaderPendingChange] {
+    func pendingChanges(limit: Int, batch: ReaderCloudChangeBatch = .all) throws -> [ReaderPendingChange] {
         try withStatement("""
             SELECT o.kind, o.id, o.version, r.payload
             FROM reader_outbox o
             LEFT JOIN reader_records r ON o.kind = r.kind AND o.id = r.id
-            ORDER BY CASE o.kind WHEN 'bookClosure' THEN 0 WHEN 'pdfRevision' THEN 1 ELSE 2 END, o.rowid LIMIT ?
+            WHERE ?1 = 0 OR (?1 = 1 AND (o.kind NOT IN ('pdfRevision', 'epubRevision') OR r.payload IS NULL))
+                         OR (?1 = 2 AND o.kind IN ('pdfRevision', 'epubRevision') AND r.payload IS NOT NULL)
+            ORDER BY CASE o.kind WHEN 'bookClosure' THEN 0 WHEN 'pdfRevision' THEN 1 WHEN 'epubRevision' THEN 1 ELSE 2 END, o.rowid LIMIT ?2
             """) { statement in
-            guard limit > 0, sqlite3_bind_int64(statement, 1, Int64(limit)) == SQLITE_OK else { return [] }
+            guard limit > 0, sqlite3_bind_int(statement, 1, batch.rawValue) == SQLITE_OK,
+                  sqlite3_bind_int64(statement, 2, Int64(limit)) == SQLITE_OK else { return [] }
             var changes: [ReaderPendingChange] = []
             while true {
                 switch sqlite3_step(statement) {
@@ -307,15 +684,70 @@ final class ReaderDatabase {
         }
     }
 
+    func prepareCloudUpload(for change: ReaderPendingChange) throws -> ReaderCloudUpload? {
+        try transaction {
+            guard let upload = try cloudUpload(for: change) else { return nil }
+            let base = try cloudVersion(kind: change.kind, id: change.id) ?? ""
+            try withStatement("""
+                INSERT INTO reader_cloud_submissions (kind, id, version, base_version)
+                VALUES (?1, ?2, ?3, ?4)
+                ON CONFLICT (kind, id, version) DO UPDATE SET base_version = excluded.base_version
+                """) { statement in
+                try bind(change.kind.rawValue, at: 1, statement)
+                try bind(change.id, at: 2, statement)
+                try bind(change.version, at: 3, statement)
+                try bind(base, at: 4, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+            return upload
+        }
+    }
+
     func acknowledge(_ change: ReaderPendingChange, systemFields: Data) throws {
         try transaction {
             if let scope = try change.scope(), try isClosed(scope) { return }
             if change.kind == .book, let scope = try change.scope(),
                let current = try read(.book, id: scope.bookID, as: ReaderBook.self),
                current.generation != scope { return }
-            try writeCloudBase(change, systemFields: systemFields)
-            try clearPending(change)
+            guard try settleSubmittedChange(change, systemFields: systemFields) == true else { return }
+            if change.kind == .bookClosure, let payload = change.payload {
+                let closed = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
+                try queueCloudAssetCleanup(closed.scope)
+            }
         }
+    }
+
+    /// Returns nil for a change that did not originate from an outstanding local upload.
+    private func settleSubmittedChange(_ change: ReaderPendingChange, systemFields: Data) throws -> Bool? {
+        let base = try withStatement("""
+            SELECT base_version FROM reader_cloud_submissions WHERE kind = ?1 AND id = ?2 AND version = ?3
+            """) { statement -> String? in
+            try bind(change.kind.rawValue, at: 1, statement)
+            try bind(change.id, at: 2, statement)
+            try bind(change.version, at: 3, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return text(statement, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+        guard let base else { return nil }
+        let current = try cloudVersion(kind: change.kind, id: change.id) ?? ""
+        let accepted = current == base || current == change.version
+        try withStatement("""
+            DELETE FROM reader_cloud_submissions WHERE kind = ?1 AND id = ?2
+            AND (version = ?3 OR base_version = ?4)
+            """) { statement in
+            try bind(change.kind.rawValue, at: 1, statement)
+            try bind(change.id, at: 2, statement)
+            try bind(change.version, at: 3, statement)
+            try bind(base, at: 4, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        guard accepted else { return false }
+        if current != change.version { try writeCloudBase(change, systemFields: systemFields) }
+        try clearPending(change)
+        return true
     }
 
     func stageRemote(_ changes: [ReaderRemoteRecord]) throws {
@@ -339,29 +771,33 @@ final class ReaderDatabase {
     }
 
     func advanceCloudCheckpoint(account: String, checkpoint: Data) throws -> Bool {
-        var changed = false
-        try applyRemoteBatch(account: account, checkpoint: checkpoint) {
-            let remote = try stagedRemote()
-            for item in remote where item.change.kind == .bookClosure { try applyRemote(item) }
-            for item in remote where item.change.kind != .bookClosure { try applyRemote(item) }
-            try execute("DELETE FROM reader_cloud_inbox")
-            changed = !remote.isEmpty
+        try transaction {
+            try applyStagedCatalogPageInTransaction(account: account, checkpoint: checkpoint)
         }
-        return changed
+    }
+
+    func applyStagedCatalogPageInTransaction(account: String, checkpoint: Data) throws -> Bool {
+        precondition(sqlite3_get_autocommit(connection) == 0)
+        let remote = try stagedRemote()
+        for item in remote where item.change.kind == .bookClosure { try applyRemote(item) }
+        for item in remote where item.change.kind != .bookClosure { try applyRemote(item) }
+        try execute("DELETE FROM reader_cloud_inbox")
+        try writeCheckpoint(account: account, checkpoint: checkpoint)
+        return !remote.isEmpty
     }
 
     func resolveServerConflict(_ remote: ReaderRemoteRecord) throws {
         try ReaderCloudMerge.decode(remote.change)
-        try transaction { try applyRemote(remote) }
+        try transaction { try applyRemote(remote, resolvingConflict: true) }
     }
 
-    func resetCloudCheckpoint(account: String) throws {
+    func resetCloudCheckpoint(account: String, discardInbox: Bool = true) throws {
         try transaction {
             try withStatement("DELETE FROM reader_cloud_state WHERE account = ?") { statement in
                 try bind(account, at: 1, statement)
                 guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
             }
-            try execute("DELETE FROM reader_cloud_inbox")
+            if discardInbox { try execute("DELETE FROM reader_cloud_inbox") }
         }
     }
 
@@ -379,14 +815,29 @@ final class ReaderDatabase {
     func applyRemoteBatch(account: String, checkpoint: Data, apply: () throws -> Void) throws {
         try transaction {
             try apply()
-            try withStatement("""
-                INSERT INTO reader_cloud_state (account, checkpoint) VALUES (?, ?)
-                ON CONFLICT (account) DO UPDATE SET checkpoint = excluded.checkpoint
-                """) { statement in
-                try bind(account, at: 1, statement)
-                try bind(checkpoint, at: 2, statement)
-                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
-            }
+            try writeCheckpoint(account: account, checkpoint: checkpoint)
+        }
+    }
+
+    // A library database belongs to one account partition. Keep this independent of its resettable sync cursors.
+    private static let lastSuccessfulSyncKey = "reader:lastSuccessfulSync"
+
+    func lastSuccessfulCloudSync() throws -> Date? {
+        try checkpoint(for: Self.lastSuccessfulSyncKey).map { try JSONDecoder().decode(Date.self, from: $0) }
+    }
+
+    func saveSuccessfulCloudSync(at date: Date) throws {
+        try writeCheckpoint(account: Self.lastSuccessfulSyncKey, checkpoint: JSONEncoder().encode(date))
+    }
+
+    private func writeCheckpoint(account: String, checkpoint: Data) throws {
+        try withStatement("""
+            INSERT INTO reader_cloud_state (account, checkpoint) VALUES (?, ?)
+            ON CONFLICT (account) DO UPDATE SET checkpoint = excluded.checkpoint
+            """) { statement in
+            try bind(account, at: 1, statement)
+            try bind(checkpoint, at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
         }
     }
 
@@ -414,14 +865,22 @@ final class ReaderDatabase {
         }
     }
 
-    private func applyRemote(_ remote: ReaderRemoteRecord) throws {
+    private func applyRemote(_ remote: ReaderRemoteRecord, resolvingConflict: Bool = false) throws {
         let change = remote.change
         let kind = change.kind
         let id = change.id
         if kind == .bookClosure {
             guard let payload = change.payload else { return }
+            if try settleSubmittedChange(change, systemFields: remote.systemFields) == true {
+                let closure = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
+                try queueCloudAssetCleanup(closure.scope)
+                return
+            }
+            if let base = try recordPayload(table: "reader_cloud_values", kind: kind, id: id),
+               ReaderCloudMerge.equivalent(base, payload) { return }
             let closure = try JSONDecoder().decode(ReaderBookClosure.self, from: payload)
             try applyBookClosure(closure)
+            try queueCloudAssetCleanup(closure.scope)
             try writePayload(payload, kind: kind, id: id)
             try writeCloudBase(change, systemFields: remote.systemFields)
             if let pending = try pendingVersion(kind: kind, id: id) {
@@ -438,16 +897,23 @@ final class ReaderDatabase {
                 }
             }
         }
-        let versionSeen: String? = try withStatement("SELECT version FROM reader_cloud_base WHERE kind = ? AND id = ?") {
-            try bind(kind.rawValue, at: 1, $0)
-            try bind(id, at: 2, $0)
-            switch sqlite3_step($0) {
-            case SQLITE_ROW: return text($0, 0)
-            case SQLITE_DONE: return nil
-            default: throw failure
-            }
-        }
+        // A catalog replay of our own send acknowledges its version without merging away a later local edit.
+        if try settleSubmittedChange(change, systemFields: remote.systemFields) != nil { return }
+        let versionSeen = try cloudVersion(kind: kind, id: id)
         guard versionSeen != change.version else { return }
+        if try stalePDFAnnotation(change, comparedTo: versionSeen) {
+            if resolvingConflict {
+                // Refresh the server write token without replacing the newer authoritative version.
+                try withStatement("UPDATE reader_cloud_base SET system_fields = ?3 WHERE kind = ?1 AND id = ?2") {
+                    try bind(kind.rawValue, at: 1, $0)
+                    try bind(id, at: 2, $0)
+                    try bind(remote.systemFields, at: 3, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+                try recordChange(kind, id: id)
+            }
+            return
+        }
         if let version = try pendingVersion(kind: kind, id: id) {
             let local = ReaderPendingChange(kind: kind, id: id, version: version,
                                             payload: try recordPayload(table: "reader_records", kind: kind, id: id))
@@ -456,11 +922,17 @@ final class ReaderDatabase {
             } else {
                 let base = try recordPayload(table: "reader_cloud_values", kind: kind, id: id)
                 let merged = try ReaderCloudMerge.merge(local: local, remote: change, base: base)
-                try writePayload(merged.payload, kind: kind, id: id)
-                if ReaderCloudMerge.equivalent(merged.payload, change.payload) {
+                var payload = merged.payload
+                if kind == .book {
+                    payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: local.payload)
+                    payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: change.payload)
+                }
+                try writePayload(payload, kind: kind, id: id)
+                if ReaderCloudMerge.equivalent(payload, change.payload) {
                     try clearPending(local)
-                } else if !ReaderCloudMerge.equivalent(merged.payload, local.payload) {
-                    try recordChange(kind, id: id)
+                } else if !ReaderCloudMerge.equivalent(payload, local.payload)
+                            || (kind == .pdfMark && supersedesPDFAnnotationVersion(change.version, local.version)) {
+                    try recordChange(kind, id: id, after: change.version)
                 }
                 if let conflict = merged.conflict,
                    try recordPayload(table: "reader_records", kind: conflict.kind, id: conflict.id) == nil {
@@ -469,7 +941,17 @@ final class ReaderDatabase {
                 }
             }
         } else {
-            try writePayload(change.payload, kind: kind, id: id)
+            var payload = change.payload
+            if kind == .book {
+                let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
+                payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: previous)
+                payload = try ReaderCloudMerge.reconcilingReadingState(in: payload, with: previous)
+            } else if kind == .membership {
+                let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
+                payload = try ReaderCloudMerge.keepingCollectionOrderKey(in: payload, from: previous)
+            }
+            try writePayload(payload, kind: kind, id: id)
+            if !ReaderCloudMerge.equivalent(payload, change.payload) { try recordChange(kind, id: id) }
         }
         try writeCloudBase(change, systemFields: remote.systemFields)
     }
@@ -547,20 +1029,73 @@ final class ReaderDatabase {
         }
     }
 
-    private func recordChange(_ kind: ReaderRecordKind, id: String) throws {
+    func pdfAnnotationVersion(_ id: String) throws -> String? {
+        try pendingVersion(kind: .pdfMark, id: id) ?? cloudVersion(kind: .pdfMark, id: id)
+    }
+
+    func versionPDFAnnotation(_ id: String) throws -> String {
+        if let version = try pdfAnnotationVersion(id), ReaderPDFAnnotationVersion.counter(of: version) != nil {
+            return version
+        }
+        return try recordChange(.pdfMark, id: id)
+    }
+
+    private func cloudVersion(kind: ReaderRecordKind, id: String) throws -> String? {
+        try withStatement("SELECT version FROM reader_cloud_base WHERE kind = ? AND id = ?") {
+            try bind(kind.rawValue, at: 1, $0)
+            try bind(id, at: 2, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return text($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    private func stalePDFAnnotation(_ change: ReaderPendingChange, comparedTo current: String?) throws -> Bool {
+        guard change.kind == .pdfMark, let current,
+              let counter = ReaderPDFAnnotationVersion.counter(of: current) else { return false }
+        let incoming = ReaderPDFAnnotationVersion.counter(of: change.version)
+        if let incoming, incoming < counter { return true }
+        if change.payload != nil, (incoming ?? 0) <= counter {
+            return try recordPayload(table: "reader_cloud_values", kind: .pdfMark, id: change.id) == nil
+        }
+        return false
+    }
+
+    private func supersedesPDFAnnotationVersion(_ incoming: String, _ pending: String) -> Bool {
+        guard let counter = ReaderPDFAnnotationVersion.counter(of: incoming) else { return false }
+        return counter >= (ReaderPDFAnnotationVersion.counter(of: pending) ?? 0)
+    }
+
+    @discardableResult
+    private func recordChange(_ kind: ReaderRecordKind, id: String, after extraVersion: String? = nil) throws -> String {
+        let version: String
+        if kind == .pdfMark {
+            let known = try [pendingVersion(kind: kind, id: id), cloudVersion(kind: kind, id: id), extraVersion]
+            version = try ReaderPDFAnnotationVersion.next(after: known.compactMap { $0 })
+        } else {
+            version = UUID().uuidString
+        }
+        try writePending(kind, id: id, version: version)
+        return version
+    }
+
+    private func writePending(_ kind: ReaderRecordKind, id: String, version: String) throws {
         try withStatement("""
             INSERT INTO reader_outbox (kind, id, version) VALUES (?, ?, ?)
             ON CONFLICT (kind, id) DO UPDATE SET version = excluded.version
             """) { statement in
             try bind(kind.rawValue, at: 1, statement)
             try bind(id, at: 2, statement)
-            try bind(UUID().uuidString, at: 3, statement)
+            try bind(version, at: 3, statement)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
         }
     }
 
     private var failure: ReaderFailure {
-        .storage(String(cString: sqlite3_errmsg(connection)))
+        if sqlite3_errcode(connection) == SQLITE_FULL { return .insufficientStorage }
+        return .storage(String(cString: sqlite3_errmsg(connection)))
     }
 
     private func execute(_ sql: String) throws {
@@ -624,20 +1159,144 @@ extension ReaderDatabase {
         try latestClosedGeneration(for: scope.bookID).map { scope.number <= $0 } ?? false
     }
 
-    func closeDeletedBook(_ generation: ReaderBookGeneration) throws {
+    func closeDeletedBooks(_ generations: Set<ReaderBookGeneration>) throws {
         try transaction {
-            guard let book = try read(.book, id: generation.bookID, as: ReaderBook.self),
-                  book.generation == generation, book.removedAt != nil else { throw ReaderFailure.missingBook }
-            let closure = ReaderBookClosure(scope: generation, format: book.format, closedAt: Date())
-            try applyBookClosure(closure)
-            try save(closure, kind: .bookClosure, id: closure.id)
+            let date = Date()
+            for generation in generations.sorted(by: { $0.key < $1.key }) {
+                guard let book = try read(.book, id: generation.bookID, as: ReaderBook.self),
+                      book.generation == generation, book.removedAt != nil else { throw ReaderFailure.missingBook }
+                let closure = ReaderBookClosure(scope: generation, format: book.format, closedAt: date)
+                try applyBookClosure(closure)
+                try save(closure, kind: .bookClosure, id: closure.id)
+            }
+        }
+    }
+
+    func cloudQueueCounts() throws -> (records: Int, files: Int, cleanup: Bool) {
+        try withStatement("""
+            SELECT (SELECT COUNT(*) FROM reader_outbox),
+                   (SELECT COUNT(*) FROM reader_outbox o
+                    JOIN reader_records r ON o.kind = r.kind AND o.id = r.id WHERE o.kind IN ('pdfRevision', 'epubRevision'))
+                       + (SELECT COUNT(*) FROM reader_legacy_cloud_assets),
+                   EXISTS(SELECT 1 FROM reader_outbox WHERE kind = 'bookClosure')
+                       OR EXISTS(SELECT 1 FROM reader_cloud_asset_cleanup)
+            """) { statement in
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
+            return (Int(sqlite3_column_int64(statement, 0)), Int(sqlite3_column_int64(statement, 1)),
+                    sqlite3_column_int(statement, 2) != 0)
+        }
+    }
+
+    func pendingCloudAssetCleanup(limit: Int) throws -> [ReaderBookGeneration] {
+        try withStatement("SELECT book_id, generation FROM reader_cloud_asset_cleanup ORDER BY rowid LIMIT ?1") {
+            statement in
+            guard sqlite3_bind_int64(statement, 1, Int64(limit)) == SQLITE_OK else { throw failure }
+            var pending: [ReaderBookGeneration] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pending
+                case SQLITE_ROW:
+                    guard let id = text(statement, 0) else { throw failure }
+                    let scope = ReaderBookGeneration(bookID: id, number: Int(sqlite3_column_int64(statement, 1)))
+                    guard scope.isValid else { throw failure }
+                    pending.append(scope)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func finishCloudAssetCleanup(_ scope: ReaderBookGeneration) throws {
+        try withStatement("DELETE FROM reader_cloud_asset_cleanup WHERE book_id = ?1 AND generation = ?2") {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE
+            else { throw failure }
+        }
+    }
+
+    private func queueCloudAssetCleanup(_ scope: ReaderBookGeneration) throws {
+        try withStatement("INSERT OR IGNORE INTO reader_cloud_asset_cleanup (book_id, generation) VALUES (?1, ?2)") {
+            try bind(scope.bookID, at: 1, $0)
+            guard sqlite3_bind_int64($0, 2, Int64(scope.number)) == SQLITE_OK, sqlite3_step($0) == SQLITE_DONE
+            else { throw failure }
+        }
+    }
+
+    func queueLegacyCloudAsset(_ asset: ReaderLegacyCloudAsset) throws -> Bool {
+        guard try canMigrateLegacyCloudAsset(asset) else { return false }
+        try withStatement("""
+            INSERT OR IGNORE INTO reader_legacy_cloud_assets(book_id, fingerprint, length) VALUES(?1, ?2, ?3)
+            """) { statement in
+            try bind(asset.bookID, at: 1, statement)
+            try bind(asset.file.fingerprint, at: 2, statement)
+            guard sqlite3_bind_int64(statement, 3, asset.file.bytes) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        return true
+    }
+
+    func canMigrateLegacyCloudAsset(_ asset: ReaderLegacyCloudAsset) throws -> Bool {
+        guard asset.scope.isValid, asset.file.isValid else { throw ReaderFailure.invalidCloudData }
+        guard try !isClosed(asset.scope) else { return false }
+        return try read(.book, id: asset.bookID, as: ReaderBook.self)?.generation == asset.scope
+    }
+
+    func pendingLegacyCloudAssets(limit: Int, now: Date = Date()) throws -> [ReaderLegacyCloudAsset] {
+        try withStatement("""
+            SELECT book_id, fingerprint, length FROM reader_legacy_cloud_assets
+            WHERE retry_after <= ?1 ORDER BY rowid LIMIT ?2
+            """) { statement in
+            guard limit > 0, sqlite3_bind_double(statement, 1, now.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_bind_int64(statement, 2, Int64(limit)) == SQLITE_OK else { throw failure }
+            var pending: [ReaderLegacyCloudAsset] = []
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return pending
+                case SQLITE_ROW:
+                    guard let bookID = text(statement, 0), let fingerprint = text(statement, 1) else { throw failure }
+                    let file = ReaderFileIdentity(fingerprint: fingerprint, bytes: sqlite3_column_int64(statement, 2))
+                    let asset = ReaderLegacyCloudAsset(bookID: bookID, file: file)
+                    guard asset.scope.isValid, file.isValid else { throw ReaderFailure.invalidCloudData }
+                    pending.append(asset)
+                default: throw failure
+                }
+            }
+        }
+    }
+
+    func finishLegacyCloudAsset(_ asset: ReaderLegacyCloudAsset) throws {
+        try withStatement("DELETE FROM reader_legacy_cloud_assets WHERE book_id = ?1 AND fingerprint = ?2") { statement in
+            try bind(asset.bookID, at: 1, statement)
+            try bind(asset.file.fingerprint, at: 2, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func nextLegacyCloudAssetAttempt() throws -> Date? {
+        try withStatement("SELECT MIN(retry_after) FROM reader_legacy_cloud_assets") { statement in
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
+            guard sqlite3_column_type(statement, 0) != SQLITE_NULL else { return nil }
+            return Date(timeIntervalSince1970: sqlite3_column_double(statement, 0))
+        }
+    }
+
+    func deferLegacyCloudAsset(_ asset: ReaderLegacyCloudAsset, until date: Date) throws {
+        try withStatement("""
+            UPDATE reader_legacy_cloud_assets SET retry_after = ?3 WHERE book_id = ?1 AND fingerprint = ?2
+            """) { statement in
+            try bind(asset.bookID, at: 1, statement)
+            try bind(asset.file.fingerprint, at: 2, statement)
+            guard sqlite3_bind_double(statement, 3, date.timeIntervalSince1970) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else { throw failure }
         }
     }
 
     func recoveredMarks() throws -> [ReaderRecoveredMark] {
         try withStatement("""
-            SELECT book_id, generation, kind, id, payload FROM reader_recovered_marks
-            ORDER BY book_id, generation, kind, id
+            SELECT mark.book_id, mark.generation, mark.kind, mark.id, mark.payload, book.title
+            FROM reader_recovered_marks mark LEFT JOIN reader_recovered_book_titles book
+              ON mark.book_id = book.book_id AND mark.generation = book.generation
+            ORDER BY book.title, mark.book_id, mark.generation, mark.kind, mark.id
             """) { statement in
             var recovered: [ReaderRecoveredMark] = []
             while true {
@@ -648,10 +1307,60 @@ extension ReaderDatabase {
                           let kind = ReaderRecordKind(rawValue: kindName), let id = text(statement, 3),
                           let payload = data(statement, 4) else { throw failure }
                     let scope = ReaderBookGeneration(bookID: bookID, number: Int(sqlite3_column_int64(statement, 1)))
-                    recovered.append(.init(scope: scope, kind: kind, id: id, payload: payload))
+                    recovered.append(.init(scope: scope, kind: kind, id: id, payload: payload,
+                                           bookTitle: text(statement, 5)))
                 default: throw failure
                 }
             }
+        }
+    }
+
+    func hasRecoveredMarks() throws -> Bool {
+        try withStatement("SELECT EXISTS(SELECT 1 FROM reader_recovered_marks)") { statement in
+            guard sqlite3_step(statement) == SQLITE_ROW else { throw failure }
+            return sqlite3_column_int(statement, 0) != 0
+        }
+    }
+
+    func recoveredMarkPayload(_ note: ReaderRecoveredNote) throws -> Data? {
+        try withRecoveredMark(note, sql: """
+            SELECT payload FROM reader_recovered_marks
+            WHERE book_id = ?1 AND generation = ?2 AND kind = ?3 AND id = ?4
+            """) { statement in
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return data(statement, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func removeRecoveredMark(_ note: ReaderRecoveredNote) throws {
+        try withRecoveredMark(note, sql: """
+            DELETE FROM reader_recovered_marks WHERE book_id = ?1 AND generation = ?2 AND kind = ?3 AND id = ?4
+            """) { statement in
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        try withStatement("""
+            DELETE FROM reader_recovered_book_titles WHERE book_id = ?1 AND generation = ?2
+                AND NOT EXISTS (
+                    SELECT 1 FROM reader_recovered_marks WHERE book_id = ?1 AND generation = ?2
+                )
+            """) { statement in
+            try bind(note.scope.bookID, at: 1, statement)
+            guard sqlite3_bind_int64(statement, 2, Int64(note.scope.number)) == SQLITE_OK,
+                  sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    private func withRecoveredMark<Result>(_ note: ReaderRecoveredNote, sql: String,
+                                           _ action: (OpaquePointer) throws -> Result) throws -> Result {
+        try withStatement(sql) { statement in
+            try bind(note.scope.bookID, at: 1, statement)
+            guard sqlite3_bind_int64(statement, 2, Int64(note.scope.number)) == SQLITE_OK else { throw failure }
+            try bind(note.kind.rawValue, at: 3, statement)
+            try bind(note.recordID, at: 4, statement)
+            return try action(statement)
         }
     }
 
@@ -664,12 +1373,45 @@ extension ReaderDatabase {
             else { throw failure }
         }
         guard sqlite3_changes(connection) > 0 else { return }
+        try withStatement("DELETE FROM reader_legacy_cloud_assets WHERE book_id = ?1") { statement in
+            try bind(scope.bookID, at: 1, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        let book = try read(.book, id: scope.bookID, as: ReaderBook.self)
+        if let edit = try pendingPDFEdits(for: scope.bookID).first, edit.scope.number <= scope.number {
+            try finishPDFEdit(edit)
+        }
+        try queueClosedOriginal(scope, format: closure.format)
         for record in try backupRecords() {
             let change = ReaderPendingChange(kind: record.kind, id: record.id, version: "", payload: record.payload)
             guard let item = try change.scope(), item.bookID == scope.bookID, item.number <= scope.number
             else { continue }
+            if record.kind == .book, item != scope {
+                let book = try JSONDecoder().decode(ReaderBook.self, from: record.payload)
+                try queueClosedOriginal(item, format: book.format)
+            } else if record.kind == .epubRevision {
+                let edition = try JSONDecoder().decode(ReaderDerivedEPUB.self, from: record.payload)
+                try queueClosedFile(.init(kind: .derivedEPUB, filename: "\(edition.file.fingerprint).epub",
+                                          fingerprint: edition.file.fingerprint))
+            } else if record.kind == .pdfRevision {
+                let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: record.payload)
+                let hash = revision.file.fingerprint
+                try queueClosedFile(.init(kind: .revision, filename: "\(hash).pdf", fingerprint: hash))
+                try queueClosedFile(.init(kind: .recognition, filename: "\(hash).json", fingerprint: hash))
+            }
             if (record.kind == .pdfMark || record.kind == .textMark),
                try pendingVersion(kind: record.kind, id: record.id) != nil {
+                if let book, book.generation == item {
+                    try withStatement("""
+                        INSERT OR IGNORE INTO reader_recovered_book_titles (book_id, generation, title)
+                        VALUES (?1, ?2, ?3)
+                        """) { statement in
+                        try bind(item.bookID, at: 1, statement)
+                        guard sqlite3_bind_int64(statement, 2, Int64(item.number)) == SQLITE_OK else { throw failure }
+                        try bind(book.title, at: 3, statement)
+                        guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+                    }
+                }
                 try withStatement("""
                     INSERT OR IGNORE INTO reader_recovered_marks (book_id, generation, kind, id, payload)
                     VALUES (?1, ?2, ?3, ?4, ?5)
@@ -684,10 +1426,79 @@ extension ReaderDatabase {
             }
             try forgetRecord(kind: record.kind, id: record.id)
         }
+        if try read(.book, id: scope.bookID, as: ReaderBook.self) == nil {
+            try withStatement("DELETE FROM reader_web_appearance WHERE book_id = ?1") { statement in
+                try bind(scope.bookID, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
+
+    private func queueClosedOriginal(_ scope: ReaderBookGeneration, format: ReaderFormat) throws {
+        try queueClosedFile(.init(kind: .original, filename: "\(scope.originalFilenameStem).\(format.rawValue)",
+                                  fingerprint: scope.bookID))
+        if format == .pdf {
+            try queueClosedFile(.init(kind: .recognition, filename: "\(scope.bookID).json", fingerprint: scope.bookID))
+        }
+        try clearClosedSearchIndex(scope, format: format)
+    }
+
+    private func queueClosedFile(_ file: ReaderClosedFile) throws {
+        guard ReaderCloudMerge.isFingerprint(file.fingerprint) else { throw ReaderFailure.invalidCloudData }
+        try withStatement("""
+            INSERT OR IGNORE INTO reader_closed_files (kind, filename, fingerprint) VALUES (?1, ?2, ?3)
+            """) { statement in
+            try bind(file.kind.rawValue, at: 1, statement)
+            try bind(file.filename, at: 2, statement)
+            try bind(file.fingerprint, at: 3, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func drainClosedFiles(protecting readers: Set<ReaderBookGeneration>, _ remove: (ReaderClosedFile) throws -> Void) throws {
+        try transaction {
+            for reader in readers {
+                if try isClosed(reader) { return }
+            }
+            let pending = try withStatement("SELECT kind, filename, fingerprint FROM reader_closed_files") { statement in
+                var files: [ReaderClosedFile] = []
+                while true {
+                    switch sqlite3_step(statement) {
+                    case SQLITE_DONE: return files
+                    case SQLITE_ROW:
+                        guard let type = text(statement, 0), let kind = ReaderClosedFile.Kind(rawValue: type),
+                              let filename = text(statement, 1), !filename.contains("/"), !filename.contains("\\"),
+                              filename != ".", filename != "..", let fingerprint = text(statement, 2)
+                        else { throw failure }
+                        files.append(.init(kind: kind, filename: filename, fingerprint: fingerprint))
+                    default: throw failure
+                    }
+                }
+            }
+            guard !pending.isEmpty else { return }
+            let bookFingerprints = try Set(read(.book, as: ReaderBook.self).map(\.id))
+            let revisionFingerprints = try Set(read(.pdfRevision, as: ReaderPDFRevision.self).map(\.file.fingerprint))
+            let editionFingerprints = try Set(read(.epubRevision, as: ReaderDerivedEPUB.self).map(\.file.fingerprint))
+            for file in pending {
+                try Task.checkCancellation()
+                let stillReferenced = switch file.kind {
+                case .original, .pendingPDFEdit: false
+                case .derivedEPUB: editionFingerprints.contains(file.fingerprint)
+                case .revision: revisionFingerprints.contains(file.fingerprint)
+                case .recognition:
+                    bookFingerprints.contains(file.fingerprint) || revisionFingerprints.contains(file.fingerprint)
+                }
+                if !stillReferenced {
+                    try remove(file)
+                    if file.kind == .recognition { try clearPDFRecognition(file.fingerprint) }
+                }
+            }
+            try execute("DELETE FROM reader_closed_files")
+        }
     }
 
     private func forgetRecord(kind: ReaderRecordKind, id: String) throws {
-        for table in ["reader_records", "reader_outbox", "reader_cloud_base", "reader_cloud_values"] {
+        for table in ["reader_records", "reader_outbox", "reader_cloud_base", "reader_cloud_values", "reader_cloud_submissions"] {
             try withStatement("DELETE FROM \(table) WHERE kind = ?1 AND id = ?2") {
                 try bind(kind.rawValue, at: 1, $0)
                 try bind(id, at: 2, $0)
@@ -698,6 +1509,26 @@ extension ReaderDatabase {
 }
 
 extension ReaderDatabase {
+    private func clearClosedSearchIndex(_ scope: ReaderBookGeneration, format: ReaderFormat) throws {
+        let exists = try withStatement("SELECT 1 FROM sqlite_master WHERE name = 'reader_search_passages'") {
+            sqlite3_step($0) == SQLITE_ROW
+        }
+        guard exists else { return }
+        let hash = String(repeating: "?", count: 64)
+        let corpus = ReaderSearchDocument(bookID: scope.bookID, fingerprint: hash, format: format,
+                                          generation: scope.number)
+        try deleteSearchIndexes(matching: corpus.matchingVersions)
+    }
+
+    private func deleteSearchIndexes(matching pattern: String) throws {
+        for table in ["reader_search_passages", "reader_search_units"] {
+            try withStatement("DELETE FROM \(table) WHERE corpus GLOB ?1") { statement in
+                try bind(pattern, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+            }
+        }
+    }
+
     private func prepareSearchSchema() throws {
         if searchSchemaReady { return }
         try transaction {
@@ -757,6 +1588,8 @@ extension ReaderDatabase {
     func indexSearchUnit(_ unit: Int, passages: [String], in document: ReaderSearchDocument) throws {
         try prepareSearchSchema()
         try transaction {
+            guard try !isClosed(.init(bookID: document.bookID, number: document.generation))
+            else { throw ReaderFailure.missingBook }
             try withStatement("INSERT OR IGNORE INTO reader_search_units (corpus, unit) VALUES (?1, ?2)") { statement in
                 try bind(document.key, at: 1, statement)
                 try bindSearchInteger(unit, at: 2, statement)
@@ -785,14 +1618,7 @@ extension ReaderDatabase {
 
     func clearSearchIndex(for document: ReaderSearchDocument) throws {
         try prepareSearchSchema()
-        try transaction {
-            for table in ["reader_search_passages", "reader_search_units"] {
-                try withStatement("DELETE FROM \(table) WHERE corpus = ?1") { statement in
-                    try bind(document.key, at: 1, statement)
-                    guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
-                }
-            }
-        }
+        try transaction { try deleteSearchIndexes(matching: document.matchingVersions) }
     }
 
     func searchIndexedText(_ query: String, in document: ReaderSearchDocument,

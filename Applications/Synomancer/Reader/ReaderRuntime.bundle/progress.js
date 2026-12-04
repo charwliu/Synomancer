@@ -20,16 +20,20 @@ export class TOCProgress {
         assignIDs(toc)
         const items = flatten(toc)
         const grouped = new Map()
-        for (const [i, item] of items.entries()) {
-            const [id, fragment] = await splitHref(item?.href) ?? []
-            const value = { fragment, item }
-            if (grouped.has(id)) grouped.get(id).items.push(value)
-            else grouped.set(id, { prev: items[i - 1], items: [value] })
+        const spine = new Set(ids)
+        for (const item of items) {
+            if (!item.href) continue
+            const [id, fragment] = await splitHref(item.href) ?? []
+            if (!spine.has(id) || id == null) continue
+            if (!grouped.has(id)) grouped.set(id, [])
+            grouped.get(id).push({ fragment, item })
         }
         const map = new Map()
-        for (const [i, id] of ids.entries()) {
-            if (grouped.has(id)) map.set(id, grouped.get(id))
-            else map.set(id, map.get(ids[i - 1]))
+        let prev
+        for (const id of ids) {
+            const entries = grouped.get(id)
+            map.set(id, { prev, items: entries })
+            if (entries) prev = entries.at(-1).item
         }
         this.ids = ids
         this.map = map
@@ -57,6 +61,8 @@ export class TOCProgress {
 
 export class SectionProgress {
     constructor(sections, sizePerLoc, sizePerTimeUnit) {
+        this.firstLinearIndex = sections.findIndex(section => section.linear !== 'no')
+        this.lastLinearIndex = sections.findLastIndex(section => section.linear !== 'no')
         this.sizes = sections.map(s => s.linear != 'no' && s.size > 0 ? s.size : 0)
         this.sizePerLoc = sizePerLoc
         this.sizePerTimeUnit = sizePerTimeUnit
@@ -99,8 +105,8 @@ export class SectionProgress {
     // the inverse of `getProgress`
     // get index of and fraction in section based on total fraction
     getSection(fraction) {
-        if (fraction <= 0) return [0, 0]
-        if (fraction >= 1) return [this.sizes.length - 1, 1]
+        if (fraction <= 0) return [Math.max(0, this.firstLinearIndex), 0]
+        if (fraction >= 1 - Number.EPSILON) return [this.lastLinearIndex < 0 ? this.sizes.length - 1 : this.lastLinearIndex, 1]
         fraction = fraction + Number.EPSILON
         const { sizeTotal } = this
         let index = this.sectionFractions.findIndex(x => x > fraction) - 1

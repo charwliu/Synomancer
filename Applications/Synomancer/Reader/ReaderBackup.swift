@@ -12,24 +12,40 @@ struct ReaderBackupRecord: Codable, Sendable {
     let kind: ReaderRecordKind
     let id: String
     let payload: Data
+    var annotationVersion: String?
+    var annotationDeleted: Bool?
 
     var key: Key { .init(kind: kind, id: id) }
+
+    func scope() throws -> ReaderBookGeneration? {
+        try ReaderPendingChange(kind: kind, id: id, version: "backup", payload: payload).scope()
+    }
 }
 
 struct ReaderBackupCatalog: Sendable {
     let records: [ReaderBackupRecord]
     let books: [ReaderBook]
+    let editions: [ReaderDerivedEPUB]
     let revisions: [ReaderPDFRevision]
     let files: [ReaderFileIdentity]
     let labels: [String: String]
+
+    func scopes(for file: ReaderFileIdentity) -> [ReaderBookGeneration] {
+        books.filter { ReaderFileIdentity($0) == file }.map(\.generation)
+            + editions.filter { $0.file == file }.map(\.generation)
+            + revisions.filter { $0.file == file }.map {
+                ReaderBookGeneration(bookID: $0.bookID, number: $0.libraryGeneration ?? 0)
+            }
+    }
 
     init(records: [ReaderBackupRecord]) throws {
         let decoder = JSONDecoder()
         var books: [ReaderBook] = []
         var revisions: [ReaderPDFRevision] = []
+        var editions: [ReaderDerivedEPUB] = []
         var collections = Set<String>()
         var membership: [ReaderCollectionEntry] = []
-        var relatedBooks = Set<String>()
+        var scopes = Set<ReaderBookGeneration>()
         var fileSizes: [String: Int64] = [:]
         var labels: [String: String] = [:]
         var keys = Set<ReaderBackupRecord.Key>()
@@ -37,8 +53,16 @@ struct ReaderBackupCatalog: Sendable {
             try Task.checkCancellation()
             guard keys.insert(record.key).inserted else { throw ReaderBackupError.invalidArchive }
             do {
-                try ReaderCloudMerge.decode(.init(kind: record.kind, id: record.id,
-                                                  version: "backup", payload: record.payload))
+                guard record.annotationVersion.map({ !$0.isEmpty && $0.utf8.count <= 100 }) ?? true,
+                      record.annotationVersion == nil || record.kind == .pdfMark,
+                      record.annotationDeleted != true || (record.kind == .pdfMark && record.annotationVersion != nil)
+                else { throw ReaderBackupError.invalidArchive }
+                try ReaderCloudMerge.decode(.init(kind: record.kind, id: record.id, version: "backup",
+                                                  payload: record.annotationDeleted == true ? nil : record.payload))
+                if let scope = try record.scope() {
+                    guard scope.isValid else { throw ReaderBackupError.invalidArchive }
+                    scopes.insert(scope)
+                }
             } catch { throw ReaderBackupError.invalidArchive }
             switch record.kind {
             case .bookClosure:
@@ -48,27 +72,36 @@ struct ReaderBackupCatalog: Sendable {
                 books.append(book)
                 fileSizes[book.id] = book.bytes
                 labels[book.id] = book.title
+            case .epubRevision:
+                editions.append(try decoder.decode(ReaderDerivedEPUB.self, from: record.payload))
             case .pdfRevision:
                 revisions.append(try decoder.decode(ReaderPDFRevision.self, from: record.payload))
             case .collection:
                 collections.insert(record.id)
             case .membership:
                 membership.append(try decoder.decode(ReaderCollectionEntry.self, from: record.payload))
-            case .bookmark:
-                relatedBooks.insert(try decoder.decode(ReaderBookmark.self, from: record.payload).bookID)
-            case .pdfMark:
-                relatedBooks.insert(try decoder.decode(ReaderPDFMark.self, from: record.payload).bookID)
-            case .textMark:
-                relatedBooks.insert(try decoder.decode(ReaderTextMark.self, from: record.payload).bookID)
+            case .bookmark, .pdfMark, .textMark:
+                break
             }
         }
         let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
-        guard relatedBooks.allSatisfy({ booksByID[$0] != nil }),
-              membership.allSatisfy({ booksByID[$0.bookID] != nil && collections.contains($0.collectionID) })
+        guard scopes.isSubset(of: Set(books.map(\.generation))),
+              membership.allSatisfy({ collections.contains($0.collectionID) })
         else { throw ReaderBackupError.invalidArchive }
+        let editionsByID = Dictionary(uniqueKeysWithValues: editions.map { ($0.id, $0) })
+        for edition in editions {
+            guard let book = booksByID[edition.bookID], book.format == .azw3, book.generation == edition.generation,
+                  fileSizes[edition.file.fingerprint].map({ $0 == edition.file.bytes }) ?? true
+            else { throw ReaderBackupError.invalidArchive }
+            fileSizes[edition.file.fingerprint] = edition.file.bytes
+            labels[edition.file.fingerprint] = "\(book.title) — \(edition.converter)"
+        }
         var missing: [String] = []
         for book in books {
+            if let id = book.epubRevisionID, editionsByID[id]?.generation != book.generation {
+                missing.append("\(book.title) — \(id)")
+            }
             if let id = book.pdfRevisionID, revisionsByID[id]?.bookID != book.id {
                 missing.append("\(book.title) — \(id)")
             }
@@ -88,9 +121,75 @@ struct ReaderBackupCatalog: Sendable {
         guard missing.isEmpty else { throw ReaderBackupError.unavailableFiles(missing) }
         self.records = records
         self.books = books
+        self.editions = editions
         self.revisions = revisions
         self.labels = labels
         files = fileSizes.sorted(by: { $0.key < $1.key }).map { .init(fingerprint: $0.key, bytes: $0.value) }
+    }
+
+    func restoring(generations: [String: Int]) throws -> Self {
+        guard !generations.isEmpty else { return self }
+        let remapped = try records.map { record in
+            try Task.checkCancellation()
+            guard let scope = try record.scope(), let generation = generations[scope.bookID] else { return record }
+            let destination = ReaderBookGeneration(bookID: scope.bookID, number: generation)
+            // Keep unknown fields, including location selectors authored by newer readers.
+            guard var fields = try JSONSerialization.jsonObject(with: record.payload) as? [String: Any]
+            else { throw ReaderBackupError.invalidArchive }
+            fields["libraryGeneration"] = generation > 0 ? generation : nil
+            let id: String
+            switch record.kind {
+            case .book:
+                id = record.id
+                if let edition = fields["preferredEditionID"] as? String, edition != id {
+                    fields["preferredEditionID"] = Self.restoredID(edition, kind: .epubRevision, into: destination)
+                }
+                if let revision = fields["pdfRevisionID"] as? String {
+                    fields["pdfRevisionID"] = Self.restoredID(revision, kind: .pdfRevision, into: destination)
+                }
+            case .membership:
+                var entry = try JSONDecoder().decode(ReaderCollectionEntry.self, from: record.payload)
+                entry.libraryGeneration = generation > 0 ? generation : nil
+                id = entry.id
+            case .pdfRevision, .epubRevision, .bookmark, .pdfMark, .textMark:
+                if record.kind == .pdfMark, let origin = fields["nativeOriginID"] as? String {
+                    id = ReaderPDFMark.nativeID(origin, for: destination)
+                } else {
+                    id = Self.restoredID(record.id, kind: record.kind, into: destination)
+                }
+                fields["id"] = id
+                if record.kind == .pdfRevision, let parent = fields["parentID"] as? String {
+                    fields["parentID"] = Self.restoredID(parent, kind: .pdfRevision, into: destination)
+                }
+                if record.kind == .pdfRevision, fields["embeddedAnnotations"] != nil {
+                    let revision = try JSONDecoder().decode(ReaderPDFRevision.self, from: record.payload)
+                    fields["embeddedAnnotations"] = revision.embeddedAnnotations?.map { item -> [String: Any] in
+                        let id = item.nativeOriginID.map { ReaderPDFMark.nativeID($0, for: destination) }
+                            ?? Self.restoredID(item.id, kind: .pdfMark, into: destination)
+                        var result: [String: Any] = ["id": id, "pageID": item.pageID,
+                                                     "version": item.version, "embeddedID": item.name]
+                        result["nativeOriginID"] = item.nativeOriginID
+                        return result
+                    }
+                }
+            case .bookClosure, .collection:
+                return record
+            }
+            let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
+            return ReaderBackupRecord(kind: record.kind, id: id, payload: payload,
+                                      annotationVersion: record.annotationVersion, annotationDeleted: record.annotationDeleted)
+        }
+        return try Self(records: remapped)
+    }
+
+    private static func restoredID(_ original: String, kind: ReaderRecordKind, into scope: ReaderBookGeneration) -> String {
+        // Stable across retries and devices restoring the same archive into the same generation.
+        let key = ["reader-backup-restore", scope.key, kind.rawValue, original].joined(separator: "\u{0}")
+        var bytes = Array(SHA256.hash(data: Data(key.utf8)).prefix(16))
+        bytes[6] = (bytes[6] & 0x0F) | 0x80 // UUID version 8, application-defined.
+        bytes[8] = (bytes[8] & 0x3F) | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15])).uuidString
     }
 }
 
@@ -146,6 +245,8 @@ struct ReaderBackupContents: Sendable {
 struct ReaderBackupPreview: Sendable {
     let contents: ReaderBackupContents
     let libraryRoot: URL
+    let destinationGenerations: [String: Int]
+    let restoredCatalog: ReaderBackupCatalog
     let existing: [ReaderBackupRecord.Key: Data]
     let conflicts: [ReaderBackupRecord]
 

@@ -4,7 +4,8 @@ import { MOBI } from './mobi.js'
 import { Overlayer } from './overlayer.js'
 import { unzlibSync } from './vendor/fflate.js'
 import { configure, ZipReader } from './vendor/zip.js'
-import { chapterPassages, passageRange } from './reader-search-text.js'
+import { chapterPassages, indexedPassageRange, rangeText, searchPassages } from './reader-search-text.js'
+import { chapterMappings, normalizedQuote, selectionExcerpt, findQuoteRange, validPagePoint } from './reader-anchors.js'
 
 const RESOURCE_LIMIT = 48 * 1024 * 1024
 const BOOK_EXPANSION_LIMIT = 1536 * 1024 * 1024
@@ -14,19 +15,27 @@ const serializer = new XMLSerializer()
 const documentPolicy = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; form-action 'none'; base-uri 'none'"
 const htmlTypes = new Set(['application/xhtml+xml', 'text/html', 'image/svg+xml'])
 const blockedTags = new Set(['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'foreignobject', 'form', 'input', 'button', 'textarea', 'select', 'audio', 'video'])
-const post = (event, data = {}) => window.webkit.messageHandlers.reader.postMessage(JSON.stringify({ event, ...data }))
+const post = (event, data = {}) => window.webkit?.messageHandlers?.reader?.postMessage(JSON.stringify({ event, ...data }))
 
 let reader
 let book
+let publicationRevision
+let sectionsByResource
+let chapters
+let sectionsBySpine
 let activeSearch = 0
 let ready = false
 let lastLocation
-let userNavigation = false
 let progress
 let navigationVersion = 0
+let scrollInputUntil = 0
 let applyingAppearance = false
 let appearanceQueue = Promise.resolve()
+let navigationQueue = Promise.resolve()
 let textMarks = []
+let anchorTicket = 0
+const silentJumps = new Set()
+const drawnMarks = new WeakMap()
 let nativePageCurl = false
 let pageTurnEffect = 'curl'
 let searchChapter
@@ -119,6 +128,13 @@ class PublicationBytes {
     }
 }
 
+class PublicationFailure extends Error {
+    constructor(status, message) {
+        super(message)
+        this.status = status
+    }
+}
+
 async function openEPUB(source) {
     configure({ useWebWorkers: false })
     const archive = new ZipReader(source)
@@ -133,11 +149,11 @@ async function openEPUB(source) {
             || entries.has(name) || (entry.unixMode & 0xf000) === 0xa000) {
             throw new Error('Invalid EPUB archive path')
         }
-        if (entry.encrypted) throw new Error('This EPUB is protected by DRM')
+        if (entry.encrypted) throw new PublicationFailure('protected', 'This EPUB is protected by DRM')
         size += entry.uncompressedSize
         if (!Number.isSafeInteger(size) || size > BOOK_EXPANSION_LIMIT
             || entry.uncompressedSize > RESOURCE_LIMIT || entries.size >= 20_000) {
-            throw new Error('The EPUB archive exceeds resource limits')
+            throw new PublicationFailure('oversized', 'The EPUB archive exceeds resource limits')
         }
         entries.set(name, entry)
     }
@@ -164,15 +180,43 @@ async function openEPUB(source) {
     if (encryption) {
         const document = parser.parseFromString(encryption, 'application/xml')
         const allowed = new Set(['http://www.idpf.org/2008/embedding', 'http://ns.adobe.com/pdf/enc#RC'])
-        if (document.querySelector('parsererror') || Array.from(document.getElementsByTagNameNS('*', 'EncryptionMethod'))
+        if (document.querySelector('parsererror')) throw new Error('Invalid EPUB encryption metadata')
+        if (Array.from(document.getElementsByTagNameNS('*', 'EncryptionMethod'))
             .some(element => !allowed.has(element.getAttribute('Algorithm')))) {
-            throw new Error('This EPUB is protected by DRM')
+            throw new PublicationFailure('protected', 'This EPUB is protected by DRM')
         }
     }
     return new EPUB({
         loadText, loadBlob,
         getSize: name => entries.get(name.normalize('NFC'))?.uncompressedSize ?? 0,
     }).init()
+}
+
+async function loadPublication(format, size) {
+    const source = new PublicationBytes(size)
+    const publication = format === 'epub'
+        ? await openEPUB(source)
+        : await new MOBI({ unzlib: unzlibSync }).open(source)
+    if (!publication.sections?.length) throw new Error('The publication contains no readable sections')
+    return publication
+}
+
+async function validatePublication(format, size) {
+    try {
+        const publication = await loadPublication(format, size)
+        if (format === 'epub' && (publication.sections.length !== publication.resources.spine.length
+            || publication.sections.some(section => !section.size))) {
+            throw new Error('A section is missing from the EPUB archive')
+        }
+        isolatePublication(publication)
+        const first = publication.sections.find(section => section.linear !== 'no') ?? publication.sections[0]
+        try {
+            if (!await first.load()) throw new Error('The first section could not be loaded')
+        } finally { first.unload?.() }
+        return { status: 'valid', ...await publicationPreview(publication, true) }
+    } catch (error) {
+        return { status: error instanceof PublicationFailure ? error.status : 'invalid' }
+    }
 }
 
 function isolatePublication(publication) {
@@ -219,14 +263,20 @@ function isolatePublication(publication) {
 }
 
 function location(detail) {
-    const { cfi, range, fraction } = detail
-    const index = reader.renderer.getContents().find(item => item.doc === range?.startContainer?.ownerDocument)?.index
+    const { cfi, range, fraction, index, pagePoint } = detail
     return {
         schemaVersion: 1,
+        selectorVersion: 1,
+        publicationRevision,
         selector: cfi,
-        resource: index == null ? undefined : String(book.sections[index].id),
+        resource: String(book.sections[index].id),
+        spineID: book.sections[index].spineID,
+        chapterPath: chapters.bySection.get(index),
         quote: range?.toString().slice(0, 200) || undefined,
-        progression: typeof fraction === 'number' ? fraction : undefined,
+        progression: Number.isFinite(fraction) ? fraction : undefined,
+        sectionProgression: detail.sectionProgression,
+        reachedPublicationEnd: detail.reachedPublicationEnd,
+        pagePoint,
     }
 }
 
@@ -234,15 +284,20 @@ function textSelection(document, index) {
     const selection = document.getSelection()
     if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return undefined
     const range = selection.getRangeAt(0)
-    const quote = range.toString().trim().slice(0, 768)
-    if (!quote) return undefined
+    const excerpt = selectionExcerpt(rangeText(range))
+    if (!excerpt.quote) return undefined
     const prefix = range.startContainer.nodeValue?.slice(Math.max(0, range.startOffset - 72), range.startOffset)
     const suffix = range.endContainer.nodeValue?.slice(range.endOffset, range.endOffset + 72)
     return {
         schemaVersion: 1,
+        selectorVersion: 1,
+        publicationRevision,
         selector: reader.getCFI(index, range),
         resource: String(book.sections[index].id),
-        quote, prefix, suffix,
+        spineID: book.sections[index].spineID,
+        chapterPath: chapters.bySection.get(index),
+        ...excerpt, prefix, suffix,
+        pagePoint: reader.renderer.pointForTextRange?.(range, index) ?? undefined,
     }
 }
 
@@ -323,12 +378,118 @@ function speechSegments(selector) {
     return segments
 }
 
-function redrawMarks() {
-    for (const mark of textMarks) void reader.addAnnotation(mark).catch(() => {})
+function indexSections(keyFor) {
+    const indexed = new Map()
+    book.sections.forEach((section, index) => {
+        const key = keyFor(section)
+        if (key != null) indexed.set(key, indexed.has(key) ? null : index)
+    })
+    return indexed
 }
 
-function normalizedQuote(value) {
-    return value.normalize('NFC').replace(/\s+/g, ' ').trim()
+function isSamePublication(position) {
+    return !position.publicationRevision || position.publicationRevision === publicationRevision
+}
+
+function anchorSection(position) {
+    const structural = isSamePublication(position) && typeof position.selector === 'string' && (position.selectorVersion ?? 1) === 1
+        ? reader.resolveNavigation(position.selector) : null
+    const section = book.sections[structural?.index]
+    if (section && isSamePublication(position) && (position.resource == null || position.resource === String(section.id))
+        && (position.spineID == null || position.spineID === section.spineID)) {
+        return { index: structural.index, structural }
+    }
+    const mapped = chapters.byPath.get(position.chapterPath)
+    const resource = sectionsByResource.get(position.resource) ?? sectionsBySpine.get(position.spineID)
+    // A different edition can reuse an old filename for a different chapter.
+    const index = isSamePublication(position) ? resource ?? mapped : mapped ?? resource
+    if (!Number.isInteger(index) || !book.sections[index]) return null
+    return { index, structural: structural?.index === index ? structural : null }
+}
+
+function verifiedRange(doc, structural, position) {
+    if (!structural?.anchor || !isSamePublication(position)) return null
+    try {
+        const range = structural.anchor(doc)
+        if (typeof range?.setStart !== 'function') return null
+        if (!position.quote) return range
+        if (position.quoteExtent) {
+            const excerpt = selectionExcerpt(rangeText(range))
+            const expected = position.quoteExtent
+            if (excerpt.quote !== position.quote || excerpt.quoteExtent?.checksum !== expected.checksum
+                || excerpt.quoteExtent?.length !== expected.length || excerpt.quoteExtent?.tail !== expected.tail) return null
+        } else if (!normalizedQuote(range.toString()).startsWith(normalizedQuote(position.quote))
+            && !normalizedQuote(rangeText(range)).startsWith(normalizedQuote(position.quote))) return null
+        if (position.prefix && !normalizedQuote(range.startContainer.nodeValue?.slice(0, range.startOffset) ?? '')
+            .endsWith(normalizedQuote(position.prefix))) return null
+        if (position.suffix && !normalizedQuote(range.endContainer.nodeValue?.slice(range.endOffset) ?? '')
+            .startsWith(normalizedQuote(position.suffix))) return null
+        return range
+    } catch {
+        return null
+    }
+}
+
+async function sectionDocument(index) {
+    return reader.renderer.getContents().find(item => item.index === index)?.doc
+        ?? book.sections[index].createDocument?.()
+}
+
+// Read offscreen chapters without navigating or changing the user's selection.
+async function exportQuotes(positions, revision) {
+    if (!ready || publicationRevision !== revision) throw new Error('The reading edition changed.')
+    const result = positions.map(() => null)
+    const bySection = new Map()
+    positions.forEach((position, offset) => {
+        const section = anchorSection(position)
+        if (!section) return
+        if (!bySection.has(section.index)) bySection.set(section.index, [])
+        bySection.get(section.index).push({ position, structural: section.structural, offset })
+    })
+    for (const [index, items] of bySection) {
+        // A damaged chapter still has its saved excerpts and must not drop notes from other chapters.
+        const doc = await sectionDocument(index).catch(() => null)
+        if (!doc) continue
+        let passages
+        for (const { position, structural, offset } of items) {
+            const range = verifiedRange(doc, structural, position)
+                ?? findQuoteRange(doc, position, passages ??= chapterPassages(doc))
+            if (range) result[offset] = rangeText(range).trim() || null
+        }
+    }
+    return result
+}
+
+async function resolveAnchor(position) {
+    const section = anchorSection(position)
+    if (!section) return null
+    const { index, structural } = section
+    if (reader.isFixedLayout && !position.quote && (position.resource != null || structural)) {
+        return { index, selector: reader.getCFI(index), pagePoint: validPagePoint(position.pagePoint) ? position.pagePoint : undefined }
+    }
+    const doc = await sectionDocument(index)
+    if (!doc) return null
+    const range = verifiedRange(doc, structural, position) ?? findQuoteRange(doc, position)
+    const pagePoint = reader.isFixedLayout && isSamePublication(position) && validPagePoint(position.pagePoint)
+        ? position.pagePoint : undefined
+    return range ? { index, selector: reader.getCFI(index, range), pagePoint } : null
+}
+
+function redrawMarks() {
+    for (const { index, doc, overlayer } of reader.renderer.getContents()) {
+        if (!doc || !overlayer || drawnMarks.get(overlayer) === textMarks) continue
+        const previous = drawnMarks.get(overlayer) ?? []
+        for (const mark of previous) overlayer.remove(mark.id)
+        drawnMarks.set(overlayer, textMarks)
+        let passages
+        for (const mark of textMarks) {
+            const section = anchorSection(mark.location)
+            if (section?.index !== index) continue
+            const range = verifiedRange(doc, section.structural, mark.location)
+                ?? findQuoteRange(doc, mark.location, passages ??= chapterPassages(doc))
+            if (range) overlayer.add(mark.id, range, Overlayer.highlight, { color: markColors[mark.color] })
+        }
+    }
 }
 
 function metadataText(value) {
@@ -339,37 +500,52 @@ function metadataText(value) {
     return Object.values(value).find(item => typeof item === 'string')?.slice(0, 512) ?? ''
 }
 
-async function sendPreview(publication) {
-    const title = metadataText(publication.metadata?.title)
-    const author = metadataText(publication.metadata?.author)
-    let cover
+async function renderCoverPreview(publication) {
     try {
         const blob = await publication.getCover?.()
-        if (blob && blob.size > 0 && blob.size <= 8 * 1024 * 1024) {
-            const image = await createImageBitmap(blob, { resizeWidth: 144 })
-            if (image.height <= 320) {
-                const canvas = document.createElement('canvas')
-                canvas.width = image.width
-                canvas.height = image.height
-                const graphics = canvas.getContext('2d', { alpha: false })
-                graphics.fillStyle = 'white'
-                graphics.fillRect(0, 0, canvas.width, canvas.height)
-                graphics.drawImage(image, 0, 0)
-                cover = canvas.toDataURL('image/jpeg', 0.70).split(',')[1]
-            }
-            image.close()
-        }
+        if (!blob?.size || blob.size > 8 * 1024 * 1024) return ''
+        const image = await createImageBitmap(blob, { resizeWidth: 144 })
+        try {
+            const scale = Math.min(1, 144 / image.width, 320 / image.height)
+            const canvas = document.createElement('canvas')
+            canvas.width = Math.max(1, Math.round(image.width * scale))
+            canvas.height = Math.max(1, Math.round(image.height * scale))
+            const graphics = canvas.getContext('2d', { alpha: false })
+            graphics.fillStyle = 'white'
+            graphics.fillRect(0, 0, canvas.width, canvas.height)
+            graphics.drawImage(image, 0, 0, canvas.width, canvas.height)
+            const encoded = canvas.toDataURL('image/jpeg', 0.70).split(',')[1]
+            if (encoded?.length <= 64 * 1024) return encoded
+        } finally { image.close() }
     } catch {}
-    if (title || author || cover) post('preview', { title, author, cover })
+    return ''
+}
+
+async function publicationPreview(publication, needsCover) {
+    const metadata = publication.metadata
+    const languages = Array.isArray(metadata?.language) ? metadata.language : [metadata?.language]
+    const language = languages.find(value => typeof value === 'string' && value.trim())?.trim().slice(0, 128) ?? ''
+    let cover = ''
+    if (needsCover) {
+        // A slow or malformed cover should not delay an otherwise readable book.
+        let timer
+        const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(''), 1500) })
+        try { cover = await Promise.race([renderCoverPreview(publication), deadline]) }
+        finally { clearTimeout(timer) }
+    }
+    return { title: metadataText(metadata?.title).trim(), author: metadataText(metadata?.author).trim(), language, cover }
 }
 
 function readingProgress(detail) {
     return {
         chapter: detail.tocItem?.label,
+        chapterID: detail.tocItem?.id,
         page: detail.pageItem?.label,
+        pageID: detail.pageItem?.id,
         sectionIndex: detail.section?.current,
         sectionCount: detail.section?.total,
         fraction: Number.isFinite(detail.fraction) ? detail.fraction : null,
+        rightToLeft: pageIsRightToLeft(),
     }
 }
 
@@ -379,13 +555,46 @@ function announceLocation(reading) {
 
 function startNavigation() {
     navigationVersion++
-    userNavigation = true
+}
+
+function isReadingRelocation(reason) {
+    // Foliate re-anchors the visible text after layout and focus changes.
+    if (reason === 'anchor') return false
+    if (reason === 'scroll') {
+        const reading = performance.now() < scrollInputUntil
+        scrollInputUntil = 0
+        return reading
+    }
+    return navigationVersion > 0
+}
+
+function installReadingScroll(target) {
+    const markInput = event => {
+        if (!ready || applyingAppearance || !event.isTrusted || event.ctrlKey || event.metaKey
+            || (event.type === 'touchmove' && event.touches.length !== 1)) return
+        startNavigation()
+        scrollInputUntil = performance.now() + 1000
+    }
+    for (const name of ['touchmove', 'wheel']) target.addEventListener(name, markInput, { passive: true })
+    target.addEventListener('keydown', event => {
+        if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) markInput(event)
+    })
 }
 
 function prepareJump() {
-    if (lastLocation?.selector) reader.history.replaceState(lastLocation.selector)
+    if (lastLocation?.selector) {
+        const { selector, pagePoint } = lastLocation
+        reader.history.replaceState(pagePoint ? { selector, pagePoint } : selector)
+    }
     startNavigation()
 }
+
+function queueNavigation(navigate) {
+    navigationQueue = navigationQueue.then(navigate, navigate)
+    return navigationQueue
+}
+
+const navigationTarget = ({ selector, pagePoint }) => pagePoint ? { selector, pagePoint } : selector
 
 function announceHistory() {
     post('history', { canGoBack: reader.history.canGoBack, canGoForward: reader.history.canGoForward })
@@ -411,16 +620,19 @@ function installReadingTap(target, doc) {
     })
 }
 
-function installPageSwipe(target, doc) {
-    let gesture
-    const canTurn = () => ready && !applyingAppearance && !reader.renderer.scrolled
+function canTurnWithSwipe() {
+    return ready && !applyingAppearance && !reader.renderer.scrolled
         && (globalThis.visualViewport?.scale ?? 1) < 1.01
         && (!reader.isFixedLayout || reader.renderer.scrollWidth <= reader.renderer.clientWidth + 1)
+}
+
+function installPageSwipe(target, doc) {
+    let gesture
 
     target.addEventListener('touchstart', event => {
         const touch = event.touches[0]
         const element = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement
-        if (!canTurn() || event.touches.length !== 1 || doc.getSelection()?.isCollapsed === false
+        if (!canTurnWithSwipe() || event.touches.length !== 1 || doc.getSelection()?.isCollapsed === false
             || element?.closest('input, textarea, select, button, [contenteditable]:not([contenteditable="false"])')) {
             gesture = null
             return
@@ -431,7 +643,7 @@ function installPageSwipe(target, doc) {
     target.addEventListener('touchmove', event => {
         if (!gesture) return
         const touch = event.touches[0]
-        if (!canTurn() || event.touches.length !== 1 || touch.identifier !== gesture.id
+        if (!canTurnWithSwipe() || event.touches.length !== 1 || touch.identifier !== gesture.id
             || doc.getSelection()?.isCollapsed === false) {
             gesture = null
             return
@@ -452,7 +664,7 @@ function installPageSwipe(target, doc) {
     target.addEventListener('touchend', event => {
         const swipe = gesture
         gesture = null
-        if (!swipe?.axis || !canTurn() || event.touches.length
+        if (!swipe?.axis || !canTurnWithSwipe() || event.touches.length
             || doc.getSelection()?.isCollapsed === false) return
         const touch = Array.from(event.changedTouches).find(item => item.identifier === swipe.id)
         if (!touch) return
@@ -463,8 +675,8 @@ function installPageSwipe(target, doc) {
         const quickFlick = event.timeStamp - swipe.time < 160 && Math.abs(delta) >= 26
         if (Math.abs(delta) < threshold && !quickFlick) return
         if (event.cancelable) event.preventDefault()
-        const rtl = (reader.renderer.pageDirection ?? book.dir) === 'rtl'
-        const advance = swipe.axis === 'x' && rtl ? delta > 0 : delta < 0
+        const reversed = swipe.axis === 'x' ? pageIsRightToLeft() : reader.renderer.verticalInlineReversed
+        const advance = reversed ? delta > 0 : delta < 0
         const sweep = swipe.axis === 'x' ? (delta < 0 ? 'left' : 'right') : (delta < 0 ? 'up' : 'down')
         void window.reader.navigate(advance ? 'next' : 'previous', sweep)
     }, { passive: false })
@@ -472,17 +684,94 @@ function installPageSwipe(target, doc) {
     target.addEventListener('touchcancel', () => { gesture = null })
 }
 
+function installPageKeys(doc) {
+    doc.addEventListener('keydown', event => {
+        if (!ready || applyingAppearance || event.defaultPrevented || event.isComposing
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+            || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+        const element = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement
+        if (element?.isContentEditable || element?.closest('input, textarea, select, button')
+            || doc.getSelection()?.isCollapsed === false) return
+        event.preventDefault()
+        if (!event.repeat) post('page-arrow', { direction: event.key === 'ArrowRight' ? 'right' : 'left' })
+    })
+}
+
+function installFixedMagnification(target, doc) {
+    const renderer = reader.renderer
+    let touchDistance
+    let usingGestureEvent = false
+    let pointer
+
+    // Events from a scaled iframe use its own viewport coordinates.
+    const rendererPoint = (x, y) => {
+        const frame = doc.defaultView?.frameElement
+        if (!frame) return { x, y }
+        const rect = frame.getBoundingClientRect()
+        return { x: rect.left + x * rect.width / frame.clientWidth,
+            y: rect.top + y * rect.height / frame.clientHeight }
+    }
+
+    const gesturePoint = event => {
+        if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && (event.clientX || event.clientY)) {
+            return rendererPoint(event.clientX, event.clientY)
+        }
+        const bounds = renderer.getBoundingClientRect()
+        return pointer ?? { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 }
+    }
+
+    const measure = event => {
+        const [first, second] = event.touches
+        return {
+            distance: Math.hypot(first.screenX - second.screenX, first.screenY - second.screenY),
+            point: rendererPoint((first.clientX + second.clientX) / 2, (first.clientY + second.clientY) / 2),
+        }
+    }
+
+    const touchPinch = event => {
+        if (!ready || !event.isTrusted || event.touches.length !== 2) return
+        const { distance, point } = measure(event)
+        if (distance <= 0) return
+        if (event.cancelable) event.preventDefault()
+        if (touchDistance == null) {
+            usingGestureEvent = false
+            if (renderer.beginMagnifying(point)) touchDistance = distance
+        } else renderer.magnifyBy(distance / touchDistance, point)
+    }
+
+    const finish = () => {
+        if (touchDistance != null || usingGestureEvent) renderer.endMagnifying()
+        touchDistance = undefined
+        usingGestureEvent = false
+    }
+
+    for (const event of ['touchstart', 'touchmove']) target.addEventListener(event, touchPinch, { passive: false })
+    for (const event of ['touchend', 'touchcancel']) target.addEventListener(event, finish)
+
+    target.addEventListener('mousemove', event => {
+        if (event.isTrusted) pointer = rendererPoint(event.clientX, event.clientY)
+    }, { passive: true })
+
+    target.addEventListener('gesturestart', event => {
+        if (!ready || !event.isTrusted) return
+        event.preventDefault()
+        if (touchDistance == null) usingGestureEvent = renderer.beginMagnifying(gesturePoint(event))
+    })
+    target.addEventListener('gesturechange', event => {
+        if (!ready || !event.isTrusted) return
+        event.preventDefault()
+        if (usingGestureEvent) renderer.magnifyBy(event.scale, gesturePoint(event))
+    })
+    target.addEventListener('gestureend', event => { if (usingGestureEvent) finish() })
+}
+
 function setAppearance(options = {}) {
     pageTurnEffect = options.pageTurnEffect === 'instant' ? 'instant' : 'curl'
     const renderer = reader.renderer
     if (reader.isFixedLayout) {
         const zoom = { fitPage: 'fit-page', fitWidth: 'fit-width', actualSize: '1' }
-        renderer.setAttribute('zoom', zoom[options.fixedZoom] ?? 'fit-page')
-        const touchAction = options.fixedZoom === 'actualSize' ? 'auto' : 'pan-y pinch-zoom'
-        renderer.style.touchAction = touchAction
-        for (const { doc } of renderer.getContents()) {
-            if (doc) doc.documentElement.style.touchAction = touchAction
-        }
+        const preset = zoom[options.fixedZoom] ?? 'fit-page'
+        if (renderer.getAttribute('zoom') !== preset) renderer.setAttribute('zoom', preset)
         return
     }
 
@@ -535,7 +824,7 @@ async function reflowAppearance(options) {
     const anchor = lastLocation?.selector
     const before = navigationVersion
     applyingAppearance = true
-    userNavigation = false
+    scrollInputUntil = 0
     try {
         setAppearance(options)
         if (anchor && !reader.isFixedLayout) {
@@ -548,18 +837,18 @@ async function reflowAppearance(options) {
         }
     } finally {
         applyingAppearance = false
-        announceLocation(before !== navigationVersion && userNavigation && lastLocation?.selector !== anchor)
+        announceLocation(before !== navigationVersion && lastLocation?.selector !== anchor)
     }
 }
 
-async function openBook({ format, size, position, appearance, pageCurl }) {
+async function openBook({ format, size, position, appearance, pageCurl, revision, needsCover }) {
     try {
         nativePageCurl = pageCurl === true
-        const source = new PublicationBytes(size)
-        book = format === 'epub'
-            ? await openEPUB(source)
-            : await new MOBI({ unzlib: unzlibSync }).open(source)
-        if (!book.sections?.length) throw new Error('The publication contains no readable sections')
+        publicationRevision = revision
+        book = await loadPublication(format, size)
+        sectionsByResource = indexSections(section => String(section.id))
+        sectionsBySpine = indexSections(section => section.spineID)
+        chapters = chapterMappings(book)
         isolatePublication(book)
         reader = document.createElement('foliate-view')
         reader.addEventListener('external-link', event => {
@@ -572,57 +861,96 @@ async function openBook({ format, size, position, appearance, pageCurl }) {
         reader.addEventListener('relocate', ({ detail }) => {
             lastLocation = location(detail)
             progress = readingProgress(detail)
-            if (ready && !applyingAppearance) announceLocation(userNavigation)
+            if (ready && !applyingAppearance) announceLocation(!silentJumps.has(navigationVersion) && isReadingRelocation(detail.reason))
+            if (textMarks.length) redrawMarks()
         })
-        reader.addEventListener('link', prepareJump)
+        reader.addEventListener('link', event => {
+            event.preventDefault()
+            if (!ready) return
+            const { href } = event.detail
+            void queueNavigation(async () => {
+                await appearanceQueue.catch(() => {})
+                prepareJump()
+                await reader.goTo(href)
+            }).catch(() => {})
+        })
         reader.history.addEventListener('index-change', () => { if (ready) announceHistory() })
         reader.addEventListener('create-overlay', () => queueMicrotask(redrawMarks))
-        reader.addEventListener('draw-annotation', ({ detail: { draw, annotation, range } }) => {
-            if (!range?.toString || !Object.hasOwn(markColors, annotation.color)) return
-            if (annotation.quote && !normalizedQuote(range.toString()).startsWith(normalizedQuote(annotation.quote))) return
-            draw(Overlayer.highlight, { color: markColors[annotation.color] })
-        })
         reader.addEventListener('load', ({ detail: { doc, index } }) => {
-            if (reader.isFixedLayout) doc.documentElement.style.touchAction = reader.renderer.style.touchAction
+            if (reader.isFixedLayout) installFixedMagnification(doc, doc)
             installPageSwipe(doc, doc)
             installReadingTap(doc, doc)
+            installPageKeys(doc)
             doc.addEventListener('selectionchange', () => {
                 if (ready) post('selection', { location: textSelection(doc, index) })
             })
-            for (const event of ['pointerdown', 'touchstart', 'wheel', 'keydown']) {
-                doc.addEventListener(event, event => {
-                    if (event.isTrusted) startNavigation()
-                }, { passive: true })
-            }
+            installReadingScroll(doc)
         })
         document.body.append(reader)
         await reader.open(book)
+        if (reader.isFixedLayout) {
+            installFixedMagnification(reader.renderer, document)
+            reader.renderer.addEventListener('horizontal-overflow', ({ detail }) => {
+                post('horizontal-overflow', { horizontalOverflow: detail })
+            })
+        }
+        installReadingScroll(reader.renderer)
+        reader.renderer.addEventListener('scroll', () => {
+            // Keep the input alive while a touch scroll decelerates.
+            const now = performance.now()
+            if (now < scrollInputUntil) scrollInputUntil = Math.max(scrollInputUntil, now + 400)
+        })
         installPageSwipe(reader.renderer, document)
         installReadingTap(reader.renderer, document)
+        installPageKeys(document)
         setAppearance(appearance)
-        await reader.init({ lastLocation: position?.selector, showTextStart: true })
+        const anchor = position ? await resolveAnchor(position).catch(() => null) : null
+        let restored = false
+        if (anchor) {
+            const destination = await reader.goTo(navigationTarget(anchor))
+            restored = destination != null && lastLocation?.resource === String(book.sections[anchor.index].id)
+        }
+        if (!restored) {
+            const section = Number.isFinite(position?.sectionProgression) && !reader.isFixedLayout
+                ? anchorSection(position) : null
+            let approximate = section && await reader.goTo({ index: section.index, sectionProgression: position.sectionProgression })
+            if (!approximate && Number.isFinite(position?.progression))
+                approximate = await reader.goTo({ fraction: Math.max(0, Math.min(1, position.progression)) })
+            if (!approximate) await reader.init({ showTextStart: true })
+        }
         ready = true
         const pages = (book.pageList ?? []).filter(item => typeof item.href === 'string' && typeof item.label === 'string')
-            .map(item => ({ label: item.label, href: item.href }))
+            .map(item => ({ id: item.id, label: item.label, href: item.href }))
         post('opened', { toc: book.toc ?? [], pages, location: lastLocation, progress, fixed: reader.isFixedLayout,
+            restored,
             searchUnits: book.sections.length })
         announceHistory()
-        void sendPreview(book)
+        void publicationPreview(book, needsCover !== false).then(preview => {
+            if (Object.values(preview).some(Boolean)) post('preview', preview)
+        })
     } catch (error) {
         post('error', { message: String(error.message ?? error) })
     }
 }
 
-async function turnPage(direction) {
-    startNavigation()
-    if (direction === 'previous') await reader.prev()
-    else await reader.next()
+function turnPage(direction) {
+    return queueNavigation(async () => {
+        startNavigation()
+        if (direction === 'previous') await reader.prev()
+        else await reader.next()
+    })
+}
+
+function pageIsRightToLeft() {
+    return (reader.renderer.pageDirection ?? book.dir) === 'rtl'
 }
 
 function pageSweep(direction, input) {
     if (['left', 'right', 'up', 'down'].includes(input)) return input
-    if (reader.renderer.verticalWriting) return direction === 'next' ? 'up' : 'down'
-    const rtl = (reader.renderer.pageDirection ?? book.dir) === 'rtl'
+    if (reader.renderer.verticalWriting) {
+        return (direction === 'next') !== reader.renderer.verticalInlineReversed ? 'up' : 'down'
+    }
+    const rtl = pageIsRightToLeft()
     return (direction === 'next') !== rtl ? 'left' : 'right'
 }
 
@@ -630,7 +958,7 @@ function loadSearchChapter(index) {
     if (!Number.isSafeInteger(index) || !book.sections[index]) throw new Error('Invalid search chapter')
     if (searchChapter?.index === index) return searchChapter.promise
     const section = book.sections[index]
-    const promise = section.createDocument ? section.createDocument().then(chapterPassages) : Promise.resolve([])
+    const promise = section.createDocument ? section.createDocument().then(searchPassages) : Promise.resolve([])
     searchChapter = { index, promise }
     promise.catch(() => { if (searchChapter?.promise === promise) searchChapter = undefined })
     return promise
@@ -645,7 +973,18 @@ function clearIndexedSearch() {
 
 window.reader = {
     openBook,
+    validatePublication,
+    exportQuotes,
+    resetMagnification() { if (reader?.isFixedLayout) reader.renderer.resetMagnification() },
     speechSegments,
+    async turnWithArrow(right) {
+        if (!ready || applyingAppearance) return
+        const rtl = pageIsRightToLeft()
+        await window.reader.navigate(right !== rtl ? 'next' : 'previous')
+    },
+    async turnWithTrackpad(right) {
+        if (canTurnWithSwipe()) await window.reader.turnWithArrow(right)
+    },
     async selectionText(cfi) {
         if (!ready || typeof cfi !== 'string') return null
         const resolved = await reader.resolveNavigation(cfi)
@@ -653,18 +992,33 @@ window.reader = {
         const content = reader.renderer.getContents().find(item => item.index === resolved.index)
         return (content?.doc ? resolved.anchor(content.doc)?.toString() : null) ?? null
     },
-    async setMarks(values) {
+    setMarks(values) {
         if (!ready) return
-        const marks = values.filter(item => typeof item.location?.selector === 'string'
-            && Object.hasOwn(markColors, item.color)).map(item => ({
-            value: item.location.selector, quote: item.location.quote, color: item.color,
-        }))
-        const retained = new Set(marks.map(mark => mark.value))
-        for (const mark of textMarks) {
-            if (!retained.has(mark.value)) await reader.deleteAnnotation(mark).catch(() => {})
-        }
-        textMarks = marks
+        textMarks = values.filter(item => item.location && Object.hasOwn(markColors, item.color))
         redrawMarks()
+    },
+    async goToAnchor(position, reading) {
+        if (!ready) return null
+        const ticket = ++anchorTicket
+        const before = navigationVersion
+        await appearanceQueue.catch(() => {})
+        const target = await resolveAnchor(position).catch(() => null)
+        if (ticket !== anchorTicket || before !== navigationVersion) return false
+        if (!target) return null
+        return queueNavigation(async () => {
+            if (ticket !== anchorTicket || before !== navigationVersion) return false
+            prepareJump()
+            const navigating = navigationVersion
+            if (!reading) silentJumps.add(navigating)
+            try {
+                const result = await reader.goTo(navigationTarget(target))
+                if (ticket !== anchorTicket || navigating !== navigationVersion) return false
+                if (!result || lastLocation?.resource !== String(book.sections[target.index].id)) return null
+                return lastLocation
+            } finally {
+                silentJumps.delete(navigating)
+            }
+        })
     },
     async navigate(direction, value) {
         if (!ready) return
@@ -678,12 +1032,14 @@ window.reader = {
             } else await turnPage(direction)
             return
         }
-        if (direction === 'location' || direction === 'fraction') prepareJump()
-        else startNavigation()
-        if (direction === 'back') reader.history.back()
-        else if (direction === 'forward') reader.history.forward()
-        else if (direction === 'fraction' && Number.isFinite(value)) await reader.goToFraction(Math.max(0, Math.min(1, value)))
-        else if (direction === 'location') await reader.goTo(value)
+        return queueNavigation(async () => {
+            prepareJump()
+            if (direction === 'back') await reader.goThroughHistory(-1)
+            else if (direction === 'forward') await reader.goThroughHistory(1)
+            else if (direction === 'fraction' && Number.isFinite(value)) {
+                await reader.goToFraction(Math.max(0, Math.min(1, value)))
+            } else if (direction === 'location') await reader.goTo(value)
+        })
     },
     async commitPageTurn(direction, animated) {
         if (!ready || !['next', 'previous'].includes(direction)) return false
@@ -707,29 +1063,56 @@ window.reader = {
         }
         return { passages, done: start + passages.length >= chapter.length }
     },
-    clearIndexedSearch,
+    clearIndexedSearch() {
+        anchorTicket++
+        clearIndexedSearch()
+    },
     async goToIndexedSearchHit(index, passage, offset, length, match) {
         if (!ready) return false
+        const ticket = ++anchorTicket
+        const before = navigationVersion
         await appearanceQueue.catch(() => {})
         const chapter = await loadSearchChapter(index)
-        const target = chapter[passage]
-        const range = passageRange(target, offset, length)
-        if (!range || target.text.slice(offset, offset + length) !== match) return false
-        clearIndexedSearch()
-        reader.clearSearch()
-        const selector = reader.getCFI(index, range)
-        prepareJump()
-        const destination = await reader.goTo(selector)
-        const page = reader.renderer.getContents().find(item => item.index === index && item.overlayer)
-        if (destination && page?.doc) {
-            const anchor = destination.anchor?.(page.doc)
-            if (anchor) {
-                const key = 'foliate-search:reader-index'
-                page.overlayer.add(key, anchor, Overlayer.outline)
-                indexedSearchOverlay = { key, overlayer: page.overlayer }
+        if (ticket !== anchorTicket || before !== navigationVersion) return 'superseded'
+        if (!indexedPassageRange(chapter, passage, offset, length, match)) return false
+        return queueNavigation(async () => {
+            if (ticket !== anchorTicket || before !== navigationVersion) return 'superseded'
+            clearIndexedSearch()
+            reader.clearSearch()
+            const origin = lastLocation
+            prepareJump()
+            const navigating = navigationVersion
+            const isCurrent = () => ticket === anchorTicket && navigating === navigationVersion
+            let renderedHit
+            silentJumps.add(navigating)
+            try {
+                await reader.renderer.goTo({
+                    index,
+                    anchor: doc => {
+                        if (!isCurrent() || !doc) return null
+                        renderedHit = indexedPassageRange(searchPassages(doc), passage, offset, length, match)
+                        return renderedHit?.range ?? null
+                    },
+                })
+                if (!isCurrent()) return 'superseded'
+                const page = reader.renderer.getContents().find(item => item.index === index)
+                if (!renderedHit || page?.doc !== renderedHit.range.startContainer.ownerDocument) {
+                    const previous = origin?.selector && reader.resolveNavigation(navigationTarget(origin))
+                    if (previous) await reader.renderer.goTo(previous)
+                    return isCurrent() ? false : 'superseded'
+                }
+                if (page.overlayer) {
+                    const key = 'foliate-search:reader-index'
+                    page.overlayer.add(key, renderedHit.geometry, Overlayer.outline)
+                    indexedSearchOverlay = { key, overlayer: page.overlayer }
+                }
+                reader.history.pushState(reader.getCFI(index, renderedHit.range))
+                announceLocation(true)
+                return true
+            } finally {
+                silentJumps.delete(navigating)
             }
-        }
-        return Boolean(destination)
+        })
     },
     style(options) {
         const apply = () => reflowAppearance(options)

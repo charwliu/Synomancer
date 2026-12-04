@@ -6,13 +6,18 @@ final class ReaderReadingPositionWriter {
     private struct Pending {
         let id: UUID
         let location: ReaderLocation
+        let basis: ReaderPositionBasis?
+        let statusObservation: ReaderStatusObservation?
         let task: Task<Void, Never>
     }
 
     private var pending: [String: Pending] = [:]
 
-    func schedule(bookID: String, location: ReaderLocation, write: @escaping @MainActor () async -> Void) {
-        if pending[bookID]?.location == location { return }
+    func schedule(bookID: String, location: ReaderLocation, basis: ReaderPositionBasis? = nil,
+                  statusObservation: ReaderStatusObservation? = nil,
+                  write: @escaping @MainActor () async -> Void) {
+        if let queued = pending[bookID], queued.location == location, queued.basis == basis,
+           queued.statusObservation == statusObservation { return }
         pending[bookID]?.task.cancel()
         let id = UUID()
         let task = Task {
@@ -25,7 +30,7 @@ final class ReaderReadingPositionWriter {
             } catch { return }
             await write()
         }
-        pending[bookID] = Pending(id: id, location: location, task: task)
+        pending[bookID] = Pending(id: id, location: location, basis: basis, statusObservation: statusObservation, task: task)
     }
 
     func cancelPending() {

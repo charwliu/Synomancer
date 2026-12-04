@@ -85,8 +85,73 @@ struct ReaderPDFJumpHistory {
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
+    private final class LinkDelegate: NSObject, PDFViewDelegate {
+        nonisolated func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
+            guard let view = sender as? ReaderPDFNavigationView, Thread.isMainThread else { return }
+            MainActor.assumeIsolated { view.openWebLink(url) }
+        }
+    }
+
     var followInternalLink: ((PDFDestination) -> Void)?
+    var openExternalLink: ((URL) -> Void)?
+    var translateSelection: (() -> Void)?
+    private(set) var fitMode: ReaderPDFFitMode?
+    private var fitNeedsUpdate = false
+    private(set) var isFitting = false
+    // PDFView implements the scale-factor delegate selector itself and forwards it to its delegate.
+    private let linkDelegate = LinkDelegate()
     private var isAppNavigation = false
+    #if os(iOS)
+    private weak var observedPinch: UIPinchGestureRecognizer?
+    private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
+    #endif
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        delegate = linkDelegate
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        delegate = linkDelegate
+    }
+
+    private var offersSelectionTranslation: Bool {
+        guard translateSelection != nil, let document, !document.isLocked, document.allowsCopying,
+              let text = currentSelection?.string else { return false }
+        return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    #if os(macOS)
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard offersSelectionTranslation, let menu,
+              let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) })
+        else { return menu }
+        command.action = #selector(translateSelectedPDFText)
+        command.target = self
+        return menu
+    }
+    #elseif os(iOS)
+    func updateSelectionMenu(_ builder: any UIMenuBuilder) {
+        guard builder.system == .context, offersSelectionTranslation else { return }
+        builder.replaceChildren(ofMenu: .lookup) { children in
+            children.map { element in
+                guard let command = element as? UICommand,
+                      ReaderPDFTranslation.isSystemTranslationTitle(command.title) else { return element }
+                let action = UIAction(title: command.title, image: command.image) { [weak self] _ in
+                    self?.translateSelectedPDFText()
+                }
+                action.attributes = command.attributes
+                return action
+            }
+        }
+    }
+    #endif
+
+    @objc private func translateSelectedPDFText() {
+        if offersSelectionTranslation { translateSelection?() }
+    }
 
     func prepareNavigation(_ update: () -> Void) {
         let previous = isAppNavigation
@@ -95,14 +160,113 @@ final class ReaderPDFNavigationView: PDFView {
         update()
     }
 
+    func fit(_ mode: ReaderPDFFitMode) {
+        fitMode = mode
+        if mode == .page, let page = currentPage { go(toReaderPage: page) }
+        else { refreshFit() }
+    }
+
+    func beginManualZoom() { fitMode = nil }
+
+    func requestFitUpdate() {
+        guard fitMode != nil, !fitNeedsUpdate, !isFitting else { return }
+        fitNeedsUpdate = true
+        Task { [weak self] in
+            guard let self else { return }
+            fitNeedsUpdate = false
+            refreshFit()
+        }
+    }
+
+    func refreshFit() {
+        guard !isFitting, let page = currentPage, let scale = fittedScale(for: page) else { return }
+        guard autoScales || abs(scale - scaleFactor) > 0.0001 else { return }
+        isFitting = true
+        defer { isFitting = false }
+        let destination = currentDestination
+        prepareNavigation {
+            autoScales = false
+            scaleFactor = scale
+            if currentPage !== page {
+                if let destination, destination.page === page {
+                    go(to: PDFDestination(page: page, at: destination.point))
+                }
+                if currentPage !== page { go(to: page) }
+            }
+        }
+    }
+
+    func go(toReaderPage page: PDFPage) {
+        guard !isFitting, let scale = fittedScale(for: page) else {
+            prepareNavigation { go(to: page) }
+            return
+        }
+        isFitting = true
+        defer { isFitting = false }
+        prepareNavigation {
+            if autoScales || abs(scale - scaleFactor) > 0.0001 {
+                autoScales = false
+                scaleFactor = scale
+            }
+            go(to: page)
+        }
+    }
+
+    private func fittedScale(for page: PDFPage) -> CGFloat? {
+        guard let factor = fitMode?.factor(current: scaleFactor, row: rowSize(for: page), viewport: fitViewportSize)
+        else { return nil }
+        return min(maxScaleFactor, max(minScaleFactor, factor))
+    }
+
+    private var fitViewportSize: CGSize {
+        #if os(macOS)
+        if let clip = scrollView?.contentView { return convert(clip.bounds, from: clip).size }
+        #else
+        if let scrollView { return convert(scrollView.bounds, from: scrollView).size }
+        #endif
+        return bounds.size
+    }
+
+    override func zoomIn(_ sender: Any?) {
+        beginManualZoom()
+        super.zoomIn(sender)
+    }
+
+    override func zoomOut(_ sender: Any?) {
+        beginManualZoom()
+        super.zoomOut(sender)
+    }
+
     override func perform(_ action: PDFAction) {
-        if let link = action as? PDFActionGoTo, follow(link.destination) { return }
-        super.perform(action)
+        switch action {
+        case let link as PDFActionGoTo:
+            go(to: link.destination)
+        case let link as PDFActionURL:
+            openWebLink(link.url)
+        case let named as PDFActionNamed:
+            switch named.name {
+            case .nextPage, .previousPage, .firstPage, .lastPage, .goBack, .goForward, .zoomIn, .zoomOut:
+                // Recreate the permitted navigation action without carrying a document's chained actions.
+                if named.name == .zoomIn || named.name == .zoomOut { beginManualZoom() }
+                super.perform(PDFActionNamed(name: named.name))
+            default:
+                break
+            }
+        default:
+            break
+        }
     }
 
     override func go(to destination: PDFDestination) {
+        guard let document, let target = destination.page, target.document === document,
+              (0..<document.pageCount).contains(document.index(for: target)) else { return }
         if follow(destination) { return }
         super.go(to: destination)
+    }
+
+    private func openWebLink(_ url: URL?) {
+        guard !isAppNavigation, let url, ReaderExternalLink.isWebURL(url) else { return }
+        openExternalLink?(url)
     }
 
     func scrollPosition(fingerprint: String) -> ReaderPDFJumpHistory.Viewport.ScrollPosition? {
@@ -132,11 +296,56 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
+
+    override func layout() {
+        super.layout()
+        requestFitUpdate()
+    }
     #else
-    private var scrollView: UIScrollView? {
+    var hasScrollMomentum: Bool { enclosingScrollView(where: { $0.isDecelerating }) != nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        requestFitUpdate()
+        let pinch = scrollView?.pinchGestureRecognizer
+        guard observedPinch !== pinch else { return }
+        observedPinch?.removeTarget(self, action: #selector(keepPinchZoom(_:)))
+        pinchStart = nil
+        observedPinch = pinch
+        pinch?.addTarget(self, action: #selector(keepPinchZoom(_:)))
+    }
+
+    @objc private func keepPinchZoom(_ pinch: UIPinchGestureRecognizer) {
+        switch pinch.state {
+        case .began:
+            pinchStart = (scaleFactor, pinch.scale)
+            beginManualZoom()
+            autoScales = false
+        case .ended:
+            guard let start = pinchStart, start.gestureScale > 0 else { return }
+            pinchStart = nil
+            let scale = start.pageScale * pinch.scale / start.gestureScale
+            let document = document
+            // Commit the final scale after the native recognizer finishes updating PDFView.
+            Task { [weak self, weak pinch] in
+                guard let self, let pinch, observedPinch === pinch,
+                      self.document === document,
+                      pinch.state == .possible || pinch.state == .ended else { return }
+                scaleFactor = min(maxScaleFactor, max(minScaleFactor, scale))
+            }
+        case .cancelled, .failed:
+            pinchStart = nil
+        default:
+            break
+        }
+    }
+
+    private var scrollView: UIScrollView? { enclosingScrollView(where: { _ in true }) }
+
+    private func enclosingScrollView(where matches: (UIScrollView) -> Bool) -> UIScrollView? {
         var view = documentView
         while let current = view, current !== self {
-            if let scroll = current as? UIScrollView { return scroll }
+            if let scroll = current as? UIScrollView, matches(scroll) { return scroll }
             view = current.superview
         }
         return nil

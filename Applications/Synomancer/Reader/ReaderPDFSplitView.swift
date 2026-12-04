@@ -27,6 +27,7 @@ struct ReaderPDFPaneContext {
 
 extension EnvironmentValues {
     @Entry var readerPDFPane: ReaderPDFPaneContext? = nil
+    @Entry var readerPDFComparisonMenu: AnyView? = nil
 }
 
 struct ReaderPDFSplitView: View {
@@ -35,7 +36,7 @@ struct ReaderPDFSplitView: View {
     let positionWriter: ReaderReadingPositionWriter
     let setComparison: (ReaderBook?) -> Void
     @Environment(\.readerTabIsActive) private var isTabActive
-    @Environment(\.readerControls) private var controls
+    @Environment(\.readerTabBar) private var tabBar
     @State private var focus = ReaderPDFSplitFocus()
     @State private var choosingPDF = false
     @State private var search = ""
@@ -58,44 +59,46 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
-        HSplitView {
-            pane(.primary, bookID: tab.id, title: tab.title)
-            if let comparison {
-                pane(.comparison, bookID: comparison.id, title: comparison.title)
-            }
-        }
-        .toolbar {
-            if isTabActive && controls?.hidden != true {
-                ToolbarItem {
-                    Menu("Compare PDFs", systemImage: "rectangle.split.2x1") {
-                        Button("Open Same PDF Side by Side") {
-                            guard let book = books.first(where: { $0.id == tab.id }) else { return }
-                            comparisonStart = primaryPosition
-                            setComparison(book)
-                        }
-                        .disabled(comparison?.id == tab.id)
-                        Button("Choose Another PDF…") {
-                            search = ""
-                            choosingPDF = true
-                        }
-                        if comparison != nil {
-                            Divider()
-                            Button(focus.side == .primary ? "Focus Right Pane" : "Focus Left Pane") {
-                                focus.select(focus.side == .primary ? .comparison : .primary)
-                            }
-                            Button("Close Right Pane", systemImage: "rectangle.righthalf.inset.filled") {
-                                setComparison(nil)
-                            }
-                        }
-                    }
+        VStack(spacing: 0) {
+            if comparison != nil, let tabBar { tabBar }
+            HSplitView {
+                pane(.primary, bookID: tab.id, title: tab.title)
+                if let comparison {
+                    pane(.comparison, bookID: comparison.id, title: comparison.title)
                 }
             }
+            .environment(\.readerTabBar, comparison == nil ? tabBar : nil)
+            .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         }
         .sheet(isPresented: $choosingPDF) { chooser }
         .onChange(of: isTabActive) { _, active in if !active { choosingPDF = false } }
         .onChange(of: tab.comparisonID) { _, id in
             comparisonPosition = nil
             if id == nil { focus.select(.primary) }
+        }
+    }
+
+    private var comparisonMenu: some View {
+        Menu("Compare PDFs", systemImage: "rectangle.split.2x1") {
+            Button("Open Same PDF Side by Side") {
+                guard let book = books.first(where: { $0.id == tab.id }) else { return }
+                comparisonStart = primaryPosition
+                setComparison(book)
+            }
+            .disabled(comparison?.id == tab.id)
+            Button("Choose Another PDF…") {
+                search = ""
+                choosingPDF = true
+            }
+            if comparison != nil {
+                Divider()
+                Button(focus.side == .primary ? "Focus Right Pane" : "Focus Left Pane") {
+                    focus.select(focus.side == .primary ? .comparison : .primary)
+                }
+                Button("Close Right Pane", systemImage: "rectangle.righthalf.inset.filled") {
+                    setComparison(nil)
+                }
+            }
         }
     }
 

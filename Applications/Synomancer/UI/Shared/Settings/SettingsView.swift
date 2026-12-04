@@ -36,7 +36,7 @@ struct SettingsView: View {
     @State private var selectedTab = SettingsTab.general
 
     private enum SettingsTab: Hashable {
-        case general, models, openAI, gemini, speech, localAPI
+        case general, library, models, openAI, gemini, speech, localAPI
     }
 
     var body: some View {
@@ -58,6 +58,9 @@ struct SettingsView: View {
             TabView(selection: $selectedTab) {
                 generalSettings
                     .tabItem { Label("General", systemImage: "gearshape") }.tag(SettingsTab.general)
+                Form { ReaderCloudSettingsView() }
+                    .formStyle(.grouped)
+                    .tabItem { Label("Library", systemImage: "books.vertical") }.tag(SettingsTab.library)
                 modelSettings
                     .tabItem { Label("Models", systemImage: "cpu") }.tag(SettingsTab.models)
                 Form { OpenAISettings(refreshModels: refreshModels, state: openAISettings) }

@@ -19,16 +19,18 @@ final class ReaderCloudController {
     private(set) var enabled = UserDefaults.standard.bool(forKey: enabledKey)
     private(set) var isSyncing = false
     private(set) var status: String?
-    private(set) var lastSuccess: Date?
     private(set) var libraryRevision = UUID()
-    private(set) var downloading: Set<String> = []
+    private(set) var progressRevision = UUID()
+    var downloading: Set<String> { Set(downloadTasks.keys.map(\.bookID)) }
     private var session: ReaderCloudSession?
     private var connectionTask: Task<Void, Never>?
     private var scheduled: Task<Void, Never>?
+    private var retryDelay: TimeInterval = 2
+    private var retryNotBefore: ContinuousClock.Instant?
     private var generation = UUID()
     private var accountObserver: (any NSObjectProtocol)?
     private var connecting: Task<ReaderCloudSession, Error>?
-    private var downloadTasks: [String: Task<URL, Error>] = [:]
+    private var downloadTasks: [ReaderBookGeneration: Task<URL, Error>] = [:]
     private var revisionDownloads: [String: Task<URL, Error>] = [:]
     private(set) var downloadingRevisions: Set<String> = []
 
@@ -43,7 +45,7 @@ final class ReaderCloudController {
                 }
             }
         }
-        if enabled { requestSync() }
+        if enabled { syncNow() }
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -53,22 +55,27 @@ final class ReaderCloudController {
         status = nil
         if enabled {
             restore()
-            syncNow()
         } else {
             disconnect()
         }
     }
 
     func requestSync() {
+        progressRevision = UUID()
         guard enabled else { return }
-        scheduled?.cancel()
         if connectionTask != nil {
             needsAnotherPass = true
             return
         }
+        let debounce = ContinuousClock.now + .milliseconds(700)
+        scheduleSync(at: max(debounce, retryNotBefore ?? debounce))
+    }
+
+    private func scheduleSync(at deadline: ContinuousClock.Instant) {
+        scheduled?.cancel()
         scheduled = Task {
             do {
-                try await Task.sleep(for: .milliseconds(700))
+                try await Task.sleep(until: deadline)
                 try Task.checkCancellation()
                 syncNow()
             } catch {}
@@ -79,50 +86,79 @@ final class ReaderCloudController {
 
     func syncNow() {
         guard enabled, connectionTask == nil else { return }
+        if let deadline = retryNotBefore, deadline > .now {
+            scheduleSync(at: deadline)
+            return
+        }
         scheduled?.cancel()
         scheduled = nil
         isSyncing = true
         status = nil
         let token = generation
         connectionTask = Task {
+            var nextLegacyAssetAttempt: Date?
             do {
                 let session = try await sessionForAccount(token)
-                let sentAll = try await session.synchronize()
+                let result = try await session.synchronize()
                 guard generation == token else { return }
-                if sentAll {
-                    lastSuccess = Date()
-                } else {
+                if retryNotBefore.map({ $0 <= .now }) ?? true { resetRetry() }
+                if result.cleanupPending {
+                    needsAnotherPass = true
+                } else if !result.complete, status == nil {
                     status = String(localized: "Some library changes are waiting to synchronize.")
                 }
+                if result.continueOriginalUploads { needsAnotherPass = true }
+                nextLegacyAssetAttempt = result.nextLegacyAssetAttempt
             } catch {
                 guard generation == token else { return }
                 status = error.localizedDescription
+                recordRetry(for: error)
             }
             guard generation == token else { return }
+            progressRevision = UUID()
             isSyncing = false
             connectionTask = nil
             if needsAnotherPass {
                 needsAnotherPass = false
                 requestSync()
+            } else if let deadline = retryNotBefore {
+                scheduleSync(at: deadline)
+            } else if let nextLegacyAssetAttempt {
+                let wait = max(0.7, nextLegacyAssetAttempt.timeIntervalSinceNow)
+                scheduleSync(at: .now + .seconds(wait))
             }
         }
+    }
+
+    private func recordRetry(for error: Error) {
+        guard let wait = ReaderCloudRetry.delay(for: error, minimum: retryDelay) else {
+            resetRetry()
+            return
+        }
+        let deadline = ContinuousClock.now + .seconds(wait)
+        retryNotBefore = max(retryNotBefore ?? deadline, deadline)
+        retryDelay = min(retryDelay * 2, 60)
+    }
+
+    private func resetRetry() {
+        retryNotBefore = nil
+        retryDelay = 2
     }
 
     func file(for book: ReaderBook) async throws -> URL {
         do { return try await ReaderLibrary.shared.file(for: book) }
         catch ReaderFailure.missingBook where enabled {
-            if let pending = downloadTasks[book.id] { return try await pending.value }
-            downloading.insert(book.id)
+            let scope = book.generation
+            if let pending = downloadTasks[scope] { return try await pending.value }
             let token = generation
             let task = Task {
                 let session = try await sessionForAccount(token)
                 return try await session.download(book)
             }
-            downloadTasks[book.id] = task
+            downloadTasks[scope] = task
             defer {
                 if token == generation {
-                    downloading.remove(book.id)
-                    downloadTasks.removeValue(forKey: book.id)
+                    downloadTasks.removeValue(forKey: scope)
                 }
             }
             let result = try await task.value
@@ -134,25 +170,37 @@ final class ReaderCloudController {
     func file(for revision: ReaderPDFRevision, library: ReaderLibrary) async throws -> URL {
         do { return try await library.file(for: revision) }
         catch ReaderFailure.missingBook where enabled {
-            if let pending = revisionDownloads[revision.id] { return try await pending.value }
-            downloadingRevisions.insert(revision.id)
-            let token = generation
-            let task = Task {
-                let session = try await sessionForAccount(token)
-                return try await session.download(revision)
-            }
-            revisionDownloads[revision.id] = task
-            defer {
-                if token == generation {
-                    downloadingRevisions.remove(revision.id)
-                    revisionDownloads.removeValue(forKey: revision.id)
-                }
-            }
-            let result = try await task.value
-            guard token == generation else { throw ReaderFailure.cloudAccountChanged }
-            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-            return result
+            return try await downloadRevision(revision.id) { try await $0.download(revision) }
         }
+    }
+
+    func file(for edition: ReaderDerivedEPUB, library: ReaderLibrary) async throws -> URL {
+        do { return try await library.file(for: edition) }
+        catch ReaderFailure.missingBook where enabled {
+            return try await downloadRevision(edition.id) { try await $0.download(edition) }
+        }
+    }
+
+    private func downloadRevision(_ id: String, download: @escaping @MainActor (ReaderCloudSession) async throws -> URL)
+        async throws -> URL {
+        if let pending = revisionDownloads[id] { return try await pending.value }
+        downloadingRevisions.insert(id)
+        let token = generation
+        let task = Task {
+            let session = try await sessionForAccount(token)
+            return try await download(session)
+        }
+        revisionDownloads[id] = task
+        defer {
+            if token == generation {
+                downloadingRevisions.remove(id)
+                revisionDownloads.removeValue(forKey: id)
+            }
+        }
+        let result = try await task.value
+        guard token == generation else { throw ReaderFailure.cloudAccountChanged }
+        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        return result
     }
 
     func downloadForOfflineReading(_ book: ReaderBook) async throws {
@@ -160,6 +208,10 @@ final class ReaderCloudController {
         let library = try await ReaderLibrary.shared.currentLibrary()
         _ = try await file(for: book)
         guard token == generation else { throw ReaderFailure.cloudAccountChanged }
+        if let id = book.epubRevisionID {
+            guard let edition = try await library.derivedEPUB(id, for: book.generation) else { throw ReaderFailure.cloudFileNotReady }
+            _ = try await file(for: edition, library: library)
+        }
         if let id = book.pdfRevisionID {
             guard let revision = try await library.pdfRevision(id, for: book.id) else {
                 throw ReaderFailure.cloudFileNotReady
@@ -175,20 +227,21 @@ final class ReaderCloudController {
         let snapshot = try await library.freezeBackup()
         let package = try await ReaderBackupArchive.create(from: snapshot) { [weak self] file, destination in
             guard let self else { throw CancellationError() }
-            try await self.downloadBackupFile(file, to: destination, token: token, revision: revision)
+            try await self.downloadBackupFile(file, scopes: snapshot.catalog.scopes(for: file),
+                                              to: destination, token: token, revision: revision)
         }
         guard try await library.backupIsForCurrentLibrary(snapshot), generation == token, libraryRevision == revision
         else { throw ReaderFailure.cloudAccountChanged }
         return package
     }
 
-    private func downloadBackupFile(_ file: ReaderFileIdentity, to destination: URL, token: UUID, revision: UUID)
-        async throws {
+    private func downloadBackupFile(_ file: ReaderFileIdentity, scopes: [ReaderBookGeneration], to destination: URL,
+                                    token: UUID, revision: UUID) async throws {
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
         guard enabled else { throw ReaderFailure.missingBook }
         let session = try await sessionForAccount(token)
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
-        try await session.downloadBackupFile(file, to: destination)
+        try await session.downloadBackupFile(file, scopes: scopes, to: destination)
         guard generation == token, libraryRevision == revision else { throw ReaderFailure.cloudAccountChanged }
     }
 
@@ -207,11 +260,13 @@ final class ReaderCloudController {
         try checkEntitlement()
         let container = CKContainer(identifier: Self.containerIdentifier)
         let accountStatus = try await container.accountStatus()
+        if accountStatus == .temporarilyUnavailable { throw CKError(.accountTemporarilyUnavailable) }
         guard accountStatus == .available else {
             if accountStatus == .noAccount || accountStatus == .restricted,
                token == generation, await ReaderLibrary.shared.activeCloudPartition() != nil {
                 await ReaderLibrary.shared.detachCloudPartition()
                 libraryRevision = UUID()
+                progressRevision = UUID()
                 NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
             }
             throw ReaderFailure.unavailableCloudAccount
@@ -225,6 +280,7 @@ final class ReaderCloudController {
         guard generation == token, enabled, !Task.isCancelled else { throw ReaderFailure.cloudAccountChanged }
         if previous != key {
             libraryRevision = UUID()
+            progressRevision = UUID()
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         }
         #if os(macOS)
@@ -245,7 +301,15 @@ final class ReaderCloudController {
         guard token == generation else { return }
         switch event {
         case .libraryChanged:
+            progressRevision = UUID()
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+        case .progressChanged:
+            progressRevision = UUID()
+        case .legacyAssetQueued:
+            requestSync()
+        case .catalogRetryNeeded(let error):
+            if ReaderCloudRetry.delay(for: error, minimum: 0) != nil { recordRetry(for: error) }
+            requestSync()
         case .report(let description):
             status = description
         case .accountChanged:
@@ -255,8 +319,10 @@ final class ReaderCloudController {
 
     private func accountChanged() async {
         disconnect()
+        status = nil
         await ReaderLibrary.shared.detachCloudPartition()
         libraryRevision = UUID()
+        progressRevision = UUID()
         NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
         if enabled { requestSync() }
     }
@@ -274,9 +340,8 @@ final class ReaderCloudController {
         for task in revisionDownloads.values { task.cancel() }
         revisionDownloads.removeAll()
         needsAnotherPass = false
+        resetRetry()
         isSyncing = false
-        lastSuccess = nil
-        downloading = []
         downloadingRevisions = []
         if let session {
             self.session = nil

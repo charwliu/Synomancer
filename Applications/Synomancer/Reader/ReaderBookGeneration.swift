@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct ReaderBookGeneration: Codable, Equatable, Hashable, Sendable {
     let bookID: String
@@ -21,16 +22,88 @@ struct ReaderBookClosure: Codable, Equatable, Sendable {
     var id: String { scope.key }
 }
 
+struct ReaderLegacyCloudAsset: Equatable, Sendable {
+    let bookID: String
+    let file: ReaderFileIdentity
+
+    var scope: ReaderBookGeneration { .init(bookID: bookID, number: 0) }
+}
+
 struct ReaderRecoveredMark: Sendable {
     let scope: ReaderBookGeneration
     let kind: ReaderRecordKind
     let id: String
     let payload: Data
+    let bookTitle: String?
+}
+
+struct ReaderRecoveredNote: Identifiable, Sendable {
+    let scope: ReaderBookGeneration
+    let kind: ReaderRecordKind
+    let recordID: String
+    let bookTitle: String
+    let reference: String?
+    let quote: String?
+    let note: String?
+
+    var id: String { "\(scope.key):\(kind.rawValue):\(recordID)" }
+
+    init(_ mark: ReaderRecoveredMark) throws {
+        scope = mark.scope
+        kind = mark.kind
+        recordID = mark.id
+        bookTitle = mark.bookTitle ?? String(localized: "Deleted Book")
+        let decoder = JSONDecoder()
+        switch mark.kind {
+        case .pdfMark:
+            let pdf = try decoder.decode(ReaderPDFMark.self, from: mark.payload)
+            reference = String(localized: "\(pdf.kind.name) · Page \(pdf.pageIndex + 1)")
+            quote = pdf.kind.hasEditableText ? nil : pdf.contents
+            note = pdf.kind.hasEditableText ? pdf.contents : nil
+        case .textMark:
+            let text = try decoder.decode(ReaderTextMark.self, from: mark.payload)
+            reference = text.location.mayHaveTruncatedQuote ? String(localized: "Saved excerpt only") : nil
+            quote = text.location.quote
+            note = text.note
+        default:
+            throw ReaderFailure.invalidCloudData
+        }
+    }
+}
+
+/// Keeps a closed generation's files available until its last reader releases them.
+final class ReaderReadingLease: Sendable {
+    private static let openBooks = Mutex<[URL: [ReaderBookGeneration: Int]]>([:])
+    private let root: URL
+    private let scope: ReaderBookGeneration
+    private let library: ReaderLibrary
+
+    init(root: URL, scope: ReaderBookGeneration, library: ReaderLibrary) {
+        self.root = root
+        self.scope = scope
+        self.library = library
+        Self.openBooks.withLock { $0[root, default: [:]][scope, default: 0] += 1 }
+    }
+
+    deinit {
+        Self.openBooks.withLock { books in
+            guard let count = books[root]?[scope] else { return }
+            if count == 1 { books[root]?[scope] = nil }
+            else { books[root]?[scope] = count - 1 }
+            if books[root]?.isEmpty == true { books[root] = nil }
+        }
+        let library = library
+        Task { try? await library.drainClosedFileCleanup() }
+    }
+
+    static func withOpenBooks<Value>(in root: URL, _ body: (Set<ReaderBookGeneration>) throws -> Value) rethrows -> Value {
+        try openBooks.withLock { books in try body(Set(books[root]?.keys.map { $0 } ?? [])) }
+    }
 }
 
 struct ReaderClosedFile: Sendable {
     enum Kind: String {
-        case original, revision, recognition
+        case original, revision, derivedEPUB, recognition, pendingPDFEdit
     }
 
     let kind: Kind
@@ -41,7 +114,9 @@ struct ReaderClosedFile: Sendable {
         switch kind {
         case .original: "Books"
         case .revision: "PDF Revisions"
+        case .derivedEPUB: ReaderDerivedEPUB.directory
         case .recognition: "PDF Recognition"
+        case .pendingPDFEdit: ReaderPendingPDFEdit.directory
         }
     }
 }
@@ -54,7 +129,7 @@ extension ReaderPendingChange {
         case .book:
             let fields = try payload.map { try JSONDecoder().decode(ScopeFields.self, from: $0) }
             return .init(bookID: id, number: fields?.libraryGeneration ?? 0)
-        case .membership, .bookmark, .pdfMark, .textMark, .pdfRevision:
+        case .membership, .bookmark, .pdfMark, .textMark, .pdfRevision, .epubRevision:
             guard let payload else { return nil }
             let fields = try JSONDecoder().decode(ScopeFields.self, from: payload)
             guard let bookID = fields.bookID else { throw ReaderFailure.invalidCloudData }

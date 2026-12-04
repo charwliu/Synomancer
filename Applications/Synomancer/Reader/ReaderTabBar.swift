@@ -2,7 +2,29 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var readerTabIsActive = true
+    @Entry var readerTabBar: ReaderTabBar? = nil
+    @Entry var readerBookToolbar: ReaderBookToolbar? = nil
     @Entry var readerPDFRevisionWrites: ReaderPDFRevisionWrites? = nil
+}
+
+struct ReaderBookToolbar: View {
+    let continueLatest: (() -> Void)?
+    let continueOther: (() -> Void)?
+    let canBookmark: Bool
+    let addBookmark: () -> Void
+
+    var body: some View {
+        if let continueLatest, let continueOther {
+            Menu("Continue Reading", systemImage: "rectangle.on.rectangle") {
+                Button("Continue from Latest Position", action: continueLatest)
+                Button("Continue from Other Device", action: continueOther)
+            }
+        } else if let resume = continueOther ?? continueLatest {
+            Button("Continue from Other Device", systemImage: "rectangle.on.rectangle", action: resume)
+        }
+        Button("Add Bookmark", systemImage: "bookmark", action: addBookmark)
+            .disabled(!canBookmark)
+    }
 }
 
 struct ReaderTabBar: View {

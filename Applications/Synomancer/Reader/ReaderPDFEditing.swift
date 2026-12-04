@@ -12,16 +12,185 @@ enum ReaderPDFEditing {
         case retain(Set<String>)
     }
 
-    enum Direction { case earlier, later }
+    enum Direction: String, Codable, Sendable { case earlier, later }
+
+    enum Protection: Equatable {
+        case encrypted, signature, dynamicForm, scriptedForm
+
+        var message: LocalizedStringResource {
+            switch self {
+            case .encrypted: "Editing is unavailable for this encrypted PDF."
+            case .signature: "Editing is unavailable for PDFs with certificate signatures or signature fields."
+            case .dynamicForm: "Editing is unavailable for dynamic XFA forms."
+            case .scriptedForm: "Editing is unavailable for forms that use scripts or online form actions."
+            }
+        }
+    }
+
+    private struct CopiedLink {
+        let annotation: PDFAnnotation
+        let target: PDFPage
+        let point: CGPoint
+        let zoom: CGFloat
+
+        func bind() {
+            let destination = PDFDestination(page: target, at: point)
+            destination.zoom = zoom
+            annotation.destination = nil
+            annotation.action = PDFActionGoTo(destination: destination)
+        }
+    }
+
+    enum Command: Codable, Sendable {
+        case saveForm
+        case rotate(Set<String>, Int)
+        case delete(Set<String>)
+        case move(Set<String>, Direction)
+        case blank(after: String)
+        case insert(after: String)
+        case retain(Set<String>)
+
+        var needsInsertedDocument: Bool {
+            if case .insert = self { return true }
+            return false
+        }
+    }
+
+    static func command(for change: Change?) -> (operation: Command, inserted: PDFDocument?) {
+        switch change {
+        case nil: (.saveForm, nil)
+        case .rotate(let pages, let degrees): (.rotate(pages, degrees), nil)
+        case .delete(let pages): (.delete(pages), nil)
+        case .move(let pages, let direction): (.move(pages, direction), nil)
+        case .blank(let page): (.blank(after: page), nil)
+        case .insert(let document, let page): (.insert(after: page), document)
+        case .retain(let pages): (.retain(pages), nil)
+        }
+    }
+
+    static func replay(_ command: Command, document: PDFDocument, pageIDs: [String],
+                       inserted: PDFDocument?) throws -> [String] {
+        let change: Change
+        switch command {
+        case .saveForm:
+            guard !isProtected(document), document.allowsFormFieldEntry, document.pageCount == pageIDs.count
+            else { throw ReaderFailure.unsupportedPDFEdit }
+            return pageIDs
+        case .rotate(let pages, let degrees): change = .rotate(pages, degrees)
+        case .delete(let pages): change = .delete(pages)
+        case .move(let pages, let direction): change = .move(pages, direction)
+        case .blank(let page): change = .blank(after: page)
+        case .insert(let page):
+            guard let inserted else { throw ReaderFailure.unsupportedPDFEdit }
+            change = .insert(inserted, after: page)
+        case .retain(let pages): change = .retain(pages)
+        }
+        return try apply(change, document: document, pageIDs: pageIDs)
+    }
 
     static func isProtected(_ document: PDFDocument) -> Bool {
-        if document.isLocked || document.isEncrypted { return true }
+        protection(for: document) != nil
+    }
+
+    static func protection(for document: PDFDocument) -> Protection? {
+        if document.isLocked || document.isEncrypted { return .encrypted }
         if let catalog = document.documentRef?.catalog {
-            var permissions: CGPDFDictionaryRef?
-            if CGPDFDictionaryGetDictionary(catalog, "Perms", &permissions) { return true }
+            if dictionary(catalog, "Perms") != nil { return .signature }
+            if let form = dictionary(catalog, "AcroForm"), let protection = formProtection(form, catalog: catalog) {
+                return protection
+            }
+        }
+        let hasSignatureWidget = (0..<document.pageCount).contains { index in
+            document.page(at: index)?.annotations.contains { $0.widgetFieldType == .signature } ?? false
+        }
+        return hasSignatureWidget ? .signature : nil
+    }
+
+    private static func formProtection(_ form: CGPDFDictionaryRef, catalog: CGPDFDictionaryRef) -> Protection? {
+        var xfa: CGPDFObjectRef?
+        if CGPDFDictionaryGetObject(form, "XFA", &xfa), let xfa, CGPDFObjectGetType(xfa) != .null {
+            return .dynamicForm
+        }
+        var calculations: CGPDFArrayRef?
+        if CGPDFDictionaryGetArray(form, "CO", &calculations), let calculations,
+           CGPDFArrayGetCount(calculations) > 0 { return .scriptedForm }
+        if let names = dictionary(catalog, "Names"), dictionary(names, "JavaScript") != nil { return .scriptedForm }
+
+        var actions = additionalActions(in: catalog)
+        if let opening = dictionary(catalog, "OpenAction") { actions.append(opening) }
+        var fields = dictionaries(in: form, under: "Fields")
+        var visited = Set<CGPDFDictionaryRef>()
+        while let field = fields.popLast() {
+            guard visited.insert(field).inserted else { continue }
+            if name(field, "FT") == "Sig" { return .signature }
+            if let action = dictionary(field, "A") { actions.append(action) }
+            actions.append(contentsOf: additionalActions(in: field))
+            fields.append(contentsOf: dictionaries(in: field, under: "Kids"))
+        }
+
+        visited.removeAll()
+        while let action = actions.popLast() {
+            guard visited.insert(action).inserted else { continue }
+            switch name(action, "S") {
+            case "JavaScript", "SubmitForm", "ImportData": return .scriptedForm
+            default: break
+            }
+            if let next = dictionary(action, "Next") { actions.append(next) }
+            actions.append(contentsOf: dictionaries(in: action, under: "Next"))
+        }
+        return nil
+    }
+
+    private static func additionalActions(in entry: CGPDFDictionaryRef) -> [CGPDFDictionaryRef] {
+        guard let additional = dictionary(entry, "AA") else { return [] }
+        var actions: [CGPDFDictionaryRef] = []
+        CGPDFDictionaryApplyBlock(additional, { _, value, _ in
+            var action: CGPDFDictionaryRef?
+            if CGPDFObjectGetValue(value, .dictionary, &action), let action { actions.append(action) }
+            return true
+        }, nil)
+        return actions
+    }
+
+    private static func dictionary(_ entry: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef? {
+        var result: CGPDFDictionaryRef?
+        return CGPDFDictionaryGetDictionary(entry, key, &result) ? result : nil
+    }
+
+    private static func dictionaries(in entry: CGPDFDictionaryRef, under key: String) -> [CGPDFDictionaryRef] {
+        var values: CGPDFArrayRef?
+        guard CGPDFDictionaryGetArray(entry, key, &values), let values else { return [] }
+        return (0..<CGPDFArrayGetCount(values)).compactMap { index in
+            var result: CGPDFDictionaryRef?
+            return CGPDFArrayGetDictionary(values, index, &result) ? result : nil
+        }
+    }
+
+    private static func name(_ entry: CGPDFDictionaryRef, _ key: String) -> String? {
+        var result: UnsafePointer<CChar>?
+        guard CGPDFDictionaryGetName(entry, key, &result), let result else { return nil }
+        return String(validatingCString: result)
+    }
+
+    static func configureFormWidgets(in document: PDFDocument, readOnly: Bool) -> Bool {
+        if readOnly {
+            for index in 0..<document.pageCount {
+                for widget in document.page(at: index)?.annotations ?? [] where widget.type == "Widget" {
+                    widget.isReadOnly = true
+                }
+            }
+            return false
         }
         return (0..<document.pageCount).contains { index in
-            document.page(at: index)?.annotations.contains { $0.widgetFieldType == .signature } ?? false
+            document.page(at: index)?.annotations.contains { widget in
+                guard !widget.isReadOnly else { return false }
+                switch widget.widgetFieldType {
+                case .text, .choice: return true
+                case .button: return widget.widgetControlType == .radioButtonControl
+                    || widget.widgetControlType == .checkBoxControl
+                default: return false
+                }
+            } ?? false
         }
     }
 
@@ -39,7 +208,9 @@ enum ReaderPDFEditing {
         case .delete(let ids):
             let retained = pageIDs.filter { !ids.contains($0) }
             guard !retained.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-            for index in pageIDs.indices.reversed() where ids.contains(pageIDs[index]) {
+            let removed = Set(pageIDs.indices.filter { ids.contains(pageIDs[$0]) })
+            if !removed.isEmpty { try pruneDestinations(in: document, removing: removed) }
+            for index in removed.sorted(by: >) {
                 document.removePage(at: index)
             }
             updated = retained
@@ -72,18 +243,79 @@ enum ReaderPDFEditing {
                   incoming.allowsDocumentAssembly, incoming.pageCount > 0,
                   pageIDs.count + incoming.pageCount <= ReaderPDFRevision.maximumPages
             else { throw ReaderFailure.unsupportedPDFEdit }
-            let copies: [PDFPage] = try (0..<incoming.pageCount).map {
-                guard let page = incoming.page(at: $0)?.copy() as? PDFPage else {
+            let sourcePages = try pages(in: incoming)
+            let copies: [PDFPage] = try sourcePages.map {
+                guard let page = $0.copy() as? PDFPage else {
                     throw ReaderFailure.unsupportedPDFEdit
                 }
                 return page
             }
+            let links = try copiedLinks(from: incoming, pages: sourcePages, to: copies)
             for (offset, copy) in copies.enumerated() {
                 document.insert(copy, at: index + offset + 1)
                 updated.insert(UUID().uuidString, at: index + offset + 1)
             }
+            for link in links { link.bind() }
         }
         return updated
+    }
+
+    private static func pages(in document: PDFDocument) throws -> [PDFPage] {
+        try (0..<document.pageCount).map { index in
+            guard let page = document.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
+            return page
+        }
+    }
+
+    private static func pruneDestinations(in document: PDFDocument, removing removed: Set<Int>) throws {
+        let pages = try pages(in: document)
+        func removes(_ destination: PDFDestination?) -> Bool {
+            guard let target = destination?.page, target.document === document else { return false }
+            return removed.contains(document.index(for: target))
+        }
+        for (index, page) in pages.enumerated() where !removed.contains(index) {
+            for annotation in linkAnnotations(on: page) {
+                if removes(annotation.destination) { page.removeAnnotation(annotation) }
+            }
+        }
+        func pruneChildren(of outline: PDFOutline) {
+            for index in (0..<outline.numberOfChildren).reversed() {
+                guard let item = outline.child(at: index) else { continue }
+                pruneChildren(of: item)
+                guard removes(item.destination) else { continue }
+                if item.numberOfChildren == 0 {
+                    item.removeFromParent()
+                } else {
+                    // Keep the heading and its surviving descendants without a link to the removed page.
+                    item.action = nil
+                    item.destination = nil
+                }
+            }
+        }
+        withExtendedLifetime(pages) {
+            if let outline = document.outlineRoot { pruneChildren(of: outline) }
+        }
+    }
+
+    private static func copiedLinks(from incoming: PDFDocument, pages: [PDFPage], to copies: [PDFPage]) throws
+        -> [CopiedLink] {
+        // PDFKit may lose the destination's source page when it copies the annotation.
+        try zip(pages, copies).flatMap { page, copy -> [CopiedLink] in
+            let originals = linkAnnotations(on: page)
+            let copied = linkAnnotations(on: copy)
+            guard originals.count == copied.count else { throw ReaderFailure.unsupportedPDFEdit }
+            return zip(originals, copied).compactMap { source, annotation in
+                guard let original = source.destination, let target = original.page, target.document === incoming
+                else { return nil }
+                let index = incoming.index(for: target)
+                guard copies.indices.contains(index) else { return nil }
+                return CopiedLink(annotation: annotation, target: copies[index], point: original.point, zoom: original.zoom)
+            }
+        }
+    }
+
+    private static func linkAnnotations(on page: PDFPage) -> [PDFAnnotation] {
+        page.annotations.filter { $0.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "Link" }
     }
 
     private static func blankPage(in bounds: CGRect) throws -> PDFPage {

@@ -1,11 +1,63 @@
+import CryptoKit
+import CloudKit
 import CoreGraphics
 import CoreText
+import Darwin
 import Foundation
+import ImageIO
 import PDFKit
+import SQLite3
+import WebKit
 
 @main
 struct ReaderLibraryTests {
+    private enum CatalogCrashPoint: String, CaseIterable {
+        case staged, beforeCommit, committed
+    }
+
+    private static let catalogCrashAccount = "crash-test:catalog"
+
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--crash-during-catalog-replay" {
+            let arguments = CommandLine.arguments
+            let point = CatalogCrashPoint(rawValue: arguments[2])!
+            let root = URL(fileURLWithPath: arguments[3])
+            let library = ReaderLibrary(root: root)
+            let page = try catalogCrashPage(collectionID: arguments[4], version: arguments[5])
+            switch point {
+            case .staged:
+                try await library.stageCloudChanges(page)
+            case .beforeCommit:
+                try await library.stageCloudChanges(page)
+                let database = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
+                try database.transaction {
+                    _ = try database.applyStagedCatalogPageInTransaction(account: catalogCrashAccount, checkpoint: Data([2]))
+                    terminateCatalogProcess()
+                }
+            case .committed:
+                _ = try await library.applyCloudCatalogPage(page, account: catalogCrashAccount, checkpoint: Data([2]))
+            }
+            terminateCatalogProcess()
+        }
+        if CommandLine.arguments.dropFirst().first == "--queue-pdf-edit-and-exit" {
+            let arguments = CommandLine.arguments
+            let library = ReaderLibrary(root: URL(fileURLWithPath: arguments[2]))
+            let scope = ReaderBookGeneration(bookID: arguments[3], number: 0)
+            let snapshot = URL(fileURLWithPath: arguments[4])
+            let pages = ReaderPDFAnchor.originalPages(count: 2)
+            _ = try await library.queuePDFEdit(.rotate([pages[1]], 90), input: snapshot, inserted: nil, scope: scope,
+                                               expectedParent: nil, pages: pages)
+            _exit(EXIT_SUCCESS)
+        }
+        if CommandLine.arguments.dropFirst().first == "--commit-pdf-edit-with-write-limit" {
+            let arguments = CommandLine.arguments
+            try await checkWriteLimitedPDFEdit(root: URL(fileURLWithPath: arguments[2]), bookID: arguments[3])
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--full-volume" {
+            try await checkFullVolume(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+            return
+        }
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
@@ -25,14 +77,38 @@ struct ReaderLibraryTests {
         precondition(one.id == copy.id && one.id != two.id)
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
+        try checkPDFTranslation(in: temporary)
+        try checkPDFActionPolicy(source: first)
+        try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
+        try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
+        checkCloudRetryDelay()
+        try await checkClosedBookGeneration(root: temporary.appending(path: "Generations"), first: first, second: second)
+        try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
+        try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
+        try checkPDFRecognitionRaster(source: first)
+        try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
         try await checkLibraryBackup(root: temporary.appending(path: "Backups"), first: first, second: second)
+        try await checkBackupAfterPermanentDeletion(root: temporary.appending(path: "Closed Backup"), first: first, second: second)
+        try await checkPDFEditRecovery(root: temporary.appending(path: "PDF Edit Recovery"), first: first, second: second)
+        try await checkNativeAnnotationImport(in: temporary)
+        try await checkPDFAnnotationSnapshots(in: temporary, original: first)
+        try await checkCloudCatalogCheckpoints(in: temporary)
+        try await checkCatalogCrashRecovery(in: temporary)
         try await checkReadingPositionWriter(root: temporary.appending(path: "Positions"))
+        try await checkSynchronizedReadingPositions(root: temporary.appending(path: "Position Sync"), source: first)
+        try await checkManualReadingStatusSync(root: temporary.appending(path: "Status Sync"), source: first)
+        try await checkConcurrentCollectionMoves(root: temporary.appending(path: "Collection Sync"))
         try await checkWebAppearance(library, root: home, first: one, second: two)
         let original = try Data(contentsOf: first)
         let stored = try await library.file(for: one)
         let managedCopy = try Data(contentsOf: stored)
         precondition(managedCopy == original)
+        try await checkImportIOErrors(root: temporary.appending(path: "Import Errors"), source: first)
+        try await checkPublicationImport(in: temporary.appending(path: "Publication Imports"))
+        #if READER_LIBRARY_TESTS
+        try await checkSQLiteFullRecovery(root: temporary.appending(path: "SQLite Full Library"))
+        #endif
 
         let collection = try await library.addCollection(name: "Research")
         try await library.addBooks([one.id, two.id, one.id], to: collection.id)
@@ -87,14 +163,370 @@ struct ReaderLibraryTests {
         }
         try checkSyncJournal(temporary.appending(path: "sync.sqlite"))
         try checkCloudMerge(temporary.appending(path: "merge.sqlite"), book: one, other: two, collection: collection)
+        try checkReadingPositionCompatibility(temporary.appending(path: "position-locator.sqlite"), id: one.id)
         try checkTextAnchorCompatibility(temporary.appending(path: "locator.sqlite"), book: one)
         try await checkCloudDownload(temporary.appending(path: "PeerLibrary"), source: first,
                                      mismatched: second, book: one)
+        try await checkCatalogBeforeOriginalUpload(in: temporary.appending(path: "Catalog Before Assets"), source: first)
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
+        try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
         try checkSearchablePDF(second)
-        print("Reader library, search index, backup, CloudKit journal, PDF revisions, printing and text layer checks passed")
+        print("Reader library, deletion generations, search, backup, CloudKit journal and PDF checks passed")
+    }
+
+    private static func checkClosedBookGeneration(root: URL, first: URL, second: URL) async throws {
+        let primaryRoot = root.appending(path: "Primary")
+        let peerRoot = root.appending(path: "Peer")
+        let primary = ReaderLibrary(root: primaryRoot)
+        let peer = ReaderLibrary(root: peerRoot)
+        let original = try await primary.importBook(from: first)
+        let other = try await primary.importBook(from: second)
+        let originalURL = try await primary.file(for: original)
+        var readingLease: ReaderReadingLease? = try await primary.acquireReadingLease(for: original.generation)
+        precondition(readingLease != nil)
+        let ordered = [original, other].sorted { $0.generation.key < $1.generation.key }
+        try await primary.setRemoved(true, for: ordered[0].id)
+        do {
+            try await primary.closeDeletedBooks(Set(ordered.map(\.generation)))
+            preconditionFailure("A bulk delete accepted a book outside Recently Deleted")
+        } catch ReaderFailure.missingBook {}
+        let afterRejectedBatch = try await primary.snapshot()
+        precondition(afterRejectedBatch.books.count == 2)
+        precondition(afterRejectedBatch.books.first { $0.id == ordered[0].id }?.removedAt != nil)
+        try await primary.setRemoved(false, for: ordered[0].id)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let oldRevision = try await primary.savePDFRevision(from: second, bookID: original.id,
+                                                           expectedParent: nil, pages: pages)
+        let retainedRevision = try await primary.savePDFRevision(from: second, bookID: other.id,
+                                                                expectedParent: nil, pages: pages)
+        precondition(oldRevision.file == retainedRevision.file)
+        let sharedFile = try await primary.file(for: retainedRevision)
+        let sharedFingerprint = retainedRevision.file.fingerprint
+        let sharedText = ReaderPDFRecognizedLine(pageID: pages[0], text: "Recognition for a shared PDF file",
+                                                 bounds: CGRect(x: 12, y: 18, width: 150, height: 14))
+        _ = try await primary.savePDFRecognitionPage([sharedText], pageID: pages[0], fingerprint: sharedFingerprint,
+                                                      for: original.generation)
+        let collection = try await primary.addCollection(name: "Retained collection")
+        try await primary.addBooks([original.id, other.id], to: collection.id)
+        let index = ReaderSearchDocument(bookID: original.id, fingerprint: original.id, format: .pdf)
+        try await primary.indexSearchUnit(0, passages: ["old generation"], in: index)
+        let baseline = try await primary.pendingCloudChanges()
+        try await peer.stageCloudChanges(baseline.map { ReaderRemoteRecord(change: $0, systemFields: Data([1])) })
+        _ = try await peer.advanceCloudCheckpoint("test", to: Data([1]))
+        let mark = ReaderPDFMark(bookID: original.id, pageIndex: 0, pageID: "original-0",
+                                 bounds: CGRect(x: 10, y: 20, width: 25, height: 30),
+                                 kind: .note, contents: "Offline note")
+        let editedOnlyPage = UUID().uuidString
+        let orphan = ReaderPDFMark(bookID: original.id, pageIndex: 1, pageID: editedOnlyPage,
+                                  bounds: CGRect(x: 8, y: 12, width: 25, height: 30),
+                                  kind: .note, contents: "Note from an inserted page")
+        try await peer.addPDFMarks([mark, orphan])
+        let queued = try await peer.pendingCloudChanges()
+        precondition(Set(queued.map(\.id)) == [mark.id, orphan.id])
+
+        do {
+            try await primary.closeDeletedBook(original.generation)
+            preconditionFailure("An active book was closed without entering Recently Deleted")
+        } catch ReaderFailure.missingBook {}
+        try await primary.setRemoved(true, for: original.id)
+        let trashed = try await primary.snapshot().books.first { $0.id == original.id }!
+        var restored = trashed
+        restored.removedAt = nil
+        var edited = trashed
+        edited.title = "A separate metadata edit"
+        let restoredChange = try remote(restored, kind: .book, id: restored.id, version: "restore").change
+        let editedChange = try remote(edited, kind: .book, id: edited.id, version: "metadata").change
+        let result = try ReaderCloudMerge.merge(local: restoredChange, remote: editedChange,
+                                                base: JSONEncoder().encode(trashed))
+        let merged = try JSONDecoder().decode(ReaderBook.self, from: result.payload!)
+        precondition(merged.removedAt == nil && merged.title == edited.title)
+        try await primary.setRemoved(false, for: original.id)
+        let live = try await primary.snapshot().books.first { $0.id == original.id }!
+        precondition(live.removedAt == nil && live.generation == original.generation)
+        try await primary.setRemoved(true, for: original.id)
+        try await primary.closeDeletedBook(original.generation)
+        let remaining = try await primary.pendingCloudChanges()
+        let closure = remaining.first!
+        precondition(closure.kind == .bookClosure)
+        let beforeAcknowledgment = try await primary.pendingCloudAssetCleanup()
+        precondition(beforeAcknowledgment.isEmpty)
+        _ = try await primary.prepareCloudUpload(for: closure)
+        try await primary.acknowledgeCloudChange(closure, systemFields: Data([4]))
+        let closedForCleanup = try await primary.pendingCloudAssetCleanup()
+        precondition(closedForCleanup == [original.generation])
+        precondition(!remaining.contains { $0.kind == .book && $0.id == original.id })
+        let lostIndex = try await primary.indexedSearchUnits(for: index)
+        precondition(lostIndex.isEmpty)
+        do {
+            try await primary.indexSearchUnit(1, passages: ["late indexing result"], in: index)
+            preconditionFailure("A closed generation accepted new search passages")
+        } catch ReaderFailure.missingBook {}
+
+        let replacement = try await primary.importBook(from: first)
+        let replacementURL = try await primary.file(for: replacement)
+        precondition(replacement.id == original.id && replacement.generation.number == 1 && replacementURL != originalURL)
+        let replacementChange = try await primary.pendingCloudChanges().first {
+            $0.kind == .book && $0.id == original.id
+        }!
+        let recordKey = try replacementChange.catalogRecordKey()
+        precondition(recordKey == replacement.generation.key)
+        let late = baseline + queued
+        try await peer.stageCloudChanges(([replacementChange, closure] + late).map {
+            ReaderRemoteRecord(change: $0, systemFields: Data([2]))
+        })
+        _ = try await peer.advanceCloudCheckpoint("test", to: Data([2]))
+        let peerCleanup = try await peer.pendingCloudAssetCleanup()
+        precondition(peerCleanup == [original.generation])
+        try await peer.finishCloudAssetCleanup(original.generation)
+        try await peer.stageCloudChanges([.init(change: closure, systemFields: Data([2]))])
+        _ = try await peer.advanceCloudCheckpoint("test", to: Data([3]))
+        let completedCleanup = try await peer.pendingCloudAssetCleanup()
+        precondition(completedCleanup.isEmpty)
+        let peerState = try await peer.snapshot()
+        precondition(peerState.books.first { $0.id == original.id }?.generation == replacement.generation)
+        precondition(peerState.entries.map(\.bookID) == [other.id])
+        let peerMarks = try await peer.pdfMarks(for: original.id)
+        let peerRevisions = try await peer.pdfRevisions(for: original.id)
+        let peerUpload = try await peer.cloudUpload(for: queued[0])
+        precondition(peerMarks.isEmpty && peerRevisions.isEmpty && peerUpload == nil)
+        let reopenedDatabase = try ReaderDatabase(url: peerRoot.appending(path: "Library.sqlite"))
+        let recovery = try reopenedDatabase.recoveredMarks()
+        precondition(recovery.count == 2 && recovery.allSatisfy { $0.scope == original.generation })
+        let savedMark = recovery.first { $0.id == mark.id }!
+        let recovered = try JSONDecoder().decode(ReaderPDFMark.self, from: savedMark.payload)
+        precondition(recovered == mark)
+        let recoveryNotes = try await peer.recoveredNotes()
+        let note = recoveryNotes.first { $0.recordID == mark.id }!
+        let unableToRestore = recoveryNotes.first { $0.recordID == orphan.id }!
+        precondition(note.bookTitle == original.title && note.note == mark.contents)
+        _ = try await peer.installCloudFile(first, for: replacement)
+        do {
+            try await peer.restoreRecoveredNote(unableToRestore, into: replacement.generation)
+            preconditionFailure("A note was restored to a page which does not exist")
+        } catch ReaderFailure.recoveredNoteLocationUnavailable {}
+        try await peer.restoreRecoveredNote(note, into: replacement.generation)
+        let restoredNotes = try await peer.pdfMarks(for: original.id)
+        let stillRecoverable = try await peer.recoveredNotes()
+        precondition(restoredNotes.count == 1 && restoredNotes[0].libraryGeneration == 1)
+        precondition(restoredNotes[0].contents == mark.contents && restoredNotes[0].id != mark.id)
+        precondition(stillRecoverable.map(\.recordID) == [orphan.id])
+
+        let reopened = ReaderLibrary(root: primaryRoot)
+        try await reopened.drainClosedFileCleanup()
+        precondition(FileManager.default.fileExists(atPath: originalURL.path))
+        readingLease = nil
+        try await reopened.drainClosedFileCleanup()
+        precondition(!FileManager.default.fileExists(atPath: originalURL.path))
+        precondition(FileManager.default.fileExists(atPath: replacementURL.path))
+        precondition(FileManager.default.fileExists(atPath: sharedFile.path))
+        let retainedRecognition = try await reopened.cachedPDFRecognition(sharedFingerprint)
+        precondition(retainedRecognition[pages[0]] == [sharedText])
+        try await reopened.setRemoved(true, for: other.id)
+        try await reopened.closeDeletedBook(other.generation)
+        try await reopened.drainClosedFileCleanup()
+        precondition(!FileManager.default.fileExists(atPath: sharedFile.path))
+        let erasedRecognition = try await reopened.cachedPDFRecognition(sharedFingerprint)
+        precondition(erasedRecognition.isEmpty)
+    }
+
+    private static func checkPDFRecognitionCache(root: URL, source: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: source)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let first = ReaderPDFRecognizedLine(pageID: pages[0], text: "Previous line",
+                                            bounds: CGRect(x: 20, y: 30, width: 60, height: 10))
+        let second = ReaderPDFRecognizedLine(pageID: pages[1], text: "Previous page two", bounds: first.bounds)
+        let legacyDirectory = root.appending(path: "PDF Recognition")
+        try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+        let legacyFile = legacyDirectory.appending(path: "\(book.id).json")
+        let legacyData = try JSONEncoder().encode([first, second])
+        try legacyData.write(to: legacyFile)
+        let legacy = try await library.cachedPDFRecognition(book.id)
+        precondition(legacy == [pages[0]: [first], pages[1]: [second]])
+
+        let added = ReaderPDFRecognizedLine(pageID: pages[0], text: "New line",
+                                            bounds: first.bounds.offsetBy(dx: 0, dy: 20))
+        let other = ReaderPDFRecognizedLine(pageID: pages[0], text: "Additional region",
+                                            bounds: first.bounds.offsetBy(dx: 0, dy: 40))
+        let repeated = ReaderPDFRecognizedLine(pageID: pages[0], text: "previous LINE", bounds: first.bounds)
+        let peer = ReaderLibrary(root: root)
+        async let firstWrite = library.savePDFRecognitionPage(
+            [repeated, added], pageID: pages[0], fingerprint: book.id, for: book.generation)
+        async let secondWrite = peer.savePDFRecognitionPage(
+            [other], pageID: pages[0], fingerprint: book.id, for: book.generation)
+        _ = try await (firstWrite, secondWrite)
+        let reopened = ReaderLibrary(root: root)
+        let recognized = try await reopened.cachedPDFRecognition(book.id)
+        precondition(Set(recognized[pages[0]]?.map(\.id) ?? []) == [first.id, added.id, other.id])
+        precondition(recognized[pages[1]] == [second])
+        let unchangedLegacy = try Data(contentsOf: legacyFile)
+        precondition(unchangedLegacy == legacyData)
+
+        let standard = ReaderPDFRecognition.profile(for: [])
+        let english = ReaderPDFRecognition.profile(for: ["en-US", "en-US", "unknown"])
+        precondition(english.languages == ["en-US"])
+        let reversed = ReaderPDFRecognition.profile(for: standard.languages.reversed())
+        precondition(standard.languages == ["zh-Hans", "en-US"] && reversed != standard)
+        func key(_ profile: ReaderPDFRecognitionProfile, _ region: CGRect? = nil) -> ReaderPDFRecognitionCacheKey {
+            .init(fingerprint: book.id, target: .init(pageID: pages[0], index: 0, region: region), profile: profile)
+        }
+        let region = CGRect(x: 30, y: 41, width: 70, height: 80)
+        let scoped = ReaderPDFRecognizedLine(pageID: pages[0], text: "English result", bounds: region, confidence: 0.91)
+        let legacyDisplay = try await reopened.cachedPDFRecognition(book.id, profile: standard)
+        precondition(legacyDisplay == recognized)
+        let legacyHit = try await reopened.cachedPDFRecognitionResult(key(standard), for: book.generation)
+        precondition(legacyHit == nil)
+        _ = try await library.savePDFRecognitionResult([scoped], key: key(english, region), for: book.generation)
+        _ = try await library.savePDFRecognitionResult([], key: key(english), for: book.generation)
+        _ = try await library.savePDFRecognitionResult([added], key: key(standard, region), for: book.generation)
+        let nextRevision = ReaderPDFRecognitionProfile(languages: english.languages, revision: english.revision + 1)
+        for miss in [key(reversed, region), key(nextRevision, region), key(english, region.offsetBy(dx: 1, dy: 0))] {
+            let hit = try await reopened.cachedPDFRecognitionResult(miss, for: book.generation)
+            precondition(hit == nil)
+        }
+        let exactRegion = try await reopened.cachedPDFRecognitionResult(key(english, region), for: book.generation)
+        let emptyPage = try await reopened.cachedPDFRecognitionResult(key(english), for: book.generation)
+        let englishDisplay = try await reopened.cachedPDFRecognition(book.id, profile: english)
+        precondition(exactRegion == [scoped] && emptyPage == [] && englishDisplay == [pages[0]: [scoped]])
+
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await library.savePDFRecognitionPage([repeated], pageID: pages[0],
+                                                             fingerprint: book.id, for: book.generation)
+        }
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("A cancelled OCR page was accepted")
+        } catch is CancellationError {}
+        let afterCancellation = try await reopened.cachedPDFRecognition(book.id)
+        precondition(afterCancellation == recognized)
+
+        try await reopened.setRemoved(true, for: book.id)
+        try await reopened.closeDeletedBook(book.generation)
+        try await reopened.drainClosedFileCleanup()
+        let deleted = try await reopened.cachedPDFRecognition(book.id)
+        let deletedScoped = try await reopened.cachedPDFRecognition(book.id, profile: english)
+        precondition(deletedScoped.isEmpty && deleted.isEmpty && !FileManager.default.fileExists(atPath: legacyFile.path))
+        do {
+            _ = try await library.savePDFRecognitionPage([added], pageID: pages[0], fingerprint: book.id,
+                                                          for: book.generation)
+            preconditionFailure("A closed book accepted a late OCR page")
+        } catch ReaderFailure.missingBook {}
+    }
+
+    private static func checkPrivatePDFRecognition(root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let phrase = "Private sample"
+        let password = "fixture-reader"
+        guard let bitmap = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+                                     space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            preconditionFailure("Could not allocate OCR fixture")
+        }
+        bitmap.setFillColor(gray: 1, alpha: 1)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
+        let font = CTFontCreateWithName("Helvetica" as CFString, 64, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: phrase, attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): font,
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
+        ]))
+        bitmap.textPosition = CGPoint(x: 80, y: 180)
+        CTLineDraw(line, bitmap)
+        let chineseLine = CTLineCreateWithAttributedString(NSAttributedString(string: "阅读书库", attributes: [
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("PingFangSC-Regular" as CFString, 64, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
+        ]))
+        bitmap.textPosition = CGPoint(x: 80, y: 80)
+        CTLineDraw(chineseLine, bitmap)
+        guard let image = bitmap.makeImage() else { preconditionFailure("Could not render OCR fixture") }
+
+        func fixture(_ name: String, permissions: CGPDFAccessPermissions) -> URL {
+            let url = root.appending(path: name + ".pdf")
+            var box = CGRect(x: 0, y: 0, width: 400, height: 200)
+            let attributes: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
+                                               kCGPDFContextUserPassword: password,
+                                               kCGPDFContextAccessPermissions: permissions.rawValue]
+            guard let pdf = CGContext(url as CFURL, mediaBox: &box, attributes as CFDictionary) else {
+                preconditionFailure("Could not create encrypted OCR fixture")
+            }
+            pdf.beginPDFPage(nil)
+            pdf.draw(image, in: box)
+            pdf.endPDFPage()
+            pdf.closePDF()
+            return url
+        }
+
+        let readable = fixture("Allowed", permissions: .allowsContentCopying)
+        let denied = fixture("Restricted", permissions: [])
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: readable)
+        let original = try await library.file(for: book)
+        let encryptedBytes = try Data(contentsOf: original)
+        let pageID = ReaderPDFAnchor.originalPages(count: 1)[0]
+        let target = ReaderPDFRecognitionTarget(pageID: pageID, index: 0, region: nil)
+        let session = try ReaderPDFSessionRecognition(source: original, password: password)
+        let result = try await session.recognize(target: target, languages: ["en-US"])
+        precondition(result.contains {
+            ReaderPDFRecognition.matches($0, query: phrase) && $0.pageID == pageID
+                && $0.confidence.map { (0...1).contains($0) } == true
+        })
+
+        let bilingual = try await session.recognize(target: target, profile: ReaderPDFRecognition.profile(for: []))
+        precondition(bilingual.contains { $0.text.filter { !$0.isWhitespace }.contains("阅读书库") })
+        precondition(bilingual.contains { ReaderPDFRecognition.matches($0, query: phrase) })
+
+        for (url, attempt) in [(original, "incorrect"), (denied, password)] {
+            do {
+                _ = try ReaderPDFSessionRecognition(source: url, password: attempt)
+                preconditionFailure("Private OCR ignored the PDF password or copy permission")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+        }
+        do {
+            _ = try ReaderPDFRecognition.recognize(source: original, target: target, languages: ["en-US"])
+            preconditionFailure("An encrypted PDF entered the persistent OCR path")
+        } catch ReaderFailure.unsupportedPDFEdit {}
+        let afterOCR = try Data(contentsOf: original)
+        let cached = try await library.cachedPDFRecognition(book.id)
+        precondition(afterOCR == encryptedBytes && cached.isEmpty)
+    }
+
+    private static func checkPDFRecognitionRaster(source: URL) throws {
+        let crop = CGRect(x: 17, y: 23, width: 164, height: 210)
+        let requested = CGRect(x: 3.5, y: 109.25, width: 45, height: 33.5)
+        for rotation in [0, 90, 180, 270] {
+            guard let fixture = PDFDocument(url: source), let page = fixture.page(at: 0) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            page.setBounds(crop, for: .cropBox)
+            page.rotation = rotation
+            guard let data = fixture.dataRepresentation(),
+                  let native = PDFDocument(data: data)?.page(at: 0)?.pageRef else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            precondition(native.rotationAngle == rotation)
+            let full = try ReaderPDFRecognition.rasterGeometry(native, region: nil)
+            let selected = try ReaderPDFRecognition.rasterGeometry(native, region: requested)
+            precondition(full.target == crop && selected.target == crop.intersection(requested))
+            for geometry in [full, selected] {
+                let projected = geometry.target.applying(geometry.pageToBitmap)
+                precondition(geometry.clip.insetBy(dx: -0.001, dy: -0.001).contains(projected))
+                precondition(projected.insetBy(dx: -0.001, dy: -0.001).contains(geometry.clip))
+                precondition(geometry.pixels.insetBy(dx: -0.001, dy: -0.001).contains(geometry.clip))
+                precondition(geometry.pixels.width - geometry.clip.width < 2.001)
+                precondition(geometry.pixels.height - geometry.clip.height < 2.001)
+            }
+            let origin = selected.target.origin
+            let bitmapPoint = origin.applying(selected.pageToBitmap)
+            let returned = bitmapPoint.applying(selected.pageToBitmap.inverted())
+            precondition(abs(origin.x - returned.x) < 0.001 && abs(origin.y - returned.y) < 0.001)
+            precondition(selected.pixels.width * selected.pixels.height < full.pixels.width * full.pixels.height / 8)
+            do {
+                _ = try ReaderPDFRecognition.rasterGeometry(native, region: CGRect(x: 900, y: 900, width: 10, height: 10))
+                preconditionFailure("OCR allocated a bitmap outside the page")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+        }
     }
 
     private static func checkSearchIndex(root: URL) async throws {
@@ -108,12 +540,19 @@ struct ReaderLibraryTests {
         try await source.indexSearchUnit(1, passages: ["Existing unit is immutable"], in: first)
         try await source.indexSearchUnit(0, passages: ["阅读器安装"], in: second)
         try await source.indexSearchUnit(0, passages: ["New revision"], in: revision)
+        let databaseURL = root.appending(path: "Library.sqlite")
+        try runTestSQL("""
+            INSERT INTO reader_search_units (corpus, unit) VALUES ('1:epub:one:original', 9);
+            INSERT INTO reader_search_passages (corpus, unit, passage, original, normalized)
+            VALUES ('1:epub:one:original', 9, 0, CAST('old ruby projection' AS BLOB), 'old ruby projection');
+            """, at: databaseURL)
 
         let reopened = ReaderLibrary(root: root)
         let cached = try await reopened.indexedSearchUnits(for: first)
+        let staleProjection = try await reopened.searchIndexedText("old ruby projection", in: first, unit: nil, limit: 8)
         let search = ReaderSearchText.normalize("CAFÉ 阅读器 进度")
         let hits = try await reopened.searchIndexedText(search, in: first, unit: nil, limit: 8)
-        precondition(cached == [0, 1] && hits.count == 1 && hits[0].unit == 1 && hits[0].passage == 1)
+        precondition(staleProjection.isEmpty && cached == [0, 1] && hits.count == 1 && hits[0].unit == 1 && hits[0].passage == 1)
         precondition((text as NSString).substring(with: hits[0].range) == "Cafe\u{301}   阅读器\n进度")
         precondition(hits[0].excerpt.contains("阅读器 进度") && hits[0].excerpt.contains("前缀"))
         let oneCharacter = try await reopened.searchIndexedText("阅", in: first, unit: 1, limit: 8)
@@ -130,6 +569,11 @@ struct ReaderLibraryTests {
         precondition(queue.isEmpty)
 
         try await reopened.clearSearchIndex(for: first)
+        try runTestSQL("""
+            CREATE TEMP TABLE verify_empty_search_index (count INTEGER CHECK (count = 0));
+            INSERT INTO verify_empty_search_index SELECT count(*) FROM reader_search_passages WHERE corpus = '1:epub:one:original';
+            INSERT INTO verify_empty_search_index SELECT count(*) FROM reader_search_units WHERE corpus = '1:epub:one:original';
+            """, at: databaseURL)
         try await reopened.indexSearchUnit(0, passages: ["Only the replacement"], in: first)
         let deleted = try await reopened.searchIndexedText("阅读器", in: first, unit: nil, limit: 8)
         let unaffected = try await reopened.searchIndexedText("阅读器", in: second, unit: nil, limit: 8)
@@ -184,6 +628,7 @@ struct ReaderLibraryTests {
         let revisionURL = try await source.file(for: revision)
         let location = ReaderLocation(pageIndex: 1, pdfPageID: "original-1", progression: 0.5)
         try await source.savePosition(location, for: one.id, reachedEnd: false)
+        try await source.setStatus(.finished, for: one.id)
         try await source.addBookmark(ReaderBookmark(bookID: one.id, location: location, title: "Second page"))
         let collection = try await source.addCollection(name: "Archive Collection")
         try await source.addBooks([one.id, two.id], to: collection.id)
@@ -204,6 +649,7 @@ struct ReaderLibraryTests {
         let target = ReaderLibrary(root: root.appending(path: "Target"))
         _ = try await target.importBook(from: first)
         try await target.updateMetadata(one.id, title: "Current Title", author: "")
+        try await target.setStatus(.wantToRead, for: one.id)
         let preview = try await target.previewRestore(contents)
         precondition(preview.conflicts.map(\.id) == [one.id] && preview.newRecords == 7)
         try await target.updateMetadata(one.id, title: "Edited During Review", author: "")
@@ -215,14 +661,16 @@ struct ReaderLibraryTests {
         try await target.restoreBackup(latest, replaceConflicts: false)
         var restored = try await target.snapshot()
         precondition(restored.books.first { $0.id == one.id }?.title == "Edited During Review")
+        precondition(restored.books.first { $0.id == one.id }?.status == .wantToRead)
         precondition(restored.books.first { $0.id == two.id }?.removedAt != nil)
         precondition(restored.collections == [collection] && restored.entries.count == 2)
         precondition(restored.bookmarks.first?.location == location && restored.localBooks == [one.id, two.id])
         let overwrite = try await target.previewRestore(contents)
         try await target.restoreBackup(overwrite, replaceConflicts: true)
         restored = try await target.snapshot()
-        precondition(restored.books.first { $0.id == one.id }?.location == location)
-        precondition(restored.books.first { $0.id == one.id }?.pdfRevisionID == revision.id)
+        let restoredBook = restored.books.first { $0.id == one.id }
+        precondition(restoredBook?.location == location && restoredBook?.pdfRevisionID == revision.id)
+        precondition(restoredBook?.status == .finished && restoredBook?.manualStatusRevision?.sequence == 2)
         let marks = try await target.pdfMarks(for: one.id)
         precondition(marks == [mark])
         let restoredRevision = try await target.file(for: revision)
@@ -280,6 +728,169 @@ struct ReaderLibraryTests {
         }
     }
 
+    private static func checkCloudRetryDelay() {
+        let network = CKError(.networkFailure)
+        let throttled = CKError(.requestRateLimited, userInfo: [CKErrorRetryAfterKey: 135.0])
+        let invalidHint = CKError(.zoneBusy, userInfo: [CKErrorRetryAfterKey: Double.infinity])
+        let quota = CKError(.quotaExceeded)
+        let partial = CKError(.partialFailure, userInfo: [
+            CKPartialErrorsByItemIDKey: ["original": throttled, "revision": network, "other": quota]
+        ])
+        let permanent = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: ["original": quota]])
+        precondition(ReaderCloudRetry.delay(for: network, minimum: 8) == 8)
+        precondition(ReaderCloudRetry.delay(for: throttled, minimum: 60) == 135)
+        precondition(ReaderCloudRetry.delay(for: partial, minimum: 2) == 135)
+        precondition(ReaderCloudRetry.delay(for: invalidHint, minimum: 4) == 4)
+        precondition(ReaderCloudRetry.delay(for: permanent, minimum: 2) == nil)
+    }
+
+    private static func checkLegacyCloudAssetQueue(root: URL, first: URL, second: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let original = try await library.importBook(from: first)
+        let other = try await library.importBook(from: second)
+        let sharedFile = ReaderFileIdentity(other)
+        _ = try await library.savePDFRevision(from: second, bookID: original.id, expectedParent: nil,
+                                              pages: ReaderPDFAnchor.originalPages(count: 3))
+        let originalAsset = ReaderLegacyCloudAsset(bookID: original.id, file: ReaderFileIdentity(original))
+        let migratedRevision = ReaderLegacyCloudAsset(bookID: original.id, file: sharedFile)
+        let otherOriginal = ReaderLegacyCloudAsset(bookID: other.id, file: sharedFile)
+        for asset in [originalAsset, migratedRevision, migratedRevision, otherOriginal] {
+            let queued = try await library.queueLegacyCloudAsset(asset)
+            precondition(queued)
+        }
+        let replay = ReaderLibrary(root: root)
+        let pending = try await replay.pendingLegacyCloudAssets(limit: 8)
+        precondition(pending == [originalAsset, migratedRevision, otherOriginal])
+        let retry = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.up) + 60)
+        try await replay.deferLegacyCloudAsset(migratedRevision, until: retry)
+        let readyNow = try await replay.nextLegacyCloudAssetAttempt()
+        precondition(readyNow == Date(timeIntervalSince1970: 0))
+        let eligible = try await library.pendingLegacyCloudAssets(limit: 8)
+        precondition(eligible == [originalAsset, otherOriginal])
+        let database = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
+        let future = try database.pendingLegacyCloudAssets(limit: 8, now: retry)
+        precondition(future == pending)
+
+        let later = retry.addingTimeInterval(60)
+        try await replay.deferLegacyCloudAsset(originalAsset, until: later)
+        try await replay.deferLegacyCloudAsset(otherOriginal, until: later)
+        let restarted = ReaderLibrary(root: root)
+        let earliest = try await restarted.nextLegacyCloudAssetAttempt()
+        let waiting = try await restarted.pendingLegacyCloudAssets(limit: 8)
+        precondition(waiting.isEmpty && earliest == retry)
+        let due = try database.pendingLegacyCloudAssets(limit: 8, now: retry)
+        precondition(due == [migratedRevision])
+
+        try await replay.setRemoved(true, for: original.id)
+        try await replay.closeDeletedBook(original.generation)
+        let afterClosure = try database.pendingLegacyCloudAssets(limit: 8, now: later)
+        precondition(afterClosure == [otherOriginal])
+        let nextAfterClosure = try await restarted.nextLegacyCloudAssetAttempt()
+        precondition(nextAfterClosure == later)
+        let reimported = try await replay.importBook(from: first)
+        precondition(reimported.generation.number == 1)
+        let acceptedOldScope = try await library.queueLegacyCloudAsset(originalAsset)
+        precondition(!acceptedOldScope)
+        try await library.finishLegacyCloudAsset(otherOriginal)
+        let finished = try await replay.pendingLegacyCloudAssets(limit: 1)
+        let nextAfterFinishing = try await restarted.nextLegacyCloudAssetAttempt()
+        precondition(finished.isEmpty && nextAfterFinishing == nil)
+    }
+
+    private static func checkBackupAfterPermanentDeletion(root: URL, first: URL, second: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: first)
+        let oldFile = try await library.file(for: book)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let parent = try await library.savePDFRevision(from: second, bookID: book.id, expectedParent: nil, pages: pages)
+        let latest = try await library.savePDFRevision(from: second, bookID: book.id, expectedParent: parent.id,
+                                                       pages: [pages[1], pages[2], pages[0]])
+        let location = ReaderLocation(pageIndex: 1, pdfPageID: pages[2], progression: 0.5)
+        let bookmark = ReaderBookmark(bookID: book.id, location: location, title: "Archived Bookmark")
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[2],
+                                 bounds: CGRect(x: 10, y: 20, width: 30, height: 40), kind: .note, contents: "Archived Note")
+        let collection = try await library.addCollection(name: "Keep These Books")
+        try await library.addBooks([book.id], to: collection.id)
+        try await library.addBookmark(bookmark)
+        try await library.addPDFMarks([mark])
+        try await library.savePosition(location, for: book.id, reachedEnd: false)
+
+        let oldChanges = try await library.pendingCloudChanges()
+        let snapshot = try await library.freezeBackup()
+        let archive = try await ReaderBackupArchive.create(from: snapshot)
+        let contents = try ReaderBackupArchive.read(archive.url)
+        let stale = try await library.previewRestore(contents)
+        try await library.setRemoved(true, for: book.id)
+        try await library.closeDeletedBook(book.generation)
+        try await library.drainClosedFileCleanup()
+        do {
+            try await library.restoreBackup(stale, replaceConflicts: true)
+            preconditionFailure("Restore accepted a preview for a generation that was closed")
+        } catch ReaderBackupError.libraryChanged {}
+        precondition(!FileManager.default.fileExists(atPath: oldFile.path))
+
+        let preview = try await library.previewRestore(contents)
+        precondition(preview.destinationGenerations == [book.id: 1] && preview.conflicts.isEmpty)
+        try await library.restoreBackup(preview, replaceConflicts: false)
+        let state = try await library.snapshot()
+        guard let restored = state.books.first else { preconditionFailure("Backup book was not restored") }
+        let restoredFile = try await library.file(for: restored)
+        precondition(restored.generation.number == 1 && restored.removedAt == nil && restored.location == location)
+        precondition(restoredFile != oldFile && state.localBooks == [book.id])
+        guard let selected = restored.pdfRevisionID, let revision = try await library.pdfRevision(selected, for: book.id),
+              let parentID = revision.parentID, let restoredParent = try await library.pdfRevision(parentID, for: book.id) else {
+            preconditionFailure("Backup PDF revision history was not restored")
+        }
+        precondition(revision.id != latest.id && revision.pages == latest.pages && revision.file == latest.file)
+        precondition(restoredParent.id != parent.id && restoredParent.pages == parent.pages)
+        let notes = try await library.pdfMarks(for: book.id)
+        precondition(notes.count == 1 && notes[0].id != mark.id && notes[0].pageID == mark.pageID)
+        precondition(notes[0].contents == mark.contents && notes[0].libraryGeneration == 1)
+        precondition(state.bookmarks.count == 1 && state.bookmarks[0].id != bookmark.id)
+        precondition(state.bookmarks[0].location == bookmark.location && state.bookmarks[0].libraryGeneration == 1)
+        precondition(state.entries.count == 1 && state.entries[0].collectionID == collection.id)
+        precondition(state.entries[0].libraryGeneration == 1)
+
+        let newChanges = try await library.pendingCloudChanges()
+        let scopes = Set(try newChanges.compactMap { try $0.scope() })
+        precondition(scopes == [restored.generation])
+        let repeated = try await library.previewRestore(contents)
+        precondition(repeated.newRecords == 0 && repeated.conflicts.isEmpty)
+        try await library.restoreBackup(repeated, replaceConflicts: false)
+        let afterRepeat = try await library.pendingCloudChanges()
+        precondition(Set(afterRepeat.map(\.version)) == Set(newChanges.map(\.version)))
+
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        for (step, records) in [oldChanges, newChanges, oldChanges].enumerated() {
+            let field = Data([UInt8(step)])
+            try await peer.stageCloudChanges(records.map { ReaderRemoteRecord(change: $0, systemFields: field) })
+            _ = try await peer.advanceCloudCheckpoint("test", to: field)
+        }
+        let peerState = try await peer.snapshot()
+        let peerNotes = try await peer.pdfMarks(for: book.id)
+        let peerRevisions = try await peer.pdfRevisions(for: book.id)
+        precondition(peerState.books == [restored] && peerState.entries == state.entries && peerState.bookmarks == state.bookmarks)
+        precondition(peerNotes == notes && Set(peerRevisions.map(\.id)) == [revision.id, restoredParent.id])
+
+        // An older backup can also be merged into a copy the reader has already reimported.
+        try await library.setRemoved(true, for: book.id)
+        try await library.closeDeletedBook(restored.generation)
+        let reimported = try await library.importBook(from: first)
+        try await library.updateMetadata(book.id, title: "Current Title", author: "")
+        let merge = try await library.previewRestore(contents)
+        precondition(merge.destinationGenerations == [book.id: 2] && merge.conflicts.map(\.id) == [book.id])
+        try await library.restoreBackup(merge, replaceConflicts: false)
+        let retained = try await library.snapshot()
+        precondition(retained.books[0].generation == reimported.generation && retained.books[0].title == "Current Title")
+        let used = try await library.previewRestore(contents)
+        try await library.restoreBackup(used, replaceConflicts: true)
+        try await library.drainClosedFileCleanup()
+        let chosen = try await library.snapshot()
+        precondition(chosen.books[0].generation == reimported.generation && chosen.books[0].title == book.title)
+        precondition(chosen.books[0].pdfRevisionID != restored.pdfRevisionID && chosen.books[0].pdfRevisionID != latest.id)
+        precondition(chosen.localBooks == [book.id])
+    }
+
     private static func checkWebAppearance(_ library: ReaderLibrary, root: URL,
                                            first: ReaderBook, second: ReaderBook) async throws {
         let initial = try await library.webAppearance(for: first.id)
@@ -333,7 +944,175 @@ struct ReaderLibraryTests {
         precondition(tabs.books.isEmpty && tabs.selection == .library)
     }
 
+    @MainActor
+    private static func checkPDFTranslation(in directory: URL) throws {
+        for title in ["Translate", "Translate “a passage”", "翻译“正文”", "翻譯「正文」", "“本文”を翻訳"] {
+            precondition(ReaderPDFTranslation.isSystemTranslationTitle(title))
+        }
+        for title in ["Look Up “Translate”", "查询“翻译”", "Copy", "“翻訳”を調べる"] {
+            precondition(!ReaderPDFTranslation.isSystemTranslationTitle(title))
+        }
+        let url = directory.appending(path: "Translation.pdf")
+        var bounds = CGRect(x: 0, y: 0, width: 600, height: 700)
+        guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, nil) else {
+            preconditionFailure("Could not create PDF translation fixture")
+        }
+        func draw(_ text: String, x: CGFloat = 40, y: CGFloat, font name: String = "Helvetica", in context: CGContext? = nil) {
+            let font = CTFontCreateWithName(name as CFString, 15, nil)
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+            ]))
+            let canvas = context ?? pdf
+            canvas.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, canvas)
+        }
+        pdf.beginPDFPage(nil)
+        draw("The reader collects each", y: 640)
+        draw("physical line in a paragraph.", y: 623)
+        draw("A separate paragraph starts here", y: 586)
+        draw("and continues on the next line.", y: 569)
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("这是一段需要合并的", y: 640, font: "PingFangSC-Regular")
+        draw("中文正文。", y: 623, font: "PingFangSC-Regular")
+        draw("空行后的这一段", y: 586, font: "PingFangSC-Regular")
+        draw("仍然独立。", y: 569, font: "PingFangSC-Regular")
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("The left column has", y: 640)
+        draw("右栏是不同的", x: 328, y: 640, font: "PingFangSC-Regular")
+        draw("its own paragraph.", y: 623)
+        draw("一个段落。", x: 328, y: 623, font: "PingFangSC-Regular")
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("A heading that spans the two parallel passages on this page", y: 664)
+        draw("First English line", y: 633)
+        draw("中文第一行", x: 328, y: 633, font: "PingFangSC-Regular")
+        draw("and its continuation.", y: 616)
+        draw("接第二行。", x: 328, y: 616, font: "PingFangSC-Regular")
+        draw("A second heading that also spans both passages on this page", y: 580)
+        draw("Next English line", y: 550)
+        draw("中文第三行", x: 328, y: 550, font: "PingFangSC-Regular")
+        draw("and its continuation.", y: 533)
+        draw("接第四行。", x: 328, y: 533, font: "PingFangSC-Regular")
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        guard let document = PDFDocument(url: url) else { preconditionFailure("Could not reopen PDF translation fixture") }
+        let expected = [
+            "The reader collects each physical line in a paragraph.\n\n"
+                + "A separate paragraph starts here and continues on the next line.",
+            "这是一段需要合并的中文正文。\n\n空行后的这一段仍然独立。",
+            "The left column has its own paragraph.\n\n右栏是不同的一个段落。",
+            "A heading that spans the two parallel passages on this page\n\n"
+                + "First English line and its continuation.\n\n中文第一行接第二行。\n\n"
+                + "A second heading that also spans both passages on this page\n\n"
+                + "Next English line and its continuation.\n\n中文第三行接第四行。",
+        ]
+        for (index, expectedText) in expected.enumerated() {
+            guard let page = document.page(at: index),
+                  let selection = page.selection(for: page.bounds(for: .mediaBox)),
+                  let raw = selection.string else { preconditionFailure("Missing PDF selection") }
+            precondition(raw.contains("\n"))
+            let prepared = ReaderPDFTranslation.text(for: selection)
+            precondition(prepared == expectedText, "PDF translation page \(index): \(prepared)")
+            precondition(selection.string == raw)
+        }
+
+        guard let parallelPage = document.page(at: 3), let source = parallelPage.string as NSString? else {
+            preconditionFailure("Missing bilingual page")
+        }
+        let first = source.range(of: "English line")
+        let last = source.range(of: "接第二")
+        guard first.location != NSNotFound, last.location != NSNotFound,
+              let partial = parallelPage.selection(for: NSUnionRange(first, last)) else {
+            preconditionFailure("Missing partial selection across the two columns")
+        }
+        precondition(ReaderPDFTranslation.text(for: partial) == "English line and its continuation.\n\n中文第一行接第二")
+
+        let line = { (text: String, x: CGFloat, y: CGFloat) in
+            ReaderPDFTranslation.Line(text: text, page: 0, bounds: CGRect(x: x, y: y, width: 125, height: 12))
+        }
+        precondition(ReaderPDFTranslation.text(from: [
+            line("An inter\u{00AD}", 28, 0), line("national and state-", 20, 14),
+            line("of-the-art example.", 20, 28), line("An indented paragraph.", 36, 42),
+        ]) == "An international and state-of-the-art example.\n\nAn indented paragraph.")
+
+        let restrictedURL = directory.appending(path: "Translation Restricted.pdf")
+        let settings: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
+                                         kCGPDFContextUserPassword: "fixture-reader",
+                                         kCGPDFContextAccessPermissions: 0]
+        guard let restricted = CGContext(restrictedURL as CFURL, mediaBox: &bounds, settings as CFDictionary) else {
+            preconditionFailure("Could not create copy-restricted PDF fixture")
+        }
+        restricted.beginPDFPage(nil)
+        draw("No text may be sent to translation.", y: 640, in: restricted)
+        restricted.endPDFPage()
+        restricted.closePDF()
+        guard let locked = PDFDocument(url: restrictedURL), locked.unlock(withPassword: "fixture-reader"),
+              let page = locked.page(at: 0) else { preconditionFailure("Could not unlock copy-restricted fixture") }
+        precondition(!locked.allowsCopying)
+        if let selection = page.selection(for: page.bounds(for: .mediaBox)) {
+            precondition(ReaderPDFTranslation.text(for: selection).isEmpty)
+        }
+        print("PDF translation reflow, paragraphs, hyphens, bilingual columns and copy permissions passed")
+    }
+
+    @MainActor
+    private static func checkPDFActionPolicy(source: URL) throws {
+        guard let document = PDFDocument(url: source), let firstPage = document.page(at: 0),
+              let secondPage = document.page(at: 1), let foreign = PDFDocument(url: source),
+              let foreignPage = foreign.page(at: 0) else {
+            preconditionFailure("The PDF action test needs two documents")
+        }
+        let view = ReaderPDFNavigationView(frame: CGRect(x: 0, y: 0, width: 400, height: 600))
+        var followed: [PDFDestination] = []
+        var opened: [URL] = []
+        view.followInternalLink = { followed.append($0) }
+        view.openExternalLink = { opened.append($0) }
+        view.prepareNavigation {
+            view.document = document
+            view.autoScales = true
+        }
+        precondition(view.autoScales && view.scaleFactor.isFinite && view.scaleFactor > 0)
+        guard let didClickLink = view.delegate?.pdfViewWillClick(onLink:with:) else {
+            preconditionFailure("The PDF view must handle URL link clicks")
+        }
+        let local = PDFDestination(page: secondPage, at: CGPoint(x: 25, y: 40))
+        view.perform(PDFActionGoTo(destination: local))
+        let crossDocument = PDFDestination(page: foreignPage, at: .zero)
+        view.perform(PDFActionGoTo(destination: crossDocument))
+        view.go(to: crossDocument)
+        precondition(followed.count == 1 && followed.first?.page === secondPage)
+
+        let website = URL(string: "https://example.invalid/reader")!
+        let plainHTTP = URL(string: "http://example.invalid/reader")!
+        view.prepareNavigation {
+            view.go(to: PDFDestination(page: firstPage, at: .zero))
+            view.perform(PDFActionURL(url: website))
+            didClickLink(view, plainHTTP)
+        }
+        precondition(view.currentPage === firstPage && followed.count == 1 && opened.isEmpty)
+
+        view.perform(PDFActionURL(url: website))
+        didClickLink(view, plainHTTP)
+        for url in [URL(fileURLWithPath: "/reader-test.pdf"), URL(string: "mailto:reader@example.invalid")!,
+                    URL(string: "synoreader://reader/index.html")!, URL(string: "https:/reader")!] {
+            view.perform(PDFActionURL(url: url))
+            didClickLink(view, url)
+        }
+        precondition(opened == [website, plainHTTP])
+    }
+
     private static func checkPDFNavigation() {
+        let viewport = CGSize(width: 800, height: 640)
+        let tallRow = CGSize(width: 500, height: 800)
+        precondition(ReaderPDFFitMode.width.factor(current: 1, row: tallRow, viewport: viewport) == 1.6)
+        precondition(ReaderPDFFitMode.page.factor(current: 1, row: tallRow, viewport: viewport) == 0.8)
+        let wideSpread = CGSize(width: 1_600, height: 400)
+        precondition(ReaderPDFFitMode.page.factor(current: 2, row: wideSpread, viewport: viewport) == 1)
+        precondition(ReaderPDFFitMode.width.factor(current: 1, row: .zero, viewport: viewport) == nil)
+
         let labels: [String?] = ["cover", "1", "iv", "1", nil]
         precondition(ReaderPDFPageLookup.resolve(" iv ", labels: labels) == .page(2))
         precondition(ReaderPDFPageLookup.resolve("1", labels: labels) == .matches([1, 3]))
@@ -382,7 +1161,7 @@ struct ReaderLibraryTests {
         func navigate(_ book: ReaderBook, to index: Int) {
             let location = ReaderLocation(pageIndex: index)
             writer.schedule(bookID: book.id, location: location) {
-                try? await library.savePosition(location, for: book.id, reachedEnd: false)
+                _ = try? await library.savePosition(location, for: book.id, reachedEnd: false)
                 writes.append(index)
             }
         }
@@ -394,11 +1173,34 @@ struct ReaderLibraryTests {
         let books = try await library.snapshot().books
         precondition(books.first(where: { $0.id == first.id })?.location?.pageIndex == 3)
         precondition(books.first(where: { $0.id == second.id })?.location?.pageIndex == 2)
+
+        let current = books.first(where: { $0.id == first.id })!
+        let location = current.location!
+        try await library.setStatus(.wantToRead, for: first.id)
+        let marked = try await library.snapshot().books.first(where: { $0.id == first.id })!
+        let before = ReaderStatusObservation(manualRevision: current.manualStatusRevision)
+        let after = ReaderStatusObservation(manualRevision: marked.manualStatusRevision)
+        var observations: [ReaderStatusObservation] = []
+        for status in [before, after] {
+            writer.schedule(bookID: first.id, location: location, statusObservation: status) {
+                _ = try? await library.savePosition(location, for: first.id, reachedEnd: false, observingStatus: status)
+                observations.append(status)
+            }
+        }
+        for _ in 0..<30 where observations.isEmpty { try await Task.sleep(for: .milliseconds(35)) }
+        let advanced = try await library.snapshot().books.first(where: { $0.id == first.id })!
+        precondition(observations == [after] && advanced.status == .reading)
+        precondition(advanced.primaryPosition == current.primaryPosition)
     }
 
     @MainActor
     private static func checkPDFAnnotations(_ library: ReaderLibrary, book: ReaderBook, original: URL) async throws {
-        let inkPath = [CGPoint(x: 30, y: 70), CGPoint(x: 75, y: 100), CGPoint(x: 115, y: 70)]
+        let crop = CGRect(x: 30, y: 64, width: 200, height: 180)
+        let inkPath = [CGPoint(x: 19, y: 70), CGPoint(x: 75, y: 100), CGPoint(x: 115, y: 70)]
+        let ink = ReaderPDFStrokeGeometry.ink([inkPath], in: crop)!
+        precondition(ink.paths.first?.first == CGPoint(x: crop.minX, y: 70))
+        precondition(ink.bounds == CGRect(x: 30, y: 67, width: 88, height: 36))
+        precondition(ReaderPDFStrokeGeometry.ink([[inkPath[0]]], in: crop) == nil)
         let signaturePaths = [[CGPoint(x: 120, y: 50), CGPoint(x: 141, y: 67), CGPoint(x: 155, y: 50)],
                               [CGPoint(x: 146, y: 52), CGPoint(x: 169, y: 54)]]
         let viewport = CGRect(x: 24, y: 82, width: 88, height: 34)
@@ -406,7 +1208,7 @@ struct ReaderLibraryTests {
         let fittedBounds = ReaderPDFStrokeGeometry.bounds(of: fitted)
         precondition(fitted.count == signaturePaths.count && viewport.contains(fittedBounds))
         let inputs: [(ReaderPDFMark.Kind, CGRect, [[CGPoint]]?, String)] = [
-            (.ink, CGRect(x: 27, y: 67, width: 91, height: 36), [inkPath], ""),
+            (.ink, ink.bounds, ink.paths, ""),
             (.signature, CGRect(x: 117, y: 47, width: 55, height: 23), signaturePaths, ""),
             (.arrow, CGRect(x: 30, y: 111, width: 100, height: 24), [[.init(x: 40, y: 117), .init(x: 120, y: 123)]], ""),
             (.ellipse, CGRect(x: 145, y: 100, width: 35, height: 28), nil, ""),
@@ -471,6 +1273,330 @@ struct ReaderLibraryTests {
         precondition(hasRedStroke(near: CGPoint(x: 75, y: 100), on: graphicsPage), "Flattened freehand stroke was missing")
         let unchanged = try Data(contentsOf: original) == originalBytes
         precondition(unchanged)
+    }
+
+    private static func checkNativeAnnotationImport(in directory: URL) async throws {
+        let url = directory.appending(path: "Native Annotations.pdf")
+        try makePDF(url, pages: 2)
+        guard let fixture = PDFDocument(url: url), let page = fixture.page(at: 0) else {
+            preconditionFailure("Could not open native annotation fixture")
+        }
+        for (index, name) in ["unique-note", "repeated", "repeated", nil].enumerated() {
+            let note = PDFAnnotation(bounds: CGRect(x: 20 + index * 30, y: 200, width: 22, height: 22),
+                                     forType: .text, withProperties: nil)
+            note.contents = "Original note \(index)"
+            note.userName = "Fixture Author"
+            if let name { _ = note.setValue(name, forAnnotationKey: .name) }
+            page.addAnnotation(note)
+        }
+        let highlight = PDFAnnotation(bounds: CGRect(x: 20, y: 100, width: 120, height: 14),
+                                      forType: .highlight, withProperties: nil)
+        let quad = [CGPoint(x: 3, y: 13), CGPoint(x: 117, y: 13), CGPoint(x: 3, y: 1), CGPoint(x: 117, y: 1)]
+        highlight.quadrilateralPoints = quad.map { NSValue(point: $0) }
+        highlight.color = .systemPink
+        page.addAnnotation(highlight)
+        let field = PDFAnnotation(bounds: CGRect(x: 20, y: 35, width: 120, height: 22),
+                                  forType: .widget, withProperties: nil)
+        field.widgetFieldType = .text
+        field.fieldName = "FixtureField"
+        field.widgetStringValue = "Form value"
+        page.addAnnotation(field)
+        let lockedNote = PDFAnnotation(bounds: CGRect(x: 150, y: 150, width: 20, height: 20),
+                                       forType: .text, withProperties: nil)
+        lockedNote.contents = "Locked original"
+        _ = lockedNote.setValue(NSNumber(value: 128), forAnnotationKey: .flags)
+        page.addAnnotation(lockedNote)
+        precondition(fixture.write(to: url))
+        let sourceBytes = try Data(contentsOf: url)
+
+        let root = directory.appending(path: "Native Annotation Library")
+        let library = ReaderLibrary(root: root)
+        let replica = ReaderLibrary(root: directory.appending(path: "Native Annotation Replica"))
+        let book = try await library.importBook(from: url)
+        let replicaBook = try await replica.importBook(from: url)
+        let imported = try await library.pdfMarks(for: book.id)
+        let copied = try await replica.pdfMarks(for: replicaBook.id)
+        precondition(book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion)
+        precondition(imported.count == 5 && Set(imported.map(\.id)).count == 5 && Set(imported.map(\.id)) == Set(copied.map(\.id)),
+                     "Imports must identify named, unnamed and duplicate-name annotations identically")
+        for mark in imported {
+            try ReaderCloudMerge.decode(remote(mark, kind: .pdfMark, id: mark.id, version: "import").change)
+        }
+        guard let deleted = imported.first(where: { $0.contents == "Original note 0" }),
+              let initial = imported.first(where: { $0.contents == "Original note 1" }),
+              let markup = imported.first(where: { $0.kind == .highlight }) else {
+            preconditionFailure("Missing adopted original annotations")
+        }
+        let localQuad = ReaderPDFAnnotations.annotation(for: markup)?.quadrilateralPoints?.map(\.pointValue)
+        precondition(localQuad == quad && initial.nativeStyle?.author == "Fixture Author")
+        var edited = initial
+        edited.contents = "Edited after import"
+        try await library.applyPDFMarkEdits([.init(before: deleted, after: nil), .init(before: initial, after: edited)],
+                                            for: book.id)
+        let reopened = ReaderLibrary(root: root)
+        let reimported = try await reopened.importBook(from: url)
+        let current = try await reopened.pdfMarks(for: reimported.id)
+        precondition(current.count == 4 && current.contains(edited) && !current.contains { $0.id == deleted.id })
+
+        // Older clients can update metadata without knowing that the native annotations were already adopted.
+        let outbox = try await reopened.pendingCloudChanges()
+        guard let bookChange = outbox.first(where: { $0.kind == .book && $0.id == book.id }) else {
+            preconditionFailure("The adoption marker must be available for sync")
+        }
+        _ = try await reopened.prepareCloudUpload(for: bookChange)
+        try await reopened.acknowledgeCloudChange(bookChange, systemFields: Data([1]))
+        var oldClient = reimported
+        oldClient.nativePDFAnnotationVersion = nil
+        oldClient.title = "Renamed by an older client"
+        try await reopened.resolveCloudConflict(remote(oldClient, kind: .book, id: book.id, version: "old-client"))
+        let merged = try await reopened.snapshot()
+        let mergedBook = merged.books.first { $0.id == book.id }
+        precondition(mergedBook?.nativePDFAnnotationVersion == reimported.nativePDFAnnotationVersion)
+        precondition(mergedBook?.title == oldClient.title)
+
+        let archive = try await ReaderBackupArchive.create(from: reopened.freezeBackup())
+        let contents = try ReaderBackupArchive.read(archive.url)
+        let catalog = try contents.catalog.restoring(generations: [book.id: 1])
+        let rebased = try catalog.records.filter { $0.kind == .pdfMark }.map {
+            try JSONDecoder().decode(ReaderPDFMark.self, from: $0.payload)
+        }
+        precondition(rebased.count == current.count && rebased.allSatisfy {
+            $0.libraryGeneration == 1 && $0.hasValidNativeIdentity
+        })
+
+        let original = try await reopened.file(for: reimported)
+        let installedBytes = try Data(contentsOf: original)
+        precondition(installedBytes == sourceBytes)
+        guard let rendered = PDFDocument(url: original), let renderedPage = rendered.page(at: 0) else {
+            preconditionFailure("Could not reopen managed PDF original")
+        }
+        let ids = ReaderPDFAnchor.originalPages(count: 2)
+        ReaderPDFAnnotations.removeOriginals(from: rendered, pages: ids, scope: reimported.generation)
+        precondition(renderedPage.annotations.contains { $0.fieldName == "FixtureField" })
+        precondition(renderedPage.annotations.contains { $0.contents == "Locked original" })
+        for mark in current {
+            guard let annotation = ReaderPDFAnnotations.annotation(for: mark) else {
+                preconditionFailure("Could not recreate adopted annotation")
+            }
+            renderedPage.addAnnotation(annotation)
+        }
+        guard let exportedBytes = rendered.dataRepresentation(),
+              let exported = PDFDocument(data: exportedBytes), let exportedPage = exported.page(at: 0) else {
+            preconditionFailure("Could not reopen native annotation export")
+        }
+        let exportedIDs = exportedPage.annotations.compactMap { $0.value(forAnnotationKey: .name) as? String }
+        precondition(exportedIDs.count == current.count && Set(exportedIDs) == Set(current.map(\.id)))
+        precondition(!exportedPage.annotations.contains { $0.contents == deleted.contents || $0.contents == initial.contents })
+        precondition(exportedPage.annotations.contains { $0.contents == edited.contents })
+
+        guard let legacy = PDFDocument(data: sourceBytes), let reference = PDFDocument(data: sourceBytes) else {
+            preconditionFailure("Could not open legacy PDF revision fixture")
+        }
+        let reordered = try ReaderPDFEditing.apply(.move([ids[0]], .later), document: legacy, pageIDs: ids)
+        ReaderPDFAnnotations.removeOriginals(from: legacy, pages: reordered, scope: reimported.generation, original: reference)
+        precondition(legacy.page(at: 1)?.annotations.allSatisfy {
+            $0.fieldName == "FixtureField" || $0.contents == "Locked original"
+        } == true)
+    }
+
+    private static func checkPDFAnnotationSnapshots(in directory: URL, original: URL) async throws {
+        let root = directory.appending(path: "Annotation Snapshot Author")
+        let author = ReaderLibrary(root: root)
+        let book = try await author.importBook(from: original)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let rect = CGRect(x: 30, y: 80, width: 18, height: 18)
+        let initial = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0],
+                                    bounds: rect, kind: .note, contents: "Earlier text")
+        let retained = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: pages[1],
+                                     bounds: rect, kind: .note, contents: "Retained text")
+        try await author.addPDFMarks([initial, retained])
+        let originalChanges = try await author.pendingCloudChanges()
+        guard let earlier = originalChanges.first(where: { $0.id == initial.id }),
+              let retainedChange = originalChanges.first(where: { $0.id == retained.id }) else {
+            preconditionFailure("Missing original annotation operations")
+        }
+        var updated = initial
+        updated.contents = "Snapshot text"
+        try await author.applyPDFMarkEdits([.init(before: initial, after: updated)], for: book.id)
+        let editedChanges = try await author.pendingCloudChanges()
+        guard let edited = editedChanges.first(where: { $0.id == initial.id }) else {
+            preconditionFailure("Missing updated annotation operation")
+        }
+        let pending = try await author.queuePDFEdit(.move([pages[0]], .later), input: original, inserted: nil,
+                                                    scope: book.generation, expectedParent: nil, pages: pages)
+        try await author.applyPDFMarkEdits([.init(before: updated, after: nil)], for: book.id)
+        let restarted = ReaderLibrary(root: root)
+        let committed = try await restarted.commitPDFEdit(pending).revision
+        let manifest = committed.embeddedAnnotations ?? []
+        precondition(committed.pages == Array(pages.reversed()))
+        precondition(manifest.count == 2 && manifest.first { $0.id == updated.id }?.version == edited.version)
+        let url = try await restarted.file(for: committed)
+        guard let pdf = PDFDocument(url: url) else { preconditionFailure("Missing prepared file") }
+        let baked = ReaderPDFAnnotations.detachSnapshot(manifest, from: pdf, pages: committed.pages)
+        precondition(baked[updated.id]?.contents == updated.contents && baked[retained.id]?.contents == retained.contents)
+        precondition(pdf.page(at: 1)?.annotations.allSatisfy { $0.contents != updated.contents } == true)
+        let afterDelete = try await restarted.pendingCloudChanges()
+        guard let deletion = afterDelete.first(where: { $0.id == initial.id && $0.payload == nil }) else {
+            preconditionFailure("Missing deletion operation")
+        }
+        var selected = book
+        selected.pdfRevisionID = committed.id
+        let catalog = try [
+            remote(selected, kind: .book, id: book.id, version: "book-with-snapshot"),
+            remote(committed, kind: .pdfRevision, id: committed.id, version: "snapshot"),
+        ]
+        let concurrent = ReaderLibrary(root: directory.appending(path: "Annotation Concurrent Delete"))
+        try await concurrent.stageCloudChanges(catalog + [.init(change: earlier, systemFields: Data([1]))])
+        _ = try await concurrent.advanceCloudCheckpoint("owner", to: Data([1]))
+        try await concurrent.applyPDFMarkEdits([.init(before: initial, after: nil)], for: book.id)
+        let newer = try ReaderPDFAnnotationVersion.next(after: [edited.version])
+        try await concurrent.resolveCloudConflict(remote(updated, kind: .pdfMark, id: updated.id, version: newer))
+        let competing = try await concurrent.pendingCloudChanges()
+        let deletionAfterConflict = competing.first { $0.id == updated.id && $0.payload == nil }
+        precondition((deletionAfterConflict.flatMap { ReaderPDFAnnotationVersion.counter(of: $0.version) } ?? 0)
+                     > (ReaderPDFAnnotationVersion.counter(of: newer) ?? 0))
+        for deletionFirst in [false, true] {
+            let peer = ReaderLibrary(root: directory.appending(path: "Annotation Snapshot Peer \(deletionFirst)"))
+            let firstChange = deletionFirst ? deletion : earlier
+            try await peer.stageCloudChanges([.init(change: firstChange, systemFields: Data([1]))])
+            _ = try await peer.advanceCloudCheckpoint("owner", to: Data([1]))
+            try await peer.stageCloudChanges(catalog + [.init(change: retainedChange, systemFields: Data([2]))])
+            _ = try await peer.advanceCloudCheckpoint("owner", to: Data([2]))
+            _ = try await peer.installCloudRevision(url, for: committed)
+            var presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+            precondition(presentation.marks == [retained])
+            precondition(presentation.waitingFor == (deletionFirst ? [] : [updated.id]))
+            try await peer.stageCloudChanges([.init(change: edited, systemFields: Data([3]))])
+            _ = try await peer.advanceCloudCheckpoint("owner", to: Data([3]))
+            presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+            precondition(presentation.waitingFor.isEmpty)
+            precondition(Set(presentation.marks.map(\.id)) == (deletionFirst ? [retained.id] : [updated.id, retained.id]))
+            try await peer.stageCloudChanges([.init(change: deletion, systemFields: Data([4])),
+                                              .init(change: earlier, systemFields: Data([5]))])
+            _ = try await peer.advanceCloudCheckpoint("owner", to: Data([4]))
+            presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+            precondition(presentation.marks == [retained] && presentation.waitingFor.isEmpty)
+        }
+
+        let archive = try await ReaderBackupArchive.create(from: restarted.freezeBackup())
+        let contents = try ReaderBackupArchive.read(archive.url)
+        precondition(contents.catalog.records.contains { $0.id == updated.id && $0.annotationDeleted == true })
+        let restored = ReaderLibrary(root: directory.appending(path: "Restored Annotation Snapshot"))
+        let preview = try await restored.previewRestore(contents)
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        let presentation = try await restored.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+        precondition(presentation.marks == [retained] && presentation.waitingFor.isEmpty)
+        let rebased = try contents.catalog.restoring(generations: [book.id: 1])
+        guard let newRevision = rebased.revisions.first, let newManifest = newRevision.embeddedAnnotations,
+              let sameFile = PDFDocument(url: url) else { preconditionFailure("Missing restored manifest") }
+        let rebasedBaked = ReaderPDFAnnotations.detachSnapshot(newManifest, from: sameFile, pages: newRevision.pages)
+        precondition(rebasedBaked.count == 2 && rebasedBaked[updated.id] == nil)
+        precondition(rebased.records.filter { $0.kind == .pdfMark }.allSatisfy { record in
+            newManifest.contains { $0.id == record.id }
+        })
+    }
+
+    private static func checkCloudCatalogCheckpoints(in directory: URL) async throws {
+        let root = directory.appending(path: "Independent Cloud Checkpoints")
+        let library = ReaderLibrary(root: root)
+        let collection = ReaderCollection(name: "First catalog page")
+        let record = try remote(collection, kind: .collection, id: collection.id, version: "first")
+        let engine = "owner"
+        let catalog = "owner:catalog"
+
+        try await library.stageCloudChanges([record])
+        try await library.saveCloudEngineCheckpoint(engine, to: Data([1]))
+        let staged = try await library.snapshot()
+        precondition(staged.collections.isEmpty)
+        try await library.resetCloudCheckpoint(engine, discardInbox: false)
+
+        let reopened = ReaderLibrary(root: root)
+        let applied = try await reopened.applyCloudCatalogPage([record], account: catalog, checkpoint: Data([2]))
+        let first = try await reopened.snapshot()
+        precondition(applied && first.collections == [collection])
+        try await reopened.saveCloudEngineCheckpoint(engine, to: Data([3]))
+        var renamed = collection
+        renamed.name = "Second catalog page"
+        let update = try remote(renamed, kind: .collection, id: renamed.id, version: "second")
+        _ = try await reopened.applyCloudCatalogPage([update], account: catalog, checkpoint: Data([4]))
+
+        let last = try await reopened.snapshot()
+        let engineState = try await reopened.cloudCheckpoint(engine)
+        let catalogState = try await reopened.cloudCheckpoint(catalog)
+        precondition(last.collections == [renamed] && engineState == Data([3]) && catalogState == Data([4]))
+    }
+
+    private static func catalogCrashPage(collectionID: String, version: String) throws -> [ReaderRemoteRecord] {
+        let uploaded = ReaderCollection(id: collectionID, name: "Uploaded before receipt")
+        let peer = ReaderCollection(id: "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA", name: "Peer collection")
+        return [try remote(uploaded, kind: .collection, id: uploaded.id, version: version),
+                try remote(peer, kind: .collection, id: peer.id, version: "peer-version")]
+    }
+
+    private static func terminateCatalogProcess() -> Never {
+        Darwin.raise(SIGKILL)
+        preconditionFailure("Could not interrupt the fixture process")
+    }
+
+    private static func prepareCatalogCrash(at root: URL) async throws -> (ReaderPendingChange, ReaderPendingChange) {
+        let library = ReaderLibrary(root: root)
+        _ = try await library.advanceCloudCheckpoint(catalogCrashAccount, to: Data([1]))
+        let collection = try await library.addCollection(name: "Uploaded before receipt")
+        let file = root.appending(path: "Library.sqlite")
+        // Force a version ordering in which ordinary concurrent merge would prefer the older upload.
+        try runTestSQL("UPDATE reader_outbox SET version = 'FFFFFFFF-FFFF-4FFF-8FFF-FFFFFFFFFFFF'", at: file)
+        let sent = try await library.pendingCloudChanges().first!
+        let upload = try await library.prepareCloudUpload(for: sent)
+        precondition(upload != nil)
+        try await library.renameCollection(collection, name: "Newer local edit")
+        try runTestSQL("UPDATE reader_outbox SET version = '11111111-1111-4111-8111-111111111111'", at: file)
+        let pending = try await library.pendingCloudChanges().first!
+        precondition(sent.version > pending.version)
+        return (sent, pending)
+    }
+
+    private static func checkCatalogCrashRecovery(in directory: URL) async throws {
+        for point in CatalogCrashPoint.allCases {
+            let root = directory.appending(path: "Catalog Crash \(point.rawValue)")
+            let (sent, pending) = try await prepareCatalogCrash(at: root)
+            let writer = Process()
+            writer.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+            writer.arguments = ["--crash-during-catalog-replay", point.rawValue, root.path, sent.id, sent.version]
+            try writer.run()
+            writer.waitUntilExit()
+            precondition(writer.terminationReason == .uncaughtSignal && writer.terminationStatus == SIGKILL)
+
+            let library = ReaderLibrary(root: root)
+            let page = try catalogCrashPage(collectionID: sent.id, version: sent.version)
+            let expectedNames = Set(["Newer local edit", "Peer collection"])
+            let afterCrash = try await library.snapshot()
+            let checkpoint = try await library.cloudCheckpoint(catalogCrashAccount)
+            if point == .committed {
+                precondition(checkpoint == Data([2]) && Set(afterCrash.collections.map(\.name)) == expectedNames)
+            } else {
+                precondition(checkpoint == Data([1]) && afterCrash.collections.map(\.name) == ["Newer local edit"])
+            }
+            let recoveredInbox = try await library.advanceCloudCheckpoint(catalogCrashAccount, to: Data([2]))
+            precondition(recoveredInbox == (point != .committed))
+            _ = try await library.applyCloudCatalogPage(page, account: catalogCrashAccount, checkpoint: Data([2]))
+            let recovered = try await library.snapshot()
+            let outbox = try await library.pendingCloudChanges()
+            let upload = try await library.prepareCloudUpload(for: pending)
+            precondition(Set(recovered.collections.map(\.name)) == expectedNames && outbox == [pending])
+            precondition(upload?.systemFields == page[0].systemFields)
+
+            // A late receipt for the second send must not roll back a newer server version already read.
+            let latest = ReaderCollection(id: pending.id, name: "Newer server edit")
+            let later = ReaderRemoteRecord(change: try remote(latest, kind: .collection, id: latest.id,
+                                                              version: "newer-server-version").change,
+                                           systemFields: Data([3]))
+            _ = try await library.applyCloudCatalogPage([later], account: catalogCrashAccount, checkpoint: Data([3]))
+            let beforeReceipt = try await library.pendingCloudChanges()
+            try await library.acknowledgeCloudChange(pending, systemFields: Data([9]))
+            let afterReceipt = try await library.pendingCloudChanges()
+            let base = try await library.cloudSystemFields(for: pending)
+            precondition(afterReceipt == beforeReceipt && base == later.systemFields)
+        }
     }
 
     private static func hasRedStroke(near point: CGPoint, on page: CGPDFPage) -> Bool {
@@ -546,6 +1672,1075 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPDFEditRecovery(root: URL, first: URL, second: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: first)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        guard let input = PDFDocument(url: first) else { preconditionFailure("Missing PDF edit fixture") }
+        let field = PDFAnnotation(bounds: CGRect(x: 20, y: 170, width: 130, height: 24), forType: .widget, withProperties: nil)
+        field.widgetFieldType = .text
+        field.fieldName = "RecoverMe"
+        field.widgetStringValue = "Form value before exit"
+        input.page(at: 1)?.addAnnotation(field)
+        let formSnapshot = root.appending(path: "Form Snapshot.pdf")
+        precondition(input.write(to: formSnapshot))
+
+        let writer = Process()
+        writer.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+        writer.arguments = ["--queue-pdf-edit-and-exit", root.path, book.id, formSnapshot.path]
+        try writer.run()
+        writer.waitUntilExit()
+        precondition(writer.terminationReason == .exit && writer.terminationStatus == EXIT_SUCCESS)
+        try FileManager.default.removeItem(at: formSnapshot)
+
+        let reopened = ReaderLibrary(root: root)
+        let queued = try await reopened.pendingPDFEdits(for: book.id)
+        guard let edit = queued.first, queued.count == 1 else { preconditionFailure("The edit did not survive the process exit") }
+        let limitedWriter = Process()
+        limitedWriter.executableURL = writer.executableURL
+        limitedWriter.arguments = ["--commit-pdf-edit-with-write-limit", root.path, book.id]
+        try limitedWriter.run()
+        limitedWriter.waitUntilExit()
+        precondition(limitedWriter.terminationReason == .exit && limitedWriter.terminationStatus == EXIT_SUCCESS)
+        let retryQueue = try await reopened.pendingPDFEdits(for: book.id)
+        precondition(retryQueue.first?.id == edit.id && retryQueue.first?.prepared == nil && retryQueue.count == 1)
+
+        let directory = root.appending(path: ReaderPendingPDFEdit.directory)
+        let draft = directory.appending(path: edit.id.uuidString)
+        let abandoned = directory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: abandoned, withIntermediateDirectories: false)
+        try Data("Interrupted render".utf8).write(to: draft.appending(path: ReaderPendingPDFEdit.outputName))
+        try await reopened.cleanUnqueuedPDFEditFiles()
+        precondition(!FileManager.default.fileExists(atPath: abandoned.path) && FileManager.default.fileExists(atPath: draft.path))
+
+        let databaseURL = root.appending(path: "Library.sqlite")
+        try runTestSQL("""
+            CREATE TRIGGER reject_pdf_revision BEFORE INSERT ON reader_records
+            WHEN NEW.kind = 'pdfRevision' BEGIN SELECT RAISE(ABORT, 'simulated PDF publication failure'); END;
+            """, at: databaseURL)
+        do {
+            _ = try await reopened.commitPDFEdit(edit)
+            preconditionFailure("A failed publish marked the PDF edit as finished")
+        } catch ReaderFailure.storage {}
+        let afterFailure = try await reopened.snapshot()
+        let pending = try await reopened.pendingPDFEdits(for: book.id)
+        precondition(afterFailure.books.first?.pdfRevisionID == nil && pending.first?.prepared?.id == edit.id.uuidString)
+        precondition(pending.first?.prepared?.pages == pages)
+        try runTestSQL("DROP TRIGGER reject_pdf_revision", at: databaseURL)
+
+        let recovered = ReaderLibrary(root: root)
+        let firstSave = try await recovered.commitPDFEdit(edit)
+        let again = try await recovered.commitPDFEdit(edit)
+        precondition(firstSave.selected && again.revision == firstSave.revision && firstSave.revision == pending.first?.prepared)
+        let installed = try await recovered.file(for: firstSave.revision)
+        guard let pdf = PDFDocument(url: installed) else { preconditionFailure("Recovered PDF could not be opened") }
+        precondition(pdf.page(at: 1)?.rotation == 90)
+        precondition(pdf.page(at: 1)?.annotations.first { $0.fieldName == "RecoverMe" }?.widgetStringValue == "Form value before exit")
+        try await recovered.drainClosedFileCleanup()
+        precondition(!FileManager.default.fileExists(atPath: draft.path) && FileManager.default.fileExists(atPath: installed.path))
+
+        let insert = try await recovered.queuePDFEdit(.insert(after: pages[1]), input: installed, inserted: second,
+                                                      scope: book.generation, expectedParent: firstSave.revision.id, pages: pages)
+        let competing = try await recovered.savePDFRevision(from: installed, bookID: book.id,
+                                                             expectedParent: firstSave.revision.id, pages: pages)
+        let branch = try await recovered.commitPDFEdit(insert)
+        precondition(!branch.selected && branch.revision.parentID == firstSave.revision.id)
+        precondition(branch.revision.pages.count == 5 && Array(branch.revision.pages.prefix(2)) == pages)
+        let withBranch = try await recovered.snapshot()
+        let revisions = try await recovered.pdfRevisions(for: book.id)
+        precondition(withBranch.books.first?.pdfRevisionID == competing.id && revisions.count == 3)
+
+        let discard = try await recovered.queuePDFEdit(.saveForm, input: installed, inserted: nil, scope: book.generation,
+                                                       expectedParent: competing.id, pages: pages)
+        try await recovered.discardPDFEdit(discard)
+        let afterDiscard = try await recovered.pendingPDFEdits()
+        precondition(afterDiscard.isEmpty)
+        precondition(!FileManager.default.fileExists(atPath: directory.appending(path: discard.id.uuidString).path))
+
+        let removed = try await recovered.queuePDFEdit(.blank(after: pages[0]), input: installed, inserted: nil,
+                                                       scope: book.generation, expectedParent: competing.id, pages: pages)
+        try await recovered.setRemoved(true, for: book.id)
+        do {
+            _ = try await recovered.commitPDFEdit(removed)
+            preconditionFailure("Recovery modified a book in Recently Deleted")
+        } catch ReaderFailure.missingBook {}
+        let beforePermanent = try await recovered.pendingPDFEdits()
+        precondition(beforePermanent.first?.id == removed.id)
+        try await recovered.closeDeletedBook(book.generation)
+        try await recovered.drainClosedFileCleanup()
+        let afterPermanent = try await recovered.pendingPDFEdits()
+        precondition(afterPermanent.isEmpty)
+        precondition(!FileManager.default.fileExists(atPath: directory.appending(path: removed.id.uuidString).path))
+    }
+
+    private static func checkWriteLimitedPDFEdit(root: URL, bookID: String) async throws {
+        let library = ReaderLibrary(root: root)
+        let queue = try await library.pendingPDFEdits(for: bookID)
+        guard let edit = queue.first, edit.prepared == nil else { preconditionFailure("Missing queued PDF edit") }
+
+        let probe = root.appending(path: "File Size Limit Probe")
+        let descriptor = Darwin.open(probe.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        precondition(descriptor >= 0)
+        defer {
+            _ = Darwin.close(descriptor)
+            try? FileManager.default.removeItem(at: probe)
+        }
+
+        var original = rlimit()
+        precondition(getrlimit(RLIMIT_FSIZE, &original) == 0)
+        var limited = original
+        limited.rlim_cur = 512
+        signal(SIGXFSZ, SIG_IGN)
+        precondition(setrlimit(RLIMIT_FSIZE, &limited) == 0)
+        defer { precondition(setrlimit(RLIMIT_FSIZE, &original) == 0) }
+        var byte: UInt8 = 0
+        precondition(pwrite(descriptor, &byte, 1, 512) == -1 && errno == EFBIG)
+
+        do {
+            _ = try await library.commitPDFEdit(edit)
+            preconditionFailure("The size-limited process published a PDF revision")
+        } catch {
+            let snapshot = try await library.snapshot()
+            let revisions = try await library.pdfRevisions(for: bookID)
+            guard let book = snapshot.books.first(where: { $0.id == bookID }) else { preconditionFailure("Missing original PDF") }
+            let file = try await library.file(for: book)
+            precondition(book.pdfRevisionID == nil && revisions.isEmpty && PDFDocument(url: file)?.pageCount == edit.pages.count)
+        }
+    }
+
+    private static func runTestSQL(_ sql: String, at url: URL) throws {
+        var database: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &database, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK, let database
+        else { throw ReaderFailure.storage("Could not open the fixture database") }
+        defer { sqlite3_close(database) }
+        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
+            throw ReaderFailure.storage(String(cString: sqlite3_errmsg(database)))
+        }
+    }
+
+    private static func checkImportIOErrors(root: URL, source: URL) async throws {
+        let library = ReaderLibrary(root: root)
+        let unreadable = root.deletingLastPathComponent().appending(path: "Unreadable.pdf")
+        let manager = FileManager.default
+        try manager.copyItem(at: source, to: unreadable)
+        try manager.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable.path)
+        if geteuid() != 0 {
+            do {
+                _ = try await library.importBook(from: unreadable)
+                preconditionFailure("An unreadable source was imported")
+            } catch ReaderFailure.importPermissionDenied {}
+        }
+        let missing = root.deletingLastPathComponent().appending(path: "Missing.pdf")
+        do {
+            _ = try await library.importBook(from: missing)
+            preconditionFailure("A missing source was imported")
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
+        let booksDirectory = root.appending(path: "Books")
+        let temporaryFiles = try manager.contentsOfDirectory(atPath: booksDirectory.path)
+        precondition(temporaryFiles.isEmpty)
+        _ = try await library.importBook(from: source)
+
+        let wrapped = CocoaError(.fileWriteUnknown, userInfo: [NSUnderlyingErrorKey: POSIXError(.ENOSPC)])
+        guard case ReaderFailure.insufficientStorage = ReaderFailure.importFailure(from: wrapped) else {
+            preconditionFailure("The disk-full reason was lost when wrapping a file error")
+        }
+    }
+
+    @MainActor
+    private static func checkFullVolume(_ volume: URL) async throws {
+        let values = try volume.resourceValues(forKeys: [.volumeURLKey, .volumeTotalCapacityKey])
+        guard let mountedRoot = values.allValues[.volumeURLKey] as? URL,
+              mountedRoot.standardizedFileURL.path == volume.standardizedFileURL.path,
+              volume.lastPathComponent.hasPrefix("ReaderQA-"),
+              let capacity = values.volumeTotalCapacity, (64 * 1024 * 1024...128 * 1024 * 1024).contains(capacity)
+        else { throw ReaderFailure.storage("Expected a mounted ReaderQA test volume of 64–128 MiB.") }
+
+        let fixtures = FileManager.default.temporaryDirectory.appending(path: "ReaderFixtures-\(UUID())")
+        let root = volume.appending(path: "Library-\(UUID())")
+        try FileManager.default.createDirectory(at: fixtures, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: fixtures) }
+        let library = ReaderLibrary(root: root)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = fixtures.appending(path: "Original.pdf")
+        let incoming = fixtures.appending(path: "New Book.pdf")
+        // APFS may reserve a few MiB after the filler hits ENOSPC. Both PDFs and the catalog write exceed that reserve.
+        let raster = try makeFullVolumeRaster()
+        try makePDF(source, pages: 2, raster: raster)
+        try makePDF(incoming, pages: 3, raster: raster)
+        let book = try await library.importBook(from: source)
+        let collection = try await library.addCollection(name: "Saved Collection")
+        let original = try await library.file(for: book)
+        let originalBytes = try Data(contentsOf: original)
+        guard let input = PDFDocument(url: source) else { preconditionFailure("Missing PDF edit fixture") }
+        let field = PDFAnnotation(bounds: CGRect(x: 20, y: 170, width: 130, height: 24), forType: .widget, withProperties: nil)
+        field.widgetFieldType = .text
+        field.fieldName = "RecoverMe"
+        field.widgetStringValue = "Draft preserved through disk full"
+        input.page(at: 1)?.addAnnotation(field)
+        let formSnapshot = fixtures.appending(path: "Form.pdf")
+        precondition(input.write(to: formSnapshot))
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.rotate([pages[1]], 90), input: formSnapshot, inserted: nil,
+                                                  scope: book.generation, expectedParent: nil, pages: pages)
+        let pendingBefore = try await library.pendingCloudChanges()
+        let originals = root.appending(path: "Books")
+        let filler = root.appending(path: "Space Pressure")
+        try fillTestVolume(with: filler)
+        defer { try? FileManager.default.removeItem(at: filler) }
+
+        do {
+            _ = try await library.importBook(from: incoming)
+            preconditionFailure("Import succeeded after the volume returned ENOSPC")
+        } catch ReaderFailure.insufficientStorage {}
+        let filesAfterImport = try FileManager.default.contentsOfDirectory(atPath: originals.path)
+        precondition(filesAfterImport == [original.lastPathComponent])
+        print("Full volume: import surfaced insufficient storage and removed its staging file")
+
+        do {
+            _ = try await library.commitPDFEdit(edit)
+            preconditionFailure("PDF edit committed after the volume returned ENOSPC")
+        } catch {
+            let pending = try await library.pendingPDFEdits(for: book.id)
+            let revisions = try await library.pdfRevisions(for: book.id)
+            precondition(pending.map(\.id) == [edit.id] && pending.first?.prepared == nil && revisions.isEmpty)
+        }
+
+        do {
+            let database = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
+            do {
+                try database.transaction {
+                    let partial = ReaderCollection(name: "Uncommitted Collection")
+                    try database.save(partial, kind: .collection, id: partial.id)
+                    var oversized = collection
+                    oversized.name = String(repeating: "large data ", count: 1_048_576)
+                    try database.save(oversized, kind: .collection, id: collection.id)
+                }
+                preconditionFailure("SQLite committed after the volume returned ENOSPC")
+            } catch ReaderFailure.insufficientStorage {}
+        }
+        let pendingAfter = try await library.pendingCloudChanges()
+        let snapshotBeforeRecovery = try await library.snapshot()
+        precondition(snapshotBeforeRecovery.books.map(\.id) == [book.id]
+                     && snapshotBeforeRecovery.books.first?.pdfRevisionID == nil
+                     && snapshotBeforeRecovery.collections.map(\.id) == [collection.id]
+                     && pendingAfter == pendingBefore)
+        print("Full volume: PDF draft and original survived; SQLite rolled back the catalog and outbox")
+
+        try FileManager.default.removeItem(at: filler)
+        let recovered = ReaderLibrary(root: root)
+        let saved = try await recovered.commitPDFEdit(edit)
+        let finished = try await recovered.pendingPDFEdits(for: book.id)
+        let output = try await recovered.file(for: saved.revision)
+        let originalAfter = try Data(contentsOf: original)
+        guard let rendered = PDFDocument(url: output), let savedPage = rendered.page(at: 1) else {
+            preconditionFailure("Recovered PDF could not be opened")
+        }
+        precondition(saved.selected && finished.isEmpty && originalBytes == originalAfter
+                     && savedPage.rotation == 90
+                     && savedPage.annotations.first(where: { $0.fieldName == "RecoverMe" })?.widgetStringValue
+                        == field.widgetStringValue)
+        try await recovered.renameCollection(collection, name: "Renamed After Recovery")
+        _ = try await recovered.importBook(from: incoming)
+        let snapshot = try await recovered.snapshot()
+        precondition(snapshot.books.count == 2 && snapshot.collections.first?.name == "Renamed After Recovery")
+        print("Recovered volume: SQLite accepted writes, import succeeded, and the PDF draft retained its rotation and form")
+    }
+
+    private static func fillTestVolume(with file: URL) throws {
+        let fd = try file.path.withCString { path in
+            let descriptor = Darwin.open(path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            return descriptor
+        }
+        defer { _ = Darwin.close(fd) }
+        let bytes = [UInt8](repeating: 0xA5, count: 256 * 1024)
+        try bytes.withUnsafeBytes { data in
+            for size in [data.count, 4 * 1024] {
+                while true {
+                    let written = Darwin.write(fd, data.baseAddress, size)
+                    if written > 0 { continue }
+                    if written < 0 && errno == EINTR { continue }
+                    if written < 0 && errno == ENOSPC { break }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+            }
+        }
+    }
+
+    private static func makeFullVolumeRaster() throws -> CGImage {
+        let width = 2048
+        var pixels = Data(count: width * width * 4)
+        pixels.withUnsafeMutableBytes { bytes in
+            var state: UInt32 = 0xF26AC145
+            for index in bytes.bindMemory(to: UInt32.self).indices {
+                state ^= state << 13
+                state ^= state >> 17
+                state ^= state << 5
+                bytes.storeBytes(of: state, toByteOffset: index * 4, as: UInt32.self)
+            }
+        }
+        guard let buffer = CGDataProvider(data: pixels as CFData),
+              let raster = CGImage(width: width, height: width, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                  provider: buffer, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        else { throw CocoaError(.fileWriteUnknown) }
+        return raster
+    }
+
+    private static func checkPublicationImport(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let libraryRoot = root.appending(path: "Library")
+        let library = ReaderLibrary(root: libraryRoot)
+        let valid = try makeEPUB(in: root, name: "Renamed Book")
+        let book = try await library.importBook(from: valid)
+        precondition(book.format == .epub && book.title == "书内标题" && book.author == "Archive Author")
+        precondition(book.originalTitle == book.title && book.originalAuthor == book.author && book.language == "zh")
+        guard let cover = book.coverPreview, ReaderPublicationMetadata.isDisplayableCover(cover),
+              let image = CGImageSourceCreateWithData(cover as CFData, nil),
+              let decoded = CGImageSourceCreateImageAtIndex(image, 0, nil) else { preconditionFailure("Missing EPUB cover") }
+        precondition(decoded.width == 144 && decoded.height == 288)
+        let firstChanges = try await library.pendingCloudChanges()
+        guard let firstChange = firstChanges.first(where: { $0.kind == .book && $0.id == book.id }) else {
+            preconditionFailure("Missing first book catalog record")
+        }
+        try await checkCloudOnlyPublication(in: root, book: book, first: firstChange)
+        try await library.updateMetadata(book.id, title: "My Title", author: "My Author")
+        let duplicate = try await library.importBook(from: valid)
+        precondition(duplicate.id == book.id && duplicate.title == "My Title" && duplicate.author == "My Author")
+        precondition(duplicate.originalTitle == book.title && duplicate.originalAuthor == book.author && duplicate.coverPreview == cover)
+
+        let missingSection = try makeEPUB(in: root, name: "Missing Chapter", omitChapter: true)
+        let protected = try makeEPUB(in: root, name: "Protected", algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc")
+        let oversized = try makeEPUB(in: root, name: "Oversized Expansion", largeResource: true)
+        let prefix = root.appending(path: "Truncated.epub")
+        try Data(contentsOf: valid).prefix(58).write(to: prefix)
+        let forged = root.appending(path: "Truncated.azw3")
+        var header = Data(repeating: 0, count: 136)
+        header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+        header[77] = 1
+        header[81] = 90
+        header.replaceSubrange(106..<110, with: "MOBI".utf8)
+        header[129] = 8
+        try header.write(to: forged)
+
+        for invalid in [prefix, missingSection, forged] {
+            do {
+                _ = try await library.importBook(from: invalid)
+                preconditionFailure("A damaged publication reached the library: \(invalid.lastPathComponent)")
+            } catch ReaderFailure.invalidFormat {}
+        }
+        do {
+            _ = try await library.importBook(from: protected)
+            preconditionFailure("A protected EPUB reached the library")
+        } catch ReaderFailure.protectedBook {}
+        do {
+            _ = try await library.importBook(from: oversized)
+            preconditionFailure("An EPUB exceeding the expansion limit reached the library")
+        } catch ReaderFailure.publicationResourceLimit {}
+        let records = try await library.snapshot()
+        let originals = try FileManager.default.contentsOfDirectory(atPath: libraryRoot.appending(path: "Books").path)
+        precondition(records.books.map(\.id) == [book.id] && originals == ["\(book.id).epub"])
+
+        let obfuscated = try makeEPUB(in: root, name: "Obfuscated Font", algorithm: "http://www.idpf.org/2008/embedding")
+        let recovered = try await library.importBook(from: obfuscated)
+        precondition(recovered.id != book.id && recovered.title == book.title)
+        try await checkGroupedOutline(in: root)
+        try await checkChapterResume(in: root)
+        try await checkVerticalPublicationLayout(in: root)
+        try await checkFootnoteHistory(in: root)
+        try await checkRubySearch(in: root)
+        try await checkLongSelection(in: root)
+        if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
+            let kindle = try await library.importBook(from: URL(fileURLWithPath: fixture))
+            precondition(kindle.format == .azw3)
+            try await checkDerivedEPUB(in: root, library: library, kindle: kindle, epub: valid, invalid: missingSection)
+            if let preview = kindle.coverPreview {
+                precondition(ReaderPublicationMetadata.isDisplayableCover(preview))
+                print("KF8 publication import and cover passed")
+            } else {
+                print("KF8 publication import passed")
+            }
+        }
+    }
+
+    @MainActor
+    private static func checkGroupedOutline(in root: URL) async throws {
+        let lists = """
+            <nav epub:type="toc"><ol><li><span>Part One</span><ol>
+              <li><a href="chapter.xhtml">Chapter</a></li>
+              <li><a href="chapter.xhtml#second"><img alt="Chapter" src="cover.png"/></a></li>
+            </ol></li></ol></nav>
+            <nav epub:type="page-list"><ol><li><a href="chapter.xhtml">i</a></li><li><a href="notes.xhtml">ii</a></li></ol></nav>
+            """
+        let padding = String(repeating: "<p>Enough text to separate the two headings.</p>", count: 140)
+        let chapter = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body>"
+            + "<h1>Beginning</h1>" + padding + "<h2 id=\"second\">Second</h2>" + padding + "</body></html>"
+        let next = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Next</title></head><body>Continuation</body></html>"
+        let file = try makeEPUB(in: root, name: "Grouped Outline", chapterMarkup: chapter, notesMarkup: next,
+                                notesLinear: true, navigationLists: lists)
+        let capture = OpenCapture()
+        let browser = try await openPublicationFixture(file, handler: capture)
+        precondition(capture.location != nil)
+        let result = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            const group = view.book.toc[0], [first, second] = group.subitems;
+            if (group.href || group.label !== 'Part One' || first.label !== second.label || second.label !== 'Chapter')
+                return 'group hierarchy or image alternative missing';
+            if (first.id === second.id || view.lastLocation.tocItem?.id !== first.id) return 'first chapter';
+            await window.reader.navigate('location', second.href);
+            if (view.lastLocation.tocItem?.id !== second.id) return 'same-name fragment';
+            await window.reader.navigate('location', 'notes.xhtml');
+            if (view.lastLocation.tocItem?.id !== second.id || view.lastLocation.pageItem?.label !== 'ii')
+                return 'unlisted continuation or original page';
+            return 'ok';
+            """, in: nil, contentWorld: .page)
+        precondition(result as? String == "ok", "Grouped outline: \(String(describing: result))")
+        print("EPUB text-only outline groups, accessible image labels, same-name chapter navigation and print pages passed")
+    }
+
+    @MainActor
+    private static func checkChapterResume(in root: URL) async throws {
+        let paragraphs = (0..<160).map { "<p>Paragraph \($0). A new passage for each page.</p>" }.joined()
+        let chapter = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>First</title></head><body>"
+            + paragraphs + "<!--" + String(repeating: "x", count: 240_000) + "--></body></html>"
+        let appendix = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>End</title></head><body>End</body></html>"
+        let file = try makeEPUB(in: root, name: "Chapter Resume", chapterMarkup: chapter, notesMarkup: appendix, notesLinear: true)
+        let stale: [String: Any] = ["resource": "chapter.xhtml", "publicationRevision": "old",
+                                    "quote": "A passage removed from this edition", "sectionProgression": 0.55, "progression": 1]
+        for flow in ["paginated", "scrolled"] {
+            let capture = OpenCapture()
+            let browser = try await openPublicationFixture(file, handler: capture, position: stale, flow: flow)
+            guard let location = capture.location, let fraction = location.sectionProgression,
+                  location.resource == "chapter.xhtml", abs(fraction - 0.55) < 0.05,
+                  capture.restored == false, location.reachedPublicationEnd == false else {
+                preconditionFailure("Approximate \(flow) resume: \(String(describing: capture.location))")
+            }
+            let result = try await browser.callAsyncJavaScript("""
+                const view = document.querySelector('foliate-view');
+                if (await window.reader.goToAnchor(stale, false) != null) return 'unresolved bookmark accepted';
+                await view.goTo({index: 0, sectionProgression: 1});
+                if (view.lastLocation.reachedPublicationEnd || view.lastLocation.sectionProgression < .999)
+                    return 'incorrect first chapter end';
+                if (flow === 'paginated' && view.lastLocation.fraction < .999) return 'fixture did not reach rounding threshold';
+                await view.goTo(1);
+                if (!view.lastLocation.reachedPublicationEnd) return 'missed the final page';
+                return 'ok';
+                """, arguments: ["stale": stale, "flow": flow], in: nil, contentWorld: .page)
+            precondition(result as? String == "ok", "\(flow) resume: \(String(describing: result))")
+        }
+        let withFootnotes = try makeEPUB(in: root, name: "Legacy Resume", chapterMarkup: chapter, notesMarkup: appendix)
+        let capture = OpenCapture()
+        let browser = try await openPublicationFixture(withFootnotes, handler: capture, position: ["progression": 1])
+        precondition(capture.location?.resource == "chapter.xhtml" && capture.location?.reachedPublicationEnd == true
+                     && capture.restored == false, "Legacy book-end resume landed outside the main text")
+        let finishedInNotes = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            await view.goTo(1);
+            return view.lastLocation.reachedPublicationEnd;
+            """, in: nil, contentWorld: .page)
+        precondition(finishedInNotes as? Bool == false)
+        print("EPUB chapter-relative resume, legacy positions and actual last linear page passed")
+    }
+
+    @MainActor
+    private final class OpenCapture: NSObject, WKScriptMessageHandler {
+        var location: ReaderLocation?
+        var restored: Bool?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? String,
+                  let event = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  event["event"] as? String == "opened", let location = event["location"] else { return }
+            self.location = try? JSONDecoder().decode(ReaderLocation.self, from: JSONSerialization.data(withJSONObject: location))
+            restored = event["restored"] as? Bool
+        }
+    }
+
+    @MainActor
+    private static func checkVerticalPublicationLayout(in root: URL) async throws {
+        for (mode, inlineDirection, progression) in [("vertical-lr", "ltr", "ltr"), ("vertical-rl", "rtl", "rtl")] {
+            let text = String(repeating: "中文竖排与章节锚点测试。", count: 6)
+            let paragraphs = (0..<140).map { "<p id=\"p\($0)\">\($0)。\(text)</p>" }.joined()
+            let chapter = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Chapter</title><style>
+                html, body { writing-mode: \(mode); direction: \(inlineDirection); font-size: 18px; }
+                </style></head><body>\(paragraphs)</body></html>
+                """
+            let file = try makeEPUB(in: root, name: mode, chapterMarkup: chapter)
+            let browser = try await openPublicationFixture(file)
+            let result = try await browser.callAsyncJavaScript("""
+                const renderer = document.querySelector('foliate-view')?.renderer;
+                const doc = renderer?.getContents()[0]?.doc;
+                const target = doc?.getElementById('p68');
+                if (!target || renderer.pageDirection !== progression) return 'wrong reading direction';
+                const visible = () => {
+                    const range = doc.createRange();
+                    range.selectNodeContents(target);
+                    const rect = range.getClientRects()[0];
+                    const frame = doc.defaultView.frameElement.getBoundingClientRect();
+                    const viewport = renderer.getBoundingClientRect();
+                    const x = frame.left + (rect.left + rect.right) / 2;
+                    const y = frame.top + (rect.top + rect.bottom) / 2;
+                    return x >= viewport.left && x <= viewport.right && y >= viewport.top && y <= viewport.bottom;
+                };
+                const initial = renderer.start;
+                await window.reader.turnWithArrow(progression === 'ltr');
+                if (renderer.start <= initial) return 'did not advance in paginated mode';
+                await window.reader.turnWithArrow(progression === 'rtl');
+                if (renderer.start !== initial) return 'did not return in paginated mode';
+                await renderer.goTo({index: 0, anchor: () => target});
+                if (!visible()) return 'paginated anchor is offscreen';
+                await window.reader.style({flow: 'scrolled'});
+                if (renderer.getAttribute('dir') !== progression || !visible()) return 'continuous layout lost the anchor';
+                await renderer.goTo({index: 0, anchor: 0});
+                const beginning = renderer.start;
+                await renderer.prev();
+                await renderer.next();
+                if (renderer.start <= beginning) return 'turning backward at the start blocked navigation';
+                await renderer.goTo({index: 0, anchor: 1});
+                const end = renderer.start;
+                await renderer.next();
+                await renderer.prev();
+                return renderer.start < end ? 'ok' : 'turning forward at the end blocked navigation';
+                """, arguments: ["progression": progression], in: nil, contentWorld: .page)
+            precondition(result as? String == "ok", "\(mode) layout: \(String(describing: result))")
+        }
+        print("Vertical EPUB pagination, continuous anchors and boundary navigation passed")
+    }
+
+    @MainActor
+    private static func checkDerivedEPUB(in root: URL, library: ReaderLibrary, kindle: ReaderBook,
+                                         epub: URL, invalid: URL) async throws {
+        let original = try await library.file(for: kindle)
+        let originalHash = try SHA256.hash(data: Data(contentsOf: original)).map { String(format: "%02x", $0) }.joined()
+        let edition = try await library.importDerivedEPUB(from: epub, converter: "Fixture converter 1.0", for: kindle)
+        let snapshot = try await library.snapshot()
+        guard let selected = snapshot.books.first(where: { $0.id == kindle.id }) else { preconditionFailure() }
+        precondition(selected.epubRevisionID == edition.id && selected.format == .azw3 && selected.title == kindle.title)
+        let managed = try await library.file(for: edition)
+        let bytes = try Data(contentsOf: managed)
+        let originalBytes = try Data(contentsOf: epub)
+        precondition(bytes == originalBytes && originalHash == kindle.id)
+        let duplicate = try await library.importDerivedEPUB(from: epub, converter: edition.converter, for: selected)
+        precondition(duplicate == edition)
+        do {
+            _ = try await library.importDerivedEPUB(from: invalid, converter: "Invalid conversion", for: selected)
+            preconditionFailure("A derived edition missing a required chapter was accepted")
+        } catch ReaderFailure.invalidFormat {}
+        let revisions = try await library.derivedEPUBs(for: kindle.generation)
+        precondition(revisions == [edition])
+
+        let browser = try await openPublicationFixture(managed, revision: edition.file.fingerprint)
+        let position = ReaderLocation(selector: "epubcfi(/6/2!/4/2)", resource: "old-kf8-resource", spineID: "old-spine",
+                                      chapterPath: #"["Chapter"]"#, publicationRevision: kindle.id, quote: "Sample text")
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(position))
+        let moved = try await browser.callAsyncJavaScript("return await window.reader.goToAnchor(position, false)",
+                                                          arguments: ["position": json], in: nil, contentWorld: .page)
+        let destination = moved as? [String: Any]
+        precondition(destination?["publicationRevision"] as? String == edition.file.fingerprint &&
+                     destination?["resource"] as? String == "chapter.xhtml", "Mapped chapter did not restore the old quote")
+        let stale = try await library.savePosition(position, for: kindle.id, reachedEnd: false)
+        precondition(stale == nil)
+        let bookmark = ReaderBookmark(bookID: kindle.id, location: position, title: "Original quote")
+        try await library.addBookmark(bookmark)
+        let peer = ReaderLibrary(root: root.appending(path: "Cloud edition receiver"))
+        let changes = try await library.pendingCloudChanges()
+        let editionChange = changes.first { $0.kind == .epubRevision && $0.id == edition.id }!
+        let bookChange = changes.first { $0.kind == .book && $0.id == kindle.id }!
+        _ = try await peer.applyCloudCatalogPage([.init(change: bookChange, systemFields: Data([1]))],
+                                                  account: "edition", checkpoint: Data([1]))
+        let missingEdition = try await peer.derivedEPUB(edition.id, for: kindle.generation)
+        precondition(missingEdition == nil)
+        _ = try await peer.applyCloudCatalogPage([.init(change: editionChange, systemFields: Data([2]))],
+                                                  account: "edition", checkpoint: Data([2]))
+        do {
+            _ = try await peer.installCloudEdition(original, for: edition)
+            preconditionFailure("Mismatched derived file accepted")
+        } catch ReaderFailure.invalidEdition {}
+        _ = try await peer.installCloudFile(original, for: selected)
+        let peerFile = try await peer.installCloudEdition(epub, for: edition)
+        let peerBytes = try Data(contentsOf: peerFile)
+        let peerSnapshot = try await peer.snapshot()
+        precondition(peerBytes == bytes && peerSnapshot.localBooks.contains(kindle.id))
+        try await peer.removeDownloadedFile(selected)
+        precondition(!FileManager.default.fileExists(atPath: peerFile.path))
+        let archived = try await library.freezeBackup()
+        precondition(archived.catalog.editions == [edition] && archived.localFiles.contains(edition.file.fingerprint))
+        let backup = try await ReaderBackupArchive.create(from: archived)
+        let published = root.appending(path: "Edition.synomancerlibrary")
+        try ReaderBackupArchive.publish(backup, to: published)
+        let restored = ReaderLibrary(root: root.appending(path: "Restored edition"))
+        let preview = try await restored.previewRestore(ReaderBackupArchive.read(published))
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        let restoredURL = try await restored.file(for: edition)
+        let restoredBytes = try Data(contentsOf: restoredURL)
+        let restoredSnapshot = try await restored.snapshot()
+        precondition(restoredBytes == bytes && restoredSnapshot.bookmarks.contains { $0.id == bookmark.id })
+        try await restored.selectEdition(nil, for: selected)
+        let switched = try await restored.snapshot().books.first { $0.id == kindle.id }
+        precondition(switched?.epubRevisionID == nil && switched?.preferredEditionID == kindle.id)
+        try await restored.setRemoved(true, for: kindle.id)
+        try await restored.closeDeletedBook(kindle.generation)
+        try await restored.drainClosedFileCleanup()
+        precondition(!FileManager.default.fileExists(atPath: restoredURL.path))
+        print("AZW3 derived EPUB validation, edition-bound navigation, backup and deletion passed")
+    }
+
+    @MainActor
+    private static func checkFootnoteHistory(in root: URL) async throws {
+        let paragraph = "<p>\(String(repeating: "A paragraph set before the reference. ", count: 12))</p>"
+        let preceding = String(repeating: paragraph, count: 25)
+        let chapter = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <head><title>Main text</title></head><body>\(preceding)
+            <p id="reference">The original paragraph <a epub:type="noteref" href="notes.xhtml#%E8%84%9A%E6%B3%A8%E4%B8%80">Note one</a>.</p>
+            \(preceding)</body></html>
+            """
+        let notes = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <head><title>Notes</title></head><body>\(preceding)
+            <aside id="脚注一" epub:type="footnote"><p>The exact footnote target.</p></aside>
+            \(preceding)</body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Footnote History", chapterMarkup: chapter, notesMarkup: notes)
+        try await checkFootnoteNavigation(file)
+        if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
+            // Calibre converts an escaped non-ASCII fragment in this fixture to chapter start.
+            let source = try makeEPUB(in: root, name: "Kindle Footnote History",
+                                      chapterMarkup: chapter.replacingOccurrences(of: "%E8%84%9A%E6%B3%A8%E4%B8%80", with: "note-one"),
+                                      notesMarkup: notes.replacingOccurrences(of: "脚注一", with: "note-one"))
+            let kindle = source.deletingPathExtension().appendingPathExtension("azw3")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: converter)
+            process.arguments = [source.path, kindle.path]
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationStatus == 0, "Could not generate the KF8 footnote fixture")
+            try await checkFootnoteNavigation(kindle)
+        }
+    }
+
+    @MainActor
+    private static func checkFootnoteNavigation(_ file: URL) async throws {
+        let browser = try await openPublicationFixture(file)
+        let result = try await browser.callAsyncJavaScript("""
+            const reader = document.querySelector('foliate-view');
+            const renderer = reader.renderer;
+            const sectionIndex = () => renderer.getContents()[0]?.index;
+            const kindle = format === 'azw3';
+            const findReference = doc => Array.from(doc.links).find(a => a.textContent === 'Note one');
+            let originIndex;
+            for (const [index, section] of reader.book.sections.entries()) {
+                if (section.createDocument && findReference(await section.createDocument())) {
+                    originIndex = index;
+                    break;
+                }
+            }
+            if (originIndex == null) return 'reference missing';
+            await renderer.goTo({index: originIndex, anchor: findReference});
+            const reference = findReference(renderer.getContents()[0].doc);
+            const href = reference.getAttribute('href');
+            const start = renderer.start;
+            const cfi = reader.lastLocation.cfi;
+            reference.click();
+            for (let i = 0; i < 80; i++) {
+                if (sectionIndex() !== originIndex && reader.lastLocation.range.toString().includes('The exact footnote target.')) break;
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            const noteIndex = sectionIndex();
+            if (noteIndex === originIndex || !reader.lastLocation.range.toString().includes('The exact footnote target.')) {
+                return 'footnote did not come into view';
+            }
+            await window.reader.navigate('back');
+            const atOrigin = () => sectionIndex() === originIndex && renderer.start === start && reader.lastLocation.cfi === cfi;
+            if (!atOrigin() || !reader.history.canGoForward) return 'back did not restore the reference';
+            const broken = kindle ? [href + 'Z', href + '#suffix', href.replace('fid:', 'fid:Z'),
+                href.replace(/off:.*/, 'off:VVVVVVVVVV')] : ['notes.xhtml#missing', 'nav.xhtml', 'missing.xhtml'];
+            for (const target of broken) {
+                await window.reader.navigate('location', target);
+                if (!atOrigin() || !reader.history.canGoForward || reader.history.canGoBack) {
+                    return 'invalid internal link changed the viewport or history';
+                }
+            }
+            await window.reader.navigate('forward');
+            if (sectionIndex() !== noteIndex) return 'forward did not restore the note';
+            const originSection = reader.book.sections[originIndex];
+            const load = originSection.load;
+            originSection.load = async () => { await new Promise(resolve => setTimeout(resolve, 250)); return load(); };
+            await Promise.all([window.reader.navigate('back'), window.reader.navigate('forward')]);
+            return sectionIndex() === noteIndex && reader.history.canGoBack && !reader.history.canGoForward
+                ? 'ok' : 'rapid back and forward finished out of order';
+            """, arguments: ["format": file.pathExtension], in: nil, contentWorld: .page)
+        precondition(result as? String == "ok", "Footnote history: \(String(describing: result))")
+        print("\(file.pathExtension.uppercased()) footnote round trip, invalid fragments and ordered history passed")
+        if file.pathExtension == "azw3" { try await checkKF8RecordReads(browser) }
+    }
+
+    @MainActor
+    private static func checkKF8RecordReads(_ browser: WKWebView) async throws {
+        let result = try await browser.callAsyncJavaScript("""
+            const book = document.querySelector('foliate-view').book;
+            const mobi = book.mobi;
+            const count = mobi.headers.palmdoc.numTextRecords;
+            const records = await Promise.all(Array.from({length: count}, (_, i) => mobi.loadText(i)));
+            const bytes = new Uint8Array(await new Blob(records).arrayBuffer());
+            const fdst = new DataView(await mobi.loadRecord(mobi.headers.kf8.fdst));
+            const end = fdst.getUint32(12 + 8 * (fdst.getUint32(8) - 1) + 4);
+            for (const start of [0, end - 6000]) {
+                const cold = await new book.constructor(mobi).init();
+                let first = true;
+                cold.mobi = Object.create(mobi);
+                cold.mobi.loadText = async index => {
+                    if (first) {
+                        first = false;
+                        await new Promise(resolve => setTimeout(resolve, 30));
+                        throw new Error('injected record read failure');
+                    }
+                    return mobi.loadText(index);
+                };
+                const failed = cold.loadRaw(start, start + 6000).then(() => false, () => true);
+                const pending = cold.loadRaw(start + 100, start + 5800);
+                if (!await failed) return 'fault not triggered';
+                const retried = await cold.loadRaw(start, start + 6000);
+                for (const [actual, offset, size] of [[await pending, start + 100, 5700], [retried, start, 6000]]) {
+                    if (actual.length !== size || !actual.every((v, i) => v === bytes[offset + i])) {
+                        return 'interleaved or missing text records at ' + start;
+                    }
+                }
+            }
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        precondition(result as? String == "ok", "KF8 record cache: \(String(describing: result))")
+        print("KF8 concurrent reads and failed-record retries matched decompressed bytes at both ends")
+    }
+
+    @MainActor
+    private static func checkRubySearch(in root: URL) async throws {
+        let chapter = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ruby</title></head>
+            <body><p>Visit <ruby>東<rp>(</rp><rt>とう</rt><rp>)</rp>京<rt>きょう</rt></ruby> today.</p>
+            <p hidden="hidden"><ruby>隠<rt>hidden-pronunciation</rt></ruby></p></body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Ruby Search", chapterMarkup: chapter)
+        let browser = try await openPublicationFixture(file)
+        let value = try await browser.callAsyncJavaScript("return await window.reader.searchChapterBatch(0, 0)",
+                                                          arguments: [:], in: nil, contentWorld: .page)
+        let payload = value as? [String: Any]
+        guard let passages = payload?["passages"] as? [String], payload?["done"] as? Bool == true else {
+            preconditionFailure("The EPUB search index received no chapter")
+        }
+        precondition(passages == ["Visit 東京 today.", "とう", "きょう"], "Unexpected ruby passages: \(passages)")
+        let library = ReaderLibrary(root: root.appending(path: "Ruby Index"))
+        let book = try await library.importBook(from: file)
+        let index = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub)
+        try await library.indexSearchUnit(0, passages: passages, in: index)
+        let body = try await library.searchIndexedText("東京", in: index, unit: nil, limit: 8)
+        let ruby = try await library.searchIndexedText("とう", in: index, unit: nil, limit: 8)
+        precondition(body.count == 1 && ruby.count == 1)
+        for (hit, expected) in [(body[0], 2), (ruby[0], 1)] {
+            let result = try await browser.callAsyncJavaScript("""
+                const success = await window.reader.goToIndexedSearchHit(0, passage, offset, length, match);
+                const contents = document.querySelector('foliate-view').renderer.getContents()[0];
+                const overlay = contents.overlayer.element.querySelectorAll('rect');
+                if (!success || overlay.length !== expected) return 'wrong number of outlined text runs';
+                const ruby = contents.doc.querySelector('ruby');
+                const rt = ruby.querySelector('rt');
+                const nodes = expected === 2
+                    ? Array.from(ruby.childNodes).filter(node => node.nodeType === Node.TEXT_NODE)
+                    : [rt.firstChild];
+                const correct = nodes.every((node, index) => {
+                    const range = contents.doc.createRange();
+                    range.selectNodeContents(node);
+                    const bounds = range.getBoundingClientRect();
+                    const box = overlay[index];
+                    return Math.abs(Number(box.getAttribute('x')) - bounds.left) < 0.05
+                        && Math.abs(Number(box.getAttribute('y')) - bounds.top) < 0.05
+                        && Math.abs(Number(box.getAttribute('width')) - bounds.width) < 0.05;
+                });
+                window.reader.clearIndexedSearch();
+                return correct && !contents.overlayer.element.querySelector('rect') ? 'ok' : 'incorrect search overlay';
+                """, arguments: ["passage": hit.passage, "offset": hit.range.location,
+                                   "length": hit.range.length, "match": hit.match, "expected": expected],
+                in: nil, contentWorld: .page)
+            precondition(result as? String == "ok", "Ruby search: \(String(describing: result))")
+        }
+        print("EPUB ruby base text, annotation search and exact overlays passed")
+    }
+
+    @MainActor
+    private final class SelectionCapture: NSObject, WKScriptMessageHandler {
+        var location: ReaderLocation?
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? String,
+                  let event = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  event["event"] as? String == "selection", let location = event["location"] else { return }
+            self.location = try? JSONDecoder().decode(ReaderLocation.self, from: JSONSerialization.data(withJSONObject: location))
+        }
+    }
+
+    @MainActor
+    private static func checkLongSelection(in root: URL) async throws {
+        let body = String(repeating: "中英 😀 passage ", count: 450)
+        func markup(_ body: String) -> String {
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body>"
+                + "<p>Before. START<br/>of quotation.</p><p>" + body + "</p><p>END. After.</p></body></html>"
+        }
+        let first = try makeEPUB(in: root, name: "Long Original", chapterMarkup: markup(body))
+        let second = try makeEPUB(in: root, name: "Long Converted", chapterMarkup: markup("<span>" + body + "</span>"),
+                                  notesMarkup: markup("Offscreen excerpt"))
+        let library = ReaderLibrary(root: root.appending(path: "Long Selection Library"))
+        let book = try await library.importBook(from: first)
+        let capture = SelectionCapture()
+        let browser = try await openPublicationFixture(first, revision: book.id, handler: capture)
+        _ = try await browser.callAsyncJavaScript("""
+            const doc = document.querySelector('foliate-view').renderer.getContents()[0].doc;
+            const paragraphs = doc.querySelectorAll('p');
+            const range = doc.createRange();
+            range.setStart(paragraphs[0].firstChild, 8);
+            range.setEnd(paragraphs[2].firstChild, 4);
+            const selection = doc.getSelection();
+            selection.removeAllRanges(); selection.addRange(range);
+            doc.dispatchEvent(new Event('selectionchange'));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        for _ in 0..<30 where capture.location == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let location = capture.location, let extent = location.quoteExtent,
+              extent.length > (location.quote?.utf16.count ?? 0) else {
+            preconditionFailure("Long selection did not capture its complete extent")
+        }
+        let mark = ReaderTextMark(bookID: book.id, location: location, color: .yellow)
+        try await library.saveTextMark(mark)
+        let marks = try await library.textMarks(for: book.id)
+        precondition(marks.first?.location == location)
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(marks))
+        let converted = try await openPublicationFixture(second, revision: "converted")
+        let result = try await converted.callAsyncJavaScript("""
+            window.reader.setMarks(marks);
+            const {doc, overlayer} = document.querySelector('foliate-view').renderer.getContents()[0];
+            const paragraphs = doc.querySelectorAll('p');
+            const last = doc.createRange();
+            last.setStart(paragraphs[2].firstChild, 3); last.setEnd(paragraphs[2].firstChild, 4);
+            const rect = last.getBoundingClientRect();
+            const [id, range] = overlayer.hitTest({x: rect.x + rect.width / 2, y: rect.y + rect.height / 2});
+            return id === marks[0].id && range.startContainer === paragraphs[0].firstChild
+                && range.startOffset === 8 && range.endContainer === paragraphs[2].firstChild && range.endOffset === 4;
+            """, arguments: ["marks": json], in: nil, contentWorld: .page)
+        precondition(result as? Bool == true, "Converted EPUB lost part of a long multi-paragraph highlight")
+        var missing = location
+        missing.resource = "missing.xhtml"
+        missing.chapterPath = nil
+        missing.spineID = nil
+        let offscreen = ReaderLocation(resource: "notes.xhtml", publicationRevision: "converted", quote: "Offscreen excerpt")
+        let later = ReaderTextMark(bookID: book.id, location: offscreen, color: .blue, note: "Footnote",
+                                   createdAt: mark.createdAt.addingTimeInterval(2))
+        let unknown = ReaderTextMark(bookID: book.id, location: missing, color: .blue, note: "Keep this note",
+                                     createdAt: mark.createdAt.addingTimeInterval(3))
+        let exported = try await ReaderMarkdownNotes(title: "Export", marks: [unknown, later, mark],
+                                                     browser: converted, revision: "converted")
+        let recovered = try ReaderRecoveredNote(.init(scope: book.generation, kind: .textMark, id: unknown.id,
+                                                      payload: JSONEncoder().encode(unknown), bookTitle: book.title))
+        precondition(recovered.reference == String(localized: "Saved excerpt only") && recovered.note == unknown.note)
+        let expectedQuotes = ["START\nof quotation.\n" + body + "\nEND.", "Offscreen excerpt", location.quote!]
+        let expected = zip([mark, later, unknown], expectedQuotes).map { item, quote in
+            var reference = item.createdAt.formatted(date: .abbreviated, time: .shortened)
+            if item.id == unknown.id { reference += " · " + String(localized: "Saved excerpt only") }
+            return ReaderMarkdownNotes.Entry(reference: reference, quote: quote, note: item.note)
+        }
+        precondition(exported.data == ReaderMarkdownNotes(title: "Export", entries: expected).data,
+                     "Markdown quotes, order or fallback for an unresolved highlight differed")
+        _ = try await converted.evaluateJavaScript("""
+            document.querySelector('foliate-view').book.sections[1].createDocument = async () => { throw Error('Unreadable chapter') }; true
+            """)
+        let withDamagedChapter = try await ReaderMarkdownNotes(title: "Export", marks: [later, mark, unknown],
+                                                             browser: converted, revision: "converted")
+        precondition(withDamagedChapter.data == exported.data, "An unreadable chapter interrupted note export")
+        let indexes = try await converted.evaluateJavaScript("document.querySelector('foliate-view').renderer.getContents().map(item => item.index)")
+        precondition(indexes as? [Int] == [0], "Export navigated to an offscreen chapter")
+        print("Markdown export preserved full multi-paragraph quotations, offscreen notes and unresolved excerpts")
+        print("Long mixed-language EPUB selection restored through its final character in a second edition")
+    }
+
+    @MainActor
+    private static func openPublicationFixture(_ file: URL, revision: String = "fixture",
+                                               handler: (any WKScriptMessageHandler)? = nil, position: [String: Any] = [:],
+                                               flow: String = "paginated") async throws -> WKWebView {
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize!
+        let configuration = ReaderWebResources.configuration(file: file, size: Int64(size))!
+        if let handler { configuration.userContentController.add(handler, name: "reader") }
+        let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 850, height: 640), configuration: configuration)
+        browser.load(URLRequest(url: ReaderWebResources.page))
+        for _ in 0..<80 {
+            if (try? await browser.evaluateJavaScript("typeof window.reader?.openBook === 'function'")) as? Bool == true {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        _ = try await browser.callAsyncJavaScript("await window.reader.openBook({format, size, revision, position, appearance: {columns: 'single', flow}})",
+                                                 arguments: ["size": size, "revision": revision, "format": file.pathExtension,
+                                                             "position": position, "flow": flow], in: nil, contentWorld: .page)
+        return browser
+    }
+
+    private static func checkCloudOnlyPublication(in root: URL, book: ReaderBook, first: ReaderPendingChange) async throws {
+        let peerRoot = root.appending(path: "Another Device")
+        let peer = ReaderLibrary(root: peerRoot)
+        _ = try await peer.applyCloudCatalogPage([.init(change: first, systemFields: Data())], account: "cover", checkpoint: Data([1]))
+        let catalog = try await peer.snapshot()
+        precondition(catalog.books == [book] && catalog.localBooks.isEmpty)
+        let collection = try await peer.addCollection(name: "Cloud Reading List")
+        try await peer.addBooks([book.id], to: collection.id)
+        let organized = try await peer.snapshot()
+        precondition(organized.entries.map(\.bookID) == [book.id] && organized.localBooks.isEmpty)
+
+        var legacy = try JSONSerialization.jsonObject(with: first.payload!) as! [String: Any]
+        for key in ["coverPreview", "originalTitle", "originalAuthor", "language"] { legacy.removeValue(forKey: key) }
+        let baseline = try JSONSerialization.data(withJSONObject: legacy)
+        legacy["title"] = "Edited on the other device"
+        legacy["author"] = "Edited Author"
+        legacy["metadataEdited"] = true
+        let edited = ReaderPendingChange(kind: .book, id: book.id, version: "001-manual",
+                                         payload: try JSONSerialization.data(withJSONObject: legacy))
+        var automatic = book
+        automatic.title = "Automatically extracted title"
+        let preview = try remote(automatic, kind: .book, id: book.id, version: "999-automatic").change
+        for (local, remote) in [(edited, preview), (preview, edited)] {
+            let merged = try ReaderCloudMerge.merge(local: local, remote: remote, base: baseline)
+            let result = try JSONDecoder().decode(ReaderBook.self, from: merged.payload!)
+            precondition(result.title == legacy["title"] as? String && result.author == legacy["author"] as? String)
+            precondition(result.originalTitle == book.originalTitle && result.coverPreview == book.coverPreview)
+        }
+
+        _ = try await peer.applyCloudCatalogPage([.init(change: edited, systemFields: Data())], account: "cover", checkpoint: Data([2]))
+        let reopened = try await ReaderLibrary(root: peerRoot).snapshot()
+        guard let updated = reopened.books.first else { preconditionFailure("Cloud-only catalog entry was lost") }
+        precondition(updated.title == legacy["title"] as? String && updated.author == legacy["author"] as? String)
+        precondition(updated.originalTitle == book.originalTitle && updated.originalAuthor == book.originalAuthor
+                     && updated.language == book.language && updated.coverPreview == book.coverPreview && reopened.localBooks.isEmpty)
+    }
+
+    private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
+                                 algorithm: String? = nil, largeResource: Bool = false,
+                                 chapterMarkup: String? = nil, notesMarkup: String? = nil,
+                                 notesLinear: Bool = false, navigationLists: String? = nil) throws -> URL {
+        let source = root.appending(path: name)
+        let target = root.appending(path: "\(name).epub")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        try Data("application/epub+zip".utf8).write(to: source.appending(path: "mimetype"))
+        try Data("""
+            <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+              <rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles>
+            </container>
+            """.utf8).write(to: source.appending(path: "META-INF/container.xml"))
+        try Data("""
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="id">urn:uuid:e52a5ab8-63b9-45fd-8782-3d49e4a639d6</dc:identifier>
+                <dc:title>书内标题</dc:title><dc:creator>Archive Author</dc:creator><dc:language>zh</dc:language>
+                <meta property="dcterms:modified">2026-12-04T00:00:00Z</meta>
+              </metadata>
+              <manifest>
+                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
+              </manifest>
+              <spine><itemref idref="chapter"/>\(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"/>"#)</spine>
+            </package>
+            """.utf8).write(to: source.appending(path: "book.opf"))
+        let lists = navigationLists ?? #"<nav epub:type="toc"><ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>"#
+        let navigation = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+              <head><title>Contents</title></head>
+              <body>\(lists)</body>
+            </html>
+            """
+        try Data(navigation.utf8).write(to: source.appending(path: "nav.xhtml"))
+        try makePublicationCover(source.appending(path: "cover.png"))
+        var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
+        if !omitChapter {
+            let chapter = chapterMarkup ?? "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body><p>Sample text</p></body></html>"
+            try Data(chapter.utf8).write(to: source.appending(path: "chapter.xhtml"))
+            entries.append("chapter.xhtml")
+        }
+        if let notesMarkup {
+            try Data(notesMarkup.utf8).write(to: source.appending(path: "notes.xhtml"))
+            entries.append("notes.xhtml")
+        }
+        if let algorithm {
+            try Data("""
+                <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+                  <EncryptedData xmlns="http://www.w3.org/2001/04/xmlenc#">
+                    <EncryptionMethod Algorithm="\(algorithm)"/><CipherData><CipherReference URI="font.otf"/></CipherData>
+                  </EncryptedData>
+                </encryption>
+                """.utf8).write(to: source.appending(path: "META-INF/encryption.xml"))
+            entries.append("META-INF/encryption.xml")
+        }
+        if largeResource {
+            let resource = source.appending(path: "large.bin")
+            try Data().write(to: resource)
+            let output = try FileHandle(forWritingTo: resource)
+            try output.truncate(atOffset: UInt64(48 * 1024 * 1024 + 1))
+            try output.close()
+            entries.append("large.bin")
+        }
+        for args in [["-0", "mimetype"], entries] {
+            let zip = Process()
+            zip.currentDirectoryURL = source
+            zip.executableURL = URL(fileURLWithPath: "/usr/bin/zip")
+            zip.arguments = ["-q", "-X", target.path] + args
+            try zip.run()
+            zip.waitUntilExit()
+            precondition(zip.terminationReason == .exit && zip.terminationStatus == EXIT_SUCCESS)
+        }
+        return target
+    }
+
+    private static func makePublicationCover(_ url: URL) throws {
+        guard let canvas = CGContext(data: nil, width: 80, height: 160, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let target = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        canvas.setFillColor(red: 0.12, green: 0.25, blue: 0.72, alpha: 1)
+        canvas.fill(CGRect(x: 0, y: 0, width: 80, height: 160))
+        canvas.setFillColor(red: 0.92, green: 0.71, blue: 0.16, alpha: 1)
+        canvas.fill(CGRect(x: 15, y: 44, width: 50, height: 72))
+        guard let image = canvas.makeImage() else { throw CocoaError(.fileWriteUnknown) }
+        CGImageDestinationAddImage(target, image, nil)
+        guard CGImageDestinationFinalize(target) else { throw CocoaError(.fileWriteUnknown) }
+    }
+
+    #if READER_LIBRARY_TESTS
+    private static func checkSQLiteFullRecovery(root: URL) async throws {
+        let original = try await ReaderLibrary(root: root).addCollection(name: "Saved Collection")
+        do {
+            let database = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
+            try database.preventPageGrowthForTesting()
+            let before = try database.pendingChanges(limit: 100)
+            do {
+                try database.transaction {
+                    let preceding = ReaderCollection(name: "Partially Written Collection")
+                    try database.save(preceding, kind: .collection, id: preceding.id)
+                    var oversized = original
+                    oversized.name = String(repeating: "large data ", count: 32_768)
+                    try database.save(oversized, kind: .collection, id: oversized.id)
+                }
+                preconditionFailure("The write unexpectedly succeeded with SQLite at its page limit")
+            } catch ReaderFailure.insufficientStorage {}
+            let collections = try database.read(.collection, as: ReaderCollection.self)
+            let after = try database.pendingChanges(limit: 100)
+            precondition(collections.map(\.name) == [original.name] && after == before)
+        }
+        let reopened = ReaderLibrary(root: root)
+        try await reopened.renameCollection(original, name: "Saved After Recovery")
+        let recovered = try await reopened.snapshot()
+        precondition(recovered.collections.first?.name == "Saved After Recovery")
+    }
+    #endif
+
+    @MainActor
     private static func checkPDFRevisions(_ library: ReaderLibrary, book: ReaderBook, original: URL,
                                           inserting: URL, in directory: URL) async throws {
         guard let pdf = PDFDocument(url: original), let pages = PDFDocument(url: inserting) else {
@@ -563,6 +2758,8 @@ struct ReaderLibraryTests {
         let moved = try ReaderPDFEditing.apply(.move([second], .earlier), document: pdf, pageIDs: rotated)
         precondition(moved == [second, first] && pdf.page(at: 0)?.rotation == 90)
         precondition(ReaderPDFAnchor.index(in: moved, id: nil, legacyIndex: 1) == 0)
+        precondition(ReaderPDFAnchor.pageID(for: .init(pageIndex: 1)) == second)
+        precondition(ReaderPDFAnchor.pageID(for: .init(pageIndex: 0, pdfPageID: second)) == second)
         let blank = try ReaderPDFEditing.apply(.blank(after: second), document: pdf, pageIDs: moved)
         precondition(blank.count == 3 && blank[0] == second && blank[2] == first)
         let assembled = try ReaderPDFEditing.apply(.insert(pages, after: first), document: pdf, pageIDs: blank)
@@ -588,6 +2785,8 @@ struct ReaderLibraryTests {
         } == 0)
         let removed = try ReaderPDFEditing.apply(.delete([second]), document: reopened, pageIDs: assembled)
         precondition(ReaderPDFAnchor.index(in: removed, id: second, legacyIndex: 1) == nil)
+        let missingPosition = ReaderLocation(pageIndex: 1, pdfPageID: second, progression: 0.8)
+        precondition(ReaderPDFAnchor.nearbyIndex(in: removed, location: missingPosition) == 3)
         let secondOutput = directory.appending(path: "Edited Again.pdf")
         precondition(reopened.write(to: secondOutput))
         do {
@@ -620,6 +2819,304 @@ struct ReaderLibraryTests {
         _ = try await peer.installCloudRevision(revisionURL, for: revision)
         let ready = try await peer.snapshot()
         precondition(ready.localBooks == [book.id])
+    }
+
+    @MainActor
+    private static func checkEditedPDFDestinations(in root: URL, host: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "Linked Pages.pdf")
+        try makeLinkedPDF().write(to: source)
+        guard let extract = PDFDocument(url: source) else { preconditionFailure("Could not open linked fixture") }
+        let originalIDs = ReaderPDFAnchor.originalPages(count: 3)
+        let moved = try ReaderPDFEditing.apply(.move([originalIDs[2]], .earlier), document: extract, pageIDs: originalIDs)
+        let movedData = try ReaderPDFExportData.representation(of: extract)
+        guard let reordered = PDFDocument(data: movedData) else {
+            preconditionFailure("Could not reopen reordered pages")
+        }
+        func labels(_ doc: PDFDocument) -> [String] { (0..<doc.pageCount).compactMap { doc.page(at: $0)?.label } }
+        precondition(labels(reordered) == ["iv", "附A", "v"])
+        let movedTarget = reordered.page(at: 0)?.annotations.first { $0.bounds.minY == 20 }?.destination?.page
+        precondition(movedTarget?.bounds(for: .mediaBox).width == 220)
+        let selected = try ReaderPDFEditing.apply(.retain(Set(originalIDs.prefix(2))), document: reordered, pageIDs: moved)
+        precondition(selected == Array(originalIDs.prefix(2)))
+        let subset = try ReaderPDFExportData.representation(of: reordered)
+        guard let extracted = PDFDocument(data: subset),
+              let linkPage = extracted.page(at: 0), let survivingPage = extracted.page(at: 1),
+              let rootOutline = extracted.outlineRoot else {
+            preconditionFailure("Could not reopen extracted pages and outline")
+        }
+        precondition(labels(extracted) == ["iv", "v"])
+        let keptLink = linkPage.annotations.first { $0.bounds.minY == 45 }
+        let external = linkPage.annotations.first { $0.bounds.minY == 70 }?.action as? PDFActionURL
+        precondition(keptLink?.destination?.page === survivingPage && external?.url?.absoluteString == "https://example.com/")
+        precondition(!linkPage.annotations.contains { $0.bounds.minY == 20 })
+        let heading = rootOutline.child(at: 0)
+        precondition(rootOutline.numberOfChildren == 1 && heading?.label == "Third page" && heading?.destination == nil)
+        precondition(heading?.numberOfChildren == 1 && heading?.child(at: 0)?.label == "Surviving child"
+                     && heading?.child(at: 0)?.destination?.page === survivingPage)
+
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: host)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.insert(after: pages[0]), input: host, inserted: source,
+                                                  scope: book.generation, expectedParent: nil, pages: pages)
+        let saved = try await library.commitPDFEdit(edit)
+        let output = try await library.file(for: saved.revision)
+        guard let merged = PDFDocument(url: output), let insertPage = merged.page(at: 1),
+              let secondCopy = merged.page(at: 2), let thirdCopy = merged.page(at: 3) else {
+            preconditionFailure("Could not reopen the revision with inserted pages")
+        }
+        precondition(labels(merged) == ["1", "iv", "v", "附A", "5"])
+        let flattened = try ReaderPDFExportData.representation(of: merged, options: [.burnInAnnotationsOption: true])
+        precondition(labels(PDFDocument(data: flattened)!) == labels(merged))
+        let originalBytes = try Data(contentsOf: source)
+        precondition(originalBytes == makeLinkedPDF())
+        print("Authored PDF page labels survived reorder, extraction, insertion, revision and flattened export")
+        let explicit = insertPage.annotations.first { $0.bounds.minY == 20 }?.destination
+        let implicit = insertPage.annotations.first { $0.bounds.minY == 45 }?.destination
+        let website = insertPage.annotations.first { $0.bounds.minY == 70 }?.action as? PDFActionURL
+        precondition(saved.selected && merged.pageCount == 5 && explicit?.page === thirdCopy
+                     && explicit?.point == CGPoint(x: 24, y: 52) && explicit?.zoom == 1.5)
+        precondition(implicit?.page === secondCopy && website?.url?.absoluteString == "https://example.com/")
+    }
+
+    private static func makeLinkedPDF() -> Data {
+        makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /PageLabels << /Kids [13 0 R 14 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [6 0 R 7 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 210 240] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 20 60 40] /A << /S /GoTo /D [5 0 R /XYZ 24 52 1.5] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 45 60 65] /Dest [4 0 R /Fit] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 70 60 90] /A << /S /URI /URI (https://example.com/) >> >>",
+            "<< /Title (Third page) /Parent 10 0 R /Dest [5 0 R /FitH 84] /First 11 0 R /Last 11 0 R /Count 1 /Next 12 0 R >>",
+            "<< /Type /Outlines /First 9 0 R /Last 12 0 R /Count 3 >>",
+            "<< /Title (Surviving child) /Parent 9 0 R /Dest [4 0 R /XYZ 20 80 1] >>",
+            "<< /Title (Removed leaf) /Parent 10 0 R /Prev 9 0 R /Dest [5 0 R /Fit] >>",
+            "<< /Limits [0 0] /Nums [0 << /S /r /St 4 >>] >>",
+            "<< /Limits [2 2] /Nums [2 << /S /A /P <FEFF9644> >>] >>",
+        ])
+    }
+
+    private static func makeClassicPDF(_ objects: [String]) -> Data {
+        var data = Data("%PDF-1.7\n".utf8)
+        var offsets: [Int] = []
+        for (index, object) in objects.enumerated() {
+            offsets.append(data.count)
+            data.append(Data("\(index + 1) 0 obj\n\(object)\nendobj\n".utf8))
+        }
+        let xref = data.count
+        let size = offsets.count + 1
+        data.append(Data("xref\n0 \(size)\n0000000000 65535 f \n".utf8))
+        for offset in offsets { data.append(Data(String(format: "%010d 00000 n \n", offset).utf8)) }
+        data.append(Data("trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
+        return data
+    }
+
+    @MainActor
+    private static func checkPDFFormProtection(root: URL) async throws {
+        func fixture(catalog: String = "", form: String = "", fieldType: String = "Tx",
+                     field: String = "", widget: String = "", extra: [String] = []) -> Data {
+            makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] \(form) >> \(catalog) >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [5 0 R] >>",
+                "<< /FT /\(fieldType) /T (Response) /Kids [5 0 R] \(field) >>",
+                "<< /Type /Annot /Subtype /Widget /Rect [20 20 120 44] /Parent 4 0 R /P 3 0 R \(widget) >>",
+            ] + extra)
+        }
+
+        let standard = fixture(form: "/XFA null /CO []",
+                               widget: "/A << /S /URI /URI (https://example.com/) >>")
+        guard let ordinary = PDFDocument(data: standard) else { preconditionFailure("Invalid AcroForm fixture") }
+        precondition(ReaderPDFEditing.protection(for: ordinary) == nil)
+        precondition(ReaderPDFEditing.configureFormWidgets(in: ordinary, readOnly: false))
+
+        let template = "<template xmlns=\"http://www.xfa.org/schema/xfa-template/2.8/\"/>"
+        let cases: [(Data, ReaderPDFEditing.Protection)] = [
+            (fixture(form: "/XFA [(template) 6 0 R]",
+                     extra: ["<< /Length \(template.utf8.count) >>\nstream\n\(template)\nendstream"]), .dynamicForm),
+            (fixture(form: "/CO [4 0 R]"), .scriptedForm),
+            (fixture(field: "/AA << /C << /S /JavaScript /JS () >> >>"), .scriptedForm),
+            (fixture(widget: "/A << /S /Named /N /NextPage /Next [<< /S /SubmitForm /F () >>] >>"), .scriptedForm),
+            (fixture(catalog: "/OpenAction << /S /JavaScript /JS () >>"), .scriptedForm),
+            (fixture(catalog: "/Names << /JavaScript << /Names [(initialize) << /S /JavaScript /JS () >>] >> >>"),
+             .scriptedForm),
+            (fixture(catalog: "/Perms << >>"), .signature),
+            (fixture(fieldType: "Sig"), .signature),
+        ]
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        for (index, test) in cases.enumerated() {
+            let (bytes, expected) = test
+            let url = root.appending(path: "Protected-\(index).pdf")
+            try bytes.write(to: url)
+            let book = try await library.importBook(from: url)
+            let original = try await library.file(for: book)
+            let originalBytes = try Data(contentsOf: original)
+            precondition(originalBytes == bytes)
+            guard let document = PDFDocument(url: original) else { preconditionFailure("Invalid protected fixture") }
+            precondition(ReaderPDFEditing.protection(for: document) == expected, "Protection case \(index)")
+            precondition(!ReaderPDFEditing.configureFormWidgets(in: document, readOnly: true))
+            if expected != .signature {
+                precondition(document.page(at: 0)?.annotations.first?.isReadOnly == true)
+            }
+            let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
+            do {
+                _ = try await library.queuePDFEdit(.saveForm, input: original, inserted: nil, scope: book.generation,
+                                                   expectedParent: nil, pages: pages)
+                preconditionFailure("Protected PDF was accepted for rewriting")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+            let pending = try await library.pendingPDFEdits(for: book.id)
+            precondition(pending.isEmpty)
+        }
+    }
+
+    private static func checkFormTree(_ data: Data, expectedWidgets: Int) {
+        let provider = CGDataProvider(data: data as CFData)!
+        let document = CGPDFDocument(provider)!
+        withExtendedLifetime(document) {
+            var form: CGPDFDictionaryRef?
+            let hasForm = CGPDFDictionaryGetDictionary(document.catalog!, "AcroForm", &form)
+            var treeWidgets = Set<CGPDFDictionaryRef>()
+            func collect(_ fields: CGPDFArrayRef) {
+                for position in 0..<CGPDFArrayGetCount(fields) {
+                    var field: CGPDFDictionaryRef?
+                    precondition(CGPDFArrayGetDictionary(fields, position, &field))
+                    var subtype: UnsafePointer<CChar>?
+                    if CGPDFDictionaryGetName(field!, "Subtype", &subtype), String(cString: subtype!) == "Widget" {
+                        precondition(treeWidgets.insert(field!).inserted)
+                    }
+                    var children: CGPDFArrayRef?
+                    if CGPDFDictionaryGetArray(field!, "Kids", &children) { collect(children!) }
+                }
+            }
+            if expectedWidgets == 0 { precondition(!hasForm) }
+            else {
+                var roots: CGPDFArrayRef?
+                precondition(hasForm && CGPDFDictionaryGetArray(form!, "Fields", &roots))
+                collect(roots!)
+            }
+            var pageWidgets = Set<CGPDFDictionaryRef>()
+            for index in 1...document.numberOfPages {
+                var annotations: CGPDFArrayRef?
+                if CGPDFDictionaryGetArray(document.page(at: index)!.dictionary!, "Annots", &annotations) {
+                    for position in 0..<CGPDFArrayGetCount(annotations!) {
+                        var item: CGPDFDictionaryRef?
+                        var subtype: UnsafePointer<CChar>?
+                        if CGPDFArrayGetDictionary(annotations!, position, &item),
+                           CGPDFDictionaryGetName(item!, "Subtype", &subtype), String(cString: subtype!) == "Widget" {
+                            precondition(pageWidgets.insert(item!).inserted)
+                        }
+                    }
+                }
+            }
+            precondition(treeWidgets == pageWidgets && pageWidgets.count == expectedWidgets,
+                         "The field tree and pages refer to different PDF widget objects")
+        }
+    }
+
+    @MainActor
+    private static func checkPDFButtonRoundTrip(root: URL) async throws {
+        func stream(_ content: String, resources: String = "<< >>") -> String {
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 24 24] /Resources \(resources) /Length \(content.utf8.count) >>"
+                + "\nstream\n\(content)\nendstream"
+        }
+        let textOnly = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (Observer) /V (Before) /Rect [10 20 120 40] /P 3 0 R >>",
+        ])
+        let textDocument = PDFDocument(data: textOnly)!
+        textDocument.page(at: 0)!.annotations[0].widgetStringValue = "After"
+        let textCopy = try ReaderPDFExportData.representation(of: textDocument)
+        checkFormTree(textCopy, expectedWidgets: 1)
+        precondition(PDFDocument(data: textCopy)?.page(at: 0)?.annotations.first?.widgetStringValue == "After")
+        let source = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /P (App.) >>] >> /AcroForm << /Fields [5 0 R 6 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [5 0 R 7 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [8 0 R] >>",
+            """
+            << /Subtype /Widget /FT /Btn /T (Consent) /V /Off /AS /Off /Rect [20 60 44 84]
+              /P 3 0 R /F 4 /AP << /N << /Off 9 0 R /Accepted 10 0 R >> >> >>
+            """,
+            "<< /FT /Btn /Ff 32768 /T (Route) /V /First /Kids [7 0 R 8 0 R] >>",
+            """
+            << /Subtype /Widget /Parent 6 0 R /AS /First /Rect [20 20 44 44]
+              /P 3 0 R /F 4 /AP << /N << /Off 9 0 R /First 11 0 R >> >> >>
+            """,
+            """
+            << /Subtype /Widget /Parent 6 0 R /AS /Off /Rect [20 20 44 44]
+              /P 4 0 R /F 4 /AP << /N << /Off 9 0 R /Second 11 0 R >> >> >>
+            """,
+            stream("0 0 0 RG 1 1 22 22 re S"),
+            stream("0 0 0 RG 1 1 22 22 re S /Mark Do", resources: "<< /XObject << /Mark 12 0 R >> >>"),
+            stream("0 0 0 RG 1 1 22 22 re S 0 0 0 rg 7 7 10 10 re f"),
+            stream("2 w 4 12 m 10 6 l 20 20 l S"),
+        ])
+        func buttons(in document: PDFDocument) -> [PDFAnnotation] {
+            (0..<document.pageCount).flatMap { document.page(at: $0)?.annotations ?? [] }
+                .filter { $0.widgetFieldType == .button }
+        }
+        func verify(_ document: PDFDocument, selected: [PDFWidgetCellState], route: String) {
+            let fields = buttons(in: document)
+            precondition((0..<document.pageCount).allSatisfy { document.page(at: $0)?.label == "App." })
+            precondition(fields.map(\.buttonWidgetStateString) == ["Accepted", "First", "Second"])
+            precondition(fields.map(\.buttonWidgetState) == selected)
+            precondition(fields.dropFirst().allSatisfy { $0.widgetStringValue == route })
+        }
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Original.pdf")
+        try source.write(to: input)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: input)
+        let original = try await library.file(for: book)
+        guard let document = PDFDocument(url: original) else { preconditionFailure("Could not open button fixture") }
+        verify(document, selected: [.offState, .onState, .offState], route: "First")
+        let fields = buttons(in: document)
+        fields[0].buttonWidgetState = .onState
+        fields[1].buttonWidgetState = .offState
+        fields[2].buttonWidgetState = .onState
+        let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
+        let edited = root.appending(path: "Form Snapshot.pdf")
+        try ReaderPDFAnnotations.writeSnapshot(document, to: edited, pages: pages, manifest: [], formSource: original)
+        let edit = try await library.queuePDFEdit(.saveForm, input: edited, inserted: nil, scope: book.generation,
+                                                  expectedParent: nil, pages: pages)
+        let revision = try await library.commitPDFEdit(edit).revision
+        let revisionURL = try await library.file(for: revision)
+        try checkFormTree(Data(contentsOf: revisionURL), expectedWidgets: 3)
+        guard let saved = PDFDocument(url: revisionURL) else { preconditionFailure("Could not reopen saved form") }
+        verify(saved, selected: [.onState, .offState, .onState], route: "Second")
+
+        // Export again from the same live PDFKit document after its first serialization.
+        fields[0].buttonWidgetState = .offState
+        fields[2].buttonWidgetState = .offState
+        fields[1].buttonWidgetState = .onState
+        let copy = try ReaderPDFExportData.representation(of: document, formSource: original)
+        checkFormTree(copy, expectedWidgets: 3)
+        let flat = try ReaderPDFExportData.representation(of: document, options: [.burnInAnnotationsOption: true])
+        checkFormTree(flat, expectedWidgets: 0)
+        guard let reopened = PDFDocument(data: copy) else { preconditionFailure("Could not reopen exported form") }
+        verify(reopened, selected: [.offState, .onState, .offState], route: "First")
+
+        let reorder = try await library.queuePDFEdit(.move([pages[1]], .earlier), input: revisionURL, inserted: nil,
+                                                     scope: book.generation, expectedParent: revision.id, pages: pages)
+        let reordered = try await library.commitPDFEdit(reorder).revision
+        let reorderedURL = try await library.file(for: reordered)
+        try checkFormTree(Data(contentsOf: reorderedURL), expectedWidgets: 3)
+        guard let reorderedForm = PDFDocument(url: reorderedURL) else { preconditionFailure("Could not reopen reordered form") }
+        precondition(reordered.pages == Array(pages.reversed()))
+        let reorderedFields = buttons(in: reorderedForm)
+        precondition(reorderedFields.map(\.buttonWidgetStateString) == ["Second", "Accepted", "First"])
+        precondition(reorderedFields.map(\.buttonWidgetState) == [.onState, .onState, .offState])
+        precondition(reorderedFields.first?.widgetStringValue == "Second")
+        let finalOriginal = try Data(contentsOf: original)
+        precondition(finalOriginal == source)
     }
 
     private static func checkSearchablePDF(_ source: URL) throws {
@@ -656,6 +3153,86 @@ struct ReaderLibraryTests {
             (link.action as? PDFActionURL)?.url)
         precondition(target.annotations.first { $0.fieldName == field.fieldName }?.widgetStringValue ==
             field.widgetStringValue)
+    }
+
+    private static func checkSynchronizedReadingPositions(root: URL, source: URL) async throws {
+        let macRoot = root.appending(path: "Mac")
+        let mac = ReaderLibrary(root: macRoot)
+        let ipad = ReaderLibrary(root: root.appending(path: "iPad"))
+        let book = try await mac.importBook(from: source)
+        func publish(_ sender: ReaderLibrary, to peer: ReaderLibrary, sequence: UInt8) async throws -> ReaderPendingChange {
+            let changes = try await sender.pendingCloudChanges()
+            guard let record = changes.first(where: { $0.kind == .book && $0.id == book.id }) else {
+                preconditionFailure("Missing pending reading position")
+            }
+            let fields = Data([sequence])
+            _ = try await sender.prepareCloudUpload(for: record)
+            _ = try await peer.applyCloudCatalogPage([.init(change: record, systemFields: fields)],
+                                                     account: "reader", checkpoint: fields)
+            try await sender.acknowledgeCloudChange(record, systemFields: fields)
+            return record
+        }
+
+        let start = try await mac.savePosition(.init(pageIndex: 0), for: book.id, reachedEnd: false)!
+        _ = try await publish(mac, to: ipad, sequence: 1)
+        _ = try await ipad.installCloudFile(source, for: book)
+        let macReopened = ReaderLibrary(root: macRoot)
+        let earlier = try await macReopened.savePosition(.init(pageIndex: 1), for: book.id, reachedEnd: false)!
+        precondition(earlier.revision!.version.deviceID == start.revision!.version.deviceID)
+        precondition(earlier.revision!.version.sequence > start.revision!.version.sequence)
+        _ = try await publish(macReopened, to: ipad, sequence: 2)
+
+        // The iPad received Mac's update while its open reader still displayed the initial page.
+        let local = try await ipad.savePosition(.init(pageIndex: 2), for: book.id, reachedEnd: false,
+                                               from: .init(current: start))!
+        precondition(local.revision!.basedOn == start.revision!.version)
+        let iPadBook = try await ipad.snapshot().books.first!
+        precondition(Set(iPadBook.readingPositions.compactMap { $0.location.pageIndex }) == [1, 2])
+        let conflict = try await publish(ipad, to: macReopened, sequence: 3)
+        let macBook = try await macReopened.snapshot().books.first!
+        precondition(macBook.readingPositions == iPadBook.readingPositions)
+
+        // Continue one branch without discarding its sibling, then explicitly choose the other.
+        let next = try await ipad.savePosition(.init(pageIndex: 3), for: book.id, reachedEnd: false,
+                                              from: .init(current: local))!
+        let continued = try await ipad.snapshot().books.first!
+        precondition(Set(continued.readingPositions.compactMap { $0.location.pageIndex }) == [1, 3])
+        let chosen = try await ipad.savePosition(earlier.location, for: book.id, reachedEnd: false,
+                                                from: .init(current: earlier, resolving: next))!
+        precondition(chosen.revision?.basedOn == earlier.revision?.version)
+        _ = try await publish(ipad, to: macReopened, sequence: 4)
+        let resolved = try await macReopened.snapshot().books.first!
+        precondition(resolved.readingPositions == [chosen])
+
+        // A different delivery of the old conflict must not recreate the dismissed positions.
+        let delayed = ReaderPendingChange(kind: conflict.kind, id: conflict.id, version: "delayed", payload: conflict.payload)
+        _ = try await macReopened.applyCloudCatalogPage([.init(change: delayed, systemFields: Data([5]))],
+                                                        account: "reader", checkpoint: Data([5]))
+        let afterReplay = try await macReopened.snapshot().books.first!
+        precondition(afterReplay.readingPositions == [chosen])
+
+        // A legacy metadata edit can omit the revision while retaining the reading position.
+        var legacy = resolved
+        legacy.title = "Changed by older reader"
+        legacy.positionRevision = nil
+        _ = try await ipad.applyCloudCatalogPage([remote(legacy, kind: .book, id: book.id, version: "legacy-title")],
+                                                 account: "reader", checkpoint: Data([6]))
+        let afterLegacyEdit = try await ipad.snapshot().books.first!
+        precondition(afterLegacyEdit.title == legacy.title && afterLegacyEdit.readingPositions == [chosen])
+
+        // Both devices can read away from the same anchor while offline.
+        let macOffline = try await macReopened.savePosition(.init(pageIndex: 4), for: book.id, reachedEnd: false,
+                                                           from: .init(current: chosen))!
+        let ipadOffline = try await ipad.savePosition(.init(pageIndex: 5), for: book.id, reachedEnd: false,
+                                                      from: .init(current: chosen))!
+        _ = try await publish(macReopened, to: ipad, sequence: 7)
+        let iPadConflict = try await ipad.snapshot().books.first!
+        precondition(Set(iPadConflict.readingPositions.compactMap { $0.revision?.version.sequence }) ==
+                     [macOffline.revision!.version.sequence, ipadOffline.revision!.version.sequence])
+        precondition(Set(iPadConflict.readingPositions.compactMap { $0.location.pageIndex }) == [4, 5])
+        _ = try await publish(ipad, to: macReopened, sequence: 8)
+        let reunited = try await macReopened.snapshot().books.first!
+        precondition(reunited.readingPositions == iPadConflict.readingPositions)
     }
 
     private static func checkCloudMerge(_ url: URL, book: ReaderBook, other: ReaderBook,
@@ -714,6 +3291,232 @@ struct ReaderLibraryTests {
         precondition(membershipChanges.count == 1 && membershipChanges.first?.payload == nil)
     }
 
+    private static func checkManualReadingStatusSync(root: URL, source: URL) async throws {
+        let macRoot = root.appending(path: "Mac")
+        let mac = ReaderLibrary(root: macRoot)
+        let ipad = ReaderLibrary(root: root.appending(path: "iPad"))
+        let book = try await mac.importBook(from: source)
+        func pendingBook(_ library: ReaderLibrary) async throws -> ReaderPendingChange {
+            let changes = try await library.pendingCloudChanges()
+            guard let change = changes.first(where: { $0.kind == .book && $0.id == book.id }) else {
+                preconditionFailure("Missing pending book status")
+            }
+            return change
+        }
+        func send(_ change: ReaderPendingChange, from device: ReaderLibrary, to peer: ReaderLibrary, step: UInt8) async throws {
+            let fields = Data([step])
+            _ = try await device.prepareCloudUpload(for: change)
+            _ = try await peer.applyCloudCatalogPage([.init(change: change, systemFields: fields)],
+                                                     account: "reading-status", checkpoint: fields)
+            try await device.acknowledgeCloudChange(change, systemFields: fields)
+        }
+
+        let initial = try await pendingBook(mac)
+        try await send(initial, from: mac, to: ipad, step: 1)
+        let lastPage = ReaderLocation(pageIndex: 1, progression: 1)
+        try await ipad.savePosition(lastPage, for: book.id, reachedEnd: true)
+        try await mac.setStatus(.wantToRead, for: book.id)
+        let manual = try await pendingBook(mac)
+        let automatic = try await pendingBook(ipad)
+        let first = try JSONDecoder().decode(ReaderBook.self, from: manual.payload!)
+        precondition(first.status == .wantToRead && first.manualStatusRevision?.sequence == 1)
+
+        var otherReader = try JSONDecoder().decode(ReaderBook.self, from: automatic.payload!)
+        otherReader.status = .reading
+        otherReader.location = .init(pageIndex: 0)
+        otherReader.positionRevision = .init(version: .init(deviceID: UUID().uuidString, sequence: 1), basedOn: nil, observed: [:])
+        let stillReading = try remote(otherReader, kind: .book, id: book.id, version: "z-reading").change
+        for (lhs, rhs) in [(automatic, stillReading), (stillReading, automatic)] {
+            let merged = try ReaderCloudMerge.merge(local: lhs, remote: rhs, base: initial.payload)
+            let state = try JSONDecoder().decode(ReaderBook.self, from: merged.payload!)
+            precondition(state.status == .finished && state.manualStatusRevision == nil && state.readingPositions.count == 2)
+        }
+
+        // An automatic update with a larger catalog operation ID still loses the status conflict.
+        let laterAutomatic = ReaderPendingChange(kind: .book, id: book.id, version: "z-automatic", payload: automatic.payload)
+        let earlyManual = ReaderPendingChange(kind: .book, id: book.id, version: "a-manual", payload: manual.payload)
+        for (local, remote) in [(laterAutomatic, earlyManual), (earlyManual, laterAutomatic)] {
+            let merged = try ReaderCloudMerge.merge(local: local, remote: remote, base: initial.payload)
+            let current = try JSONDecoder().decode(ReaderBook.self, from: merged.payload!)
+            precondition(current.status == .wantToRead && current.manualStatusRevision == first.manualStatusRevision)
+            precondition(current.location == lastPage)
+        }
+
+        try await send(manual, from: mac, to: ipad, step: 2)
+        let combined = try await pendingBook(ipad)
+        try await send(combined, from: ipad, to: mac, step: 3)
+        let synchronized = try await mac.snapshot().books.first!
+        precondition(synchronized.status == .wantToRead && synchronized.location == lastPage)
+
+        let reopened = ReaderLibrary(root: macRoot)
+        let earlierPage = ReaderLocation(pageIndex: 0, progression: 0.5)
+        try await reopened.savePosition(earlierPage, for: book.id, reachedEnd: false,
+                                        observingStatus: .init(manualRevision: book.manualStatusRevision))
+        let afterDelayedNavigation = try await reopened.snapshot().books.first!
+        precondition(afterDelayedNavigation.status == .wantToRead && afterDelayedNavigation.location == earlierPage)
+        try await reopened.savePosition(.init(pageIndex: 0, progression: 0.6), for: book.id, reachedEnd: false,
+                                        observingStatus: .init(manualRevision: synchronized.manualStatusRevision))
+        let resumed = try await reopened.snapshot().books.first!
+        precondition(resumed.status == .reading && resumed.manualStatusRevision == synchronized.manualStatusRevision)
+        try await reopened.savePosition(lastPage, for: book.id, reachedEnd: true,
+                                        observingStatus: .init(manualRevision: resumed.manualStatusRevision))
+        try await reopened.savePosition(earlierPage, for: book.id, reachedEnd: false,
+                                        observingStatus: .init(manualRevision: resumed.manualStatusRevision))
+        let revisited = try await reopened.snapshot().books.first!
+        precondition(revisited.status == .finished && revisited.manualStatusRevision == resumed.manualStatusRevision)
+        let afterStaleReading = try ReaderCloudMerge.reconcilingReadingState(
+            in: JSONEncoder().encode(resumed), with: JSONEncoder().encode(revisited))
+        let afterReplay = try JSONDecoder().decode(ReaderBook.self, from: afterStaleReading!)
+        precondition(afterReplay.status == .finished)
+
+        try await reopened.setStatus(.unread, for: book.id)
+        try await ipad.setStatus(.finished, for: book.id)
+        let one = try await pendingBook(reopened)
+        let two = try await pendingBook(ipad)
+        let left = try JSONDecoder().decode(ReaderBook.self, from: one.payload!)
+        let right = try JSONDecoder().decode(ReaderBook.self, from: two.payload!)
+        precondition(left.manualStatusRevision?.sequence == 2 && right.manualStatusRevision?.sequence == 2)
+        let chosen = left.manualStatusRevision! > right.manualStatusRevision! ? left : right
+        for (local, remote) in [(one, two), (two, one)] {
+            let merged = try ReaderCloudMerge.merge(local: local, remote: remote, base: combined.payload)
+            let result = try JSONDecoder().decode(ReaderBook.self, from: merged.payload!)
+            precondition(result.status == chosen.status && result.manualStatusRevision == chosen.manualStatusRevision)
+        }
+
+        var legacy = chosen
+        legacy.title = "Older catalog metadata"
+        legacy.manualStatusRevision = nil
+        legacy.status = .reading
+        let legacyPayload = try JSONEncoder().encode(legacy)
+        let chosenPayload = try JSONEncoder().encode(chosen)
+        let preserved = try ReaderCloudMerge.reconcilingReadingState(in: legacyPayload, with: chosenPayload)
+        let fromLegacy = try JSONDecoder().decode(ReaderBook.self, from: preserved!)
+        precondition(fromLegacy.status == chosen.status && fromLegacy.manualStatusRevision == chosen.manualStatusRevision)
+        precondition(fromLegacy.title == legacy.title)
+
+        let archive = try ReaderCloudMerge.restoringReadingStatus(in: legacyPayload, over: chosenPayload)
+        let restored = try JSONDecoder().decode(ReaderBook.self, from: archive!)
+        precondition(restored.status == legacy.status && restored.manualStatusRevision?.sequence == 3)
+    }
+
+    private static func checkConcurrentCollectionMoves(root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Mac"))
+        let ipad = ReaderLibrary(root: root.appending(path: "iPad"))
+        let collection = ReaderCollection(name: "Offline Reading")
+        let books = (1...4).map { number in
+            ReaderBook(id: String(repeating: String(number), count: 64), format: .pdf, bytes: 1200,
+                       addedAt: .distantPast, title: "Book \(number)", author: "")
+        }
+        let members = books.enumerated().map { index, book in
+            ReaderCollectionEntry(collectionID: collection.id, bookID: book.id, order: index < 2 ? 1 : Double(index))
+        }
+        let identifiers = books.map(\.id)
+        let baseline = try [remote(collection, kind: .collection, id: collection.id, version: "collection")]
+            + books.map { try remote($0, kind: .book, id: $0.id, version: "initial-book") }
+            + members.map { try remote($0, kind: .membership, id: $0.id, version: "initial-order") }
+        for device in [mac, ipad] {
+            _ = try await device.applyCloudCatalogPage(baseline, account: "collection", checkpoint: Data([1]))
+        }
+
+        func order(_ library: ReaderLibrary) async throws -> [String] {
+            try await library.snapshot().entries.sorted(by: ReaderCollectionEntry.comesBefore).map(\.bookID)
+        }
+        func change(_ library: ReaderLibrary, only member: ReaderCollectionEntry) async throws -> ReaderPendingChange {
+            let pending = try await library.pendingCloudChanges().filter { $0.kind == .membership }
+            precondition(pending.map(\.id) == [member.id])
+            return pending[0]
+        }
+        func send(_ change: ReaderPendingChange, from device: ReaderLibrary, to peer: ReaderLibrary, step: UInt8) async throws {
+            let fields = Data([step])
+            _ = try await device.prepareCloudUpload(for: change)
+            _ = try await peer.applyCloudCatalogPage([.init(change: change, systemFields: fields)],
+                                                     account: "collection", checkpoint: fields)
+            try await device.acknowledgeCloudChange(change, systemFields: fields)
+        }
+
+        // Legacy ranks for the first two members are equal. A new placement must update just the moved member.
+        try await mac.moveBook(identifiers[2], before: identifiers[1], in: collection.id)
+        try await ipad.moveBook(identifiers[3], before: identifiers[0], in: collection.id)
+        let firstMove = try await change(mac, only: members[2])
+        let secondMove = try await change(ipad, only: members[3])
+        try await send(firstMove, from: mac, to: ipad, step: 2)
+        try await send(secondMove, from: ipad, to: mac, step: 3)
+        let expected = [identifiers[3], identifiers[0], identifiers[2], identifiers[1]]
+        let macOrder = try await order(mac)
+        let ipadOrder = try await order(ipad)
+        precondition(macOrder == expected && ipadOrder == expected)
+
+        let moved = try JSONDecoder().decode(ReaderCollectionEntry.self, from: firstMove.payload!)
+        let initialMember = try JSONEncoder().encode(members[2])
+        var alternate = moved
+        alternate.place(between: members[3], and: nil)
+        let earlier = ReaderPendingChange(kind: .membership, id: moved.id, version: "a-first-move", payload: firstMove.payload)
+        let later = try remote(alternate, kind: .membership, id: moved.id, version: "z-other-move").change
+        for (local, remote) in [(earlier, later), (later, earlier)] {
+            let result = try ReaderCloudMerge.merge(local: local, remote: remote, base: initialMember)
+            let winner = try JSONDecoder().decode(ReaderCollectionEntry.self, from: result.payload!)
+            precondition(winner == alternate)
+        }
+        var oldMove = moved
+        oldMove.order = 9
+        oldMove.orderKey = nil
+        let legacyMove = try remote(oldMove, kind: .membership, id: moved.id, version: "z-legacy-move").change
+        let modernMove = ReaderPendingChange(kind: .membership, id: moved.id, version: "a-modern-move", payload: firstMove.payload)
+        let merged = try ReaderCloudMerge.merge(local: modernMove, remote: legacyMove, base: initialMember)
+        let selected = try JSONDecoder().decode(ReaderCollectionEntry.self, from: merged.payload!)
+        precondition(selected.order == 9 && selected.orderKey == nil)
+
+        var oldCopy = moved
+        oldCopy.orderKey = nil
+        let legacy = try remote(oldCopy, kind: .membership, id: moved.id, version: "legacy-unchanged-order")
+        _ = try await mac.applyCloudCatalogPage([legacy], account: "collection", checkpoint: Data([4]))
+        let retained = try await mac.snapshot().entries.first { $0.id == moved.id }
+        precondition(retained?.orderKey == moved.orderKey)
+        let repaired = try await change(mac, only: members[2])
+        try await send(repaired, from: mac, to: ipad, step: 5)
+
+        try await mac.removeBook(identifiers[2], from: collection.id)
+        try await ipad.moveBook(identifiers[2], before: nil, in: collection.id)
+        let removal = try await change(mac, only: members[2])
+        let staleMove = try await change(ipad, only: members[2])
+        _ = try await mac.applyCloudCatalogPage([.init(change: staleMove, systemFields: Data([6]))],
+                                               account: "collection", checkpoint: Data([6]))
+        try await send(removal, from: mac, to: ipad, step: 7)
+        let afterRemoval = expected.filter { $0 != identifiers[2] }
+        let macRemoved = try await order(mac)
+        let ipadRemoved = try await order(ipad)
+        precondition(macRemoved == afterRemoval && ipadRemoved == afterRemoval)
+        let allBooks = try await ipad.snapshot().books
+        precondition(Set(allBooks.map(\.id)) == Set(identifiers))
+
+        try await ipad.addBooks([identifiers[2]], to: collection.id)
+        let readded = try await change(ipad, only: members[2])
+        try await send(readded, from: ipad, to: mac, step: 8)
+        let macReadded = try await order(mac)
+        let ipadReadded = try await order(ipad)
+        precondition(macReadded == afterRemoval + [identifiers[2]] && ipadReadded == macReadded)
+
+        let deleted = ReaderPendingChange(kind: .collection, id: collection.id, version: "deleted-collection", payload: nil)
+        _ = try await ipad.applyCloudCatalogPage([.init(change: deleted, systemFields: Data([9]))],
+                                                account: "collection", checkpoint: Data([9]))
+        let withoutCollection = try await ipad.snapshot()
+        precondition(withoutCollection.collections.isEmpty && withoutCollection.entries.isEmpty
+                     && Set(withoutCollection.books.map(\.id)) == Set(identifiers))
+        let backup = try await ipad.freezeBackup()
+        precondition(backup.catalog.records.allSatisfy { $0.kind != .membership })
+
+        var lower = members[0]
+        let upper = members[1]
+        for index in 0..<1_000 {
+            let identity = String(repeating: "f", count: 54) + String(format: "%010x", index)
+            var insertion = ReaderCollectionEntry(collectionID: collection.id, bookID: identity, order: 0)
+            insertion.place(between: lower, and: upper)
+            precondition(insertion.hasValidOrderKey && lower.position.lexicographicallyPrecedes(insertion.position)
+                         && insertion.position.lexicographicallyPrecedes(upper.position))
+            lower = insertion
+        }
+    }
+
     private static func checkCloudDownload(_ root: URL, source: URL, mismatched: URL, book: ReaderBook) async throws {
         let peer = ReaderLibrary(root: root)
         try await peer.stageCloudChanges([remote(book, kind: .book, id: book.id, version: "first-download")])
@@ -732,9 +3535,186 @@ struct ReaderLibraryTests {
         precondition(evicted.books.map(\.id) == [book.id] && evicted.localBooks.isEmpty)
     }
 
+    private static func checkCatalogBeforeOriginalUpload(in root: URL, source: URL) async throws {
+        let home = root.appending(path: "Origin")
+        let origin = ReaderLibrary(root: home)
+        let book = try await origin.importBook(from: source)
+        let editedPDF = try await origin.savePDFRevision(from: source, bookID: book.id,
+                                                       expectedParent: nil, pages: ReaderPDFAnchor.originalPages(count: 2))
+        let initialProgress = try await origin.cloudProgress()
+        precondition(initialProgress == .init(pendingRecords: 2, pendingFiles: 2, cleanupPending: false, lastSuccess: nil))
+        let completedWithPendingFiles = try await origin.finishCloudSyncIfDrained()
+        precondition(!completedWithPendingFiles)
+        let newBook = try await origin.pendingCloudChanges(batch: .catalog)
+        precondition(newBook.count == 1 && newBook[0].kind == .book)
+        let revisions = try await origin.pendingCloudChanges(batch: .revisions)
+        precondition(revisions.map(\.id) == [editedPDF.id])
+        try await origin.stageOriginalUploadBeforePublishing(newBook[0], for: book)
+
+        let staged = try await origin.pendingCloudChanges(batch: .catalog)
+        guard let first = staged.first, let payload = first.payload else { preconditionFailure("Missing initial catalog record") }
+        let advertised = try JSONDecoder().decode(ReaderBook.self, from: payload)
+        precondition(first.version != newBook[0].version && advertised.originalFileUploaded == false
+                     && advertised.pdfRevisionID == editedPDF.id)
+        let beforeCatalog = try await origin.pendingCloudOriginalUploads()
+        precondition(beforeCatalog.isEmpty)
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        let fields = Data([1])
+        _ = try await origin.prepareCloudUpload(for: first)
+        try await origin.acknowledgeCloudChange(first, systemFields: fields)
+        _ = try await peer.applyCloudCatalogPage([.init(change: first, systemFields: fields)],
+                                                account: "before-original", checkpoint: Data([1]))
+        let unavailable = try await peer.snapshot()
+        precondition(unavailable.books.map(\.id) == [book.id] && unavailable.cloudBooks.isEmpty && unavailable.localBooks.isEmpty)
+        let peerQueue = try await peer.pendingCloudOriginalUploads()
+        precondition(peerQueue.isEmpty)
+        let peerProgress = try await peer.cloudProgress()
+        precondition(peerProgress == .init(pendingRecords: 0, pendingFiles: 0, cleanupPending: false, lastSuccess: nil))
+        var legacy = advertised
+        legacy.originalFileUploaded = nil
+        _ = try await peer.applyCloudCatalogPage([remote(legacy, kind: .book, id: book.id, version: "legacy-draft")],
+                                                account: "before-original", checkpoint: Data([2]))
+        let stillUnavailable = try await peer.snapshot()
+        precondition(stillUnavailable.books.first?.originalFileUploaded == false && stillUnavailable.cloudBooks.isEmpty)
+
+        // A restarted uploader can discover its work from the acknowledged catalog and local original.
+        let reopened = ReaderLibrary(root: home)
+        let originalQueue = try await reopened.pendingCloudOriginalUploads()
+        precondition(originalQueue.map(\.id) == [book.id])
+        let publishedProgress = try await reopened.cloudProgress()
+        precondition(publishedProgress == .init(pendingRecords: 1, pendingFiles: 2, cleanupPending: false, lastSuccess: nil))
+        do {
+            try await reopened.removeDownloadedFile(book)
+            preconditionFailure("An original was evicted after only confirming the catalog")
+        } catch ReaderFailure.cloudFileNotReady {}
+        try await reopened.updateMetadata(book.id, title: "Edited while uploading", author: "Reader")
+        try await reopened.confirmCloudOriginal(book.generation)
+        let awaitingReceipt = try await reopened.snapshot()
+        precondition(awaitingReceipt.cloudBooks.isEmpty && awaitingReceipt.localBooks == [book.id])
+        let awaitingUpload = try await reopened.pendingCloudOriginalUploads()
+        precondition(awaitingUpload.isEmpty)
+        let readinessProgress = try await reopened.cloudProgress()
+        precondition(readinessProgress == .init(pendingRecords: 2, pendingFiles: 1, cleanupPending: false, lastSuccess: nil))
+        do {
+            try await reopened.removeDownloadedFile(book)
+            preconditionFailure("An original was evicted before confirming its availability in the catalog")
+        } catch ReaderFailure.cloudFileNotReady {}
+
+        let readyChanges = try await reopened.pendingCloudChanges(batch: .catalog)
+        guard let ready = readyChanges.first, let readyPayload = ready.payload else { preconditionFailure("Missing readiness update") }
+        let confirmedBook = try JSONDecoder().decode(ReaderBook.self, from: readyPayload)
+        precondition(confirmedBook.originalFileUploaded == true && confirmedBook.title == "Edited while uploading")
+        _ = try await reopened.prepareCloudUpload(for: revisions[0])
+        try await reopened.acknowledgeCloudChange(revisions[0], systemFields: Data([2]))
+        _ = try await reopened.prepareCloudUpload(for: ready)
+        try await reopened.acknowledgeCloudChange(ready, systemFields: Data([3]))
+        let successDate = Date(timeIntervalSince1970: 1_800_000_000)
+        let completed = try await reopened.finishCloudSyncIfDrained(at: successDate)
+        precondition(completed)
+        try await reopened.resetCloudCheckpoint("before-original")
+        let afterRestart = ReaderLibrary(root: home)
+        let completedProgress = try await afterRestart.cloudProgress()
+        precondition(completedProgress == .init(pendingRecords: 0, pendingFiles: 0, cleanupPending: false,
+                                                lastSuccess: successDate))
+        let peerAfterSync = try await peer.cloudProgress()
+        precondition(peerAfterSync.lastSuccess == nil)
+        _ = try await peer.applyCloudCatalogPage([.init(change: ready, systemFields: Data([3])),
+                                                 .init(change: revisions[0], systemFields: Data([2]))],
+                                                account: "before-original", checkpoint: Data([3]))
+        let available = try await peer.snapshot()
+        precondition(available.cloudBooks == [book.id] && available.localBooks.isEmpty)
+        let lateDraft = ReaderPendingChange(kind: first.kind, id: first.id, version: "old-draft-reissued", payload: first.payload)
+        _ = try await peer.applyCloudCatalogPage([.init(change: lateDraft, systemFields: Data([4]))],
+                                                account: "before-original", checkpoint: Data([4]))
+        let repaired = try await peer.snapshot()
+        precondition(repaired.books.first?.originalFileUploaded == true)
+        let repairedChanges = try await peer.pendingCloudChanges(batch: .catalog)
+        guard let correction = repairedChanges.first else { preconditionFailure("Missing readiness correction") }
+        _ = try await peer.prepareCloudUpload(for: correction)
+        try await peer.acknowledgeCloudChange(correction, systemFields: Data([5]))
+        let afterRepair = try await peer.snapshot()
+        precondition(afterRepair.cloudBooks == [book.id])
+        let migration = ReaderLegacyCloudAsset(bookID: book.id, file: ReaderFileIdentity(book))
+        let queued = try await peer.queueLegacyCloudAsset(migration)
+        precondition(queued)
+        try await peer.deferLegacyCloudAsset(migration, until: Date(timeIntervalSinceNow: 300))
+        let deferredProgress = try await peer.cloudProgress()
+        precondition(deferredProgress == .init(pendingRecords: 0, pendingFiles: 1, cleanupPending: false, lastSuccess: nil))
+        let completedWithDeferredMigration = try await peer.finishCloudSyncIfDrained()
+        precondition(!completedWithDeferredMigration)
+        try await reopened.removeDownloadedFile(book)
+        try await reopened.setRemoved(true, for: book.id)
+        try await reopened.closeDeletedBook(book.generation)
+        let pendingDeletion = try await afterRestart.cloudProgress()
+        precondition(pendingDeletion.pendingRecords > 0 && pendingDeletion.pendingFiles == 0 && pendingDeletion.cleanupPending)
+        let completedWithPendingCleanup = try await reopened.finishCloudSyncIfDrained()
+        precondition(!completedWithPendingCleanup && pendingDeletion.lastSuccess == successDate)
+    }
+
+    private static func checkReadingPositionCompatibility(_ url: URL, id: String) throws {
+        let db = try ReaderDatabase(url: url)
+        var book = ReaderBook(id: id, format: .epub, bytes: 100, addedAt: Date(), title: "New client", author: "")
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        let revision = ReaderPositionRevision(version: .init(deviceID: UUID().uuidString, sequence: 1),
+                                              basedOn: nil, observed: [:])
+        book.location = ReaderLocation(selector: "epubcfi(/6/4!/4/2:8)", resource: "chapter.xhtml", progression: 0.7,
+                                       sectionProgression: 0.45, reachedPublicationEnd: false, pagePoint: .init(x: 0.2, y: 0.75))
+        book.lastReadAt = date
+        book.positionRevision = revision
+        func fields(_ data: Data) throws -> [String: Any] {
+            try JSONSerialization.jsonObject(with: data) as! [String: Any]
+        }
+        func change(_ record: [String: Any], _ version: String) throws -> ReaderPendingChange {
+            .init(kind: .book, id: id, version: version, payload: try JSONSerialization.data(withJSONObject: record))
+        }
+        var current = try fields(JSONEncoder().encode(book))
+        var full = current["location"] as! [String: Any]
+        full["futureSelector"] = ["offset": 71]
+        full["pagePoint"] = ["x": 0.2, "y": 0.75, "scale": 1.5]
+        current["location"] = full
+        let rich = try change(current, "new")
+        var older = current
+        older["title"] = "Edited on an older device"
+        var partial = full.filter { !["futureSelector", "sectionProgression", "reachedPublicationEnd"].contains($0.key) }
+        partial["pagePoint"] = ["x": 0.2, "y": 0.75]
+        older["location"] = partial
+        for keepsStamp in [true, false] {
+            if !keepsStamp { older.removeValue(forKey: "positionRevision") }
+            let sparse = try change(older, "old")
+            for (lhs, rhs) in [(rich, sparse), (sparse, rich)] {
+                for base in [nil, rich.payload, sparse.payload] {
+                    let merged = try ReaderCloudMerge.merge(local: lhs, remote: rhs, base: base)
+                    let record = try fields(merged.payload!)
+                    precondition(record["alternateLocation"] == nil && record["positionRevision"] != nil)
+                    precondition((record["location"] as? NSDictionary) == full as NSDictionary)
+                }
+            }
+        }
+        try db.stageRemote([.init(change: rich, systemFields: Data([1]))])
+        _ = try db.advanceCloudCheckpoint(account: "positions", checkpoint: Data([1]))
+        // The new offline event becomes primary. Its former primary sibling moves to the other slot.
+        let other = ReaderPositionCandidate(location: .init(selector: "epubcfi(/6/8)", resource: "appendix.xhtml"),
+                                            lastReadAt: date.addingTimeInterval(30),
+                                            revision: .init(version: .init(deviceID: UUID().uuidString, sequence: 1),
+                                                            basedOn: nil, observed: [:]))
+        book.setReadingPositions([other, book.primaryPosition!])
+        try db.save(book, kind: .book, id: id)
+        let pending = try db.pendingChanges(limit: 1)[0]
+        let persisted = try fields(pending.payload!)
+        precondition((persisted["alternateLocation"] as? NSDictionary) == full as NSDictionary)
+        precondition((persisted["location"] as? NSDictionary)?["futureSelector"] == nil)
+        let merged = try ReaderCloudMerge.merge(local: pending, remote: change(older, "offline-title"), base: rich.payload)
+        let record = try fields(merged.payload!)
+        precondition((record["alternateLocation"] as? NSDictionary) == full as NSDictionary)
+        precondition((record["location"] as? NSDictionary)?["resource"] as? String == "appendix.xhtml")
+        print("Mixed-version reading positions preserved chapter progress, unknown locator fields and both offline branches")
+    }
+
     private static func checkTextAnchorCompatibility(_ url: URL, book: ReaderBook) throws {
         let database = try ReaderDatabase(url: url)
-        let location = ReaderLocation(selector: "epubcfi(/6/4!/4/2:8)", quote: "Blue sparrow")
+        let location = ReaderLocation(selector: "epubcfi(/6/4!/4/2:8)", resource: "text/chapter.xhtml",
+                                      spineID: "chapter", selectorVersion: 1, publicationRevision: book.id,
+                                      quote: "Blue sparrow", pagePoint: .init(x: 0.28, y: 0.73))
         let note = ReaderTextMark(bookID: book.id, location: location, color: .pink, note: "Draft")
         let baseline = try JSONEncoder().encode(note)
         var record = try JSONSerialization.jsonObject(with: baseline) as! [String: Any]
@@ -754,6 +3734,30 @@ struct ReaderLibraryTests {
         precondition(edited["note"] as? String == "Edited offline")
         precondition(edited["color"] as? String == "blue")
         precondition(updated["extendedSelector"] as? String == "future-anchor")
+        precondition(updated["spineID"] as? String == location.spineID)
+        precondition(updated["publicationRevision"] as? String == book.id)
+
+        let epub = ReaderBook(id: book.id, format: .epub, bytes: 1, addedAt: Date(), title: "EPUB", author: "")
+        let catalog = try ReaderBackupCatalog(records: [
+            .init(kind: .book, id: epub.id, payload: JSONEncoder().encode(epub)),
+            .init(kind: .textMark, id: note.id, payload: bytes)
+        ])
+        let restored = try catalog.restoring(generations: [epub.id: 1])
+        guard let restoredNote = restored.records.first(where: { $0.kind == .textMark }),
+              let restoredFields = try JSONSerialization.jsonObject(with: restoredNote.payload) as? [String: Any],
+              let restoredAnchor = restoredFields["location"] as? [String: Any] else {
+            preconditionFailure("The EPUB note was not restored")
+        }
+        precondition(restoredNote.id != note.id && restoredFields["libraryGeneration"] as? Int == 1)
+        precondition(restoredAnchor["extendedSelector"] as? String == "future-anchor")
+        let restoredMark = try JSONDecoder().decode(ReaderTextMark.self, from: restoredNote.payload)
+        precondition(restoredMark.location.pagePoint == location.pagePoint)
+
+        let replacement = ReaderLocation(selector: "epubcfi(/6/6!/4/2:4)", quote: "Blue sparrow")
+        try database.transaction { try database.relocateTextMark(note.id, to: replacement) }
+        let relocated = try database.read(.textMark, id: note.id, as: ReaderTextMark.self)
+        precondition(relocated?.id == note.id && relocated?.location == replacement)
+        precondition(relocated?.note == "Edited offline" && relocated?.color == .blue)
     }
 
     private static func remote<T: Encodable>(_ value: T, kind: ReaderRecordKind, id: String, version: String) throws
@@ -768,6 +3772,7 @@ struct ReaderLibraryTests {
         var shelf = ReaderCollection(name: "First")
         try database.transaction { try database.save(shelf, kind: .collection, id: shelf.id) }
         guard let first = try database.pendingChanges(limit: 1).first else { preconditionFailure("Missing operation") }
+        _ = try database.prepareCloudUpload(for: first)
 
         shelf.name = "Second"
         try database.transaction { try database.save(shelf, kind: .collection, id: shelf.id) }
@@ -778,7 +3783,7 @@ struct ReaderLibraryTests {
             preconditionFailure("Late receipt removed the newer operation")
         }
         precondition(second.version != first.version)
-        let upload = try database.cloudUpload(for: second)
+        let upload = try database.prepareCloudUpload(for: second)
         precondition(upload?.systemFields == Data([1]))
         try database.acknowledge(second, systemFields: Data([2]))
         let currentFields = try database.cloudSystemFields(kind: .collection, id: shelf.id)
@@ -803,7 +3808,7 @@ struct ReaderLibraryTests {
         precondition(pending.isEmpty)
     }
 
-    private static func makePDF(_ url: URL, pages: Int) throws {
+    private static func makePDF(_ url: URL, pages: Int, raster: CGImage? = nil) throws {
         var box = CGRect(x: 0, y: 0, width: 200, height: 260)
         guard let pdf = CGContext(url as CFURL, mediaBox: &box, nil) else {
             throw CocoaError(.fileWriteUnknown)
@@ -812,6 +3817,7 @@ struct ReaderLibraryTests {
             pdf.beginPDFPage(nil)
             pdf.setFillColor(gray: 0.1, alpha: 1)
             pdf.fill(CGRect(x: 10, y: 10, width: index + 20, height: 50))
+            if index == 0, let raster { pdf.draw(raster, in: box) }
             pdf.endPDFPage()
         }
         pdf.closePDF()

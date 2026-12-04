@@ -4,7 +4,144 @@
     "" : {
       "shouldTranslate" : false
     },
+    "Saved excerpt only" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存済みの抜粋のみ"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅含已保存的摘录"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "僅含已儲存的摘錄"
+          }
+        }
+      }
+    },
+    "Choose EPUB…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择 EPUB…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇 EPUB…"
+          }
+        }
+      }
+    },
+    "Choose a valid EPUB and enter the converter name and version." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请选择有效的 EPUB，并填写转换器名称和版本。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請選擇有效的 EPUB，並填寫轉換器名稱與版本。"
+          }
+        }
+      }
+    },
+    "Converter name and version" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "转换器名称和版本"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轉換器名稱與版本"
+          }
+        }
+      }
+    },
+    "Import Derived EPUB" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "导入派生 EPUB"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匯入衍生 EPUB"
+          }
+        }
+      }
+    },
+    "Original AZW3" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AZW3 原书"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "AZW3 原書"
+          }
+        }
+      }
+    },
+    "Reading Editions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读版本"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "閱讀版本"
+          }
+        }
+      }
+    },
+    "The reading edition changed. Reopen the edition list and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读版本已更改，请重新打开版本列表后再试。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "閱讀版本已更改，請重新開啟版本列表再試。"
+          }
+        }
+      }
+    },
     "· %lld tokens" : {
+
+    },
+    "“%@” will be removed from your library. You can find unsent notes in Recovered Notes." : {
 
     },
     "%.2f" : {
@@ -16,6 +153,16 @@
           "stringUnit" : {
             "state" : "new",
             "value" : "%1$@ · %2$lld×%3$lld · 超分耗时 %4$@ 秒"
+          }
+        }
+      }
+    },
+    "%@ · Page %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "%1$@ · Page %2$lld"
           }
         }
       }
@@ -77,6 +224,9 @@
         }
       },
       "shouldTranslate" : false
+    },
+    "%lld books will be removed from your library. You can find unsent notes in Recovered Notes." : {
+
     },
     "%lld 个文件 · %@" : {
       "localizations" : {
@@ -184,6 +334,12 @@
 
     },
     "An annotation changed in another window or device. Try again with the latest annotations." : {
+
+    },
+    "Annotate" : {
+
+    },
+    "Annotation Tools" : {
 
     },
     "Annotation Type" : {
@@ -298,6 +454,9 @@
         }
       }
     },
+    "Book" : {
+
+    },
     "Book Default" : {
 
     },
@@ -310,7 +469,13 @@
     "Book Note" : {
 
     },
+    "Bookmark" : {
+
+    },
     "Bookmarks" : {
+
+    },
+    "Books" : {
 
     },
     "Cancel" : {
@@ -341,11 +506,27 @@
         }
       }
     },
+    "Cancel Operation" : {
+
+    },
     "Cancel Preparing to Print" : {
 
     },
     "Cancel Recognition" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消识别"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消辨識"
+          }
+        }
+      }
     },
     "Cancel Region Selection" : {
 
@@ -388,6 +569,16 @@
         }
       }
     },
+    "Checking the book took too long. Try importing it again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查书籍超时。请重新导入。"
+          }
+        }
+      }
+    },
     "Checking..." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -418,6 +609,9 @@
       }
     },
     "Chinese" : {
+
+    },
+    "Choose a physical page for this label." : {
 
     },
     "Choose Another PDF" : {
@@ -496,10 +690,16 @@
     "Clear Filters" : {
 
     },
+    "Clear Search Index" : {
+
+    },
     "Close" : {
 
     },
     "Close %@" : {
+
+    },
+    "Close Reader Sidebar" : {
 
     },
     "Close Right Pane" : {
@@ -508,7 +708,19 @@
     "Close Tab" : {
 
     },
+    "Close the open print panel before starting another print job." : {
+
+    },
+    "Closed Book Generation" : {
+
+    },
+    "Cloud file cleanup is pending" : {
+
+    },
     "Collection" : {
+
+    },
+    "Collection Membership" : {
 
     },
     "Collections" : {
@@ -589,11 +801,34 @@
         }
       }
     },
+    "Conflicting Records" : {
+
+    },
+    "Conflicts" : {
+
+    },
     "Contents" : {
 
     },
+    "Continue from Latest Position" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从最新位置继续"
+          }
+        }
+      }
+    },
     "Continue from Other Device" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "从另一台设备的位置继续"
+          }
+        }
+      }
     },
     "Continue Reading" : {
 
@@ -690,10 +925,23 @@
     "Copy Text" : {
 
     },
-    "Could not create a temporary book file." : {
+    "Could not create the backup file." : {
 
     },
+    "Could not display the requested PDF page." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法显示要续读的 PDF 页面。"
+          }
+        }
+      }
+    },
     "Could Not Export Notes" : {
+
+    },
+    "Could not locate the search result. Rebuild the search index and try again." : {
 
     },
     "Could Not Open Book" : {
@@ -712,6 +960,9 @@
 
     },
     "Could Not Read PDF" : {
+
+    },
+    "Create Full Backup" : {
 
     },
     "Create your own dynamic prompts usable anywhere on your mac with keyboard shortcuts to speed up common tasks. You can reorder, delete and edit your completions." : {
@@ -892,7 +1143,16 @@
     "Delete daily conversations" : {
 
     },
+    "Delete Permanently" : {
+
+    },
     "Delete Selected Pages" : {
+
+    },
+    "Deleted Book" : {
+
+    },
+    "Derived EPUB" : {
 
     },
     "Description" : {
@@ -907,6 +1167,26 @@
     },
     "Deselect All" : {
 
+    },
+    "Discard Pending PDF Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃待保存的 PDF 编辑"
+          }
+        }
+      }
+    },
+    "Discard Pending PDF Edit?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "丢弃待保存的 PDF 编辑？"
+          }
+        }
+      }
     },
     "Done" : {
       "extractionState" : "manual",
@@ -996,6 +1276,9 @@
     "Draw with Apple Pencil" : {
 
     },
+    "Draw with Touch" : {
+
+    },
     "Drawing Tools" : {
 
     },
@@ -1019,6 +1302,49 @@
     },
     "Edit Note" : {
 
+    },
+    "Edit PDF" : {
+
+    },
+    "Editing is unavailable for dynamic XFA forms." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法编辑动态 XFA 表单。"
+          }
+        }
+      }
+    },
+    "Editing is unavailable for forms that use scripts or online form actions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法编辑依赖脚本或在线操作的 PDF 表单。"
+          }
+        }
+      }
+    },
+    "Editing is unavailable for PDFs with certificate signatures or signature fields." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法编辑含证书签名或签名字段的 PDF。"
+          }
+        }
+      }
+    },
+    "Editing is unavailable for this encrypted PDF." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法编辑此加密 PDF。"
+          }
+        }
+      }
     },
     "Enable Gemini models" : {
 
@@ -1059,6 +1385,9 @@
 
     },
     "English" : {
+
+    },
+    "Enter a valid page label or a number from 1 to %lld." : {
 
     },
     "Enter API key" : {
@@ -1161,10 +1490,32 @@
         }
       }
     },
+    "Export" : {
+
+    },
+    "Export and Print" : {
+
+    },
     "Export Flattened Copy" : {
 
     },
     "Export Last Recognition as Searchable PDF" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将上次识别结果导出为可搜索 PDF"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將上次辨識結果輸出為可搜尋的 PDF"
+          }
+        }
+      }
+    },
+    "Export Notes" : {
 
     },
     "Export Notes as Markdown" : {
@@ -1179,17 +1530,56 @@
     "Export Selected Pages" : {
 
     },
+    "Fill & Sign" : {
+
+    },
     "Filter" : {
 
+    },
+    "Finish or discard the pending PDF edit before making another edit." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先完成或丢弃待保存的 PDF 编辑。"
+          }
+        }
+      }
     },
     "Finished" : {
 
     },
     "Fit Page" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适合页面"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符合頁面"
+          }
+        }
+      }
     },
     "Fit Width" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适合宽度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "符合寬度"
+          }
+        }
+      }
     },
     "Flash-Next 专家缓存：%lld GiB" : {
 
@@ -1213,6 +1603,9 @@
 
     },
     "Font" : {
+
+    },
+    "Form and Signature Tools" : {
 
     },
     "Format" : {
@@ -1400,6 +1793,12 @@
     "HF_HOME 中没有可用的视觉模型。请准备支持图片输入的模型后点击刷新。" : {
 
     },
+    "Hidden" : {
+
+    },
+    "Hide Reader Sidebar" : {
+
+    },
     "Hide Token" : {
 
     },
@@ -1407,6 +1806,9 @@
 
     },
     "Highlight Color" : {
+
+    },
+    "Highlight or Note" : {
 
     },
     "Highlight Selection" : {
@@ -1544,6 +1946,9 @@
     "Insert Pages from PDF" : {
 
     },
+    "Instant" : {
+
+    },
     "Instruction" : {
 
     },
@@ -1554,6 +1959,9 @@
 
     },
     "Jump History" : {
+
+    },
+    "Keep Current Records" : {
 
     },
     "Keep temperature disabled for models that do not support it." : {
@@ -1599,6 +2007,16 @@
         }
       }
     },
+    "Last Successful Sync" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "最近一次成功同步"
+          }
+        }
+      }
+    },
     "Layout" : {
 
     },
@@ -1608,7 +2026,64 @@
     "Letter Spacing" : {
 
     },
+    "Level %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld 级"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld 級"
+          }
+        }
+      }
+    },
+    "Level %lld, page %lld of %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 级，第 %2$lld 页，共 %3$lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 級，第 %2$lld 頁，共 %3$lld 頁"
+          }
+        }
+      }
+    },
+    "Level %lld, page label %@, page %lld of %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 级，页码标签 %2$@，第 %3$lld 页，共 %4$lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 級，頁碼標籤 %2$@，第 %3$lld 頁，共 %4$lld 頁"
+          }
+        }
+      }
+    },
     "Library" : {
+
+    },
+    "Library Backup" : {
+
+    },
+    "Library backup restored." : {
+
+    },
+    "Library backup saved." : {
 
     },
     "Light" : {
@@ -1936,6 +2411,16 @@
     "Navigation" : {
 
     },
+    "Never Synced" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未同步"
+          }
+        }
+      }
+    },
     "New Chat" : {
 
     },
@@ -1972,6 +2457,9 @@
           }
         }
       }
+    },
+    "New Records" : {
+
     },
     "New Task" : {
       "extractionState" : "manual",
@@ -2058,6 +2546,9 @@
     "No PDFs Found" : {
 
     },
+    "No Recovered Notes" : {
+
+    },
     "Not selected" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2111,6 +2602,9 @@
     "Open" : {
 
     },
+    "Open Backup for Restore" : {
+
+    },
     "Open Original" : {
 
     },
@@ -2151,11 +2645,52 @@
         }
       }
     },
+    "Page %lld of %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 页，共 %2$lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld 頁，共 %2$lld 頁"
+          }
+        }
+      }
+    },
+    "Page Curl" : {
+
+    },
     "Page Display" : {
+
+    },
+    "Page Editing" : {
 
     },
     "Page Flow" : {
 
+    },
+    "Page Label" : {
+
+    },
+    "Page label %@, page %lld of %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页码标签 %1$@，第 %2$lld 页，共 %3$lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "頁碼標籤 %1$@，第 %2$lld 頁，共 %3$lld 頁"
+          }
+        }
+      }
     },
     "Page Margins" : {
 
@@ -2167,6 +2702,9 @@
 
     },
     "Page Thumbnails" : {
+
+    },
+    "Page Turn Effect" : {
 
     },
     "Page Turning" : {
@@ -2181,6 +2719,16 @@
     "Paper" : {
 
     },
+    "Partial results · %lld of %lld indexed" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Partial results · %1$lld of %2$lld indexed"
+          }
+        }
+      }
+    },
     "Password Required" : {
 
     },
@@ -2190,7 +2738,7 @@
     "PDF" : {
 
     },
-    "PDF Actions" : {
+    "PDF Annotation" : {
 
     },
     "PDF Note" : {
@@ -2199,7 +2747,75 @@
     "PDF password" : {
 
     },
+    "PDF Revision" : {
+
+    },
+    "PDF Revisions" : {
+
+    },
+    "PDF Tool Mode" : {
+
+    },
     "PDFs" : {
+
+    },
+    "Pending File Transfers" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待传输文件"
+          }
+        }
+      }
+    },
+    "Pending PDF Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待保存的 PDF 编辑"
+          }
+        }
+      }
+    },
+    "Pending Records" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "待同步记录"
+          }
+        }
+      }
+    },
+    "Permanently Delete Books?" : {
+
+    },
+    "Permission to read this book or write to the library was denied." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有权限读取此书或写入书库。"
+          }
+        }
+      }
+    },
+    "Physical Page" : {
+
+    },
+    "Physical Page %lld of %lld" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "new",
+            "value" : "Physical Page %1$lld of %2$lld"
+          }
+        }
+      }
+    },
+    "Physical page number" : {
 
     },
     "Pink" : {
@@ -2374,6 +2990,9 @@
     "Qwen3-ASR 1.7B" : {
 
     },
+    "Read" : {
+
+    },
     "Read Aloud" : {
 
     },
@@ -2384,6 +3003,25 @@
 
     },
     "Read Side by Side" : {
+
+    },
+    "Reader" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读器"
+          }
+        }
+      }
+    },
+    "Reader Sections" : {
+
+    },
+    "Reader Sidebar" : {
+
+    },
+    "Reader Sidebar Width" : {
 
     },
     "Reading" : {
@@ -2404,6 +3042,9 @@
     "Reading Tabs" : {
 
     },
+    "Rebuild Search Index" : {
+
+    },
     "Recently Added" : {
 
     },
@@ -2413,16 +3054,100 @@
     "Recently Read" : {
 
     },
+    "Recognition Languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别语言"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識語言"
+          }
+        }
+      }
+    },
+    "Recognition results are available while this PDF is open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别结果仅在本次打开 PDF 期间可用。"
+          }
+        }
+      }
+    },
     "Recognize Current Page" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别当前页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識目前頁面"
+          }
+        }
+      }
     },
     "Recognize Entire PDF" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别整本 PDF"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識整本 PDF"
+          }
+        }
+      }
     },
     "Recognize Page Region" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别页面区域"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識頁面區域"
+          }
+        }
+      }
     },
     "Recognize Selected Pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "识别选中页面"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "辨識所選頁面"
+          }
+        }
+      }
+    },
+    "Recovered Notes" : {
+
+    },
+    "Recovered Notes.md" : {
 
     },
     "Rectangle" : {
@@ -2475,6 +3200,16 @@
     "Relaxed" : {
 
     },
+    "Relocate Highlight to Selection" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将高亮重新定位到所选文字"
+          }
+        }
+      }
+    },
     "Remove Annotation" : {
 
     },
@@ -2498,6 +3233,16 @@
     },
     "Rename Collection" : {
 
+    },
+    "Reorder %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "调整《%@》的顺序"
+          }
+        }
+      }
     },
     "Repetition Context Size" : {
       "extractionState" : "stale",
@@ -2586,6 +3331,32 @@
         }
       }
     },
+    "Reset Recognition Languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "恢复默认识别语言"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "回復預設辨識語言"
+          }
+        }
+      }
+    },
+    "Reset Zoom" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置缩放"
+          }
+        }
+      }
+    },
     "Respond in **App**." : {
 
     },
@@ -2598,7 +3369,29 @@
     "Restore Book Typography" : {
 
     },
+    "Restore Library Records" : {
+
+    },
+    "Restore Note" : {
+
+    },
+    "Restore Preview" : {
+
+    },
     "Resume" : {
+
+    },
+    "Retry Pending PDF Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试保存 PDF 编辑"
+          }
+        }
+      }
+    },
+    "Review Conflicts" : {
 
     },
     "Revision" : {
@@ -2629,9 +3422,25 @@
 
     },
     "Scan Recognition" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "扫描识别"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "掃描辨識"
+          }
+        }
+      }
     },
     "Search" : {
+
+    },
+    "Search by" : {
 
     },
     "Search Conversation..." : {
@@ -2670,6 +3479,9 @@
 
     },
     "Search in PDF" : {
+
+    },
+    "Search Index" : {
 
     },
     "Search PDF" : {
@@ -2814,6 +3626,9 @@
         }
       }
     },
+    "Shared files from older versions may remain in iCloud." : {
+
+    },
     "Shortcut" : {
 
     },
@@ -2826,7 +3641,16 @@
     "Show Highlights and Notes" : {
 
     },
+    "Show or Hide Reading Controls" : {
+
+    },
+    "Show Reader Sidebar" : {
+
+    },
     "Show Token" : {
+
+    },
+    "Showing the first %lld matches" : {
 
     },
     "Sign in to iCloud on this device to sync your library." : {
@@ -2837,6 +3661,16 @@
     },
     "Single Page" : {
 
+    },
+    "Some annotations are waiting to sync" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分批注正在等待同步"
+          }
+        }
+      }
     },
     "Some library changes are waiting to synchronize." : {
 
@@ -2887,9 +3721,6 @@
 
     },
     "Sync Now" : {
-
-    },
-    "Synced %@" : {
 
     },
     "Synomancer" : {
@@ -3029,6 +3860,9 @@
     "The API key is saved in Keychain. Model availability depends on your API account; choose a model that supports text generation." : {
 
     },
+    "The backup could not include these files:" : {
+
+    },
     "The book could not be displayed." : {
 
     },
@@ -3047,11 +3881,60 @@
     "The iCloud account changed. Open the library to resume syncing." : {
 
     },
+    "The library backup is incomplete, damaged, or unsupported." : {
+
+    },
+    "The library changed since this backup was reviewed. Review it again before restoring." : {
+
+    },
+    "The original page is unavailable in this version. You can export the recovered note." : {
+
+    },
+    "The pending PDF edit file could not be verified." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法校验待保存的 PDF 编辑文件。"
+          }
+        }
+      }
+    },
+    "The pending PDF edit was saved as a separate revision." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本次 PDF 编辑已保留为独立修订。"
+          }
+        }
+      }
+    },
     "Theme" : {
 
     },
     "There is no readable text at this position." : {
 
+    },
+    "There is not enough storage. Free up space and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "储存空间不足。请释放空间后重试。"
+          }
+        }
+      }
+    },
+    "This book contains more or larger resources than the reader can open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此书的资源数量或单个资源大小超过阅读器限制。"
+          }
+        }
+      }
     },
     "This book exceeds the supported file size." : {
 
@@ -3063,6 +3946,9 @@
 
     },
     "This build does not have the iCloud library entitlement." : {
+
+    },
+    "This copy of the book has been permanently deleted." : {
 
     },
     "This file is not a supported PDF, EPUB, or KF8 book." : {
@@ -3082,6 +3968,16 @@
     },
     "This PDF has no table of contents." : {
 
+    },
+    "This saved position could not be located. Its original anchor was kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法找到此位置，已保留原锚点。"
+          }
+        }
+      }
     },
     "Tight" : {
 
@@ -3212,6 +4108,9 @@
 
     },
     "Use a larger text box or shorten the text." : {
+
+    },
+    "Use Backup Records" : {
 
     },
     "Use Custom Endpoint" : {
@@ -3410,13 +4309,36 @@
 
     },
     "View Recognized Text" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看识别文字"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "檢視辨識文字"
+          }
+        }
+      }
     },
     "Voice" : {
 
     },
     "Voice Input" : {
 
+    },
+    "Waiting for Original Upload" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待原件上传"
+          }
+        }
+      }
     },
     "Waiting to Upload" : {
 
@@ -3487,6 +4409,9 @@
           }
         }
       }
+    },
+    "Working on Library Backup…" : {
+
     },
     "Yellow" : {
 

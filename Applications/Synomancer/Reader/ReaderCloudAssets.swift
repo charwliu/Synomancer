@@ -4,11 +4,21 @@ import Foundation
 
 struct ReaderCloudAssets: Sendable {
     static let zone = CKRecordZone.ID(zoneName: "ReaderFilesV1", ownerName: CKCurrentUserDefaultName)
-    private static let chunkSize = 8 * 1024 * 1024
     let container: CKContainer
     let identity: CKRecord.ID
 
     private var database: CKDatabase { container.privateCloudDatabase }
+
+    var journal: ReaderCloudAssetJournal {
+        ReaderCloudAssetJournal(catalogZone: ReaderCloudSession.catalogZone, fileZone: Self.zone,
+            records: ReaderCloudRecordAccess(fetch: { id, fields in
+                try await existing(id, fields: fields)
+            }, save: { saving, deleting in
+                try await saveAtomically(saving, deleting: deleting)
+            }, delete: { ids in
+                try await deleteFiles(ids)
+            }))
+    }
 
     func validateAccount() async throws {
         try Task.checkCancellation()
@@ -16,29 +26,135 @@ struct ReaderCloudAssets: Sendable {
         try Task.checkCancellation()
     }
 
-    func ensureFile(_ file: ReaderFileIdentity, source: URL) async throws {
-        try validate(file)
+    var transfer: ReaderCloudAssetTransfer { .init(journal: journal) }
+
+    private func existing(_ id: CKRecord.ID, fields: [String]?) async throws -> CKRecord? {
         try await validateAccount()
-        let manifestID = recordID(file, suffix: "manifest")
-        if let manifest = try await existing(manifestID, fields: ["fingerprint", "length", "parts"]) {
-            try checkManifest(manifest, file)
-            return
+        let fetched = try await database.records(for: [id], desiredKeys: fields)
+        guard let result = fetched[id] else { throw ReaderFailure.invalidCloudData }
+        do { return try result.get() }
+        catch let error as CKError where error.code == .unknownItem { return nil }
+    }
+
+    private func saveAtomically(_ records: [CKRecord], deleting ids: [CKRecord.ID]) async throws
+        -> [CKRecord.ID: CKRecord] {
+        try await validateAccount()
+        let result: (saveResults: [CKRecord.ID: Result<CKRecord, any Error>],
+                     deleteResults: [CKRecord.ID: Result<Void, any Error>])
+        do {
+            result = try await database.modifyRecords(saving: records, deleting: ids,
+                                                       savePolicy: .ifServerRecordUnchanged, atomically: true)
+        } catch let error as CKError {
+            if let partial = error.partialErrorsByItemID {
+                let entries = partial.compactMap { item -> (CKRecord.ID, any Error)? in
+                    guard let id = item.key as? CKRecord.ID else { return nil }
+                    return (id, item.value)
+                }
+                let conflict = entries.first { ($0.1 as? CKError)?.code == .serverRecordChanged }
+                if let relevant = conflict ?? entries.first(where: { ($0.1 as? CKError)?.code != .batchRequestFailed }) {
+                    throw writeError(relevant.1, id: relevant.0)
+                }
+            }
+            if error.code == .serverRecordChanged, let server = error.serverRecord {
+                throw ReaderCloudWriteConflict(id: server.recordID, server: server)
+            }
+            throw error
         }
+        var saved: [CKRecord.ID: CKRecord] = [:]
+        let failures = result.saveResults.compactMap { id, value -> (CKRecord.ID, any Error)? in
+            if case .failure(let error) = value { return (id, error) }
+            return nil
+        } + result.deleteResults.compactMap { id, value -> (CKRecord.ID, any Error)? in
+            if case .failure(let error) = value { return (id, error) }
+            return nil
+        }
+        let conflict = failures.first { ($0.1 as? CKError)?.code == .serverRecordChanged }
+        if let relevant = conflict ?? failures.first(where: { ($0.1 as? CKError)?.code != .batchRequestFailed })
+            ?? failures.first {
+            throw writeError(relevant.1, id: relevant.0)
+        }
+        for record in records {
+            guard let result = result.saveResults[record.recordID] else { throw ReaderFailure.invalidCloudData }
+            saved[record.recordID] = try result.get()
+        }
+        for id in ids {
+            guard let result = result.deleteResults[id] else { throw ReaderFailure.invalidCloudData }
+            try result.get()
+        }
+        return saved
+    }
+
+    private func writeError(_ error: any Error, id: CKRecord.ID) -> any Error {
+        guard let error = error as? CKError, error.code == .serverRecordChanged else { return error }
+        return ReaderCloudWriteConflict(id: id, server: error.serverRecord)
+    }
+
+    private func deleteFiles(_ ids: [CKRecord.ID]) async throws {
+        try await validateAccount()
+        let results: [CKRecord.ID: Result<Void, any Error>]
+        do {
+            results = try await database.modifyRecords(saving: [], deleting: ids, atomically: false).deleteResults
+        } catch let error as CKError where error.code == .partialFailure {
+            if let partial = error.partialErrorsByItemID, !partial.isEmpty,
+               partial.values.allSatisfy({ ($0 as? CKError)?.code == .unknownItem }) { return }
+            throw error
+        }
+        for id in ids {
+            guard let result = results[id] else { throw ReaderFailure.invalidCloudData }
+            do { try result.get() }
+            catch let error as CKError where error.code == .unknownItem {}
+        }
+    }
+
+}
+
+struct ReaderCloudAssetTransfer: Sendable {
+    enum DownloadSource: Sendable { case scoped, legacy }
+
+    private static let chunkSize = ReaderCloudAssetJournal.chunkSize
+    let journal: ReaderCloudAssetJournal
+
+    func ensureFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, source: URL,
+                    betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
+        try validate(file)
+        try await journal.ensureReadable(scope)
+        let id = journal.fileRecordID(file, scope: scope, suffix: "manifest")
+        if try await hasManifest(file, id: id) { return }
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
+        try await writeScopedFile(file, for: scope, from: handle, betweenChunks: betweenChunks)
+    }
+
+    func migrateLegacyFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration) async throws {
+        try validate(file)
+        guard scope.number == 0 else { throw ReaderFailure.invalidCloudData }
+        try await journal.ensureReadable(scope)
+        let id = journal.fileRecordID(file, scope: scope, suffix: "manifest")
+        if try await hasManifest(file, id: id) { return }
+        guard try await hasManifest(file, id: legacyRecordID(file, suffix: "manifest"))
+        else { throw ReaderFailure.cloudFileNotReady }
+        let stage = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        try await readFile(file, for: scope, source: .legacy, to: stage)
+        try await ensureFile(file, for: scope, source: stage)
+    }
+
+    private func writeScopedFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, from handle: FileHandle,
+                                 betweenChunks: (@Sendable () async throws -> Void)?) async throws {
+        try await journal.register(file, for: scope)
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         var aggregate = SHA256()
         for index in 0..<parts(file) {
             try Task.checkCancellation()
+            if index > 0 { try await betweenChunks?() }
             let length = expectedLength(file, index: index)
             let bytes = try handle.read(upToCount: length) ?? Data()
             guard bytes.count == length else { throw ReaderFailure.invalidCloudData }
             aggregate.update(data: bytes)
             let fingerprint = hex(SHA256.hash(data: bytes))
-            let id = recordID(file, suffix: String(index))
-            try await validateAccount()
-            if let available = try await existing(id, fields: ["fingerprint", "length"]) {
+            let id = journal.fileRecordID(file, scope: scope, suffix: String(index))
+            if let available = try await journal.records.fetch(id, ["fingerprint", "length"]) {
                 try checkChunk(available, length: length, fingerprint: fingerprint)
                 continue
             }
@@ -47,69 +163,78 @@ struct ReaderCloudAssets: Sendable {
             record["length"] = length as NSNumber
             record["fingerprint"] = fingerprint
             record["asset"] = CKAsset(fileURL: temporary)
-            let saved = try await saveUnchanged(record)
+            let saved = try await journal.saveFileRecord(record, for: scope)
             try checkChunk(saved, length: length, fingerprint: fingerprint)
         }
         guard hex(aggregate.finalize()) == file.fingerprint,
               (try handle.read(upToCount: 1) ?? Data()).isEmpty else { throw ReaderFailure.invalidCloudData }
+        try await journal.ensureReadable(scope)
+        let manifestID = journal.fileRecordID(file, scope: scope, suffix: "manifest")
         let manifest = CKRecord(recordType: "ReaderFileManifestV1", recordID: manifestID)
         manifest["fingerprint"] = file.fingerprint
         manifest["length"] = file.bytes as NSNumber
         manifest["parts"] = parts(file) as NSNumber
-        try await validateAccount()
-        try checkManifest(try await saveUnchanged(manifest), file)
+        try checkManifest(try await journal.saveFileRecord(manifest, for: scope), file)
     }
 
-    func download(_ file: ReaderFileIdentity, to destination: URL) async throws {
+    func download(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, to destination: URL) async throws
+        -> DownloadSource {
         try validate(file)
-        try await validateAccount()
-        let manifestID = recordID(file, suffix: "manifest")
-        guard let manifest = try await existing(manifestID, fields: ["fingerprint", "length", "parts"])
-        else { throw ReaderFailure.cloudFileNotReady }
-        try checkManifest(manifest, file)
+        try await journal.ensureReadable(scope)
+        let scopedID = journal.fileRecordID(file, scope: scope, suffix: "manifest")
+        let source: DownloadSource
+        if try await hasManifest(file, id: scopedID) {
+            source = .scoped
+        } else if scope.number == 0, try await hasManifest(file, id: legacyRecordID(file, suffix: "manifest")) {
+            source = .legacy
+        } else {
+            throw ReaderFailure.cloudFileNotReady
+        }
+        try await readFile(file, for: scope, source: source, to: destination)
+        return source
+    }
+
+    private func readFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
+                          source: DownloadSource, to destination: URL) async throws {
         guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
             throw CocoaError(.fileWriteUnknown)
         }
+        var complete = false
+        defer { if !complete { try? FileManager.default.removeItem(at: destination) } }
         let output = try FileHandle(forWritingTo: destination)
         defer { try? output.close() }
         var aggregate = SHA256()
         for index in 0..<parts(file) {
-            try await validateAccount()
-            let length = expectedLength(file, index: index)
-            let id = recordID(file, suffix: String(index))
-            guard let record = try await existing(id, fields: ["fingerprint", "length", "asset"]),
-                  let url = (record["asset"] as? CKAsset)?.fileURL
-            else { throw ReaderFailure.cloudFileNotReady }
-            let chunk = try readAsset(url, limit: length)
-            try checkChunk(record, length: length, fingerprint: hex(SHA256.hash(data: chunk)))
-            guard chunk.count == length else { throw ReaderFailure.invalidCloudData }
+            try Task.checkCancellation()
+            let suffix = String(index)
+            let id = source == .legacy ? legacyRecordID(file, suffix: suffix)
+                : journal.fileRecordID(file, scope: scope, suffix: suffix)
+            let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
             aggregate.update(data: chunk)
             try output.write(contentsOf: chunk)
         }
         guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
+        try await journal.ensureReadable(scope)
         try output.synchronize()
+        complete = true
     }
 
-    private func readAsset(_ url: URL, limit: Int) throws -> Data {
+    private func verifiedChunk(id: CKRecord.ID, length: Int) async throws -> Data {
+        guard let record = try await journal.records.fetch(id, ["fingerprint", "length", "asset"]),
+              let url = (record["asset"] as? CKAsset)?.fileURL
+        else { throw ReaderFailure.cloudFileNotReady }
         let stream = try FileHandle(forReadingFrom: url)
         defer { try? stream.close() }
-        return try stream.read(upToCount: limit + 1) ?? Data()
+        let bytes = try stream.read(upToCount: length + 1) ?? Data()
+        guard bytes.count == length else { throw ReaderFailure.invalidCloudData }
+        try checkChunk(record, length: length, fingerprint: hex(SHA256.hash(data: bytes)))
+        return bytes
     }
 
-    private func existing(_ id: CKRecord.ID, fields: [String]) async throws -> CKRecord? {
-        let fetched = try await database.records(for: [id], desiredKeys: fields)
-        guard let result = fetched[id] else { throw ReaderFailure.invalidCloudData }
-        do { return try result.get() }
-        catch let error as CKError where error.code == .unknownItem { return nil }
-    }
-
-    private func saveUnchanged(_ record: CKRecord) async throws -> CKRecord {
-        do { return try await database.save(record) }
-        catch let error as CKError where error.code == .serverRecordChanged {
-            if let server = error.serverRecord { return server }
-            if let saved = try await existing(record.recordID, fields: ["fingerprint", "length", "parts"]) { return saved }
-            throw error
-        }
+    private func hasManifest(_ file: ReaderFileIdentity, id: CKRecord.ID) async throws -> Bool {
+        guard let manifest = try await journal.records.fetch(id, ["fingerprint", "length", "parts"]) else { return false }
+        try checkManifest(manifest, file)
+        return true
     }
 
     private func validate(_ file: ReaderFileIdentity) throws {
@@ -124,8 +249,8 @@ struct ReaderCloudAssets: Sendable {
         min(Self.chunkSize, Int(file.bytes) - index * Self.chunkSize)
     }
 
-    private func recordID(_ file: ReaderFileIdentity, suffix: String) -> CKRecord.ID {
-        CKRecord.ID(recordName: "\(file.fingerprint).\(suffix)", zoneID: Self.zone)
+    private func legacyRecordID(_ file: ReaderFileIdentity, suffix: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: "\(file.fingerprint).\(suffix)", zoneID: journal.fileZone)
     }
 
     private func checkManifest(_ record: CKRecord, _ file: ReaderFileIdentity) throws {
