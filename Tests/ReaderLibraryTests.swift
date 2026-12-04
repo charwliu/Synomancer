@@ -1035,20 +1035,62 @@ struct ReaderLibraryTests {
         draw("右栏的第一行", x: 328, y: 633, font: "PingFangSC-Regular")
         draw("继续。", x: 328, y: 616, font: "PingFangSC-Regular")
         pdf.endPDFPage()
+        let outgoing = "今早晨雾散了。"
+        let incoming = "船已平安靠岸。"
+        func chinese(_ text: String, x: CGFloat, y: CGFloat) { draw(text, x: x, y: y, font: "PingFangSC-Regular") }
+        for continuation in [true, false] {
+            pdf.beginPDFPage(nil)
+            chinese(continuation ? "码头还很安静。" : "靠近码头的渔船已在水面等候。", x: 40, y: 640)
+            chinese(outgoing, x: 40, y: 623)
+            chinese(incoming, x: continuation ? 328 : 356, y: 640)
+            chinese("远处传来汽笛。", x: 328, y: 623)
+            pdf.endPDFPage()
+        }
+        for continuation in [true, false] {
+            pdf.beginPDFPage(nil)
+            chinese("码头还很安静。", x: 40, y: 132)
+            chinese("远处传来汽笛。", x: 40, y: 115)
+            chinese(continuation ? "码头还很安静。" : "靠近码头的渔船已在水面等候。", x: 328, y: 132)
+            chinese(outgoing, x: 328, y: 115)
+            pdf.endPDFPage()
+            pdf.beginPDFPage(nil)
+            chinese(incoming, x: continuation ? 40 : 68, y: 640)
+            chinese("远处传来汽笛。", x: 40, y: 623)
+            chinese("码头还很安静。", x: 328, y: 640)
+            chinese("远处传来汽笛。", x: 328, y: 623)
+            pdf.endPDFPage()
+        }
+        let secondLine = "码头传来汽笛。"
+        let nextPageLine = "旅客有序登船。"
+        for breaksAtColumn in [true, false] {
+            pdf.beginPDFPage(nil)
+            chinese(breaksAtColumn ? "靠近码头的渔船已在水面等候。" : "码头还很安静。", x: 40, y: 640)
+            chinese(outgoing, x: 40, y: 623)
+            let right = breaksAtColumn ? 356.0 : 328.0
+            chinese(incoming, x: right, y: 640)
+            chinese(secondLine, x: right, y: 623)
+            pdf.endPDFPage()
+            pdf.beginPDFPage(nil)
+            chinese(nextPageLine, x: breaksAtColumn ? 40 : 68, y: 640)
+            chinese("远处传来汽笛。", x: 40, y: 623)
+            chinese("码头还很安静。", x: 328, y: 640)
+            chinese("远处传来汽笛。", x: 328, y: 623)
+            pdf.endPDFPage()
+        }
         pdf.closePDF()
 
         guard let document = PDFDocument(url: url) else { preconditionFailure("Could not reopen PDF translation fixture") }
         let expected = [
-            "The reader collects each physical line in a paragraph.\n\n"
+            "The reader collects each physical line in a paragraph.\n"
                 + "A separate paragraph starts here and continues on the next line.",
-            "这是一段需要合并的中文正文。\n\n空行后的这一段仍然独立。",
-            "The left column has its own paragraph.\n\n右栏是不同的一个段落。",
-            "A heading that spans the two parallel passages on this page\n\n"
-                + "First English line and its continuation.\n\n中文第一行接第二行。\n\n"
-                + "A second heading that also spans both passages on this page\n\n"
-                + "Next English line and its continuation.\n\n中文第三行接第四行。",
-            "A short translation continues on the left.\n\n右栏",
-            "A heading that spans the two parallel passages on this page\n\nA single line.\n\n右栏的第一行继续。",
+            "这是一段需要合并的中文正文。\n空行后的这一段仍然独立。",
+            "The left column has its own paragraph.\n右栏是不同的一个段落。",
+            "A heading that spans the two parallel passages on this page\n"
+                + "First English line and its continuation.\n中文第一行接第二行。\n"
+                + "A second heading that also spans both passages on this page\n"
+                + "Next English line and its continuation.\n中文第三行接第四行。",
+            "A short translation continues on the left.\n右栏",
+            "A heading that spans the two parallel passages on this page\nA single line.\n右栏的第一行继续。",
         ]
         for (index, expectedText) in expected.enumerated() {
             guard let page = document.page(at: index),
@@ -1069,12 +1111,12 @@ struct ReaderLibraryTests {
               let partial = parallelPage.selection(for: NSUnionRange(first, last)) else {
             preconditionFailure("Missing partial selection across the two columns")
         }
-        precondition(ReaderPDFTranslation.text(for: partial) == "English line and its continuation.\n\n中文第一行接第二")
+        precondition(ReaderPDFTranslation.text(for: partial) == "English line and its continuation.\n中文第一行接第二")
 
         for (start, end, expectedText) in [
-            ("English line", "continuation", "English line and its continuation\n\n中文第一行"),
-            ("中文第一行", "接第二", "and its continuation.\n\n中文第一行接第二"),
-            ("lish line", "and its", "lish line and its\n\n中文第一行"),
+            ("English line", "continuation", "English line and its continuation\n中文第一行"),
+            ("中文第一行", "接第二", "and its continuation.\n中文第一行接第二"),
+            ("lish line", "and its", "lish line and its\n中文第一行"),
         ] {
             let startRange = source.range(of: start)
             let endRange = source.range(of: end)
@@ -1085,19 +1127,43 @@ struct ReaderLibraryTests {
             precondition(ReaderPDFTranslation.text(for: selection) == expectedText)
         }
 
+        // These selections omit the surrounding lines that establish the column width and indent.
+        // The two sentences have identical wording and punctuation in every boundary fixture.
+        func checkBoundary(_ spans: [(Int, String)], expected: String) {
+            let selection = PDFSelection(document: document)
+            for (index, phrase) in spans.reversed() {
+                guard let page = document.page(at: index), let text = page.string as NSString?,
+                      let piece = page.selection(for: text.range(of: phrase)) else {
+                    preconditionFailure("Missing boundary fixture on page \(index)")
+                }
+                selection.add(piece)
+            }
+            let original = selection.string
+            let prepared = ReaderPDFTranslation.text(for: selection)
+            precondition(prepared == expected, "PDF translation boundaries on pages \(spans.map(\.0)): \(prepared)")
+            precondition(selection.string == original)
+        }
+        for (start, end, separator) in [(6, 6, ""), (7, 7, "\n"), (8, 9, ""), (10, 11, "\n")] {
+            checkBoundary([(start, outgoing), (end, incoming)], expected: outgoing + separator + incoming)
+        }
+        checkBoundary([(12, outgoing), (12, incoming), (12, secondLine), (13, nextPageLine)],
+                      expected: outgoing + "\n" + incoming + secondLine + nextPageLine)
+        checkBoundary([(14, outgoing), (14, incoming), (14, secondLine), (15, nextPageLine)],
+                      expected: outgoing + incoming + secondLine + "\n" + nextPageLine)
+
         let line = { (text: String, x: CGFloat, y: CGFloat) in
             ReaderPDFTranslation.Line(text: text, page: 0, bounds: CGRect(x: x, y: y, width: 125, height: 12))
         }
         precondition(ReaderPDFTranslation.text(from: [
             line("An inter\u{00AD}", 28, 0), line("national and state-", 20, 14),
             line("of-the-art example.", 20, 28), line("An indented paragraph.", 36, 42),
-        ]) == "An international and state-of-the-art example.\n\nAn indented paragraph.")
+        ]) == "An international and state-of-the-art example.\nAn indented paragraph.")
 
         // The middle paragraph is offset but has no facing line in the left column.
         precondition(ReaderPDFTranslation.text(from: [
             line("First paragraph.", 20, 0), line("Offset paragraph.", 220, 32),
             line("Last paragraph.", 20, 64),
-        ]) == "First paragraph.\n\nOffset paragraph.\n\nLast paragraph.")
+        ]) == "First paragraph.\nOffset paragraph.\nLast paragraph.")
 
         let restrictedURL = directory.appending(path: "Translation Restricted.pdf")
         let settings: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",

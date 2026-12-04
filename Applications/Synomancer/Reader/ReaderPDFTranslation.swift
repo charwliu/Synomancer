@@ -64,7 +64,19 @@ enum ReaderPDFTranslation {
                 return Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
             }
         }
-        return lines.isEmpty ? textWithoutGeometry(raw) : text(from: lines)
+        return lines.isEmpty ? textWithoutGeometry(raw) : text(from: lines) { pageIndex in
+            guard let page = document.page(at: pageIndex),
+                  let source = (pageTexts[pageIndex] ?? page.string.map { $0 as NSString }),
+                  let wholePage = page.selection(for: page.bounds(for: .cropBox)) else { return [] }
+            return wholePage.selectionsByLine().flatMap { selection -> [Line] in
+                guard let bounds = displayed(selection.bounds(for: page), rotation: page.rotation),
+                      let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return [] }
+                let pieces = fragments(in: selection, page: page, source: source, row: bounds)
+                return (pieces.count > 1 ? pieces : [(text, bounds)]).map {
+                    Line(text: $0.0, page: pageIndex, bounds: $0.1)
+                }
+            }
+        }
     }
 
     private static func fragments(in selection: PDFSelection, page: PDFPage, source: NSString, row: CGRect)
@@ -125,11 +137,99 @@ enum ReaderPDFTranslation {
         return fragments
     }
 
-    static func text(from lines: [Line]) -> String {
+    static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
         let pages = Dictionary(grouping: lines, by: \.page)
-        return pages.keys.sorted().flatMap { page in
-            columns(in: pages[page] ?? []).flatMap(paragraphs)
-        }.joined(separator: "\n\n")
+        var pageColumns: [Int: [[Line]]] = [:]
+        func referenceColumns(on page: Int) -> [[Line]] {
+            if let cached = pageColumns[page] { return cached }
+            let measured = pageLines.map { columns(in: $0(page)) } ?? []
+            pageColumns[page] = measured
+            return measured
+        }
+        func columnIndex(for line: Line, in columns: [[Line]]) -> Int? {
+            guard let row = line.bounds else { return nil }
+            return columns.firstIndex { column in
+                column.contains { candidate in
+                    guard let bounds = candidate.bounds else { return false }
+                    return abs(bounds.midY - row.midY) < row.height * 0.4 && (bounds.minX...bounds.maxX).contains(row.midX)
+                }
+            }
+        }
+        func metrics(for line: Line, selected: [Line]) -> ColumnMetrics? {
+            guard let row = line.bounds else { return nil }
+            let reference = referenceColumns(on: line.page)
+            let column = columnIndex(for: line, in: reference).map { reference[$0] } ?? selected
+            return ColumnMetrics(lines: column, matching: row.height)
+        }
+        let blocks = pages.keys.sorted().flatMap { page -> [[Line]] in
+            let selected = pages[page, default: []]
+            let local = columns(in: selected)
+            let bounds = selected.compactMap(\.bounds)
+            // A selection from the bottom of one column to the top of the next
+            // may omit facing lines. Recover the column order from the source page.
+            guard local.count == 1, bounds.count == selected.count, bounds.count >= 2,
+                  separatingGutter(in: bounds, requiringFacingLines: false) != nil else { return local }
+            let reference = referenceColumns(on: page)
+            guard reference.count > 1 else { return local }
+            var grouped: [Int: [Line]] = [:]
+            for line in selected {
+                guard let index = columnIndex(for: line, in: reference) else { return local }
+                grouped[index, default: []].append(line)
+            }
+            return grouped.keys.sorted().map { grouped[$0, default: []] }
+        }
+        var result: [String] = []
+        var previous: [Line]?
+        for block in blocks {
+            let parts = paragraphs(in: block)
+            guard let first = parts.first else { continue }
+            if let previous, let before = previous.last, let after = block.first,
+               canContinueAtBoundary(before, after), let outgoing = metrics(for: before, selected: previous),
+               let incoming = metrics(for: after, selected: block), continuesAtBoundary(before, after, outgoing, incoming) {
+                append(first, to: &result[result.count - 1])
+                result.append(contentsOf: parts.dropFirst())
+            } else {
+                result.append(contentsOf: parts)
+            }
+            previous = block
+        }
+        return result.joined(separator: "\n")
+    }
+
+    private struct ColumnMetrics {
+        let left: CGFloat
+        let width: CGFloat
+        let firstBaseline: CGFloat
+        let lastBaseline: CGFloat
+
+        init?(lines: [Line], matching height: CGFloat) {
+            let rows = lines.compactMap(\.bounds).filter { (height * 0.72...height * 1.40).contains($0.height) }
+            guard rows.count >= 2, let left = rows.map(\.minX).min(), let right = rows.map(\.maxX).max(),
+                  let first = rows.map(\.midY).min(), let last = rows.map(\.midY).max() else { return nil }
+            self.left = left
+            width = right - left
+            firstBaseline = first
+            lastBaseline = last
+        }
+    }
+
+    private static func canContinueAtBoundary(_ before: Line, _ after: Line) -> Bool {
+        guard let a = before.bounds, let b = after.bounds else { return false }
+        if before.page + 1 == after.page { return true }
+        let height = max(a.height, b.height)
+        return before.page == after.page && b.minX >= a.maxX + height && b.midY < a.midY - height * 0.5
+    }
+
+    private static func continuesAtBoundary(_ before: Line, _ after: Line, _ outgoing: ColumnMetrics, _ incoming: ColumnMetrics) -> Bool {
+        guard let a = before.bounds, let b = after.bounds,
+              let last = before.text.last(where: \.isLetter), let first = after.text.first(where: \.isLetter),
+              isCJK(last) == isCJK(first) else { return false }
+        let height = max(a.height, b.height)
+        let width = outgoing.width
+        let tolerance = max(height * 0.8, width * 0.08)
+        return width >= height * 4 && min(a.height, b.height) >= height * 0.72
+            && a.maxX >= outgoing.left + width - tolerance && b.minX <= incoming.left + height * 0.6
+            && outgoing.lastBaseline - a.midY < height * 0.7 && b.midY - incoming.firstBaseline < height * 0.7
     }
 
     private static func paragraphs(in lines: [Line]) -> [String] {
@@ -206,7 +306,7 @@ enum ReaderPDFTranslation {
         return result + [left, right, spanning].filter { !$0.isEmpty }
     }
 
-    private static func separatingGutter(in bounds: [CGRect]) -> CGFloat? {
+    private static func separatingGutter(in bounds: [CGRect], requiringFacingLines: Bool = true) -> CGFloat? {
         let rectangles = bounds.sorted { $0.minX < $1.minX }
         let heights = rectangles.map(\.height).sorted()
         let minimumGutter = heights[heights.count / 2]
@@ -215,6 +315,7 @@ enum ReaderPDFTranslation {
             let next = rectangles[index]
             let gap = next.minX - left.maxX
             if gap >= minimumGutter {
+                if !requiringFacingLines { return left.maxX + gap / 2 }
                 // A short selection or translation may have only one line on one side.
                 // Require a real facing line so unrelated indented paragraphs stay in order.
                 let separatesColumns: Bool
