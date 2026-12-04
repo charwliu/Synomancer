@@ -20,16 +20,23 @@ enum ReaderPDFTaggedSelection {
     }
 
     static func text(for selection: PDFSelection, joining join: (String, inout String) -> Void) -> String? {
+        content(for: selection, joining: join)?.text
+    }
+
+    static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
+                        joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
         let pages = selection.pages
-        guard let document = pages.first?.document?.documentRef, let catalog = document.catalog,
+        guard let pdf = pages.first?.document, let document = pdf.documentRef, let catalog = document.catalog,
               let root = dictionary(catalog, "StructTreeRoot") else { return nil }
         defer { withExtendedLifetime(document) {} }
         let tree = Structure(root: root)
         guard tree.read(), !tree.references.isEmpty else { return nil }
         var byKey: [Key: [Piece]] = [:]
+        var pageIndices: [OpaquePointer: Int] = [:]
         for page in pages {
             guard let pageRef = page.pageRef, let source = page.string as NSString?,
                   let pageID = pageRef.dictionary?.rawValue else { return nil }
+            pageIndices[pageID] = pdf.index(for: page)
             let ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
             guard !ranges.isEmpty, ranges.allSatisfy({
                 $0.location >= 0 && $0.location <= source.length && $0.length <= source.length - $0.location
@@ -64,12 +71,21 @@ enum ReaderPDFTaggedSelection {
             }
         }
         var result: [String] = []
+        var first: (page: Int, offset: Int)?
         var previous: (key: Key, paragraph: Int, piece: Piece)?
         for reference in tree.references {
-            guard let pieces = byKey.removeValue(forKey: reference.key) else { continue }
+            guard let pieces = byKey.removeValue(forKey: reference.key), let page = pageIndices[reference.key.page] else { continue }
             for piece in pieces.sorted(by: { ($0.order, $0.range.lowerBound) < ($1.order, $1.range.lowerBound) }) {
-                let text = piece.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                var raw = piece.text
+                var offset = piece.range.lowerBound
+                if first == nil, let start {
+                    guard page == start.page, piece.range.contains(start.offset) else { continue }
+                    raw = (raw as NSString).substring(from: start.offset - offset)
+                    offset = start.offset
+                }
+                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
+                if first == nil { first = (page, offset) }
                 if let previous, previous.paragraph == reference.paragraph {
                     let adjacent = previous.key.page == reference.key.page && previous.piece.range.upperBound == piece.range.lowerBound
                         && abs(previous.piece.baseline - piece.baseline) < 1
@@ -85,8 +101,8 @@ enum ReaderPDFTaggedSelection {
             }
         }
         // Incomplete mappings must not omit selected characters or reorder only part of a selection.
-        guard byKey.isEmpty, !result.isEmpty else { return nil }
-        return result.joined(separator: "\n")
+        guard byKey.isEmpty, let first else { return nil }
+        return (result.joined(separator: "\n"), first)
     }
 
     private static func offset(for anchor: TextAnchors.Anchor, on page: PDFPage, source: NSString) -> Int? {

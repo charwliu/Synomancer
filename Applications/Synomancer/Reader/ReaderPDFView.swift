@@ -73,6 +73,9 @@ struct ReaderPDFView: View {
     @State private var selectedTranslationText = ""
     @State private var showingTranslation = false
     @State private var translationAnchor = UnitPoint.top
+    @ObservedObject private var speech = SpeechSynthesizer.shared
+    @State private var speechID = UUID()
+    @State private var readingRetryMessage: String?
     @State private var exporting = false
     @State private var exportDocument: ReaderPDFExport?
     @State private var preparingPrint: Task<Void, Never>?
@@ -306,6 +309,16 @@ struct ReaderPDFView: View {
         .onChange(of: showingTranslation) { _, visible in
             if !visible { selectedTranslationText = "" }
         }
+        .onChange(of: speech.readingError(for: speechID)) { _, error in
+            if isTabActive { readingRetryMessage = error }
+        }
+        .alert("Read Aloud", isPresented: Binding(get: { readingRetryMessage != nil && isTabActive },
+                                                 set: { if !$0 { readingRetryMessage = nil } })) {
+            Button("Try Again") { speech.retryReading(for: speechID) }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(readingRetryMessage ?? "")
+        }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
             storeCurrentPage()
@@ -333,6 +346,7 @@ struct ReaderPDFView: View {
         }
         .onDisappear {
             pdfView.restoreAfterLayout(nil)
+            speech.stopReading(for: speechID)
             document?.cancelFindString()
             textIndex.stop()
             ocrTask?.cancel()
@@ -451,6 +465,9 @@ struct ReaderPDFView: View {
 
     private var platformPDFView: ReaderPDFPlatformView {
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
+        let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
+            { readPDF($0) }
+        } else { nil }
         let toggleControls: (() -> Void)? = if isTabActive && drawTool == nil && !choosingOCRRegion, let controls {
             { [weak controls, weak navigationInput] in
                 navigationInput?.lastAction = nil
@@ -460,7 +477,7 @@ struct ReaderPDFView: View {
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
         }
@@ -473,7 +490,7 @@ struct ReaderPDFView: View {
         }
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
                                      didNavigate: canUsePageArrows ? { navigationInput.lastAction = .now } : nil)
@@ -487,6 +504,55 @@ struct ReaderPDFView: View {
         translationAnchor = selectionAnchor(for: selection)
         selectedTranslationText = text
         showingTranslation = true
+    }
+
+    private func readFromViewport() {
+        if pdfView.currentSelection?.string?.isEmpty == false {
+            readPDF(.fromSelection)
+            return
+        }
+        guard let document, let page = pdfView.visiblePages.min(by: { document.index(for: $0) < document.index(for: $1) })
+            ?? pdfView.currentPage else { return }
+        readPDF(.visible(page: document.index(for: page), rect: pdfView.convert(pdfView.bounds, to: page)))
+    }
+
+    private func readPDF(_ origin: ReaderPDFSpeech.Origin) {
+        guard isTabActive, canExtractText, let document else { return }
+        var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
+        for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
+        let empty = String(localized: "There is no readable text at this position.")
+        guard let source = ReaderPDFSpeech(document: document, recognition: recognition,
+                                          selection: pdfView.currentSelection, origin: origin) else {
+            operationError = empty
+            return
+        }
+        do {
+            try speech.read(source.stream(), for: speechID, onEmpty: { operationError = empty }, onInterrupted: {
+                operationError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            })
+        } catch { operationError = error.localizedDescription }
+    }
+
+    private var readingMenu: some View {
+        let playing = speech.isReading(for: speechID)
+        return Menu("Read Aloud", systemImage: playing ? "speaker.wave.2.fill" : "speaker.wave.2") {
+            Button("Read from Here", systemImage: "play", action: readFromViewport)
+            Button("Read Selection", systemImage: "text.cursor") { readPDF(.selection) }
+                .disabled(!selectedText)
+            if playing {
+                Divider()
+                if speech.readingError(for: speechID) != nil {
+                    Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: speechID) }
+                }
+                if speech.isReaderPaused {
+                    Button("Resume", systemImage: "play") { speech.continueReading(for: speechID) }
+                } else {
+                    Button("Pause", systemImage: "pause") { speech.pauseReading(for: speechID) }
+                }
+                Button("Stop Reading", systemImage: "stop") { speech.stopReading(for: speechID) }
+            }
+        }
+        .disabled(!canExtractText)
     }
 
     private func selectionAnchor(for selection: PDFSelection) -> UnitPoint {
@@ -555,6 +621,7 @@ struct ReaderPDFView: View {
             case .read:
                 historyMenu
                 displayMenu
+                readingMenu
             case .annotate:
                 annotationMenu
             case .edit:
@@ -2031,6 +2098,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let followLink: (PDFDestination) -> Void
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
+    let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
@@ -2160,6 +2228,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.followInternalLink = followLink
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
+        view.readAloud = readAloud
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
                                    turnWithArrow: turnWithArrow)
@@ -2169,6 +2238,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.followInternalLink = nil
         view.openExternalLink = nil
         view.translateSelection = nil
+        view.readAloud = nil
         coordinator.stop()
     }
 }
@@ -2319,6 +2389,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let followLink: (PDFDestination) -> Void
     let openWebLink: (URL) -> Void
     let translateSelection: (() -> Void)?
+    let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let toggleControls: (() -> Void)?
     let pencilOverlay: ReaderPDFPencilOverlay
     let pencilColor: ReaderPDFMark.Color
@@ -2391,6 +2462,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.followInternalLink = followLink
         view.openExternalLink = openWebLink
         view.translateSelection = translateSelection
+        view.readAloud = readAloud
         pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
         context.coordinator.didNavigate = didNavigate
@@ -2404,6 +2476,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.followInternalLink = nil
         view.openExternalLink = nil
         view.translateSelection = nil
+        view.readAloud = nil
         view.removeGestureRecognizer(coordinator.tap)
         view.removeGestureRecognizer(coordinator.pan)
         (view.pageOverlayViewProvider as? ReaderPDFPencilOverlay)?.configure(in: view, color: .black, onStroke: nil)

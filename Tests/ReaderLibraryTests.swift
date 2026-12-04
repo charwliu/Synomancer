@@ -105,6 +105,7 @@ struct ReaderLibraryTests {
         checkPDFNavigation()
         try checkPDFTranslation(in: temporary)
         try checkPDFTaggedTranslation(in: temporary)
+        try checkPDFSpeech(in: temporary)
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
@@ -1245,6 +1246,69 @@ struct ReaderLibraryTests {
         print("PDF translation paragraphs, running headers, page numbers, hyphens and copy permissions passed")
     }
 
+    @MainActor
+    private static func checkPDFSpeech(in directory: URL) throws {
+        let url = directory.appending(path: "PDFSpeech.pdf")
+        var mediaBox = CGRect(x: 0, y: 0, width: 600, height: 700)
+        let context = CGContext(url as CFURL, mediaBox: &mediaBox, nil)!
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 16, nil)
+        func draw(_ text: String, _ x: CGFloat, _ y: CGFloat) {
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .init(kCTFontAttributeName as String): font,
+            ]))
+            context.textPosition = CGPoint(x: x, y: y)
+            CTLineDraw(line, context)
+        }
+        context.beginPDFPage(nil)
+        draw("左一。", 50, 620)
+        draw("右一。", 325, 620)
+        draw("左二。", 50, 594)
+        context.endPDFPage()
+        context.beginPDFPage(nil)
+        draw("下一页。", 50, 620)
+        context.endPDFPage()
+        context.closePDF()
+
+        let document = PDFDocument(url: url)!
+        let page = document.page(at: 0)!
+        let source = page.string! as NSString
+        let left = page.selection(for: source.range(of: "左二。"))!
+        let right = page.selection(for: source.range(of: "右一"))!
+        let selection = PDFSelection(document: document)
+        selection.add(right)
+        selection.add(left)
+        let recognition: [Int: [ReaderPDFRecognizedLine]] = [0: [
+            .init(pageID: "first", text: "左二。", bounds: left.bounds(for: page)),
+            .init(pageID: "first", text: "右二。", bounds: CGRect(x: 325, y: 589, width: 48, height: 19)),
+        ]]
+        func passage(_ reader: ReaderPDFSpeech?) throws -> String {
+            let reader = reader!
+            var cursor = reader.stream().position
+            var result = ""
+            while let segment = try reader.segment(after: cursor) {
+                precondition(segment.end > cursor)
+                result += segment.text
+                cursor = segment.end
+            }
+            return result
+        }
+        let excerpt = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                  selection: selection, origin: .selection))
+        precondition(excerpt == "左二。右一", excerpt)
+        let continuation = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                       selection: selection, origin: .fromSelection))
+        precondition(continuation == "左二。右一。右二。下一页。", continuation)
+        let exact = page.selection(for: source.range(of: "二"))!.bounds(for: page)
+        let position = CGPoint(x: exact.midX, y: exact.midY)
+        let fromPoint = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                     selection: nil, origin: .point(page: 0, point: position)))
+        precondition(fromPoint == "二。右一。右二。下一页。", fromPoint)
+        let fromOCR = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
+                                                   selection: nil, origin: .point(page: 0, point: CGPoint(x: 334, y: 598))))
+        precondition(fromOCR == "右二。下一页。", fromOCR)
+        print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
+    }
+
     private static func checkPDFTaggedTranslation(in directory: URL) throws {
         func stream(_ text: String) -> String { "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream" }
         let firstPage = """
@@ -1271,6 +1335,9 @@ struct ReaderLibraryTests {
         let original = full.string
         precondition(ReaderPDFTranslation.text(for: full) == "The author placed the continuation on another page.\nRead the caption separately.")
         precondition(full.string == original && original?.contains("Archived document") == true)
+        let author = (document.page(at: 0)!.string! as NSString).range(of: "author placed").location
+        let narrated = ReaderPDFTaggedSelection.content(for: full, startingAt: (0, author), joining: ReaderTranslationText.append)
+        precondition(narrated?.text == "author placed the continuation on another page.\nRead the caption separately.")
 
         let partial = PDFSelection(document: document)
         for (index, phrase) in [(1, "continuation on another"), (0, "author placed"), (0, "the caption")] {

@@ -95,6 +95,7 @@ final class ReaderPDFNavigationView: PDFView {
     var followInternalLink: ((PDFDestination) -> Void)?
     var openExternalLink: ((URL) -> Void)?
     var translateSelection: (() -> Void)?
+    var readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     private(set) var fitMode: ReaderPDFFitMode?
     private var fitNeedsUpdate = false
     private(set) var isFitting = false
@@ -126,20 +127,45 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = super.menu(for: event)
-        guard offersSelectionTranslation, let menu,
-              let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) })
-        else { return menu }
-        command.action = #selector(translateSelectedPDFText)
-        command.target = self
+        let point = convert(event.locationInWindow, from: nil)
+        let page = page(for: point, nearest: false)
+        let pagePoint = page.map { convert(point, to: $0) }
+        let inSelection = if let page, let pagePoint {
+            currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
+        } else { false }
+        let menu = super.menu(for: event) ?? NSMenu()
+        if offersSelectionTranslation, let command = menu.items.first(where: { ReaderPDFTranslation.isSystemTranslationTitle($0.title) }) {
+            command.action = #selector(translateSelectedPDFText)
+            command.target = self
+        }
+        if readAloud != nil, let document, !document.isLocked, document.allowsCopying, let page, let pagePoint {
+            if inSelection {
+                addReadingAction(String(localized: "Read Selection"), origin: .selection, to: menu)
+            }
+            let origin: ReaderPDFSpeech.Origin = inSelection ? .fromSelection
+                : .point(page: document.index(for: page), point: pagePoint)
+            addReadingAction(String(localized: "Read from Here"), origin: origin, to: menu)
+        }
+        guard !menu.items.isEmpty else { return nil }
         return menu
+    }
+
+    private func addReadingAction(_ title: String, origin: ReaderPDFSpeech.Origin, to menu: NSMenu) {
+        let item = menu.addItem(withTitle: title, action: #selector(performReadingAction(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = origin
+    }
+
+    @objc private func performReadingAction(_ item: NSMenuItem) {
+        if let origin = item.representedObject as? ReaderPDFSpeech.Origin { readAloud?(origin) }
     }
     #elseif os(iOS)
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
-        guard builder.system == .context, offersSelectionTranslation else { return }
+        guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
+              currentSelection?.string?.isEmpty == false else { return }
         builder.replaceChildren(ofMenu: .lookup) { children in
-            children.map { element in
-                guard let command = element as? UICommand,
+            var updated = children.map { element in
+                guard self.offersSelectionTranslation, let command = element as? UICommand,
                       ReaderPDFTranslation.isSystemTranslationTitle(command.title) else { return element }
                 let action = UIAction(title: command.title, image: command.image) { [weak self] _ in
                     self?.translateSelectedPDFText()
@@ -147,6 +173,15 @@ final class ReaderPDFNavigationView: PDFView {
                 action.attributes = command.attributes
                 return action
             }
+            if self.readAloud != nil {
+                updated.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
+                    [weak self] _ in self?.readAloud?(.selection)
+                })
+                updated.append(UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) {
+                    [weak self] _ in self?.readAloud?(.fromSelection)
+                })
+            }
+            return updated
         }
     }
     #endif

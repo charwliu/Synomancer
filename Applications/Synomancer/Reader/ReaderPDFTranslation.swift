@@ -21,6 +21,7 @@ enum ReaderPDFTranslation {
         // Coordinates follow the displayed page, with y increasing downwards.
         let bounds: CGRect?
         var startsParagraph = false
+        var sourceRange: Range<Int>?
     }
 
     static func text(for selection: PDFSelection) -> String {
@@ -47,7 +48,7 @@ enum ReaderPDFTranslation {
                              startsParagraph: blankBefore)]
             }
             let pieces = fragments(in: selection, page: page, source: source, row: row)
-            let selectedPieces = pieces.count > 1 ? pieces : [(text, row)]
+            let selectedPieces = pieces.count > 1 ? pieces : [Fragment(text: text, bounds: row, range: nil)]
 
             // At a selection endpoint PDFKit can return an entire two-column row as
             // the physical line. Borrow geometry only from the selected column.
@@ -57,12 +58,13 @@ enum ReaderPDFTranslation {
                let fullRow = displayed(full.bounds(for: page), rotation: page.rotation),
                fullRow != row, fullRow.intersects(row) {
                 let fullPieces = fragments(in: full, page: page, source: source, row: fullRow)
-                physicalBounds = fullPieces.count > 1 ? fullPieces.map { $0.1 } : [fullRow]
+                physicalBounds = fullPieces.count > 1 ? fullPieces.map(\.bounds) : [fullRow]
             }
-            return selectedPieces.map { value, part in
+            return selectedPieces.map { piece in
+                let part = piece.bounds
                 let center = CGPoint(x: part.midX, y: part.midY)
                 let bounds = physicalBounds.first { $0.contains(center) } ?? part
-                return Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
+                return Line(text: piece.text, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
             }
         }
         guard !lines.isEmpty else { return textWithoutGeometry(raw) }
@@ -76,8 +78,8 @@ enum ReaderPDFTranslation {
                 guard let bounds = displayed(selection.bounds(for: page), rotation: page.rotation),
                       let text = selection.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return [] }
                 let pieces = fragments(in: selection, page: page, source: source, row: bounds)
-                return (pieces.count > 1 ? pieces : [(text, bounds)]).map {
-                    Line(text: $0.0, page: pageIndex, bounds: $0.1)
+                return (pieces.count > 1 ? pieces : [Fragment(text: text, bounds: bounds, range: nil)]).map {
+                    Line(text: $0.text, page: pageIndex, bounds: $0.bounds)
                 }
             }
             measuredPages[pageIndex] = measured
@@ -168,11 +170,17 @@ enum ReaderPDFTranslation {
         return Int(source.substring(with: match.range(at: 1)))
     }
 
+    private struct Fragment {
+        let text: String
+        let bounds: CGRect
+        let range: Range<Int>?
+    }
+
     private static func fragments(in selection: PDFSelection, page: PDFPage, source: NSString, row: CGRect)
-        -> [(String, CGRect)] {
+        -> [Fragment] {
         let minimumGutter = row.height * 2.4
         guard row.width > minimumGutter else { return [] }
-        var fragments: [(String, CGRect)] = []
+        var fragments: [Fragment] = []
         for rangeIndex in 0..<selection.numberOfTextRanges(on: page) {
             let range = selection.range(at: rangeIndex, on: page)
             guard range.location != NSNotFound, range.location <= source.length,
@@ -188,7 +196,8 @@ enum ReaderPDFTranslation {
                 let value = source.substring(with: NSRange(location: start, length: endpoint - start))
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 if !value.isEmpty {
-                    fragments.append((value, CGRect(x: bounds.minX, y: row.minY, width: bounds.width, height: row.height)))
+                    let rect = CGRect(x: bounds.minX, y: row.minY, width: bounds.width, height: row.height)
+                    fragments.append(Fragment(text: value, bounds: rect, range: start..<endpoint))
                 }
             }
             while index < end {
@@ -224,6 +233,32 @@ enum ReaderPDFTranslation {
             append(upTo: end)
         }
         return fragments
+    }
+
+    static func readingLines(on page: PDFPage, pageIndex: Int, selection: PDFSelection? = nil) -> [Line] {
+        guard let source = page.string as NSString?,
+              let selection = selection ?? page.selection(for: page.bounds(for: .cropBox)) else { return [] }
+        return selection.selectionsByLine().flatMap { row -> [Line] in
+            guard let bounds = displayed(row.bounds(for: page), rotation: page.rotation) else { return [] }
+            let pieces = fragments(in: row, page: page, source: source, row: bounds)
+            if !pieces.isEmpty {
+                return pieces.map { Line(text: $0.text, page: pageIndex, bounds: $0.bounds, sourceRange: $0.range) }
+            }
+            return (0..<row.numberOfTextRanges(on: page)).compactMap { index in
+                let range = row.range(at: index, on: page)
+                guard range.location <= source.length, range.length > 0,
+                      range.length <= source.length - range.location else { return nil }
+                let text = source.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+                return text.isEmpty ? nil : Line(text: text, page: pageIndex, bounds: bounds,
+                                                 sourceRange: range.location..<NSMaxRange(range))
+            }
+        }
+    }
+
+    static func readingOrder(_ lines: [Line]) -> [Line] {
+        // Searching for a continuation starts with a whole page. At this point
+        // all source rows are available, including rows outside the selection.
+        columns(in: lines).flatMap { $0 }
     }
 
     static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
@@ -441,7 +476,7 @@ enum ReaderPDFTranslation {
         !rect.isNull && !rect.isEmpty && [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite)
     }
 
-    private static func displayed(_ rect: CGRect, rotation: Int) -> CGRect? {
+    static func displayed(_ rect: CGRect, rotation: Int) -> CGRect? {
         guard usable(rect) else { return nil }
         switch ((rotation % 360) + 360) % 360 {
         case 90: return CGRect(x: rect.minY, y: rect.minX, width: rect.height, height: rect.width)

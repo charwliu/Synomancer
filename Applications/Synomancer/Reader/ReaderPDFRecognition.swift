@@ -126,13 +126,7 @@ enum ReaderPDFRecognition {
                                 width: box.width * CGFloat(image.bitmap.width), height: box.height * CGFloat(image.bitmap.height))
             let coordinates = pixels.applying(image.toPage).intersection(image.target)
             guard !coordinates.isNull, !coordinates.isEmpty else { continue }
-            let existing = page.selection(for: coordinates.insetBy(dx: -2, dy: -2))?.string ?? ""
-            let recognized = normalized(text)
-            let native = normalized(existing)
-            if !recognized.isEmpty && !native.isEmpty &&
-                (native.contains(recognized) || Double(native.count) / Double(recognized.count) >= 0.6) {
-                continue
-            }
+            if hasNativeText(text, in: coordinates, on: page) { continue }
             let textPixels = pixels.intersection(image.target.applying(image.toPage.inverted()))
             let start = CGPoint(x: textPixels.minX, y: textPixels.minY + textPixels.height * 0.15)
                 .applying(image.toPage)
@@ -146,6 +140,13 @@ enum ReaderPDFRecognition {
                                                  baseline: baseline, confidence: candidate.confidence))
         }
         return lines
+    }
+
+    static func hasNativeText(_ text: String, in bounds: CGRect, on page: PDFPage) -> Bool {
+        let recognized = normalized(text)
+        let native = normalized(page.selection(for: bounds.insetBy(dx: -2, dy: -2))?.string ?? "")
+        return !recognized.isEmpty && !native.isEmpty &&
+            (native.contains(recognized) || Double(native.count) / Double(recognized.count) >= 0.6)
     }
 
     private static func makeRequest() -> VNRecognizeTextRequest {
