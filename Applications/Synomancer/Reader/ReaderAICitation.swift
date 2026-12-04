@@ -77,21 +77,28 @@ struct ReaderAICurrentText {
         self.passage = passage
     }
 
-    static func reflow(in chapter: ReaderEPUBChapter, within section: Range<Int>, at offset: Int,
-                       revision: String, spineID: String, sectionCount: Int, label: String) -> Self? {
-        let source = chapter.text.string as NSString
-        guard !section.isEmpty, section.lowerBound >= 0, section.upperBound <= source.length else { return nil }
+    static func boundedRange(in source: NSString, within section: Range<Int>, at offset: Int, limit: Int) -> Range<Int>? {
+        guard limit > 0, !section.isEmpty, section.lowerBound >= 0, section.upperBound <= source.length else { return nil }
+        guard section.count > limit else { return section }
         let focus = min(max(offset, section.lowerBound), section.upperBound - 1)
-        var lower = section.lowerBound
-        var upper = section.upperBound
-        if section.count > maximumCharacters {
-            lower = max(lower, min(focus - maximumCharacters / 3, upper - maximumCharacters))
-            upper = lower + maximumCharacters
-            // Move a cut inward if it lands inside a composed character.
-            let first = source.rangeOfComposedCharacterSequence(at: lower)
-            if first.location != lower { lower = NSMaxRange(first) }
-            if upper < section.upperBound { upper = source.rangeOfComposedCharacterSequence(at: upper).location }
-            guard lower < upper else { return nil }
+        var lower = max(section.lowerBound, min(focus - limit / 3, section.upperBound - limit))
+        var upper = lower + limit
+        // Move a cut inward if it lands inside a composed character.
+        let first = source.rangeOfComposedCharacterSequence(at: lower)
+        if first.location != lower { lower = NSMaxRange(first) }
+        if upper < section.upperBound { upper = source.rangeOfComposedCharacterSequence(at: upper).location }
+        return lower < upper ? lower..<upper : nil
+    }
+
+    static func reflow(in chapter: ReaderEPUBChapter, within section: Range<Int>, at offset: Int,
+                       revision: String, spineID: String, sectionCount: Int, label: String,
+                       limit: Int = maximumCharacters) -> Self? {
+        let source = chapter.text.string as NSString
+        guard let window = boundedRange(in: source, within: section, at: offset, limit: limit) else { return nil }
+        let focus = min(max(offset, section.lowerBound), section.upperBound - 1)
+        var lower = window.lowerBound
+        var upper = window.upperBound
+        if window != section {
             if let start = chapter.text.paragraphs.first(where: { $0.lowerBound >= lower && $0.lowerBound <= focus }) {
                 lower = start.lowerBound
             }
@@ -101,7 +108,7 @@ struct ReaderAICurrentText {
         }
         let range = chapter.expandingFormulas(in: lower..<upper).clamped(to: section)
         let text = source.substring(with: NSRange(range))
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= maximumCharacters else { return nil }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.count <= limit else { return nil }
         let target = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision, spineID: spineID,
                                                 sectionCount: sectionCount).map { location in
             ReaderAICitationTarget(label: label, anchor: .reflow(location), text: text)
@@ -113,19 +120,41 @@ struct ReaderAICurrentText {
 
 /// An unsupported response marker never becomes a navigation action.
 struct ReaderAICitationReview: Codable, Equatable, Sendable {
-    static let marker = "[[S1]]"
-    private static let references = try! NSRegularExpression(pattern: #"\[\[S[0-9]{1,5}\]\]"#)
+    struct Reference: Codable, Equatable, Identifiable, Sendable {
+        let number: Int
+        let target: ReaderAICitationTarget
+        var id: Int { number }
+    }
+
+    static func marker(for number: Int) -> String { "[[S\(number)]]" }
+
+    private static let references = try! NSRegularExpression(pattern: #"\[\[S([0-9]{1,5})\]\]"#)
     private static let precedingQuote = try! NSRegularExpression(pattern: #"(?:“([^”\n]+)”|「([^」\n]+)」|『([^』\n]+)』|"([^"\n]+)")\s*[.!?。！？]?\s*$"#)
 
     let verified: ReaderAICitationTarget?
+    let additional: [Reference]?
     let hasUnsupportedText: Bool
     let hasMismatchedQuote: Bool
 
+    var verifiedReferences: [Reference] {
+        (verified.map { [Reference(number: 1, target: $0)] } ?? []) + (additional ?? [])
+    }
+
     init(document: ReaderMarkdownDocument, passage: ReaderAITextPassage?) {
+        self.init(document: document, passages: passage.map { [$0] } ?? [])
+    }
+
+    init(document: ReaderMarkdownDocument, passages: [ReaderAITextPassage]) {
         let text = document.text as NSString
-        var supported = false
+        var sources: [Int: (ReaderAICitationTarget, String)] = [:]
+        for (index, passage) in passages.prefix(ReaderAIBookSearch.maximumPassages).enumerated() {
+            if let target = passage.citation, target.isValid, target.matches(passage.text) {
+                sources[index + 1] = (target, ReaderEPUBAnchor.normalize(passage.text))
+            }
+        }
+        var supported: Set<Int> = []
+        var mismatched: Set<Int> = []
         var unsupported = false
-        var mismatch = false
         for block in document.blocks where !block.range.isEmpty {
             switch block.kind {
             case .header, .codeBlock: continue
@@ -139,27 +168,40 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
             }
             if references.isEmpty { unsupported = true }
             for reference in references {
-                guard text.substring(with: reference.range) == Self.marker, let passage,
-                      let target = passage.citation, target.isValid, target.matches(passage.text) else {
+                guard let number = Int(text.substring(with: reference.range(at: 1))),
+                      text.substring(with: reference.range) == Self.marker(for: number),
+                      let (_, original) = sources[number] else {
                     unsupported = true
                     continue
                 }
                 let prefix = text.substring(with: NSRange(block.range.lowerBound..<reference.range.location))
-                if let quote = Self.quote(in: prefix), !ReaderEPUBAnchor.normalize(passage.text).contains(quote) {
-                    mismatch = true
+                if let quote = Self.quote(in: prefix), !original.contains(quote) {
+                    mismatched.insert(number)
                 } else {
-                    supported = true
+                    supported.insert(number)
                 }
             }
         }
-        verified = supported && !mismatch ? passage?.citation : nil
-        hasUnsupportedText = unsupported || !supported
-        hasMismatchedQuote = mismatch
+        let accepted = supported.subtracting(mismatched).sorted().compactMap { number in
+            sources[number].map { Reference(number: number, target: $0.0) }
+        }
+        // Older builds validate the first reference with the aggregate mismatch flag.
+        let first = mismatched.isEmpty && accepted.first?.number == 1 ? accepted.first : nil
+        verified = first?.target
+        let rest = first == nil ? accepted : Array(accepted.dropFirst())
+        additional = rest.isEmpty ? nil : rest
+        hasUnsupportedText = unsupported || accepted.isEmpty
+        hasMismatchedQuote = !mismatched.isEmpty
     }
 
     func isValid(for markdown: String) -> Bool {
-        guard let verified else { return true }
-        return !hasMismatchedQuote && verified.isValid && markdown.contains(Self.marker)
+        let citations = verifiedReferences
+        let numbers = citations.map(\.number)
+        return (verified == nil || !hasMismatchedQuote) && numbers.count <= ReaderAIBookSearch.maximumPassages
+            && Set(numbers).count == numbers.count && citations.allSatisfy { reference in
+                (1...ReaderAIBookSearch.maximumPassages).contains(reference.number)
+                    && reference.target.isValid && markdown.contains(Self.marker(for: reference.number))
+            }
     }
 
     private static func quote(in prefix: String) -> String? {

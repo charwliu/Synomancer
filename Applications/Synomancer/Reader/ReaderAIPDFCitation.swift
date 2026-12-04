@@ -2,6 +2,23 @@ import Foundation
 import PDFKit
 
 enum ReaderAIPDFCitation {
+    static func bookPassage(for hit: ReaderSearchHit, in document: PDFDocument, fingerprint: String,
+                            pageIDs: [String]) -> ReaderAITextPassage? {
+        guard !document.isLocked, !document.isEncrypted, document.allowsCopying, hit.passage == 0,
+              (0..<document.pageCount).contains(hit.unit), let page = document.page(at: hit.unit),
+              let source = page.string as NSString?, hit.range.location < source.length, hit.range.length > 0,
+              hit.range.length <= source.length - hit.range.location,
+              source.substring(with: hit.range).utf8.elementsEqual(hit.match.utf8),
+              let range = ReaderAICurrentText.boundedRange(in: source, within: 0..<source.length, at: hit.range.location,
+                                                           limit: ReaderAIBookSearch.passageCharacters),
+              range.upperBound <= page.numberOfCharacters,
+              let selection = page.selection(for: NSRange(range)),
+              let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
+              passage.citation != nil, passage.text.count <= ReaderAIBookSearch.passageCharacters,
+              ReaderSearchText.normalize(passage.text).contains(ReaderSearchText.normalize(hit.match)) else { return nil }
+        return passage
+    }
+
     static func currentPage(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String]) -> ReaderAICurrentText? {
         guard !document.isLocked, document.allowsCopying, (0..<document.pageCount).contains(index),
               let page = document.page(at: index),

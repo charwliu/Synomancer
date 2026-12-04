@@ -558,6 +558,7 @@ struct ReaderLibraryTests {
         }
     }
 
+    @MainActor
     private static func checkSearchIndex(root: URL) async throws {
         let source = ReaderLibrary(root: root)
         let first = ReaderSearchDocument(bookID: "one", fingerprint: "original", format: .epub)
@@ -594,6 +595,35 @@ struct ReaderLibraryTests {
         precondition(literalWildcard.isEmpty && substring.count == 1 && noRevisionBleed.isEmpty)
         let rapid = try await reopened.searchIndexedText("阅读器", in: first, unit: nil, limit: 1)
         precondition(rapid.first?.passage == 1 && rapid.count == 1)
+        let aiCorpus = ReaderSearchDocument(bookID: "ai-search", fingerprint: "original", format: .epub)
+        let otherEdition = ReaderSearchDocument(bookID: "ai-search", fingerprint: "other", format: .epub)
+        try await reopened.indexSearchUnit(0, passages: [String(repeating: "freight ", count: 120)], in: aiCorpus)
+        try await reopened.indexSearchUnit(1, passages: ["Freight and refrigeration keep the produce fresh.", "Another freight service."],
+                                          in: aiCorpus)
+        try await reopened.indexSearchUnit(2, passages: ["Refrigeration uses a different system here."], in: aiCorpus)
+        try await reopened.indexSearchUnit(0, passages: ["Freight refrigeration across a separate version."], in: otherEdition)
+        let question = "Which chapters discuss freight and refrigeration?"
+        let ranked = try await ReaderAIBookSearch.hits(for: question, in: aiCorpus, library: reopened)
+        precondition(ranked.map(\.unit) == [1, 0, 2, 1] && ranked.first?.passage == 0,
+                     "Rank by different matching terms, with one passage per section before additional matches")
+        let otherHits = try await ReaderAIBookSearch.hits(for: question, in: otherEdition, library: reopened)
+        precondition(otherHits.count == 1 && otherHits[0].excerpt.contains("separate version"))
+        let aiSearchSession = ReaderSearchSession()
+        aiSearchSession.open(.init(document: aiCorpus, unitCount: 3, library: reopened) { _ in [] })
+        aiSearchSession.cancel()
+        let ready = try await aiSearchSession.aiBookHits(for: question)
+        precondition(ready.map(\.id) == ranked.map(\.id))
+        aiSearchSession.open(.init(document: otherEdition, unitCount: 2, library: reopened) { _ in
+            throw ReaderFailure.missingBook
+        })
+        aiSearchSession.cancel()
+        do {
+            _ = try await aiSearchSession.aiBookHits(for: question)
+            preconditionFailure("AI book search used an incomplete index")
+        } catch ReaderAIBookSearch.Failure.preparing(let indexed, let total) {
+            precondition(indexed == 1 && total == 2)
+        }
+        aiSearchSession.stop()
         let queue = try await reopened.pendingCloudChanges()
         precondition(queue.isEmpty)
 
@@ -627,6 +657,14 @@ struct ReaderLibraryTests {
             preconditionFailure("Missing PDF text search result")
         }
         precondition(page.selection(for: match.range)?.string == "precise needle")
+        let readable = PDFDocument(url: url)!
+        let fingerprint = String(repeating: "d", count: 64)
+        let pagesIDs = ReaderPDFAnchor.originalPages(count: readable.pageCount)
+        let retrieved = ReaderAIPDFCitation.bookPassage(for: match, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs)!
+        precondition(retrieved.text == "The precise needle appears here.")
+        precondition(ReaderAIPDFCitation.resolve(retrieved.citation!, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) != nil)
+        let stale = ReaderSearchHit(unit: 0, passage: 0, range: match.range, match: "stale", excerpt: "stale")
+        precondition(ReaderAIPDFCitation.bookPassage(for: stale, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) == nil)
 
         let lockedURL = root.appending(path: "Locked.pdf")
         let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
@@ -2798,7 +2836,7 @@ struct ReaderLibraryTests {
         let prepared = ReaderAIQuestion(source: .init(title: "Example EPUB", format: "EPUB"),
                                         question: "What does it say?", selection: text, history: [],
                                         citableSelection: passage)!
-        precondition(prepared.citationPassage?.citation == target && prepared.messages.last!.content.contains("Source text [[S1]]:"))
+        precondition(prepared.citationPassages.first?.citation == target && prepared.messages.last!.content.contains("Source text [[S1]]:"))
         precondition(!prepared.messages.last!.content.contains("epubcfi"))
         func review(_ answer: String) -> ReaderAICitationReview {
             ReaderAICitationReview(document: ReaderMarkdownDocument(answer), passage: passage)
@@ -2819,7 +2857,29 @@ struct ReaderLibraryTests {
         let oversized = String(repeating: "甲", count: 6_001)
         let capped = ReaderAIQuestion(source: .init(title: "Example EPUB"), question: "Q", selection: oversized, history: [],
                                        citableSelection: .init(text: oversized, citation: target))!
-        precondition(capped.citationPassage == nil)
+        precondition(capped.citationPassages.isEmpty)
+        let otherText = "The other chapter mentions Friday."
+        let otherTarget = ReaderAICitationTarget(label: "Chapter 2", anchor: .reflow(location), text: otherText)
+        let passages = [passage, ReaderAITextPassage(text: otherText, citation: otherTarget)]
+        let searchQuestion = ReaderAIQuestion(source: .init(title: "Example EPUB"), question: "Compare the chapters",
+                                              selection: nil, history: [.init(question: "Old", excerpt: "Old source", answer: "Previous")],
+                                              bookPassages: passages)!
+        precondition(searchQuestion.citationPassages == passages && searchQuestion.previousExcerpts == 0)
+        precondition(searchQuestion.sourceText == .bookSearch(labels: ["Chapter 1", "Chapter 2"], characters: text.count + otherText.count))
+        precondition(searchQuestion.messages.last!.content.contains("Source text [[S2]] · Chapter 2:\n\(otherText)"))
+        precondition(!searchQuestion.messages.contains(where: { $0.content.contains("Old source") }))
+        let comparison = "The first says “Café example” [[S1]].\n\nThe second says “Friday” [[S2]]."
+        let both = ReaderAICitationReview(document: .init(comparison), passages: passages)
+        precondition(both.verifiedReferences.map(\.target) == [target, otherTarget] && both.isValid(for: comparison))
+        let badFirst = comparison.replacingOccurrences(of: "Café example", with: "Friday")
+        let survivingSecond = ReaderAICitationReview(document: .init(badFirst), passages: passages)
+        precondition(survivingSecond.hasMismatchedQuote && survivingSecond.verifiedReferences.map(\.number) == [2])
+        let badSecond = comparison.replacingOccurrences(of: "Friday", with: "two observations")
+        let survivingFirst = ReaderAICitationReview(document: .init(badSecond), passages: passages)
+        precondition(survivingFirst.hasMismatchedQuote && survivingFirst.verifiedReferences.map(\.number) == [1])
+        precondition(survivingFirst.isValid(for: badSecond) && !both.isValid(for: badSecond.replacingOccurrences(of: "[[S2]]", with: "[[S3]]")))
+        let data = try! JSONEncoder().encode(both)
+        precondition((try! JSONDecoder().decode(ReaderAICitationReview.self, from: data)) == both)
         print("Reader AI citations checked quotations and markers against the frozen passage and ignored code and external links")
     }
 

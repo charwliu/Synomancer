@@ -1744,7 +1744,7 @@ extension ReaderDatabase {
     }
 
     func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
-                           unit: Int?, limit: Int) throws -> [ReaderSearchHit] {
+                           unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
         guard !query.isEmpty, limit > 0 else { return [] }
         try prepareSearchSchema()
         let longQuery = query.unicodeScalars.count >= 3
@@ -1781,7 +1781,7 @@ extension ReaderDatabase {
                     hits += ReaderSearchText.hits(in: text, normalizedQuery: query,
                                                   unit: Int(sqlite3_column_int64(statement, 0)),
                                                   passage: Int(sqlite3_column_int64(statement, 1)),
-                                                  limit: limit - hits.count)
+                                                  limit: firstInPassage ? 1 : limit - hits.count)
                 default: throw failure
                 }
             }

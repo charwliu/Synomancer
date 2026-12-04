@@ -575,32 +575,56 @@ struct ReaderPDFView: View {
         bookmarkPanel == nil ? [.contents, .annotations, .ai, .pages, .search] : ReaderSidebarSection.allCases
     }
 
+    private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
+        guard isTabActive, canExtractText, let document, !document.isEncrypted else {
+            throw ReaderAIBookSearch.Failure.unavailable
+        }
+        let fingerprint = documentFingerprint
+        let hits = try await textIndex.aiBookHits(for: question)
+        try Task.checkCancellation()
+        guard isTabActive, canExtractText, self.document === document, fingerprint == documentFingerprint else {
+            throw CancellationError()
+        }
+        let passages = hits.compactMap { hit in
+            ReaderAIPDFCitation.bookPassage(for: hit, in: document, fingerprint: fingerprint, pageIDs: pageIDs)
+        }
+        guard !passages.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
+        return Array(passages.prefix(ReaderAIBookSearch.maximumPassages))
+    }
+
+    private var aiPanel: ReaderBookAIPanel {
+        var panel = ReaderBookAIPanel(book: book, revisionID: revision?.id,
+                          pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
+                                                      allowsCopying: canExtractText), readSelection: {
+            guard isTabActive, canExtractText, let selection = pdfView.currentSelection, let document else { return nil }
+            return ReaderAIPDFCitation.capture(selection, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs)
+        }, readCurrentText: {
+            guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
+            return ReaderAIPDFCitation.currentPage(in: document, index: document.index(for: page),
+                                                   fingerprint: documentFingerprint, pageIDs: pageIDs)
+        }, openCitation: { target in
+            guard isTabActive, canExtractText, let document,
+                  let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
+                                                             pageIDs: pageIDs) else { return false }
+            navigate(recordingJump: true, recordsReading: false) {
+                pdfView.setCurrentSelection(selection, animate: false)
+                pdfView.go(to: selection)
+            }
+            return true
+        })
+        if document?.isEncrypted == false {
+            panel.readBookPassages = { question in try await aiBookPassages(for: question) }
+        }
+        return panel
+    }
+
     @ViewBuilder
     private func sidebar(_ section: ReaderSidebarSection, didNavigate: @escaping () -> Void) -> some View {
         switch section {
         case .contents: outline(didNavigate: didNavigate)
         case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
         case .annotations: marksPanel(didNavigate: didNavigate)
-        case .ai:
-            ReaderBookAIPanel(book: book, revisionID: revision?.id,
-                              pdfAccess: ReaderAIPDFAccess(isEncrypted: document?.isEncrypted, isLocked: locked,
-                                                          allowsCopying: canExtractText), readSelection: {
-                guard isTabActive, canExtractText, let selection = pdfView.currentSelection, let document else { return nil }
-                return ReaderAIPDFCitation.capture(selection, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs)
-            }, readCurrentText: {
-                guard isTabActive, canExtractText, let document, let page = pdfView.currentPage else { return nil }
-                return ReaderAIPDFCitation.currentPage(in: document, index: document.index(for: page),
-                                                       fingerprint: documentFingerprint, pageIDs: pageIDs)
-            }, openCitation: { target in
-                guard isTabActive, canExtractText, let document,
-                      let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
-                                                                 pageIDs: pageIDs) else { return false }
-                navigate(recordingJump: true, recordsReading: false) {
-                    pdfView.setCurrentSelection(selection, animate: false)
-                    pdfView.go(to: selection)
-                }
-                return true
-            })
+        case .ai: aiPanel
         case .pages:
             if let document {
                 ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,

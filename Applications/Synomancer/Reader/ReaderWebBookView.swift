@@ -74,6 +74,23 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         return actions
     }
 
+    private var aiPanel: ReaderBookAIPanel {
+        var panel = ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
+            guard isTabActive else { return nil }
+            return await session.aiSelectionPassage()
+        }, readCurrentText: {
+            guard isTabActive else { return nil }
+            return session.aiCurrentText()
+        }, openCitation: { target in
+            guard isTabActive else { return false }
+            return await session.openAICitation(target)
+        })
+        if session is ReaderEPUBSession {
+            panel.readBookPassages = { question in try await aiBookPassages(for: question) }
+        }
+        return panel
+    }
+
     private var readerAndSidebar: some View {
         ReaderSidebarLayout(section: $sidebarSection,
                             sections: bookmarkPanel == nil ? [.contents, .annotations, .ai, .search]
@@ -85,17 +102,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
             case .annotations: notes(didNavigate: didNavigate)
             case .search: searchPanel(didNavigate: didNavigate)
-            case .ai:
-                ReaderBookAIPanel(book: book, revisionID: edition?.id, readSelection: {
-                    guard isTabActive else { return nil }
-                    return await session.aiSelectionPassage()
-                }, readCurrentText: {
-                    guard isTabActive else { return nil }
-                    return session.aiCurrentText()
-                }, openCitation: { target in
-                    guard isTabActive else { return false }
-                    return await session.openAICitation(target)
-                })
+            case .ai: aiPanel
             case .pages: EmptyView()
             }
         } tools: {
@@ -127,6 +134,11 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                        turnRight: session.turnFromEdge)
             }
         }
+    }
+
+    private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
+        guard isTabActive else { throw ReaderAIBookSearch.Failure.unavailable }
+        return try await session.aiBookPassages(for: question)
     }
 
     @ViewBuilder

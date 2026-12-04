@@ -148,9 +148,9 @@ actor ReaderLibrary {
     }
 
     func searchIndexedText(_ query: String, in document: ReaderSearchDocument,
-                           unit: Int?, limit: Int) throws -> [ReaderSearchHit] {
+                           unit: Int?, limit: Int, firstInPassage: Bool = false) throws -> [ReaderSearchHit] {
         try Task.checkCancellation()
-        return try store().searchIndexedText(query, in: document, unit: unit, limit: limit)
+        return try store().searchIndexedText(query, in: document, unit: unit, limit: limit, firstInPassage: firstInPassage)
     }
 
     func webAppearance(for bookID: String) throws -> ReaderWebAppearance {

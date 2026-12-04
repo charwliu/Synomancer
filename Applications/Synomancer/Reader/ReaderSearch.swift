@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 import Observation
 
 struct ReaderSearchDocument: Sendable {
@@ -118,6 +119,83 @@ enum ReaderSearchText {
     }
 }
 
+enum ReaderAIBookSearch {
+    static let maximumPassages = 4
+    static let passageCharacters = 1_400
+
+    enum Failure: LocalizedError {
+        case unavailable, preparing(indexed: Int, total: Int), noMatches
+
+        var errorDescription: String? {
+            switch self {
+            case .unavailable:
+                String(localized: "Book search is unavailable for this version.")
+            case .preparing(let indexed, let total):
+                String(localized: "Preparing book search (\(indexed) of \(total) pages or sections).")
+            case .noMatches:
+                String(localized: "No passages matched. Try a more specific word or phrase from the book.")
+            }
+        }
+    }
+
+    private static let questionWords: Set<String> = [
+        "about", "according", "an", "and", "are", "as", "at", "be", "book", "by", "can", "chapter", "chapters",
+        "compare", "could", "describe", "discuss", "do", "does", "find", "for", "from", "has", "have", "how",
+        "in", "into", "is", "it", "its", "mean", "of", "on", "or", "page", "pages", "say", "section", "show", "summarize",
+        "tell", "that", "the", "their", "there", "this", "through", "to", "was", "were", "what", "when", "where",
+        "which", "who", "why", "will", "with", "would", "you", "作者", "什么", "哪些", "哪一", "如何", "哪里",
+        "书中", "这本", "这一", "章节", "比较", "总结", "解释", "提到", "告诉", "讨论",
+    ]
+
+    static func terms(in question: String) -> [String] {
+        let text = String(question.prefix(1_024))
+        let tokenizer = NLTokenizer(unit: .word)
+        tokenizer.string = text
+        var terms: [String] = []
+        var seen: Set<String> = []
+        tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+            let term = ReaderSearchText.normalize(String(text[range]))
+            if (2...80).contains(term.count), !questionWords.contains(term),
+               term.unicodeScalars.contains(where: CharacterSet.alphanumerics.contains), seen.insert(term).inserted {
+                terms.append(term)
+            }
+            return terms.count < 12
+        }
+        return terms
+    }
+
+    static func hits(for question: String, in document: ReaderSearchDocument, library: ReaderLibrary) async throws -> [ReaderSearchHit] {
+        struct Candidate {
+            let hit: ReaderSearchHit
+            var score: Int
+        }
+        var byPassage: [Int: [Int: Candidate]] = [:]
+        for term in terms(in: question) {
+            try Task.checkCancellation()
+            let matches = try await library.searchIndexedText(term, in: document, unit: nil, limit: 80, firstInPassage: true)
+            for hit in matches {
+                if byPassage[hit.unit]?[hit.passage] != nil {
+                    byPassage[hit.unit]?[hit.passage]?.score += 1
+                } else {
+                    byPassage[hit.unit, default: [:]][hit.passage] = Candidate(hit: hit, score: 1)
+                }
+            }
+        }
+        let ranked = byPassage.values.flatMap(\.values).sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return ($0.hit.unit, $0.hit.passage) < ($1.hit.unit, $1.hit.passage)
+        }
+        var units: Set<Int> = []
+        var leaders: [ReaderSearchHit] = []
+        var remaining: [ReaderSearchHit] = []
+        for candidate in ranked {
+            if units.insert(candidate.hit.unit).inserted { leaders.append(candidate.hit) }
+            else { remaining.append(candidate.hit) }
+        }
+        return Array((leaders + remaining).prefix(maximumPassages * 2))
+    }
+}
+
 @MainActor
 @Observable
 final class ReaderSearchSession {
@@ -179,6 +257,24 @@ final class ReaderSearchSession {
         matches = []
         wasLimited = false
         error = nil
+    }
+
+    func aiBookHits(for question: String) async throws -> [ReaderSearchHit] {
+        guard let source, source.unitCount > 0 else { throw ReaderAIBookSearch.Failure.unavailable }
+        let ticket = generation
+        let indexed = try await source.library.indexedSearchUnits(for: source.document)
+        try Task.checkCancellation()
+        guard ticket == generation else { throw CancellationError() }
+        let count = indexed.filter { (0..<source.unitCount).contains($0) }.count
+        guard count == source.unitCount else {
+            if !isWorking { run() }
+            throw ReaderAIBookSearch.Failure.preparing(indexed: count, total: source.unitCount)
+        }
+        let hits = try await ReaderAIBookSearch.hits(for: question, in: source.document, library: source.library)
+        try Task.checkCancellation()
+        guard ticket == generation else { throw CancellationError() }
+        guard !hits.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
+        return hits
     }
 
     private func run(rebuilding: Bool = false, resume: Bool = true) {

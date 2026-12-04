@@ -61,6 +61,11 @@ struct ReaderAIExternalQuestionView: View {
             } else {
                 Text("Source details and current text (\(characters) characters)")
             }
+        case .bookSearch(let labels, let characters):
+            Text("Source details and matching passages (\(characters) characters)")
+            ForEach(labels.indices, id: \.self) { index in
+                Text("S\(index + 1) · \(labels[index])").font(.subheadline)
+            }
         case .note(let characters):
             Text("Note title and the first \(characters) characters of the note")
         }

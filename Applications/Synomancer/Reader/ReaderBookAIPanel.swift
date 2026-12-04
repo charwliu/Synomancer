@@ -165,11 +165,13 @@ final class ReaderBookAIConversation {
         }
     }
 
-    func prepareQuestion(source: ReaderAISource, currentText: ReaderAICurrentText?) -> Submission? {
+    func prepareQuestion(source: ReaderAISource, currentText: ReaderAICurrentText? = nil,
+                         bookPassages: [ReaderAITextPassage]? = nil) -> Submission? {
         guard canSend,
               let prepared = ReaderAIQuestion(source: source, question: question, selection: excerpt,
                                               history: turns.suffix(4).map(\.history),
-                                              citableSelection: selectedPassage, currentText: currentText) else { return nil }
+                                              citableSelection: selectedPassage, currentText: currentText,
+                                              bookPassages: bookPassages) else { return nil }
         return Submission(owner: id, draftQuestion: question, draftSelection: selectedPassage,
                           generation: history?.generation, parentID: selectedTurnID, question: prepared)
     }
@@ -218,7 +220,7 @@ final class ReaderBookAIConversation {
                     feedback = String(localized: "The model did not produce an answer.")
                     return
                 }
-                let citations = ReaderAICitationReview(document: completed.document, passage: submitted.citationPassage)
+                let citations = ReaderAICitationReview(document: completed.document, passages: submitted.citationPassages)
                 if let source, let generation = submission.generation {
                     let record = ReaderAIRecordedTurn(id: UUID(), source: source, generation: generation, parentID: submission.parentID,
                                                       createdAt: .now, question: completed.question, answer: completed.markdown,
@@ -321,6 +323,7 @@ struct ReaderBookAIPanel: View {
     var openBook: (() -> Void)? = nil
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
+    var readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
 
     private var access: ReaderAIPDFAccess {
@@ -348,6 +351,7 @@ struct ReaderBookAIPanel: View {
                     isPrivate: access == .localOnly,
                     readSelection: readSelection,
                     readCurrentText: readCurrentText,
+                    readBookPassages: readBookPassages,
                     openCitation: openCitation
                 )
                 .accessibilityIdentifier("BookAI")
@@ -376,6 +380,7 @@ struct ReaderSourceAIPanel: View {
     var isPrivate = false
     var readSelection: (() async -> ReaderAITextPassage?)? = nil
     var readCurrentText: (() -> ReaderAICurrentText?)? = nil
+    var readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])? = nil
     var openCitation: ((ReaderAICitationTarget) async -> Bool)? = nil
     var appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)? = nil
 
@@ -390,7 +395,8 @@ struct ReaderSourceAIPanel: View {
         Group {
             if let active, active.id == conversationID {
                 ReaderSourceAIChat(source: source, conversation: active.conversation, readSelection: readSelection,
-                                   readCurrentText: readCurrentText, openCitation: openCitation, appendToNote: appendToNote)
+                                   readCurrentText: readCurrentText, readBookPassages: readBookPassages,
+                                   openCitation: openCitation, appendToNote: appendToNote)
                     .id(active.id)
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -433,11 +439,14 @@ private struct ReaderSourceAIChat: View {
     @Bindable var conversation: ReaderBookAIConversation
     let readSelection: (() async -> ReaderAITextPassage?)?
     let readCurrentText: (() -> ReaderAICurrentText?)?
+    let readBookPassages: (@MainActor (String) async throws -> [ReaderAITextPassage])?
     let openCitation: ((ReaderAICitationTarget) async -> Bool)?
     let appendToNote: (@MainActor (ReaderAIAnswer, UUID) async throws -> Void)?
     @Environment(\.readerAIAnswerNoteWriter) private var answerNoteWriter
     @State private var selectionRequest: Task<Void, Never>?
     @State private var citationRequest: Task<Void, Never>?
+    @State private var bookSearchRequest: Task<Void, Never>?
+    @State private var searchesBook = false
     @State private var models = LanguageModelStore.shared
     @State private var saveRequest: SaveRequest?
     @State private var externalRequest: ExternalRequest?
@@ -515,6 +524,7 @@ private struct ReaderSourceAIChat: View {
         .onDisappear {
             selectionRequest?.cancel()
             citationRequest?.cancel()
+            bookSearchRequest?.cancel()
             externalRequest = nil
         }
         .task { await conversation.refresh() }
@@ -536,7 +546,9 @@ private struct ReaderSourceAIChat: View {
 
     @ViewBuilder
     private func sources(_ review: ReaderAICitationReview) -> some View {
-        if let target = review.verified {
+        ForEach(review.verifiedReferences) { reference in
+            let target = reference.target
+            let marker = "S\(reference.number)"
             if let openCitation {
                 Button {
                     citationRequest = Task {
@@ -546,21 +558,22 @@ private struct ReaderSourceAIChat: View {
                         conversation.feedback = opened ? nil : String(localized: "Open the cited version to find this source. The text could not be verified in this view.")
                     }
                 } label: {
-                    Label("S1 · \(target.label)", systemImage: "text.quote")
+                    Label("\(marker) · \(target.label)", systemImage: "text.quote")
                 }
                 .buttonStyle(.borderless)
                 .disabled(citationRequest != nil)
             } else {
-                Label("S1 · \(target.label)", systemImage: "text.quote")
-                Text("Open the book to view this source.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label("\(marker) · \(target.label)", systemImage: "text.quote")
             }
+        }
+        if openCitation == nil, !review.verifiedReferences.isEmpty {
+            Text("Open the book to view these sources.").font(.caption).foregroundStyle(.secondary)
         }
         if review.hasMismatchedQuote {
             Text("A quotation does not match the source.").font(.caption).foregroundStyle(.secondary)
         }
         if review.hasUnsupportedText {
-            Text(review.verified == nil ? "No source citation was verified." : "Some answer text has no verified source citation.")
+            Text(review.verifiedReferences.isEmpty ? "No source citation was verified." : "Some answer text has no verified source citation.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -588,16 +601,51 @@ private struct ReaderSourceAIChat: View {
     }
 
     private func sendQuestion() {
-        guard let model = selectedModel, conversation.canSend else { return }
+        guard let model = selectedModel, conversation.canSend, bookSearchRequest == nil else { return }
         var currentText: ReaderAICurrentText?
-        if conversation.selectedPassage == nil, let readCurrentText {
-            guard let text = readCurrentText() else {
-                conversation.feedback = String(localized: "No readable text in the current page or section. Choose another page or select text.")
+        if conversation.selectedPassage == nil {
+            if searchesBook, let readBookPassages {
+                searchBook(readBookPassages, model: model)
                 return
             }
-            currentText = text
+            if let readCurrentText {
+                guard let text = readCurrentText() else {
+                    conversation.feedback = String(localized: "No readable text in the current page or section. Choose another page or select text.")
+                    return
+                }
+                currentText = text
+            }
         }
         guard let submission = conversation.prepareQuestion(source: source, currentText: currentText) else { return }
+        send(submission, with: model)
+    }
+
+    private func searchBook(_ read: @escaping @MainActor (String) async throws -> [ReaderAITextPassage], model: LanguageModelSD) {
+        let question = conversation.question
+        let generation = conversation.history?.generation
+        let parent = conversation.selectedTurnID
+        conversation.feedback = nil
+        bookSearchRequest = Task {
+            defer { bookSearchRequest = nil }
+            do {
+                let passages = try await read(question)
+                try Task.checkCancellation()
+                guard !conversation.closed, conversation.history?.generation == generation,
+                      conversation.selectedTurnID == parent, conversation.selectedPassage == nil,
+                      conversation.question.utf8.elementsEqual(question.utf8),
+                      let submission = conversation.prepareQuestion(source: source, bookPassages: passages) else { return }
+                send(submission, with: model)
+            } catch is CancellationError {
+                if !Task.isCancelled, !conversation.closed {
+                    conversation.feedback = String(localized: "The search source changed. Try the question again.")
+                }
+            } catch {
+                if !Task.isCancelled, !conversation.closed { conversation.feedback = error.localizedDescription }
+            }
+        }
+    }
+
+    private func send(_ submission: ReaderBookAIConversation.Submission, with model: LanguageModelSD) {
         if model.provider == .mlx {
             conversation.send(submission, to: .local(modelID: model.requestModelID))
             return
@@ -640,8 +688,19 @@ private struct ReaderSourceAIChat: View {
                         .labelStyle(.iconOnly)
                 }
             } else {
+                if readBookPassages != nil {
+                    Picker("Question Scope", selection: $searchesBook) {
+                        Text("Current Page or Section").tag(false)
+                        Text("Search This Book").tag(true)
+                    }
+                    .disabled(conversation.running || bookSearchRequest != nil)
+                }
                 if let scope = conversation.requestScope {
                     scopeLabel(scope)
+                } else if bookSearchRequest != nil {
+                    ProgressView("Finding passages").font(.caption)
+                } else if searchesBook, readBookPassages != nil {
+                    Text("Uses matching passages from this version").font(.caption).foregroundStyle(.secondary)
                 } else if readCurrentText != nil {
                     Text("Uses the current page or section when sent").font(.caption).foregroundStyle(.secondary)
                 } else if let sourceText = source.noteMarkdown {
@@ -665,8 +724,10 @@ private struct ReaderSourceAIChat: View {
                 TextField("Ask a question", text: $conversation.question, axis: .vertical)
                     .lineLimit(1...4)
                     .textFieldStyle(.roundedBorder)
-                    .disabled(conversation.running || conversation.clearing)
-                if conversation.running {
+                    .disabled(conversation.running || conversation.clearing || bookSearchRequest != nil)
+                if let bookSearchRequest {
+                    Button("Stop", systemImage: "stop.circle", action: bookSearchRequest.cancel).labelStyle(.iconOnly)
+                } else if conversation.running {
                     Button("Stop", systemImage: "stop.circle", action: conversation.stop).labelStyle(.iconOnly)
                 } else {
                     Button("Send", systemImage: "arrow.up.circle.fill") {
@@ -694,7 +755,7 @@ private struct ReaderSourceAIChat: View {
                 Button("Clear Conversation", role: .destructive) { confirmingClear = true }
             }
             .labelStyle(.iconOnly)
-            .disabled(conversation.running || conversation.clearing)
+            .disabled(conversation.running || conversation.clearing || bookSearchRequest != nil)
         }
     }
 
@@ -711,7 +772,7 @@ private struct ReaderSourceAIChat: View {
                 ForEach(availableModels, id: \.name) { model in Text(model.displayName).tag(Optional(model.name)) }
             }
             .labelsHidden()
-            .disabled(conversation.running)
+            .disabled(conversation.running || bookSearchRequest != nil)
         }
     }
 
@@ -735,7 +796,7 @@ private struct ReaderSourceAIChat: View {
                     conversation.selectedPassage = selected
                 }
             }
-            .disabled(selectionRequest != nil || conversation.running)
+            .disabled(selectionRequest != nil || conversation.running || bookSearchRequest != nil)
         }
     }
 }

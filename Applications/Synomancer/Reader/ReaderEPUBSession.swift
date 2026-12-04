@@ -1201,6 +1201,39 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                           sectionCount: package.spine.count, label: label)
     }
 
+    func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
+        guard ready, let package else { throw ReaderAIBookSearch.Failure.unavailable }
+        let id = sessionID
+        let revision = revision
+        let hits = try await textIndex.aiBookHits(for: question)
+        var passages: [ReaderAITextPassage] = []
+        for hit in hits {
+            try Task.checkCancellation()
+            guard sessionID == id else { throw CancellationError() }
+            guard package.spine.indices.contains(hit.unit) else { continue }
+            let chapter = try await chapter(for: hit.unit)
+            try Task.checkCancellation()
+            guard sessionID == id else { throw CancellationError() }
+            let paragraphs = chapter.text.paragraphs
+            guard paragraphs.indices.contains(hit.passage),
+                  case .body(let match) = chapter.searchTarget(for: hit) else { continue }
+            let scope = paragraphs[max(0, hit.passage - 1)].lowerBound..<paragraphs[min(paragraphs.count - 1, hit.passage + 1)].upperBound
+            let label = navigationEntry(contentsEntries, in: chapter, offset: match.lowerBound)?.label
+                ?? String(localized: "Section \(hit.unit + 1)")
+            if let passage = ReaderAICurrentText.reflow(in: chapter, within: scope, at: match.lowerBound,
+                                                       revision: revision, spineID: package.spine[hit.unit].resource.id,
+                                                       sectionCount: package.spine.count, label: label,
+                                                       limit: ReaderAIBookSearch.passageCharacters)?.passage,
+               let target = passage.citation, !passages.contains(where: { $0.citation == target }),
+               ReaderSearchText.normalize(passage.text).contains(ReaderSearchText.normalize(hit.match)) {
+                passages.append(passage)
+                if passages.count == ReaderAIBookSearch.maximumPassages { break }
+            }
+        }
+        guard !passages.isEmpty else { throw ReaderAIBookSearch.Failure.noMatches }
+        return passages
+    }
+
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
         guard ready, target.isValid, case .reflow(let location) = target.anchor,
               location.publicationRevision == revision, let index = section(for: location) else { return false }
