@@ -997,6 +997,17 @@ struct ReaderLibraryTests {
         draw("and its continuation.", y: 533)
         draw("接第四行。", x: 328, y: 533, font: "PingFangSC-Regular")
         pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("A short translation", y: 640)
+        draw("右栏", x: 328, y: 640, font: "PingFangSC-Regular")
+        draw("continues on the left.", y: 623)
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        draw("A heading that spans the two parallel passages on this page", y: 664)
+        draw("A single line.", y: 633)
+        draw("右栏的第一行", x: 328, y: 633, font: "PingFangSC-Regular")
+        draw("继续。", x: 328, y: 616, font: "PingFangSC-Regular")
+        pdf.endPDFPage()
         pdf.closePDF()
 
         guard let document = PDFDocument(url: url) else { preconditionFailure("Could not reopen PDF translation fixture") }
@@ -1009,6 +1020,8 @@ struct ReaderLibraryTests {
                 + "First English line and its continuation.\n\n中文第一行接第二行。\n\n"
                 + "A second heading that also spans both passages on this page\n\n"
                 + "Next English line and its continuation.\n\n中文第三行接第四行。",
+            "A short translation continues on the left.\n\n右栏",
+            "A heading that spans the two parallel passages on this page\n\nA single line.\n\n右栏的第一行继续。",
         ]
         for (index, expectedText) in expected.enumerated() {
             guard let page = document.page(at: index),
@@ -1031,6 +1044,20 @@ struct ReaderLibraryTests {
         }
         precondition(ReaderPDFTranslation.text(for: partial) == "English line and its continuation.\n\n中文第一行接第二")
 
+        for (start, end, expectedText) in [
+            ("English line", "continuation", "English line and its continuation\n\n中文第一行"),
+            ("中文第一行", "接第二", "and its continuation.\n\n中文第一行接第二"),
+            ("lish line", "and its", "lish line and its\n\n中文第一行"),
+        ] {
+            let startRange = source.range(of: start)
+            let endRange = source.range(of: end)
+            guard startRange.location != NSNotFound, endRange.location != NSNotFound,
+                  let selection = parallelPage.selection(for: NSUnionRange(startRange, endRange)) else {
+                preconditionFailure("Missing partial column selection")
+            }
+            precondition(ReaderPDFTranslation.text(for: selection) == expectedText)
+        }
+
         let line = { (text: String, x: CGFloat, y: CGFloat) in
             ReaderPDFTranslation.Line(text: text, page: 0, bounds: CGRect(x: x, y: y, width: 125, height: 12))
         }
@@ -1038,6 +1065,12 @@ struct ReaderLibraryTests {
             line("An inter\u{00AD}", 28, 0), line("national and state-", 20, 14),
             line("of-the-art example.", 20, 28), line("An indented paragraph.", 36, 42),
         ]) == "An international and state-of-the-art example.\n\nAn indented paragraph.")
+
+        // The middle paragraph is offset but has no facing line in the left column.
+        precondition(ReaderPDFTranslation.text(from: [
+            line("First paragraph.", 20, 0), line("Offset paragraph.", 220, 32),
+            line("Last paragraph.", 20, 64),
+        ]) == "First paragraph.\n\nOffset paragraph.\n\nLast paragraph.")
 
         let restrictedURL = directory.appending(path: "Translation Restricted.pdf")
         let settings: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",

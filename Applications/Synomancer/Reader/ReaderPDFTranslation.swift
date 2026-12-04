@@ -40,21 +40,29 @@ enum ReaderPDFTranslation {
             }
             let selected = selection.bounds(for: page)
             if pageTexts[pageIndex] == nil { pageTexts[pageIndex] = page.string.map { $0 as NSString } }
-            if let pageText = pageTexts[pageIndex], let row = displayed(selected, rotation: page.rotation) {
-                let fragments = fragments(in: selection, page: page, source: pageText, row: row)
-                if fragments.count > 1 {
-                    return fragments.map { value, bounds in
-                        Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
-                    }
-                }
+            let displayedRow = displayed(selected, rotation: page.rotation)
+            guard let row = displayedRow, let source = pageTexts[pageIndex] else {
+                return [Line(text: text, page: pageIndex, bounds: displayedRow,
+                             startsParagraph: blankBefore)]
             }
-            // A selection can start midway through a physical line. Use the line's
-            // full geometry for indentation and columns, while keeping only selected text.
+            let pieces = fragments(in: selection, page: page, source: source, row: row)
+            let selectedPieces = pieces.count > 1 ? pieces : [(text, row)]
+
+            // At a selection endpoint PDFKit can return an entire two-column row as
+            // the physical line. Borrow geometry only from the selected column.
             let at = CGPoint(x: selected.midX, y: selected.midY)
-            let fullLine = page.selectionForLine(at: at)?.bounds(for: page)
-            let bounds = fullLine.flatMap { usable($0) && $0.intersects(selected) ? $0 : nil } ?? selected
-            return [Line(text: text, page: pageIndex, bounds: displayed(bounds, rotation: page.rotation),
-                         startsParagraph: blankBefore)]
+            var physicalBounds: [CGRect] = []
+            if let full = page.selectionForLine(at: at),
+               let fullRow = displayed(full.bounds(for: page), rotation: page.rotation),
+               fullRow != row, fullRow.intersects(row) {
+                let fullPieces = fragments(in: full, page: page, source: source, row: fullRow)
+                physicalBounds = fullPieces.count > 1 ? fullPieces.map { $0.1 } : [fullRow]
+            }
+            return selectedPieces.map { value, part in
+                let center = CGPoint(x: part.midX, y: part.midY)
+                let bounds = physicalBounds.first { $0.contains(center) } ?? part
+                return Line(text: value, page: pageIndex, bounds: bounds, startsParagraph: blankBefore)
+            }
         }
         return lines.isEmpty ? textWithoutGeometry(raw) : text(from: lines)
     }
@@ -160,7 +168,7 @@ enum ReaderPDFTranslation {
 
     private static func columns(in lines: [Line]) -> [[Line]] {
         let placed = lines.compactMap { line in line.bounds.map { (line, $0) } }
-        guard placed.count == lines.count, placed.count >= 4 else { return [lines] }
+        guard placed.count == lines.count, placed.count >= 2 else { return [lines] }
         if let gutter = separatingGutter(in: placed.map { $0.1 }) {
             return [placed.filter { $0.1.midX < gutter }.map { $0.0 },
                     placed.filter { $0.1.midX > gutter }.map { $0.0 }]
@@ -178,7 +186,7 @@ enum ReaderPDFTranslation {
             }
         }
         let paired = rows.filter { $0.count >= 2 }
-        guard paired.count >= 2, let gutter = separatingGutter(in: paired.flatMap { $0.map { $0.1 } })
+        guard !paired.isEmpty, let gutter = separatingGutter(in: paired.flatMap { $0.map { $0.1 } })
         else { return [lines] }
 
         var result: [[Line]] = []
@@ -206,11 +214,21 @@ enum ReaderPDFTranslation {
         for index in 1..<rectangles.count {
             let next = rectangles[index]
             let gap = next.minX - left.maxX
-            if gap >= minimumGutter, index >= 2, rectangles.count - index >= 2 {
-                let right = rectangles[index...].reduce(CGRect.null) { $0.union($1) }
-                if min(left.maxY, right.maxY) - max(left.minY, right.minY) >= minimumGutter {
-                    return left.maxX + gap / 2
+            if gap >= minimumGutter {
+                // A short selection or translation may have only one line on one side.
+                // Require a real facing line so unrelated indented paragraphs stay in order.
+                let separatesColumns: Bool
+                if index == 1 || index == rectangles.count - 1 {
+                    let single = index == 1 ? rectangles[0] : next
+                    let opposite = index == 1 ? rectangles[index...] : rectangles[..<index]
+                    separatesColumns = opposite.contains {
+                        abs(single.midY - $0.midY) < min(single.height, $0.height) * 0.5
+                    }
+                } else {
+                    let right = rectangles[index...].reduce(CGRect.null) { $0.union($1) }
+                    separatesColumns = min(left.maxY, right.maxY) - max(left.minY, right.minY) >= minimumGutter
                 }
+                if separatesColumns { return left.maxX + gap / 2 }
             }
             left = left.union(next)
         }
