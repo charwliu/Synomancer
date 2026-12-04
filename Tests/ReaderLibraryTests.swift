@@ -3971,6 +3971,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         checkMarkdownTasks()
+        checkMarkdownFormatting()
         try checkAIAnswerSource()
         checkAIQuestionBoundaries()
         checkAIAnswerCitations()
@@ -4008,6 +4009,42 @@ struct ReaderLibraryTests {
         let original = document.sourceRanges(in: selected)
         precondition(original?.map { (source as NSString).substring(with: NSRange($0)) }.joined() == "重复 👀")
         print("Markdown tasks toggle one UTF-8 byte and preserve repeated, nested and ordered items, formulas and CRLF")
+    }
+
+    private static func checkMarkdownFormatting() {
+        let source = "甲 👀\r\n  second\r\n\r\nlast"
+        let text = source as NSString
+        let firstLines = NSRange(location: 0, length: text.range(of: "last").location)
+        let bold = ReaderMarkdownFormatting.bold.apply(to: source,
+            selections: [text.range(of: "甲 👀"), text.range(of: "second")])!
+        precondition(bold.source.utf8.elementsEqual("**甲 👀**\r\n  **second**\r\n\r\nlast".utf8))
+        precondition(ReaderMarkdownFormatting.bold.apply(to: bold.source, selections: bold.selections)?
+            .source.utf8.elementsEqual(source.utf8) == true)
+        let italic = ReaderMarkdownFormatting.italic.apply(to: source, selections: [firstLines])!
+        precondition(italic.source.utf8.elementsEqual("*甲 👀*\r\n  *second*\r\n\r\nlast".utf8))
+
+        let checklist = ReaderMarkdownFormatting.checklist.apply(to: source, selections: [firstLines])!
+        precondition(checklist.source.utf8.elementsEqual("- [ ] 甲 👀\r\n  - [ ] second\r\n\r\nlast".utf8))
+        precondition(ReaderMarkdownFormatting.checklist.apply(to: checklist.source, selections: checklist.selections)?
+            .source.utf8.elementsEqual(source.utf8) == true)
+        let numbered = ReaderMarkdownFormatting.numbers.apply(to: checklist.source, selections: checklist.selections)!
+        precondition(numbered.source.utf8.elementsEqual("1. 甲 👀\r\n  2. second\r\n\r\nlast".utf8))
+        let quoted = "> 1. 你好\r\n> 2. 再见"
+        let bullets = ReaderMarkdownFormatting.bullets.apply(to: quoted,
+            selections: [NSRange(location: 0, length: quoted.utf16.count)])!
+        precondition(bullets.source.utf8.elementsEqual("> - 你好\r\n> - 再见".utf8))
+        let blank = ReaderMarkdownFormatting.numbers.apply(to: "x\r\n", selections: [NSRange(location: 3, length: 0)])!
+        precondition(blank.source == "x\r\n1. " && blank.selections == [NSRange(location: 6, length: 0)])
+
+        let label = "附[录] e\u{0301}"
+        let selected = NSRange(location: 0, length: label.utf16.count)
+        let url = URL(string: "https://example.org/book_(2)")!
+        let link = ReaderMarkdownFormatting.link(url).apply(to: label, selections: [selected])!
+        precondition(link.source.utf8.elementsEqual("[附\\[录\\] e\u{0301}](<https://example.org/book_(2)>)".utf8))
+        precondition(ReaderMarkdownDocument(link.source).blocks.flatMap(\.runs).first?.link == url)
+        precondition(ReaderMarkdownFormatting.link(URL(string: "file:///tmp/sample")!)
+            .apply(to: label, selections: [selected]) == nil)
+        print("Markdown formatting respects UTF-16 selections, CRLF, list indentation, safe URLs and exact source bytes")
     }
 
     @MainActor

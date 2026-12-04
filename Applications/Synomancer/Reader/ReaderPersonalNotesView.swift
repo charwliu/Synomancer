@@ -898,8 +898,16 @@ fileprivate final class ReaderNoteEditing {
 }
 
 private struct ReaderNoteEditor: View {
+    private struct SourceSelection {
+        let source: String
+        let ranges: [NSRange]
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
+    @State private var sourceSelection: TextSelection?
+    @State private var linkSelection: SourceSelection?
+    @State private var linkAddress = ""
     @State private var exporting = false
     @State private var exportedNote: ReaderNoteExport?
     @State private var preparingExport = false
@@ -1020,6 +1028,16 @@ private struct ReaderNoteEditor: View {
             presenting: renamingAttachment) { attachment in
             TextField("Display Name", text: $attachmentName)
             Button("Save") { renameAttachment(attachment.id, to: attachmentName) }
+            Button("Cancel", role: .cancel) {}
+        }
+        .alert("Insert Link", isPresented: Binding(
+            get: { linkSelection != nil }, set: { if !$0 { linkSelection = nil } }),
+            presenting: linkSelection) { selection in
+            TextField("URL", text: $linkAddress)
+            Button("Insert") {
+                if let url = linkURL { applyFormat(.link(url), to: selection) }
+            }
+            .disabled(linkURL == nil)
             Button("Cancel", role: .cancel) {}
         }
         .alert("Could Not Open Citation", isPresented: Binding(
@@ -1292,6 +1310,7 @@ private struct ReaderNoteEditor: View {
 
     private var actions: some View {
         HStack {
+            if !preview { formatMenu }
             Button("Undo", systemImage: "arrow.uturn.backward") { (undoManager ?? noteUndoManager).undo() }
                 .labelStyle(.iconOnly)
                 .disabled(attaching)
@@ -1319,12 +1338,68 @@ private struct ReaderNoteEditor: View {
         }
     }
 
+    private var formatMenu: some View {
+        Menu("Markdown Formatting", systemImage: "textformat") {
+            Button("Bold", systemImage: "bold") { applyFormat(.bold, to: currentSelection) }
+            Button("Italic", systemImage: "italic") { applyFormat(.italic, to: currentSelection) }
+            Button("Insert Link", systemImage: "link") {
+                linkAddress = ""
+                linkSelection = currentSelection
+            }
+            Divider()
+            Button("Bulleted List", systemImage: "list.bullet") { applyFormat(.bullets, to: currentSelection) }
+            Button("Numbered List", systemImage: "list.number") { applyFormat(.numbers, to: currentSelection) }
+            Button("Checklist", systemImage: "checklist") { applyFormat(.checklist, to: currentSelection) }
+        }
+        .labelStyle(.iconOnly)
+        .disabled(attaching)
+    }
+
+    private var currentSelection: SourceSelection {
+        let source = editing.markdown
+        let ranges: [Range<String.Index>]
+        switch sourceSelection?.indices {
+        case .selection(let range): ranges = [range]
+        case .multiSelection(let selections): ranges = Array(selections.ranges)
+        default: ranges = [source.endIndex..<source.endIndex]
+        }
+        let view = source.utf16
+        let offsets = ranges.compactMap { range -> NSRange? in
+            guard range.lowerBound >= source.startIndex, range.upperBound <= source.endIndex,
+                  let start = range.lowerBound.samePosition(in: view),
+                  let end = range.upperBound.samePosition(in: view) else { return nil }
+            return NSRange(location: view.distance(from: view.startIndex, to: start),
+                           length: view.distance(from: start, to: end))
+        }
+        return SourceSelection(source: source, ranges: offsets)
+    }
+
+    private var linkURL: URL? {
+        let value = linkAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: value), ReaderExternalLink.isWebURL(url) else { return nil }
+        return url
+    }
+
+    private func applyFormat(_ format: ReaderMarkdownFormatting, to selection: SourceSelection) {
+        guard !preview, !attaching, selection.source.utf8.elementsEqual(editing.markdown.utf8),
+              let result = format.apply(to: selection.source, selections: selection.ranges) else { return }
+        editing.replaceMarkdown(result.source, expecting: selection.source, undoManager: undoManager ?? noteUndoManager)
+        let ranges = result.selections.compactMap { Range($0, in: result.source) }
+        if ranges.count == 1, let range = ranges.first {
+            sourceSelection = TextSelection(range: range)
+        } else if !ranges.isEmpty {
+            sourceSelection = TextSelection(ranges: RangeSet(ranges))
+        } else {
+            sourceSelection = nil
+        }
+    }
+
     @ViewBuilder
     private var noteContent: some View {
         if preview {
             notePreview
         } else {
-            TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown))
+            TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown), selection: $sourceSelection)
                 .font(.body.monospaced())
                 .scrollContentBackground(.hidden)
                 .accessibilityLabel("Markdown Source")
