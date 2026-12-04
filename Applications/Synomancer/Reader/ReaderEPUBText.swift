@@ -62,6 +62,17 @@ struct ReaderEPUBText: Sendable {
         return offset == length || !(0xdc00...0xdfff).contains((string as NSString).character(at: offset))
     }
 
+    func translationText(in range: Range<Int>) -> String {
+        guard !range.isEmpty, isScalarBoundary(range.lowerBound), isScalarBoundary(range.upperBound) else { return "" }
+        return ReaderTranslationText.text(string, paragraphs: paragraphs(in: range))
+    }
+
+    func paragraphs(in range: Range<Int>) -> [Range<Int>] {
+        paragraphs.drop(while: { $0.upperBound <= range.lowerBound })
+            .prefix(while: { $0.lowerBound < range.upperBound })
+            .map { $0.clamped(to: range) }
+    }
+
     func sourcePoint(at offset: Int, affinity: ReaderEPUBAffinity) -> ReaderEPUBPoint? {
         guard (0...length).contains(offset), !spans.isEmpty else { return nil }
         var lower = 0

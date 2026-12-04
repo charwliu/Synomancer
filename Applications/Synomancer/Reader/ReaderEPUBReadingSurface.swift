@@ -1,4 +1,5 @@
 import SwiftUI
+import Translation
 #if os(macOS)
 import AppKit
 #endif
@@ -28,6 +29,8 @@ struct ReaderEPUBReadingSurface: View {
     @State private var fixedVisible = CGRect.zero
     @State private var userScrolling = false
     @State private var expandedFormula: ReaderEPUBFormulaDetail?
+    @State private var showingTranslation = false
+    @State private var translationText = ""
     @State private var pageFrames: [PageAddress: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
     @State private var trackingDrag = false
@@ -74,6 +77,14 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         .overlay { selectionHandles }
+        .overlay(alignment: .bottom) {
+            if acceptsArrows, session.canTranslateSelection {
+                Button("Translate Selection", systemImage: "translate", action: translateSelection)
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .padding(.bottom, 12)
+            }
+        }
         .onChange(of: handleGestureActive) { _, active in
             if !active, grabbedHandle != nil {
                 Task { @MainActor in
@@ -87,6 +98,14 @@ struct ReaderEPUBReadingSurface: View {
         .onDisappear { finishDrag(cancelled: true) }
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
         .sheet(item: $expandedFormula) { $0 }
+        .translationPresentation(isPresented: $showingTranslation, text: translationText,
+                                 attachmentAnchor: .point(.bottom))
+        .onChange(of: showingTranslation) { _, visible in
+            if !visible { translationText = "" }
+        }
+        .onChange(of: acceptsArrows) { _, active in
+            if !active { showingTranslation = false }
+        }
         #if os(macOS)
         .background {
             if acceptsArrows, session.supportsSpineSelection {
@@ -106,6 +125,7 @@ struct ReaderEPUBReadingSurface: View {
         var page = ReaderEPUBPageView(layout: layout, index: index)
         if layout === session.layout {
             page.selection = session.selection
+            if acceptsArrows, session.canTranslateSelection { page.onTranslateSelection = translateSelection }
             page.rubyMatch = session.rubySearchMatch
             page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
@@ -130,6 +150,14 @@ struct ReaderEPUBReadingSurface: View {
                 }
             }
         }
+    }
+
+    private func translateSelection() {
+        guard acceptsArrows else { return }
+        let text = session.translationSelectionText()
+        guard !text.isEmpty else { return }
+        translationText = text
+        showingTranslation = true
     }
 
     #if os(iOS)

@@ -25,7 +25,7 @@ enum ReaderPDFTranslation {
 
     static func text(for selection: PDFSelection) -> String {
         guard let document = selection.pages.first?.document, !document.isLocked, document.allowsCopying else { return "" }
-        if let tagged = ReaderPDFTaggedSelection.text(for: selection, joining: append) { return tagged }
+        if let tagged = ReaderPDFTaggedSelection.text(for: selection, joining: ReaderTranslationText.append) { return tagged }
         let raw = normalizedBreaks(selection.string ?? "")
         var cursor = raw.startIndex
         var pageTexts: [Int: NSString] = [:]
@@ -275,7 +275,7 @@ enum ReaderPDFTranslation {
             if let previous, let before = previous.last, let after = block.first,
                canContinueAtBoundary(before, after), let outgoing = metrics(for: before, selected: previous),
                let incoming = metrics(for: after, selected: block), continuesAtBoundary(before, after, outgoing, incoming) {
-                append(first, to: &result[result.count - 1])
+                ReaderTranslationText.append(first, to: &result[result.count - 1])
                 result.append(contentsOf: parts.dropFirst())
             } else {
                 result.append(contentsOf: parts)
@@ -312,7 +312,7 @@ enum ReaderPDFTranslation {
     private static func continuesAtBoundary(_ before: Line, _ after: Line, _ outgoing: ColumnMetrics, _ incoming: ColumnMetrics) -> Bool {
         guard let a = before.bounds, let b = after.bounds,
               let last = before.text.last(where: \.isLetter), let first = after.text.first(where: \.isLetter),
-              isCJK(last) == isCJK(first) else { return false }
+              ReaderTranslationText.isCJK(last) == ReaderTranslationText.isCJK(first) else { return false }
         let height = max(a.height, b.height)
         let width = outgoing.width
         let tolerance = max(height * 0.8, width * 0.08)
@@ -336,7 +336,7 @@ enum ReaderPDFTranslation {
             let value = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty else { previous = nil; continue }
             if let previous, !line.startsParagraph, continues(previous, line, normalAdvance: normalAdvance) {
-                append(value, to: &result[result.count - 1])
+                ReaderTranslationText.append(value, to: &result[result.count - 1])
             } else {
                 result.append(value)
             }
@@ -423,29 +423,6 @@ enum ReaderPDFTranslation {
             left = left.union(next)
         }
         return nil
-    }
-
-    private static func append(_ next: String, to paragraph: inout String) {
-        guard let end = paragraph.last, let start = next.first else { return }
-        let continuesHyphenatedWord = (end == "-" || end == "\u{2010}" || end == "\u{2011}")
-            && paragraph.dropLast().last?.isLetter == true && start.isLetter
-        if end == "\u{00AD}" {
-            paragraph.removeLast()
-        } else if !continuesHyphenatedWord && !isCJK(end) && !isCJK(start) {
-            paragraph.append(" ")
-        }
-        paragraph.append(contentsOf: next)
-    }
-
-    private static func isCJK(_ character: Character) -> Bool {
-        guard let scalar = character.unicodeScalars.first else { return false }
-        switch scalar.value {
-        case 0x2E80...0x30FF, 0x31C0...0x31FF, 0x3400...0x9FFF, 0xAC00...0xD7AF,
-             0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF01...0xFF65, 0x20000...0x323AF:
-            return true
-        default:
-            return false
-        }
     }
 
     private static func textWithoutGeometry(_ raw: String) -> String {

@@ -27,7 +27,7 @@ sources=(
     ReaderLibrary ReaderMarkdownNotes ReaderModels
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
-    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderWebAppearance ReaderWebResources
+    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources
 )
 reader_files=()
 for source in "${sources[@]}"; do

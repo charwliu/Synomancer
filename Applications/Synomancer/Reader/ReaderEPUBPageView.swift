@@ -14,6 +14,7 @@ struct ReaderEPUBPageView: View {
     var onBlankHit: (() -> Void)?
     var onOpenFormula: ((ReaderEPUBLayout.EmbeddedFormula) -> Void)?
     var onSelection: ((Range<Int>?) -> Void)?
+    var onTranslateSelection: (() -> Void)?
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
     var tableFocus: Int?
@@ -44,6 +45,9 @@ struct ReaderEPUBPageView: View {
         ReaderEPUBPlatformPage(page: self)
             .frame(width: size.width, height: size.height)
             .accessibilityActions {
+                if let onTranslateSelection {
+                    Button("Translate Selection", action: onTranslateSelection)
+                }
                 ForEach(layout.expandableFormulas(onPage: index)) { formula in
                     Button(formula.formula.description) { onOpenFormula?(formula) }
                 }
@@ -185,6 +189,19 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             anchor = nil
             origin = nil
         }
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let point = convert(event.locationInWindow, from: nil)
+            guard let page, page.onTranslateSelection != nil, let selection = page.selection,
+                  let hit = page.textHit(point), selection.contains(hit.logicalOffset) else { return super.menu(for: event) }
+            let menu = NSMenu()
+            let translate = menu.addItem(withTitle: String(localized: "Translate Selection"),
+                                         action: #selector(translateSelection), keyEquivalent: "")
+            translate.target = self
+            return menu
+        }
+
+        @objc private func translateSelection() { page?.onTranslateSelection?() }
     }
 }
 #elseif os(iOS)

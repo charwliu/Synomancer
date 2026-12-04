@@ -2351,6 +2351,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBTranslation(in: root)
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBMixedWritingModes(in: root)
@@ -2431,6 +2432,42 @@ struct ReaderLibraryTests {
         }
     }
 
+    private static func checkNativeEPUBTranslation(in root: URL) throws {
+        let longParagraph = String(repeating: "甲说春风来了，乙说燕子归来。", count: 85)
+        let markup = """
+        <html><body>
+        <p>我们乘坐火<br/>车，又看见火车进站。</p><p>明天继续旅行。</p>
+        <p>Re-read  the<br/>book. Inter&#173;<br/>national re-<br/>writing.</p>
+        <p>\(longParagraph)</p><p>丙在记录。</p>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native Translation", chapterMarkup: markup)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let text = chapter.text
+        let source = text.string as NSString
+        let lower = source.range(of: "乘").location
+        let upper = NSMaxRange(source.range(of: "明天继续"))
+        let firstEnd = NSMaxRange(source.range(of: "进站。"))
+        precondition(text.translationText(in: lower..<firstEnd) == "乘坐火车，又看见火车进站。")
+        precondition(text.translationText(in: lower..<upper) == "乘坐火车，又看见火车进站。\n明天继续")
+        precondition(text.translationText(in: NSMaxRange(source.range(of: "进站。"))..<upper) == "明天继续")
+        let english = source.range(of: "Re-read").location..<NSMaxRange(source.range(of: "writing."))
+        precondition(text.translationText(in: english) == "Re-read the book. International re-writing.")
+        precondition(source.substring(with: NSRange(english)) == "Re-read the\nbook. Inter\u{00AD}\nnational re-\nwriting.")
+        let long = source.range(of: longParagraph)
+        let end = NSMaxRange(source.range(of: "丙在记"))
+        for columns: ReaderWebAppearance.Columns in [.single, .double] {
+            let width: CGFloat = columns == .double ? 630 : 270
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: width, height: 240), appearance: .init(columns: columns)))
+            let start = long.location + 1
+            precondition(layout.pageIndex(forLogicalOffset: start)! < layout.pageIndex(forLogicalOffset: end)!)
+            precondition(text.translationText(in: start..<end) == String(longParagraph.dropFirst()) + "\n丙在记")
+        }
+        print("Native EPUB translation kept selected paragraph boundaries across line breaks, columns and pages")
+    }
+
     private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {
         let source = root.appending(path: changed ? "Cross chapter changed" : "Cross chapter source")
         let target = source.appendingPathExtension("epub")
@@ -2486,14 +2523,19 @@ struct ReaderLibraryTests {
         precondition(picked.location.mayHaveTruncatedQuote)
         let forward = try ReaderEPUBSpineSelection.location(from: start, to: end, in: book, revision: "same-edition")!
         precondition(forward.location == picked.location)
+        let translation = "Begin selected text at the old stone bridge.\n" + middle.text.string
+            + "\nFinish selected text by the harbor."
+        precondition(picked.content.translationText == translation && forward.content.translationText == translation)
         let upToBoundary = try ReaderEPUBSpineSelection.location(from: start, to: .init(section: 2, offset: 0),
                                                                 in: book, revision: "same-edition")!
         precondition(upToBoundary.location.epubRangeEnd == nil && upToBoundary.content.fragments.map(\.section) == [0])
+        precondition(upToBoundary.content.translationText == "Begin selected text at the old stone bridge.")
         precondition(ReaderEPUBAnchor.resolve(upToBoundary.location, in: first, revision: "same-edition") == lower..<first.text.length)
         let afterBoundary = try ReaderEPUBSpineSelection.location(from: .init(section: 0, offset: first.text.length), to: end,
                                                                  in: book, revision: "same-edition")!
         precondition(afterBoundary.content.start == .init(section: 2, offset: 0))
         precondition(afterBoundary.content.fragments.map(\.section) == [2, 3])
+        precondition(afterBoundary.content.translationText == middle.text.string + "\nFinish selected text by the harbor.")
         let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(picked.location))
         let roundTrip = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "same-edition")
         precondition(roundTrip?.text == original)

@@ -35,11 +35,16 @@ struct ReaderEPUBSpineSelection {
             let range: Range<Int>
             let text: String
             let language: String?
+            let paragraphs: [Range<Int>]
         }
 
         let start: Point
         let fragments: [Fragment]
         var text: String { fragments.map(\.text).joined(separator: "\n\n") }
+        var translationText: String {
+            fragments.map { ReaderTranslationText.text($0.text, paragraphs: $0.paragraphs) }
+                .filter { !$0.isEmpty }.joined(separator: "\n")
+        }
 
         var bounds: Bounds? {
             guard let last = fragments.last else { return nil }
@@ -130,8 +135,12 @@ struct ReaderEPUBSpineSelection {
             let value = (chapter.text.string as NSString).substring(with: NSRange(range))
             size += value.utf8.count
             guard size <= ReaderEPUBArchive.resourceLimit else { throw ReaderEPUBError.resourceLimit }
+            let paragraphs = chapter.text.paragraphs(in: range).map {
+                ($0.lowerBound - range.lowerBound)..<($0.upperBound - range.lowerBound)
+            }
             fragments.append(.init(section: index, range: range, text: value,
-                                   language: chapter.elements.first { $0.name == "body" }?.language ?? publication.language))
+                                   language: chapter.elements.first { $0.name == "body" }?.language ?? publication.language,
+                                   paragraphs: paragraphs))
         }
         let canonicalStart = fragments.first.map { Point(section: $0.section, offset: $0.range.lowerBound) } ?? start
         return Resolved(start: canonicalStart, fragments: fragments)

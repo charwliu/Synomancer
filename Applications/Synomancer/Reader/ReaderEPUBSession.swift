@@ -141,8 +141,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
     var curlsPages: Bool { appearance.pageTurnEffect != .instant }
     var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
-    var supportsSpineSelection: Bool { package is ReaderEPUBPackage && !fixed }
+    var supportsSpineSelection: Bool { package != nil && !fixed }
     var draggingSpineSelection: Bool { selectionDrag != nil }
+    var canTranslateSelection: Bool { selectedLocation != nil && selectionDrag == nil && !selectionTurning }
     var selectionBounds: ReaderEPUBSpineSelection.Bounds? {
         if let drag = selectionDrag { return .init(drag.anchor, drag.focus) }
         if let selectedSpine { return selectedSpine.bounds }
@@ -879,18 +880,23 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if layout.pages.indices.contains(next) {
             setPage(next, reading: false, preservingSelection: true)
             includePageBoundary(advance: advance)
-        } else if let section = neighbor(forward: advance) {
+        } else if package is ReaderEPUBPackage, let section = neighbor(forward: advance) {
             selectionTurning = true
             enqueue { session, token in
-                defer {
-                    if session.selectionDrag?.id == drag.id {
-                        session.selectionTurning = false
-                        if session.selectionDrag?.finished == true { session.finishSpineSelection() }
-                    }
+                do {
+                    try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max), token: token,
+                                           recordHistory: false, reading: false, preservingSelection: true)
+                } catch {
+                    guard session.selectionDrag?.id == drag.id else { throw error }
+                    session.selectionTurning = false
+                    session.cancelSpineSelection()
+                    throw error
                 }
-                try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max), token: token,
-                                       recordHistory: false, reading: false, preservingSelection: true)
+                guard session.selectionDrag?.id == drag.id else { return }
+                session.selectionTurning = false
+                guard session.navigationID == token else { session.cancelSpineSelection(); return }
                 session.includePageBoundary(advance: advance)
+                if session.selectionDrag?.finished == true { session.finishSpineSelection() }
             }
         }
     }
@@ -1124,6 +1130,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if selector == selectedLocation?.selector, let selectedSpine { return selectedSpine.text }
         guard let chapter, let range = chapter.logicalRange(for: selector), !range.isEmpty else { return nil }
         return (chapter.text.string as NSString).substring(with: NSRange(range))
+    }
+
+    func translationSelectionText() -> String {
+        guard canTranslateSelection else { return "" }
+        if let selectedSpine { return selectedSpine.translationText }
+        guard let chapter, let selection else { return "" }
+        return chapter.text.translationText(in: selection)
     }
 
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes {
