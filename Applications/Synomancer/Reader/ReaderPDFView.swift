@@ -332,6 +332,7 @@ struct ReaderPDFView: View {
             if event.object as? PDFDocument === document { isSearching = false }
         }
         .onDisappear {
+            pdfView.restoreAfterLayout(nil)
             document?.cancelFindString()
             textIndex.stop()
             ocrTask?.cancel()
@@ -995,6 +996,7 @@ struct ReaderPDFView: View {
                               preferred: ReaderLocation?, recognitionPassword: String? = nil) {
         endDrawing()
         restoring = true
+        pdfView.restoreAfterLayout(nil)
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
@@ -1059,12 +1061,28 @@ struct ReaderPDFView: View {
         let index = preferred.flatMap {
             ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
         }
-        go(to: index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred))
-        pdfView.refreshFit()
-        storeCurrentPage()
-        restoring = false
-        if let index, revision?.id == book.pdfRevisionID, let displayed = displayedLocation(), displayed.pageIndex == index {
-            onPositionRestored?(displayed)
+        if preferred != nil {
+            storeCurrentPage()
+            restoring = false
+            let target = index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred)
+            // PDFKit can reset its page when it first lays out a document without a viewport.
+            pdfView.restoreAfterLayout { [weak document] in
+                guard let document, pdfView.document === document, navigationInput.lastAction == nil else { return }
+                restoring = true
+                go(to: target)
+                pdfView.refreshFit()
+                storeCurrentPage()
+                restoring = false
+                if let index, revision?.id == book.pdfRevisionID,
+                   let displayed = displayedLocation(), displayed.pageIndex == index {
+                    onPositionRestored?(displayed)
+                }
+            }
+        } else {
+            go(to: 0)
+            pdfView.refreshFit()
+            storeCurrentPage()
+            restoring = false
         }
     }
 

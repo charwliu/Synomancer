@@ -101,6 +101,8 @@ final class ReaderPDFNavigationView: PDFView {
     // PDFView implements the scale-factor delegate selector itself and forwards it to its delegate.
     private let linkDelegate = LinkDelegate()
     private var isAppNavigation = false
+    private var pendingRestore: (() -> Void)?
+    private var restoreScheduled = false
     #if os(iOS)
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
@@ -158,6 +160,28 @@ final class ReaderPDFNavigationView: PDFView {
         isAppNavigation = true
         defer { isAppNavigation = previous }
         update()
+    }
+
+    func restoreAfterLayout(_ action: (() -> Void)?) {
+        if window != nil, !bounds.isEmpty {
+            pendingRestore = nil
+            action?()
+        } else {
+            pendingRestore = action
+        }
+    }
+
+    private func scheduleRestoreIfLaidOut() {
+        guard pendingRestore != nil, !restoreScheduled, window != nil, !bounds.isEmpty else { return }
+        restoreScheduled = true
+        Task { [weak self] in
+            guard let self else { return }
+            restoreScheduled = false
+            guard window != nil, !bounds.isEmpty else { return }
+            let action = pendingRestore
+            pendingRestore = nil
+            action?()
+        }
     }
 
     func fit(_ mode: ReaderPDFFitMode) {
@@ -299,6 +323,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layout() {
         super.layout()
+        scheduleRestoreIfLaidOut()
         requestFitUpdate()
     }
     #else
@@ -306,6 +331,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        scheduleRestoreIfLaidOut()
         requestFitUpdate()
         let pinch = scrollView?.pinchGestureRecognizer
         guard observedPinch !== pinch else { return }

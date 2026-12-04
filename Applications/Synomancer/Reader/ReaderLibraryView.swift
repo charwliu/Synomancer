@@ -2,6 +2,9 @@ import CoreTransferable
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#endif
 
 private struct ReaderCollectionDrag: Codable, Transferable {
     let collectionID: String
@@ -70,6 +73,7 @@ final class ReaderLibraryPresentation {
 }
 
 struct ReaderLibraryView: View {
+    @Environment(\.scenePhase) private var scenePhase
     var onOpenChat: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
     @State private var presentation = ReaderLibraryPresentation.shared
@@ -190,7 +194,12 @@ struct ReaderLibraryView: View {
         #endif
         .onChange(of: selection) { _, value in
             if value == .library { controls.show() }
+            Task { await positionWriter.flush() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveReadingPositionsBeforeSuspension() }
+        }
+        .onDisappear { Task { await positionWriter.flush() } }
         .environment(\.readerPDFRevisionWrites, revisionWrites)
         .fileImporter(
             isPresented: $importing, allowedContentTypes: ReaderFormat.allCases.map(\.contentType),
@@ -355,6 +364,26 @@ struct ReaderLibraryView: View {
         #else
         .dropDestination(for: URL.self) { urls, _ in importDroppedFiles(urls) }
         #endif
+    }
+
+    private func saveReadingPositionsBeforeSuspension() {
+        let writer = positionWriter
+        guard writer.hasPendingWrites else { return }
+        #if os(iOS)
+        var assertion = UIBackgroundTaskIdentifier.invalid
+        let endAssertion: @MainActor @Sendable () -> Void = {
+            guard assertion != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(assertion)
+            assertion = .invalid
+        }
+        assertion = UIApplication.shared.beginBackgroundTask(withName: "Save reading positions", expirationHandler: endAssertion)
+        #endif
+        Task {
+            await writer.flush()
+            #if os(iOS)
+            endAssertion()
+            #endif
+        }
     }
 
     private func importDroppedFiles(_ urls: [URL]) -> Bool {

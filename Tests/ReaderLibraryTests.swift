@@ -1225,6 +1225,25 @@ struct ReaderLibraryTests {
         let advanced = try await library.snapshot().books.first(where: { $0.id == first.id })!
         precondition(observations == [after] && advanced.status == .reading)
         precondition(advanced.primaryPosition == current.primaryPosition)
+
+        writes.removeAll()
+        navigate(first, to: 1)
+        navigate(first, to: 4)
+        navigate(second, to: 5)
+        await writer.flush(bookID: first.id)
+        let reopening = try await ReaderLibrary(root: root).snapshot().books
+        precondition(reopening.first(where: { $0.id == first.id })?.location?.pageIndex == 4)
+        async let closingWindow: Void = writer.flush()
+        async let leavingForeground: Void = writer.flush()
+        _ = await (closingWindow, leavingForeground)
+        precondition(writes == [4, 5])
+        let persisted = try await ReaderLibrary(root: root).snapshot().books
+        precondition(persisted.first(where: { $0.id == second.id })?.location?.pageIndex == 5)
+
+        navigate(first, to: 0)
+        writer.cancelPending()
+        await writer.flush()
+        precondition(writes == [4, 5])
     }
 
     @MainActor

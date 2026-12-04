@@ -156,6 +156,8 @@ struct ReaderBookView: View {
         bookmarks = []
         loadedRevision = nil
         do {
+            await positionWriter.flush(bookID: bookID)
+            guard expected == cloud.libraryRevision, request == loadID, !Task.isCancelled else { return }
             let resolvedLibrary = try await ReaderLibrary.shared.currentLibrary()
             let snapshot = try await resolvedLibrary.snapshot()
             guard let book = snapshot.books.first(where: { $0.id == bookID && $0.removedAt == nil }) else {
