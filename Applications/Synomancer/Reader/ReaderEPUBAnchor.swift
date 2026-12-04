@@ -82,6 +82,20 @@ enum ReaderEPUBAnchor {
         return match == quote || (quote.utf16.count == legacyLimit && match.hasPrefix(quote))
     }
 
+    static func hasTextContext(_ anchor: ReaderLocation, around range: Range<Int>, in text: NSString) -> Bool {
+        let before = normalize(anchor.prefix ?? "")
+        let after = normalize(anchor.suffix ?? "")
+        if !before.isEmpty {
+            let start = max(0, range.lowerBound - max(1024, before.utf16.count))
+            if !normalize(slice(text, start..<range.lowerBound)).hasSuffix(before) { return false }
+        }
+        if !after.isEmpty {
+            let end = range.upperBound + min(text.length - range.upperBound, max(1024, after.utf16.count))
+            if !normalize(slice(text, range.upperBound..<end)).hasPrefix(after) { return false }
+        }
+        return true
+    }
+
     private static func uniqueMatch(_ quote: String, in text: String, anchor: ReaderLocation) -> Range<Int>? {
         let canonical = MappedQuote(text)
         let searchable = canonical.string as NSString

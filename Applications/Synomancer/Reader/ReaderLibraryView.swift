@@ -908,8 +908,8 @@ struct ReaderLibraryView: View {
         }
         let edition = try await snapshotLibrary.citedBookEdition(for: reference)
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        let usesWebRenderer = if case .web = reference.target.anchor { true } else { false }
-        if !edition.isCurrent || usesWebRenderer {
+        let legacyCitation = if case .web = reference.target.anchor { true } else { false }
+        if !edition.isCurrent || legacyCitation {
             citedEdition = .init(edition: edition, reference: reference, library: snapshotLibrary, account: account)
             return
         }

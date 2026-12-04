@@ -6988,6 +6988,27 @@ struct ReaderLibraryTests {
         let layout = try ReaderEPUBLayout(package: native, chapter: second,
             configuration: .init(viewport: .init(width: 410, height: 460), appearance: large))
         precondition(layout.visibleText(onPage: layout.pageIndex(forLogicalOffset: offset)!) == destination as? String)
+        let legacyRange = try await reopened.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            const page = view.renderer.getContents().find(item => item.index === 1);
+            const range = page.doc.createRange();
+            const text = page.doc.querySelector('p').firstChild;
+            range.setStart(text, 0);
+            range.setEnd(text, text.length);
+            const section = view.book.sections[page.index];
+            return { selector: view.getCFI(page.index, range), resource: String(section.id),
+                     spineID: section.spineID, quote: range.toString() };
+            """, in: nil, contentWorld: .page)
+        guard let fields = legacyRange as? [String: String], let quote = fields["quote"] else {
+            throw ReaderFailure.storage("The old MOBI6 renderer did not provide the citation range.")
+        }
+        let legacyLocation = ReaderLocation(selector: fields["selector"], resource: fields["resource"],
+                                            spineID: fields["spineID"], selectorVersion: 1,
+                                            publicationRevision: book.id, quote: quote)
+        let legacyCitation = ReaderAICitationTarget(label: "Legacy MOBI6", anchor: .web(legacyLocation), text: quote)
+        guard let cited = legacyCitation.reflowRange(in: second, revision: book.id, spineID: native.spine[1].resource.id)
+        else { throw ReaderFailure.storage("The native MOBI6 reader did not resolve the old citation.") }
+        precondition((second.text.string as NSString).substring(with: NSRange(cited)) == destination as? String)
 
         let start = ReaderEPUBSpineSelection.Point(section: 0, offset: 1)
         let end = ReaderEPUBSpineSelection.Point(section: 1, offset: "The destination".utf16.count)
@@ -7639,7 +7660,7 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkWebExcerptCitation(in root: URL, fixedLayout: Bool) async throws {
-        let paragraph = "<p id='quote'>Same <em>Café 🧾</em> across spans.</p>"
+        let paragraph = "<p id='quote'>Opening. Same <em>Café 🧾</em> across spans. Closing.</p>"
         let layout = fixedLayout ? "Fixed" : "Reflowable"
         let viewport = fixedLayout ? "<meta name='viewport' content='width=600,height=800' />" : ""
         let markup = "<html xmlns='http://www.w3.org/1999/xhtml'><head><title>Chapter</title>\(viewport)</head><body>\(paragraph)</body></html>"
@@ -7656,7 +7677,8 @@ struct ReaderLibraryTests {
             const element = doc?.getElementById('quote');
             if (!element) return false;
             const range = doc.createRange();
-            range.selectNodeContents(element);
+            range.setStart(element.firstChild, 'Opening. '.length);
+            range.setEnd(element.lastChild, ' across spans.'.length);
             const selection = doc.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
@@ -7682,6 +7704,38 @@ struct ReaderLibraryTests {
         }
         let edition = try await library.citedBookEdition(for: saved.citation)
         precondition(edition.file.fingerprint == book.id)
+
+        // Resolve the exact pre-upgrade anchor with the native chapter and native selection geometry.
+        let publication = try ReaderEPUBPackage(file: file)
+        let first = try publication.chapter(at: 0)
+        let second = try publication.chapter(at: 1)
+        let spineID = publication.spine[1].resource.id
+        let persisted = saved.citation.target
+        guard let nativeRange = persisted.reflowRange(in: second, revision: book.id, spineID: spineID) else {
+            throw ReaderFailure.storage("The native reader did not resolve the old \(layout.lowercased()) CFI.")
+        }
+        precondition((second.text.string as NSString).substring(with: NSRange(nativeRange)) == quote)
+        precondition(persisted.reflowRange(in: first, revision: book.id,
+                                          spineID: publication.spine[0].resource.id) == nil)
+        precondition(persisted.reflowRange(in: second, revision: String(repeating: "f", count: 64),
+                                          spineID: spineID) == nil)
+        precondition(persisted.reflowRange(in: second, revision: book.id, spineID: "wrong") == nil)
+
+        var damaged = anchor
+        damaged.selector = "epubcfi(/999/999)"
+        let broken = ReaderAICitationTarget(label: "Broken", anchor: .web(damaged), text: quote)
+        precondition(broken.reflowRange(in: second, revision: book.id, spineID: spineID) == nil)
+        damaged = anchor
+        damaged.prefix = "Unrelated preceding words."
+        let unrelated = ReaderAICitationTarget(label: "Wrong context", anchor: .web(damaged), text: quote)
+        precondition(unrelated.reflowRange(in: second, revision: book.id, spineID: spineID) == nil)
+        let mismatched = ReaderAICitationTarget(label: "Wrong digest", anchor: .web(anchor), text: "Changed quote.")
+        precondition(mismatched.reflowRange(in: second, revision: book.id, spineID: spineID) == nil)
+        let placed = try ReaderEPUBLayout(package: publication, chapter: second,
+                                         configuration: .init(viewport: .init(width: 600, height: 800), appearance: .init()))
+        let page = placed.pageIndex(forLogicalOffset: nativeRange.lowerBound)!
+        precondition(!placed.selectionRects(for: nativeRange, onPage: page).isEmpty)
+
         let reopened = try await openPublicationFixture(file, revision: book.id)
         let replay = try await reopened.callAsyncJavaScript("""
             const view = document.querySelector('foliate-view');
@@ -7705,7 +7759,7 @@ struct ReaderLibraryTests {
         let mismatch = try await wrongEdition.callAsyncJavaScript("return await window.reader.goToCitation(anchor, text)",
             arguments: ["anchor": encoded, "text": quote], in: nil, contentWorld: .page)
         precondition(mismatch as? Bool == false)
-        print("Web excerpts verified the \(layout.lowercased()) CFI range and highlighted the second chapter without retargeting repeated text")
+        print("Legacy excerpts verified the native \(layout.lowercased()) CFI range and highlighted the second chapter without retargeting repeated text")
     }
 
     @MainActor
@@ -8129,14 +8183,18 @@ struct ReaderLibraryTests {
         }
         let publication = try ReaderKF8ReflowPublication(file: file)
         let chapter = try publication.chapter(at: index)
+        let fingerprint = SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
         let savedMark = ReaderLocation(selector: selector, resource: path, selectorVersion: 1,
-                                       publicationRevision: "kindle", quote: quote)
-        let range = ReaderEPUBAnchor.resolve(savedMark, in: chapter, revision: "kindle")
+                                       publicationRevision: fingerprint, quote: quote)
+        let range = ReaderEPUBAnchor.resolve(savedMark, in: chapter, revision: fingerprint)
+        let citation = ReaderAICitationTarget(label: "Legacy KF8", anchor: .web(savedMark), text: quote)
+        let cited = citation.reflowRange(in: chapter, revision: fingerprint, spineID: publication.spine[index].resource.id)
+        precondition(cited != nil && cited == range, "The native KF8 reader did not resolve the old citation")
         precondition(range.map { (chapter.text.string as NSString).substring(with: NSRange($0)) } == quote)
         var savedViewport = savedMark
         savedViewport.sectionProgression = 0.5
         savedViewport.selector = nil
-        let point = ReaderEPUBAnchor.resolve(savedViewport, in: chapter, revision: "kindle")
+        let point = ReaderEPUBAnchor.resolve(savedViewport, in: chapter, revision: fingerprint)
         precondition(point?.lowerBound == range?.lowerBound && point?.isEmpty == true)
         print("Legacy WebKit KF8 bookmark and quote-only viewport restored in the native chapter")
     }

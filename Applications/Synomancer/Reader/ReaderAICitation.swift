@@ -104,13 +104,27 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
 
     func matches(_ text: String) -> Bool { digest == Self.digest(text) }
 
-    func reflowRange(in chapter: ReaderEPUBChapter, revision: String, requiringExactAnchor: Bool = false) -> Range<Int>? {
-        guard case .reflow(let location) = anchor,
-              location.publicationRevision == revision, location.resource == chapter.reference.path,
-              let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision,
-                                                   requiringExactAnchor: requiringExactAnchor),
-              !range.isEmpty,
-              matches((chapter.text.string as NSString).substring(with: NSRange(range))) else { return nil }
+    var reflowLocation: ReaderLocation? {
+        switch anchor {
+        case .reflow(let location), .web(let location): location
+        default: nil
+        }
+    }
+
+    func reflowRange(in chapter: ReaderEPUBChapter, revision: String, requiringExactAnchor: Bool = false,
+                     spineID: String? = nil) -> Range<Int>? {
+        guard let location = reflowLocation,
+              location.publicationRevision == revision, location.resource == chapter.reference.path else { return nil }
+        let legacy = if case .web = anchor { true } else { false }
+        if legacy {
+            guard isValid, let spineID, location.spineID == nil || location.spineID == spineID else { return nil }
+        }
+        guard let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision,
+                                                   requiringExactAnchor: requiringExactAnchor || legacy),
+              !range.isEmpty else { return nil }
+        let text = chapter.text.string as NSString
+        guard matches(text.substring(with: NSRange(range))),
+              !legacy || ReaderEPUBAnchor.hasTextContext(location, around: range, in: text) else { return nil }
         return range
     }
 

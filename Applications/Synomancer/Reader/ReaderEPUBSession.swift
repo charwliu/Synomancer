@@ -1291,9 +1291,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
-        guard ready, target.isValid, case .reflow(let location) = target.anchor,
-              location.publicationRevision == revision, let index = section(for: location),
-              !readOnly || location.spineID == package?.spine[index].resource.id else { return false }
+        guard ready, target.isValid, let location = target.reflowLocation, let package,
+              location.publicationRevision == revision, let index = section(for: location) else { return false }
+        let spineID = package.spine[index].resource.id
+        let legacy = if case .web = target.anchor { true } else { false }
+        guard legacy || !readOnly || location.spineID == spineID else { return false }
         cancelNavigation()
         let token = navigationID
         do {
@@ -1309,8 +1311,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 return true
             }
             let chapter = try await chapter(for: index)
-            guard token == navigationID, !Task.isCancelled,
-                  let range = target.reflowRange(in: chapter, revision: revision, requiringExactAnchor: readOnly) else { return false }
+            guard token == navigationID, !Task.isCancelled else { return false }
+            let resolved = await Self.readCitationRange(target, in: chapter, package: package, revision: revision,
+                                                        spineID: spineID, exact: readOnly, lease: readingLease)
+            guard let range = resolved, token == navigationID, !Task.isCancelled else { return false }
             let address = Address(section: index, offset: range.lowerBound)
             let result = try await move(to: address, chapter: chapter, token: token, recordHistory: true, reading: false)
             guard result != nil, token == navigationID, !Task.isCancelled else { return false }
@@ -1380,6 +1384,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     @concurrent
+    private static func readCitationRange(_ target: ReaderAICitationTarget, in chapter: ReaderEPUBChapter,
+                                          package: any ReaderReflowPublication, revision: String, spineID: String,
+                                          exact: Bool, lease: ReaderReadingLease?) async -> Range<Int>? {
+        withExtendedLifetime(lease) {
+            if case .web = target.anchor, chapter.fixedMarkup,
+               !ReaderEPUBLayout.supportsFixedMarkup(chapter, in: package) { return nil }
+            return target.reflowRange(in: chapter, revision: revision, requiringExactAnchor: exact, spineID: spineID)
+        }
+    }
+
+    @concurrent
     private static func readPackage(_ file: URL, format: ReaderFormat) async throws
         -> (any ReaderReflowPublication, ReaderEPUBPackage.Navigation) {
         let package: any ReaderReflowPublication
@@ -1387,6 +1402,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         case .epub: package = try ReaderEPUBPackage(file: file)
         case .mobi, .azw3:
             let book = try ReaderKindleFile(file: file)
+            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
             if book.usesKF8 { package = try ReaderKF8ReflowPublication(file: book) }
             else { package = try ReaderMOBI6Publication(file: book) }
         case .pdf: throw ReaderFailure.invalidFormat

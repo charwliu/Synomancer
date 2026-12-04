@@ -12,7 +12,7 @@ struct ReaderCitedEditionPresentation: Identifiable {
 struct ReaderCitedEditionView: View {
     private enum Content {
         case pdf(ReaderCitedPDFView, ReaderReadingLease)
-        case reflow(URL, ReaderEPUBSession)
+        case reflow(URL, ReaderEPUBSession, ReaderReadingLease)
         case web(URL, ReaderWebSession)
     }
 
@@ -45,8 +45,12 @@ struct ReaderCitedEditionView: View {
                 if let content {
                     switch content {
                     case .pdf(let view, _): view
-                    case .reflow(let file, let session):
-                        ReaderCitedReflowView(presentation: presentation, file: file, session: session)
+                    case .reflow(let file, let session, let lease):
+                        let fallback: (() -> Void)? = if case .web = presentation.reference.target.anchor {
+                            { openLegacyRenderer(file, replacing: session, lease: lease) }
+                        } else { nil }
+                        ReaderCitedReflowView(presentation: presentation, file: file, session: session,
+                                               legacyFallback: fallback)
                     case .web(let file, let session):
                         ReaderCitedReflowView(presentation: presentation, file: file, session: session)
                     }
@@ -119,14 +123,18 @@ struct ReaderCitedEditionView: View {
                 let view = try ReaderCitedPDFView(document: document, fingerprint: edition.file.fingerprint,
                                                   pages: pages, target: presentation.reference.target)
                 content = .pdf(view, lease)
-            } else if case .web = presentation.reference.target.anchor {
-                content = .web(file, ReaderWebSession(library: library, readingLease: lease, readOnly: true))
             } else {
-                content = .reflow(file, ReaderEPUBSession(library: library, readingLease: lease, readOnly: true))
+                content = .reflow(file, ReaderEPUBSession(library: library, readingLease: lease, readOnly: true), lease)
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
+    }
+
+    private func openLegacyRenderer(_ file: URL, replacing session: ReaderEPUBSession, lease: ReaderReadingLease) {
+        guard case .reflow(_, let current, _) = content, current === session,
+              presentation.account == ReaderCloudController.shared.libraryRevision else { return }
+        content = .web(file, ReaderWebSession(library: presentation.library, readingLease: lease, readOnly: true))
     }
 }
 
@@ -134,6 +142,7 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
     let presentation: ReaderCitedEditionPresentation
     let file: URL
     let session: Session
+    var legacyFallback: (() -> Void)? = nil
     @State private var verified = false
     @State private var validationFailed = false
 
@@ -152,11 +161,7 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
                 }
             }
             .task {
-                let location: ReaderLocation
-                switch presentation.reference.target.anchor {
-                case .reflow(let anchor), .web(let anchor): location = anchor
-                default: return
-                }
+                guard let location = presentation.reference.target.reflowLocation else { return }
                 let source = presentation.edition
                 let derived: ReaderDerivedEPUB?
                 if case .epub(let edition) = source.content { derived = edition }
@@ -170,9 +175,17 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
                 guard session.ready else { return }
                 let opened = await session.openAICitation(presentation.reference.target)
                 guard !Task.isCancelled else { return }
+                if !opened, let legacyFallback {
+                    legacyFallback()
+                    return
+                }
                 verified = opened
                 validationFailed = !opened
                 session.acceptsPageArrows = opened
+            }
+            .task(id: session.error) {
+                guard !Task.isCancelled, !verified, session.error != nil else { return }
+                legacyFallback?()
             }
             .onDisappear { session.stop() }
     }
