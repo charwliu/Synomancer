@@ -1,0 +1,351 @@
+import SwiftUI
+import Translation
+#if os(macOS)
+import AppKit
+private typealias PreviewFont = NSFont
+private typealias PreviewColor = NSColor
+#else
+import UIKit
+private typealias PreviewFont = UIFont
+private typealias PreviewColor = UIColor
+#endif
+
+struct ReaderMarkdownPreview: View {
+    let markdown: String
+    let speechID: UUID
+
+    @ObservedObject private var speech = SpeechSynthesizer.shared
+    @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @State private var document = ReaderMarkdownDocument("")
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var viewport = ReaderMarkdownViewport()
+    @State private var translationText = ""
+    @State private var showingTranslation = false
+    @State private var speechError: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Button("Translate Selection", systemImage: "translate") { translate(selection) }
+                    .disabled(document.validRange(selection) == nil)
+                readingMenu
+            }
+            .buttonStyle(.borderless)
+            ReaderMarkdownTextView(document: document, bodySize: bodySize, viewport: viewport,
+                                   selectionChanged: { selection = $0 }) { [displayedSource = document.source] command in
+                guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
+                perform(command)
+            }
+        }
+        .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
+            document = ReaderMarkdownDocument(markdown)
+            selection = NSRange(location: 0, length: 0)
+            showingTranslation = false
+            translationText = ""
+        }
+        .translationPresentation(isPresented: $showingTranslation, text: translationText, attachmentAnchor: .point(.top))
+        .onChange(of: showingTranslation) { _, visible in if !visible { translationText = "" } }
+        .alert("Read Aloud", isPresented: Binding(get: { speechError != nil }, set: { if !$0 { speechError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(speechError ?? "") }
+    }
+
+    private var readingMenu: some View {
+        let reading = speech.isReading(for: speechID)
+        return Menu("Read Aloud", systemImage: reading ? "speaker.wave.2.fill" : "speaker.wave.2") {
+            Button("Read from Here") { read(from: document.validRange(selection)?.lowerBound ?? viewport.firstVisible?() ?? 0) }
+            Button("Read Selection") { readSelection(selection) }
+                .disabled(document.validRange(selection) == nil)
+            if reading {
+                Divider()
+                if speech.isReaderPaused {
+                    Button("Resume") { speech.continueReading(for: speechID) }
+                } else {
+                    Button("Pause") { speech.pauseReading(for: speechID) }
+                }
+                Button("Stop Reading") { speech.stopReading(for: speechID) }
+            }
+        }
+    }
+
+    private func perform(_ command: ReaderMarkdownCommand) {
+        switch command {
+        case .translate(let range): translate(range)
+        case .readSelection(let range): readSelection(range)
+        case .readFromHere(let offset): read(from: offset)
+        }
+    }
+
+    private func translate(_ range: NSRange) {
+        let value = document.translation(in: range)
+        guard !value.isEmpty else { return }
+        translationText = value
+        showingTranslation = true
+    }
+
+    private func readSelection(_ range: NSRange) {
+        guard let range = document.validRange(range) else { return }
+        read(from: range.lowerBound, to: range.upperBound)
+    }
+
+    private func read(from start: Int, to end: Int? = nil) {
+        let empty = String(localized: "There is no readable text at this position.")
+        do {
+            try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: {
+                speechError = empty
+            }, onInterrupted: {
+                speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            })
+        } catch { speechError = error.localizedDescription }
+    }
+}
+
+private enum ReaderMarkdownCommand {
+    case translate(NSRange), readSelection(NSRange), readFromHere(Int)
+}
+
+@MainActor
+private final class ReaderMarkdownViewport {
+    var firstVisible: (() -> Int?)?
+}
+
+@MainActor
+private struct ReaderMarkdownTextView {
+    let document: ReaderMarkdownDocument
+    let bodySize: CGFloat
+    let viewport: ReaderMarkdownViewport
+    let selectionChanged: (NSRange) -> Void
+    let perform: (ReaderMarkdownCommand) -> Void
+
+    private func renderedText() -> NSAttributedString {
+        let result = NSMutableAttributedString(string: document.text)
+        #if os(macOS)
+        let foreground = PreviewColor.labelColor
+        #else
+        let foreground = PreviewColor.label
+        #endif
+        for block in document.blocks {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.paragraphSpacing = 7
+            if block.quoted { paragraph.headIndent = 16; paragraph.firstLineHeadIndent = 16 }
+            let size: CGFloat
+            let weight: PreviewFont.Weight
+            let code: Bool
+            switch block.kind {
+            case .header(let level):
+                size = bodySize * (level == 1 ? 1.55 : level == 2 ? 1.3 : 1.15)
+                weight = .semibold
+                code = false
+                paragraph.paragraphSpacingBefore = 6
+            case .codeBlock:
+                size = bodySize * 0.9
+                weight = .regular
+                code = true
+            default:
+                size = bodySize
+                weight = block.kind == .tableHeaderRow ? .semibold : .regular
+                code = false
+            }
+            result.addAttributes([.font: font(size: size, weight: weight, code: code, italic: false),
+                                  .foregroundColor: foreground,
+                                  .paragraphStyle: paragraph], range: NSRange(block.displayRange))
+            for run in block.runs {
+                let range = NSRange(run.range)
+                let emphatic = run.style.contains(.emphasized)
+                let strong: PreviewFont.Weight = run.style.contains(.stronglyEmphasized) ? .semibold : weight
+                result.addAttribute(.font, value: font(size: size, weight: strong, code: code || run.style.contains(.code),
+                                                       italic: emphatic), range: range)
+                if run.style.contains(.strikethrough) {
+                    result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+                }
+                if let link = run.link, ReaderExternalLink.isWebURL(link) {
+                    result.addAttribute(.link, value: link, range: range)
+                }
+            }
+        }
+        return result
+    }
+
+    private func font(size: CGFloat, weight: PreviewFont.Weight, code: Bool, italic: Bool) -> PreviewFont {
+        let native = code ? PreviewFont.monospacedSystemFont(ofSize: size, weight: weight) : .systemFont(ofSize: size, weight: weight)
+        guard italic else { return native }
+        #if os(macOS)
+        return NSFontManager.shared.convert(native, toHaveTrait: .italicFontMask)
+        #else
+        let descriptor = native.fontDescriptor
+        return PreviewFont(descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic)) ?? descriptor,
+                           size: size)
+        #endif
+    }
+}
+
+#if os(macOS)
+extension ReaderMarkdownTextView: NSViewRepresentable {
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var settings: ReaderMarkdownTextView?
+        var source: Data?
+        var size: CGFloat?
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            if let view = notification.object as? NSTextView { settings?.selectionChanged(view.selectedRange()) }
+        }
+    }
+
+    final class TextView: NSTextView {
+        var perform: ((ReaderMarkdownCommand) -> Void)?
+
+        override func menu(for event: NSEvent) -> NSMenu? {
+            let position = convert(event.locationInWindow, from: nil)
+            let range = selectedRange()
+            let menu = super.menu(for: event) ?? NSMenu()
+            guard let character = character(at: position) else { return menu.items.isEmpty ? nil : menu }
+            let inside = NSLocationInRange(character, range)
+            if inside {
+                for item in menu.items where ReaderPDFTranslation.isSystemTranslationTitle(item.title) { menu.removeItem(item) }
+                add(String(localized: "Translate Selection"), .translate(range), to: menu)
+                add(String(localized: "Read Selection"), .readSelection(range), to: menu)
+            }
+            add(String(localized: "Read from Here"), .readFromHere(inside ? range.location : character), to: menu)
+            return menu
+        }
+
+        private func character(at point: CGPoint) -> Int? {
+            guard let layoutManager, let textContainer else { return nil }
+            let local = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
+            let offset = layoutManager.characterIndex(for: local, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+            let source = string as NSString
+            guard offset != NSNotFound else { return nil }
+            for candidate in [offset, offset - 1] where (0..<source.length).contains(candidate) {
+                let cluster = source.rangeOfComposedCharacterSequence(at: candidate)
+                let glyphs = layoutManager.glyphRange(forCharacterRange: cluster, actualCharacterRange: nil)
+                if layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer).contains(local) { return cluster.location }
+            }
+            return nil
+        }
+
+        private func add(_ title: String, _ command: ReaderMarkdownCommand, to menu: NSMenu) {
+            let item = menu.addItem(withTitle: title, action: #selector(runCommand(_:)), keyEquivalent: "")
+            item.target = self
+            let action: () -> Void = { [perform] in perform?(command) }
+            item.representedObject = action
+        }
+
+        @objc private func runCommand(_ item: NSMenuItem) {
+            (item.representedObject as? () -> Void)?()
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        let view = TextView(frame: .zero)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.isVerticallyResizable = true
+        view.autoresizingMask = [.width]
+        view.maxSize = CGSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.textContainer?.widthTracksTextView = true
+        view.delegate = context.coordinator
+        scroll.documentView = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? TextView else { return }
+        let coordinator = context.coordinator
+        coordinator.settings = self
+        view.perform = perform
+        viewport.firstVisible = { [weak view] in
+            guard let view else { return nil }
+            let rect = view.visibleRect
+            return view.characterIndexForInsertion(at: CGPoint(x: rect.minX, y: rect.minY + view.textContainerInset.height))
+        }
+        let source = Data(document.source.utf8)
+        let sameSource = coordinator.source == source
+        guard !sameSource || coordinator.size != bodySize else { return }
+        coordinator.source = source
+        coordinator.size = bodySize
+        let selection = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
+        view.delegate = nil
+        view.textStorage?.setAttributedString(renderedText())
+        view.setSelectedRange(selection)
+        view.delegate = coordinator
+    }
+}
+#else
+extension ReaderMarkdownTextView: UIViewRepresentable {
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var settings: ReaderMarkdownTextView?
+        var source: Data?
+        var size: CGFloat?
+
+        func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged(textView.selectedRange) }
+
+        func textView(_ textView: UITextView, editMenuForTextInRanges ranges: [NSValue],
+                      suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let settings, ranges.count == 1, let range = ranges.first?.rangeValue,
+                  let selection = settings.document.validRange(range) else { return nil }
+            let commands = [
+                UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
+                    settings.perform(.translate(range))
+                },
+                UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) { _ in
+                    settings.perform(.readSelection(range))
+                },
+                UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) { _ in
+                    settings.perform(.readFromHere(selection.lowerBound))
+                }
+            ]
+            return UIMenu(children: withoutSystemTranslation(suggestedActions) + commands)
+        }
+
+        private func withoutSystemTranslation(_ actions: [UIMenuElement]) -> [UIMenuElement] {
+            actions.compactMap { action in
+                if ReaderPDFTranslation.isSystemTranslationTitle(action.title) { return nil }
+                if let menu = action as? UIMenu {
+                    let children = withoutSystemTranslation(menu.children)
+                    return children.isEmpty ? nil : menu.replacingChildren(children)
+                }
+                return action
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UITextView {
+        let view = UITextView()
+        view.isEditable = false
+        view.isSelectable = true
+        view.backgroundColor = .clear
+        view.delegate = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UITextView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.settings = self
+        viewport.firstVisible = { [weak view] in
+            guard let view else { return nil }
+            let point = CGPoint(x: view.contentOffset.x + view.textContainerInset.left,
+                                y: view.contentOffset.y + view.textContainerInset.top)
+            guard let position = view.closestPosition(to: point) else { return nil }
+            return view.offset(from: view.beginningOfDocument, to: position)
+        }
+        let source = Data(document.source.utf8)
+        let sameSource = coordinator.source == source
+        guard !sameSource || coordinator.size != bodySize else { return }
+        coordinator.source = source
+        coordinator.size = bodySize
+        let selection = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
+        view.delegate = nil
+        view.attributedText = renderedText()
+        view.selectedRange = selection
+        view.delegate = coordinator
+    }
+}
+#endif

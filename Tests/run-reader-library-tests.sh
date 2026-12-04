@@ -24,7 +24,7 @@ sources=(
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
     ReaderMarkupScanner
     ReaderMOBI6Markup ReaderMOBI6Publication
-    ReaderLibrary ReaderMarkdownNotes ReaderModels
+    ReaderLibrary ReaderMarkdownDocument ReaderMarkdownNotes ReaderModels
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderReadingPositionWriter
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources

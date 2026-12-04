@@ -2420,6 +2420,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBTranslation(in: root)
         try await checkNativeEPUBSpeech(in: root)
+        try await checkMarkdownPreviewReading()
         try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBVerticalLineBreaks(in: root)
         try checkNativeEPUBMixedWritingModes(in: root)
@@ -2616,6 +2617,48 @@ struct ReaderLibraryTests {
         let fromHit = try await rest.segment(after: .init(section: 1, offset: hit.lowerBound))
         precondition(fromHit?.text == "岸。")
         print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
+    }
+
+    @MainActor
+    private static func checkMarkdownPreviewReading() async throws {
+        let markdown = "# 读书会\r\n\r\n🚄甲说：Caf**e\u{0301}**[进站](https://example.org/hidden)。\r\n\r\n"
+            + "我们**乘坐**火\r\n车，又看见火车进站。\r\n\r\n明天继续旅行。\r\n\r\n"
+            + "Re-read **the**  \r\nbook.\r\n\r\nRead it again.\r\n\r\n"
+            + "```swift\r\nlet x = 1\r\nprint(x)\r\n```\r\n\r\nAfter code."
+        let document = ReaderMarkdownDocument(markdown)
+        let visible = document.text as NSString
+        precondition(document.source.utf8.elementsEqual(markdown.utf8))
+        precondition(!document.text.contains("example.org") && !document.text.contains("**")
+                     && !document.text.contains("```") && visible.hasPrefix("读书会\n🚄甲说：Cafe\u{0301}进站。"))
+        let chinese = visible.range(of: "乘").location..<NSMaxRange(visible.range(of: "明天继续"))
+        precondition(document.translation(in: NSRange(chinese)) == "乘坐火车，又看见火车进站。\n明天继续")
+        let english = visible.range(of: "Re-read").location..<NSMaxRange(visible.range(of: "Read it again."))
+        precondition(document.translation(in: NSRange(english)) == "Re-read the book.\nRead it again.")
+        let code = visible.range(of: "let x = 1\nprint(x)")
+        precondition(code.location != NSNotFound && document.translation(in: code) == "let x = 1\nprint(x)")
+        let codeAndNext = NSRange(code.location..<NSMaxRange(visible.range(of: "After code.")))
+        precondition(document.translation(in: codeAndNext) == "let x = 1\nprint(x)\nAfter code.")
+
+        let accent = visible.range(of: "e\u{0301}")
+        let throughLink = accent.location..<NSMaxRange(visible.range(of: "进"))
+        let sourceRanges = document.sourceRanges(in: NSRange(throughLink))!
+        let source = markdown as NSString
+        precondition(sourceRanges.map { source.substring(with: NSRange($0)) } == ["e\u{0301}", "进"])
+        precondition(document.characterStart(at: accent.location + 1) == accent.location)
+        let emoji = visible.range(of: "🚄")
+        let mappedEmoji = document.sourceRanges(in: NSRange(location: emoji.location + 1, length: 1))!
+        precondition(mappedEmoji.map { source.substring(with: NSRange($0)) } == ["🚄"])
+
+        let selected = document.narration(from: throughLink.lowerBound, to: throughLink.upperBound)
+        let spoken = try await selected.load(selected.position)!
+        precondition(spoken.text.utf8.elementsEqual("e\u{0301}进".utf8) && spoken.end.offset == throughLink.upperBound)
+        let exhausted = try await selected.load(spoken.end)
+        precondition(exhausted == nil)
+        let continuation = document.narration(from: accent.location)
+        let first = try await continuation.load(continuation.position)!
+        let next = try await continuation.load(first.end)!
+        precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
+        print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
     }
 
     private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {
