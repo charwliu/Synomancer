@@ -14,15 +14,12 @@ import AppIntents
 @main
 struct SynomancerApp: App {
     @State private var appStore = AppStore.shared
-    @Environment(\.scenePhase) private var scenePhase
 #if os(macOS)
+    @Environment(\.scenePhase) private var scenePhase
     @NSApplicationDelegateAdaptor(PanelManager.self) var panelManager
     @Environment(\.openWindow) private var openWindow
 #elseif os(iOS)
     @UIApplicationDelegateAdaptor(ReaderApplicationDelegate.self) private var applicationDelegate
-    @State private var showingLibrary = false
-    @State private var showingChat = false
-    @State private var queuedBooks: [ReaderImportSource] = []
 #endif
     
     var body: some Scene {
@@ -67,32 +64,7 @@ struct SynomancerApp: App {
 
 #elseif os(iOS)
         WindowGroup {
-            Group {
-                if UIDevice.current.userInterfaceIdiom == .pad {
-                    ReaderLibraryView(onOpenChat: { showingChat = true })
-                        .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
-                            ApplicationEntry()
-                                .safeAreaInset(edge: .top, spacing: 0) {
-                                    HStack {
-                                        Button("Library", systemImage: "chevron.left") { showingChat = false }
-                                        Spacer()
-                                    }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 8)
-                                }
-                        }
-                } else {
-                    ApplicationEntry()
-                        .fullScreenCover(isPresented: $showingLibrary) {
-                            ReaderLibraryView(onClose: { showingLibrary = false })
-                        }
-                }
-            }
-            .onOpenURL(perform: openBookInLibrary)
-            .task {
-                await LocalChatAPIServer.shared.restore()
-            }
-            .onChange(of: scenePhase, refreshReaderWhenActive)
+            ReaderWorkspaceScene()
         }
         .commands { ReaderCommands() }
 #endif
@@ -111,35 +83,72 @@ struct SynomancerApp: App {
 #endif
     }
 
+    #if os(macOS)
     private func refreshReaderWhenActive(_ previous: ScenePhase, _ phase: ScenePhase) {
         if phase == .active { ReaderCloudController.shared.requestSync() }
     }
 
     private func openBookInLibrary(_ url: URL) {
-        #if os(macOS)
         if ReaderLibraryPresentation.shared.enqueue(url) { openWindow(id: "reader-library") }
-        #elseif os(iOS)
+    }
+    #endif
+}
+
+#if os(iOS)
+private struct ReaderWorkspaceScene: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var presentation = ReaderLibraryPresentation()
+    @State private var showingLibrary = false
+    @State private var showingChat = false
+    @State private var queuedBooks: [ReaderImportSource] = []
+
+    var body: some View {
+        Group {
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                ReaderLibraryView(onOpenChat: { showingChat = true }, presentation: presentation)
+                    .fullScreenCover(isPresented: $showingChat, onDismiss: enqueueQueuedBooks) {
+                        ApplicationEntry()
+                            .safeAreaInset(edge: .top, spacing: 0) {
+                                HStack {
+                                    Button("Library", systemImage: "chevron.left") { showingChat = false }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                            }
+                    }
+            } else {
+                ApplicationEntry()
+                    .fullScreenCover(isPresented: $showingLibrary) {
+                        ReaderLibraryView(onClose: { showingLibrary = false }, presentation: presentation)
+                    }
+            }
+        }
+        .onOpenURL(perform: openBookInLibrary)
+        .task { await LocalChatAPIServer.shared.restore() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { ReaderCloudController.shared.requestSync() }
+        }
+    }
+
+    private func openBookInLibrary(_ url: URL) {
         if showingChat || !queuedBooks.isEmpty {
             guard ReaderLibraryPresentation.canImport(url) else { return }
             if !queuedBooks.contains(where: { $0.url == url }) {
                 queuedBooks.append(ReaderImportSource(url))
             }
             showingChat = false
-        } else if ReaderLibraryPresentation.shared.enqueue(url), UIDevice.current.userInterfaceIdiom != .pad {
+        } else if presentation.enqueue(url), UIDevice.current.userInterfaceIdiom != .pad {
             showingLibrary = true
         }
-        #endif
     }
 
-    #if os(iOS)
     private func enqueueQueuedBooks() {
-        for source in queuedBooks { ReaderLibraryPresentation.shared.enqueue(source) }
+        for source in queuedBooks { presentation.enqueue(source) }
         queuedBooks.removeAll()
     }
-    #endif
 }
 
-#if os(iOS)
 private final class ReaderApplicationDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {

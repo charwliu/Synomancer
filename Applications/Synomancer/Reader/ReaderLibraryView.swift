@@ -91,7 +91,7 @@ struct ReaderLibraryView: View {
     @Environment(\.scenePhase) private var scenePhase
     var onOpenChat: (() -> Void)? = nil
     var onClose: (() -> Void)? = nil
-    @State private var presentation = ReaderLibraryPresentation.shared
+    var presentation = ReaderLibraryPresentation.shared
     @State private var cloud = ReaderCloudController.shared
     @State private var editingEditions: ReaderBook?
     @State private var editionSwitch: (bookID: String, request: UUID)?
