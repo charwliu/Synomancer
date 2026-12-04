@@ -110,6 +110,7 @@ struct ReaderLibraryTests {
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
         try checkPDFTranslation(in: temporary)
+        try checkPDFChineseWords(in: temporary)
         try checkPDFTaggedTranslation(in: temporary)
         try checkPDFSpeech(in: temporary)
         try checkPDFActionPolicy(source: first)
@@ -535,6 +536,19 @@ struct ReaderLibraryTests {
         _ = try await library.savePDFRecognitionResult(recognized, key: .init(fingerprint: scan.id, target: target, profile: profile),
                                                        for: scan.generation)
         let reopenedCache = try await library.cachedPDFRecognition(scan.id, profile: profile)
+        let chinese = try ReaderPDFRecognition.recognize(source: scanFile, target: target, profile: ReaderPDFRecognition.profile(for: []))
+        let scanBytes = try Data(contentsOf: scanFile)
+        let searchable = try ReaderPDFTextLayer.write(into: scanBytes, lines: [0: chinese])
+        let searchablePDF = PDFDocument(data: searchable)!
+        let searchablePage = searchablePDF.page(at: 0)!
+        let chineseSource = searchablePage.string! as NSString
+        let term = chineseSource.range(of: "书库")
+        precondition(term.location != NSNotFound, "OCR fixture returned \(chineseSource)")
+        let glyph = searchablePage.selection(for: NSRange(location: term.location + 1, length: 1))!.bounds(for: searchablePage)
+        let word = ReaderPDFWordSelection.chineseWord(at: CGPoint(x: glyph.midX, y: glyph.midY), on: searchablePage)
+        precondition(word?.text == "书库", "Word selection in exported OCR text layer")
+        let unchangedScan = try Data(contentsOf: scanFile)
+        precondition(unchangedScan == scanBytes)
         let originalIDs = [pageID]
         let loader = ReaderPDFSearchPages(file: scanFile)
         let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
@@ -1438,6 +1452,66 @@ struct ReaderLibraryTests {
         print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
     }
 
+    private static func checkPDFChineseWords(in directory: URL) throws {
+        var box = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let font = CTFontCreateWithName("PingFang SC" as CFString, 20, nil)
+        func document(_ name: String, protected: Bool = false) -> PDFDocument {
+            let url = directory.appending(path: "\(name).pdf")
+            let password: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",
+                                            kCGPDFContextUserPassword: "fixture-user",
+                                            kCGPDFContextAccessPermissions: 0]
+            let context = CGContext(url as CFURL, mediaBox: &box, protected ? password as CFDictionary : nil)!
+            context.beginPDFPage(nil)
+            for (line, x, y) in [
+                ("我们乘坐火车，又看见火", 40.0, 540.0), ("车进站。", 40, 515),
+                ("三名研究生物色導師。", 450, 540), ("他們研究生物多樣性。", 450, 460),
+                ("她梳理頭髮。", 40, 440),
+            ] {
+                context.textPosition = CGPoint(x: x, y: y)
+                let text = NSAttributedString(string: line, attributes: [
+                    NSAttributedString.Key(kCTFontAttributeName as String): font
+                ])
+                CTLineDraw(CTLineCreateWithAttributedString(text), context)
+            }
+            context.endPDFPage()
+            context.closePDF()
+            return PDFDocument(url: url)!
+        }
+        func hit(_ phrase: String, offset: Int, page: PDFPage, backwards: Bool = false) -> (CGPoint, NSRange) {
+            let source = page.string! as NSString
+            let range = source.range(of: phrase, options: backwards ? .backwards : [])
+            precondition(range.location != NSNotFound)
+            let glyph = source.rangeOfComposedCharacterSequence(at: range.location + offset)
+            let box = page.selection(for: glyph)!.bounds(for: page)
+            return (CGPoint(x: box.midX, y: box.midY), glyph)
+        }
+        let original = document("Chinese Word Selection")
+        let page = original.page(at: 0)!
+        let left = hit("火", offset: 0, page: page, backwards: true)
+        let right = hit("车进站", offset: 0, page: page)
+        for point in [left.0, right.0] {
+            let word = ReaderPDFWordSelection.chineseWord(at: point, on: page)!
+            precondition(word.text == "火车", "Expected wrapped second word, received \(word.text)")
+            let ranges = (0..<word.selection.numberOfTextRanges(on: page)).map { word.selection.range(at: $0, on: page) }
+            precondition(ranges.contains(where: { NSLocationInRange(left.1.location, $0) }))
+            precondition(ranges.contains(where: { NSLocationInRange(right.1.location, $0) }))
+            let first = hit("火车", offset: 0, page: page)
+            precondition(!ranges.contains(where: { NSLocationInRange(first.1.location, $0) }))
+            precondition(word.matches(word.selection.copy() as? PDFSelection))
+        }
+        for (phrase, offset, expected) in [("三名研究生物色導師", 4, "研究生"),
+                                          ("他們研究生物多樣性", 4, "生物"), ("她梳理頭髮", 4, "頭髮")] {
+            let glyph = hit(phrase, offset: offset, page: page)
+            let word = ReaderPDFWordSelection.chineseWord(at: glyph.0, on: page)
+            precondition(word?.text == expected, "Expected \(expected) in \(phrase), got \(word?.text ?? "none")")
+        }
+        precondition(ReaderPDFWordSelection.chineseWord(at: CGPoint(x: 380, y: 522), on: page) == nil)
+        let restricted = document("Restricted Chinese Word Selection", protected: true)
+        precondition(restricted.unlock(withPassword: "fixture-user") && !restricted.allowsCopying)
+        precondition(ReaderPDFWordSelection.chineseWord(at: left.0, on: restricted.page(at: 0)!) == nil)
+        print("PDF Chinese word selection preserved wrapped glyphs, distinct columns and copying permissions")
+    }
+
     private static func checkPDFTaggedTranslation(in directory: URL) throws {
         func stream(_ text: String) -> String { "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream" }
         let firstPage = """
@@ -1465,6 +1539,8 @@ struct ReaderLibraryTests {
         precondition(ReaderPDFTranslation.text(for: full) == "The author placed the continuation on another page.\nRead the caption separately.")
         precondition(full.string == original && original?.contains("Archived document") == true)
         let author = (document.page(at: 0)!.string! as NSString).range(of: "author placed").location
+        let taggedParagraph = ReaderPDFTaggedSelection.paragraph(for: full, page: 0, offset: author)!
+        precondition(taggedParagraph.map(\.page) == [0, 1])
         let narrated = ReaderPDFTaggedSelection.content(for: full, startingAt: (0, author), joining: ReaderTranslationText.append)
         precondition(narrated?.text == "author placed the continuation on another page.\nRead the caption separately.")
 

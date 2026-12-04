@@ -136,6 +136,9 @@ final class ReaderPDFNavigationView: PDFView {
     var translateSelection: (() -> Void)?
     var readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     var addSelectionToNote: (() -> Void)?
+    var selectsReaderWords = false
+    private var readerWord: ReaderPDFWordSelection?
+    private var holdsReaderWord = false
     private(set) var fitMode: ReaderPDFFitMode?
     private var fitNeedsUpdate = false
     private(set) var isFitting = false
@@ -166,6 +169,55 @@ final class ReaderPDFNavigationView: PDFView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         delegate = linkDelegate
+    }
+
+    var selectedReaderWord: String? {
+        guard let document, !document.isLocked, document.allowsCopying,
+              let readerWord, readerWord.matches(currentSelection) else { return nil }
+        return readerWord.text
+    }
+
+    private var wordNeedingMenuOverride: String? {
+        guard let word = selectedReaderWord, currentSelection?.string != word else { return nil }
+        return word
+    }
+
+    private func isLookupTitle(_ title: String) -> Bool {
+        ["Look Up", "查询", "查詢", "查找", "調べる"].contains { title.hasPrefix($0) }
+    }
+
+    func selectReaderWord(at point: CGPoint, holding: Bool = false) -> Bool {
+        guard selectsReaderWords, !isInMarkupMode, let page = page(for: point, nearest: false) else { return false }
+        let location = convert(point, to: page)
+        if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
+            return false
+        }
+        guard let word = ReaderPDFWordSelection.chineseWord(at: location, on: page) else { return false }
+        readerWord = word
+        holdsReaderWord = holding
+        setCurrentSelection(word.selection, animate: false)
+        return true
+    }
+
+    func releaseReaderWord() { holdsReaderWord = false }
+
+    func updateReaderWord() {
+        guard let readerWord, !readerWord.matches(currentSelection) else { return }
+        if holdsReaderWord, selectsReaderWords, readerWord.selection.pages.first?.document === document {
+            setCurrentSelection(readerWord.selection, animate: false)
+        } else {
+            self.readerWord = nil
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        guard let word = selectedReaderWord else { super.copy(sender); return }
+        #if os(macOS)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(word, forType: .string)
+        #else
+        UIPasteboard.general.string = word
+        #endif
     }
 
     func showOCRCitation(regions: [CGRect], on page: PDFPage) {
@@ -212,6 +264,16 @@ final class ReaderPDFNavigationView: PDFView {
             currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
         } else { false }
         let menu = super.menu(for: event) ?? NSMenu()
+        if inSelection, let word = wordNeedingMenuOverride {
+            if let item = menu.items.first(where: { isLookupTitle($0.title) }) {
+                item.title = String(localized: "Look Up “\(word)”")
+                item.target = self
+                item.action = #selector(lookUpReaderWord)
+            }
+            if let item = menu.items.first(where: { $0.action == #selector(copy(_:)) }) {
+                item.target = self
+            }
+        }
         if inSelection, addSelectionToNote != nil {
             let item = menu.addItem(withTitle: String(localized: "Add to Note"), action: #selector(saveSelectionToNote), keyEquivalent: "")
             item.target = self
@@ -241,12 +303,33 @@ final class ReaderPDFNavigationView: PDFView {
     @objc private func performReadingAction(_ item: NSMenuItem) {
         if let origin = item.representedObject as? ReaderPDFSpeech.Origin { readAloud?(origin) }
     }
+
+    @objc private func lookUpReaderWord() {
+        guard let word = selectedReaderWord, let selection = currentSelection, let page = selection.pages.first else { return }
+        let bounds = convert(selection.bounds(for: page), from: page).intersection(self.bounds)
+        guard !bounds.isNull, !bounds.isEmpty else { return }
+        showDefinition(for: NSAttributedString(string: word), at: CGPoint(x: bounds.minX, y: bounds.midY))
+    }
     #elseif os(iOS)
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
         guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
               currentSelection?.string?.isEmpty == false else { return }
+        if wordNeedingMenuOverride != nil {
+            builder.replaceChildren(ofMenu: .standardEdit) { children in
+                children.map { element in
+                    guard let command = element as? UICommand, command.action == #selector(UIResponderStandardEditActions.copy(_:))
+                    else { return element }
+                    return UIAction(title: command.title, image: command.image) { [weak self] _ in self?.copy(nil) }
+                }
+            }
+        }
         builder.replaceChildren(ofMenu: .lookup) { children in
-            var updated = children.map { element in
+            var updated = children.map { element -> UIMenuElement in
+                if let word = self.wordNeedingMenuOverride, self.isLookupTitle(element.title) {
+                    return UIAction(title: String(localized: "Look Up “\(word)”"), image: element.image) { [weak self] _ in
+                        self?.lookUpReaderWord()
+                    }
+                }
                 guard self.offersSelectionTranslation, let command = element as? UICommand,
                       ReaderPDFTranslation.isSystemTranslationTitle(command.title) else { return element }
                 let action = UIAction(title: command.title, image: command.image) { [weak self] _ in
@@ -269,6 +352,18 @@ final class ReaderPDFNavigationView: PDFView {
                 })
             }
             return updated
+        }
+    }
+
+    private func lookUpReaderWord() {
+        guard let word = selectedReaderWord else { return }
+        var responder = next
+        while let current = responder {
+            if let controller = current as? UIViewController {
+                controller.present(UIReferenceLibraryViewController(term: word), animated: true)
+                return
+            }
+            responder = current.next
         }
     }
     #endif

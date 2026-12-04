@@ -19,12 +19,59 @@ enum ReaderPDFTaggedSelection {
         let order: Int
     }
 
+    private struct OrderedPiece {
+        let reference: Reference
+        let page: Int
+        let piece: Piece
+    }
+
+    static func paragraph(for selection: PDFSelection, page: Int, offset: Int) -> [(page: Int, range: Range<Int>)]? {
+        guard let pieces = orderedPieces(for: selection),
+              let hit = pieces.first(where: { $0.page == page && $0.piece.range.contains(offset) }) else { return nil }
+        return pieces.filter { $0.reference.paragraph == hit.reference.paragraph }
+            .map { ($0.page, $0.piece.range) }
+    }
+
     static func text(for selection: PDFSelection, joining join: (String, inout String) -> Void) -> String? {
         content(for: selection, joining: join)?.text
     }
 
     static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
                         joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
+        guard let ordered = orderedPieces(for: selection) else { return nil }
+        var result: [String] = []
+        var first: (page: Int, offset: Int)?
+        var previous: OrderedPiece?
+        for current in ordered {
+            let piece = current.piece
+            var raw = piece.text
+            var offset = piece.range.lowerBound
+            if first == nil, let start {
+                guard current.page == start.page, piece.range.contains(start.offset) else { continue }
+                raw = (raw as NSString).substring(from: start.offset - offset)
+                offset = start.offset
+            }
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if first == nil { first = (current.page, offset) }
+            if let previous, previous.reference.paragraph == current.reference.paragraph {
+                let adjacent = previous.reference.key.page == current.reference.key.page
+                    && previous.piece.range.upperBound == piece.range.lowerBound && abs(previous.piece.baseline - piece.baseline) < 1
+                if adjacent, previous.piece.text.last?.isWhitespace == false, piece.text.first?.isWhitespace == false {
+                    result[result.count - 1].append(text)
+                } else {
+                    join(text, &result[result.count - 1])
+                }
+            } else {
+                result.append(text)
+            }
+            previous = current
+        }
+        guard let first else { return nil }
+        return (result.joined(separator: "\n"), first)
+    }
+
+    private static func orderedPieces(for selection: PDFSelection) -> [OrderedPiece]? {
         let pages = selection.pages
         guard let pdf = pages.first?.document, let document = pdf.documentRef, let catalog = document.catalog,
               let root = dictionary(catalog, "StructTreeRoot") else { return nil }
@@ -70,39 +117,15 @@ enum ReaderPDFTaggedSelection {
                 }
             }
         }
-        var result: [String] = []
-        var first: (page: Int, offset: Int)?
-        var previous: (key: Key, paragraph: Int, piece: Piece)?
+        var result: [OrderedPiece] = []
         for reference in tree.references {
             guard let pieces = byKey.removeValue(forKey: reference.key), let page = pageIndices[reference.key.page] else { continue }
             for piece in pieces.sorted(by: { ($0.order, $0.range.lowerBound) < ($1.order, $1.range.lowerBound) }) {
-                var raw = piece.text
-                var offset = piece.range.lowerBound
-                if first == nil, let start {
-                    guard page == start.page, piece.range.contains(start.offset) else { continue }
-                    raw = (raw as NSString).substring(from: start.offset - offset)
-                    offset = start.offset
-                }
-                let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty else { continue }
-                if first == nil { first = (page, offset) }
-                if let previous, previous.paragraph == reference.paragraph {
-                    let adjacent = previous.key.page == reference.key.page && previous.piece.range.upperBound == piece.range.lowerBound
-                        && abs(previous.piece.baseline - piece.baseline) < 1
-                    if adjacent, previous.piece.text.last?.isWhitespace == false, piece.text.first?.isWhitespace == false {
-                        result[result.count - 1].append(text)
-                    } else {
-                        join(text, &result[result.count - 1])
-                    }
-                } else {
-                    result.append(text)
-                }
-                previous = (reference.key, reference.paragraph, piece)
+                result.append(OrderedPiece(reference: reference, page: page, piece: piece))
             }
         }
         // Incomplete mappings must not omit selected characters or reorder only part of a selection.
-        guard byKey.isEmpty, let first else { return nil }
-        return (result.joined(separator: "\n"), first)
+        return byKey.isEmpty ? result : nil
     }
 
     private static func offset(for anchor: TextAnchors.Anchor, on page: PDFPage, source: NSString) -> Int? {

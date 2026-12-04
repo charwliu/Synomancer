@@ -338,6 +338,7 @@ struct ReaderPDFView: View {
             pdfView.updateOCRCitation()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
+            pdfView.updateReaderWord()
             selectedText = !(pdfView.currentSelection?.string?.isEmpty ?? true)
             if selectedText { pdfView.clearOCRCitation() }
         }
@@ -478,6 +479,7 @@ struct ReaderPDFView: View {
     #endif
 
     private var platformPDFView: ReaderPDFPlatformView {
+        let selectsReaderWords = isTabActive && canExtractText && drawTool == nil && !choosingOCRRegion
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
         let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
             { readPDF($0) }
@@ -494,7 +496,8 @@ struct ReaderPDFView: View {
         #if os(macOS)
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     selectsReaderWords: selectsReaderWords && pane?.isReading != false, toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
         }
@@ -507,7 +510,8 @@ struct ReaderPDFView: View {
         }
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
-                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection, toggleControls: toggleControls,
+                                     translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     selectsReaderWords: selectsReaderWords, toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
                                      didNavigate: canUsePageArrows ? { navigationInput.lastAction = .now } : nil)
@@ -558,7 +562,7 @@ struct ReaderPDFView: View {
 
     private func translateSelection() {
         guard isTabActive, canExtractText, let selection = pdfView.currentSelection else { return }
-        let text = ReaderPDFTranslation.text(for: selection)
+        let text = pdfView.selectedReaderWord ?? ReaderPDFTranslation.text(for: selection)
         guard !text.isEmpty else { return }
         translationAnchor = selectionAnchor(for: selection)
         selectedTranslationText = text
@@ -2327,6 +2331,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let addSelectionToNote: (() -> Void)?
+    let selectsReaderWords: Bool
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
@@ -2354,16 +2359,30 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.toggleControls = toggleControls
             self.turnWithArrow = turnWithArrow
             self.showsPageEdgeControls = showsPageEdgeControls
-            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil {
+            if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords {
                 stop()
             } else if monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                                       .scrollWheel, .keyDown, .magnify]) { [weak self] event in
                     if let self, self.handleArrow(event) { return nil }
                     self?.receive(event)
+                    if let self, self.handleWord(event) { return nil }
                     return event
                 }
             }
+        }
+
+        private func handleWord(_ event: NSEvent) -> Bool {
+            guard event.type == .leftMouseDown, event.clickCount == 2,
+                  event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                  let view, let window = view.window, event.window === window, !view.isHiddenOrHasHiddenAncestor
+            else { return false }
+            let point = view.convert(event.locationInWindow, from: nil)
+            guard view.bounds.contains(point),
+                  !showsPageEdgeControls || !ReaderPageEdgeControls.contains(point, in: view.bounds),
+                  let parent = view.superview, let hit = view.hitTest(parent.convert(event.locationInWindow, from: nil)),
+                  !(hit is NSTextView), !(hit is NSControl), !(hit is NSScroller) else { return false }
+            return view.selectReaderWord(at: point)
         }
 
         private func handleArrow(_ event: NSEvent) -> Bool {
@@ -2458,6 +2477,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.translateSelection = translateSelection
         view.readAloud = readAloud
         view.addSelectionToNote = addSelectionToNote
+        view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
                                    turnWithArrow: turnWithArrow)
@@ -2469,6 +2489,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.translateSelection = nil
         view.readAloud = nil
         view.addSelectionToNote = nil
+        view.selectsReaderWords = false
         coordinator.stop()
     }
 }
@@ -2621,6 +2642,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let addSelectionToNote: (() -> Void)?
+    let selectsReaderWords: Bool
     let toggleControls: (() -> Void)?
     let pencilOverlay: ReaderPDFPencilOverlay
     let pencilColor: ReaderPDFMark.Color
@@ -2631,9 +2653,11 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let tap = UITapGestureRecognizer()
         let pan = UIPanGestureRecognizer()
+        let wordPress = UILongPressGestureRecognizer()
         var toggleControls: (() -> Void)?
         var didNavigate: (() -> Void)?
         weak var surface: ReaderPageKeySurface?
+        private var wordOrigin: CGPoint?
 
         override init() {
             super.init()
@@ -2644,6 +2668,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             pan.delegate = self
             pan.maximumNumberOfTouches = 1
             pan.cancelsTouchesInView = false
+            wordPress.addTarget(self, action: #selector(didPressWord))
+            wordPress.delegate = self
+            wordPress.cancelsTouchesInView = false
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
@@ -2651,6 +2678,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             if gestureRecognizer === tap {
                 guard toggleControls != nil, view.canToggleReadingControls(at: touch.location(in: view)) else { return false }
             }
+            if gestureRecognizer === wordPress, (view as? ReaderPDFNavigationView)?.selectsReaderWords != true { return false }
             var target = touch.view
             while let node = target, node !== view {
                 if node is UIControl || node is UITextView { return false }
@@ -2674,6 +2702,23 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             toggleControls?()
         }
 
+        @objc private func didPressWord() {
+            guard let view = wordPress.view as? ReaderPDFNavigationView else { return }
+            let point = wordPress.location(in: view)
+            switch wordPress.state {
+            case .began:
+                if view.selectReaderWord(at: point, holding: true) { wordOrigin = point }
+            case .changed:
+                if let wordOrigin, hypot(point.x - wordOrigin.x, point.y - wordOrigin.y) > wordPress.allowableMovement {
+                    view.releaseReaderWord()
+                }
+            case .cancelled, .ended, .failed:
+                view.releaseReaderWord()
+                wordOrigin = nil
+            default: break
+            }
+        }
+
         @objc private func didPan() {
             if pan.state == .began || pan.state == .changed || pan.state == .ended { didNavigate?() }
         }
@@ -2686,6 +2731,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         context.coordinator.surface = controller.surface
         view.addGestureRecognizer(context.coordinator.tap)
         view.addGestureRecognizer(context.coordinator.pan)
+        view.addGestureRecognizer(context.coordinator.wordPress)
         return controller
     }
 
@@ -2695,10 +2741,12 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.translateSelection = translateSelection
         view.readAloud = readAloud
         view.addSelectionToNote = addSelectionToNote
+        view.selectsReaderWords = selectsReaderWords
         pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
         context.coordinator.didNavigate = didNavigate
         context.coordinator.pan.isEnabled = didNavigate != nil
+        context.coordinator.wordPress.isEnabled = selectsReaderWords
         controller.surface.configure(turnWithArrow)
     }
 
@@ -2710,8 +2758,10 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.translateSelection = nil
         view.readAloud = nil
         view.addSelectionToNote = nil
+        view.selectsReaderWords = false
         view.removeGestureRecognizer(coordinator.tap)
         view.removeGestureRecognizer(coordinator.pan)
+        view.removeGestureRecognizer(coordinator.wordPress)
         (view.pageOverlayViewProvider as? ReaderPDFPencilOverlay)?.configure(in: view, color: .black, onStroke: nil)
     }
 }

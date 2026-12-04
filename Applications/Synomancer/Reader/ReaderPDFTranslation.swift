@@ -272,6 +272,26 @@ enum ReaderPDFTranslation {
         return columns(in: rendered).flatMap(paragraphLines).map { $0.compactMap(\.recognition) }
     }
 
+    static func readingParagraphs(_ lines: [Line]) -> [[Line]] {
+        var result: [[Line]] = []
+        var previous: [Line]?
+        for column in columns(in: lines) {
+            let paragraphs = paragraphLines(column)
+            if let previous, let before = previous.last, let after = column.first, let first = paragraphs.first,
+               canContinueAtBoundary(before, after), let a = before.bounds, let b = after.bounds,
+               let outgoing = ColumnMetrics(lines: previous, matching: a.height),
+               let incoming = ColumnMetrics(lines: column, matching: b.height),
+               continuesAtBoundary(before, after, outgoing, incoming), !result.isEmpty {
+                result[result.count - 1].append(contentsOf: first)
+                result.append(contentsOf: paragraphs.dropFirst())
+            } else {
+                result.append(contentsOf: paragraphs)
+            }
+            previous = column
+        }
+        return result
+    }
+
     static func text(from lines: [Line], pageLines: ((Int) -> [Line])? = nil) -> String {
         let pages = Dictionary(grouping: lines, by: \.page)
         var pageColumns: [Int: [[Line]]] = [:]
