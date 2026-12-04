@@ -92,10 +92,12 @@ private typealias ReaderPDFOCRHighlightHost = UIView
 @MainActor
 private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
     private var regions: [CGRect] = []
+    private var selecting = false
 
-    func setRegions(_ regions: [CGRect]) {
-        guard self.regions != regions else { return }
+    func setRegions(_ regions: [CGRect], selecting: Bool) {
+        guard self.regions != regions || self.selecting != selecting else { return }
         self.regions = regions
+        self.selecting = selecting
         #if os(macOS)
         needsDisplay = true
         #else
@@ -113,8 +115,12 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
         #else
         guard let context = UIGraphicsGetCurrentContext() else { return }
         #endif
-        context.setFillColor(CGColor(red: 1, green: 0.77, blue: 0.12, alpha: 0.23))
-        context.setStrokeColor(CGColor(red: 0.8, green: 0.55, blue: 0, alpha: 0.9))
+        let fill = selecting ? CGColor(red: 0.15, green: 0.51, blue: 0.94, alpha: 0.24)
+            : CGColor(red: 1, green: 0.77, blue: 0.12, alpha: 0.23)
+        let stroke = selecting ? CGColor(red: 0.05, green: 0.39, blue: 0.85, alpha: 0.9)
+            : CGColor(red: 0.8, green: 0.55, blue: 0, alpha: 0.9)
+        context.setFillColor(fill)
+        context.setStrokeColor(stroke)
         for rect in regions {
             context.fill(rect)
             context.stroke(rect, width: 1)
@@ -124,6 +130,8 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
+    typealias RecognizedWordCompletion = @MainActor (ReaderPDFOCRWordSelection?) -> Void
+    typealias RecognizedWordFinder = @MainActor (PDFPage, CGPoint, @escaping RecognizedWordCompletion) -> Bool
     private final class LinkDelegate: NSObject, PDFViewDelegate {
         nonisolated func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
             guard let view = sender as? ReaderPDFNavigationView, Thread.isMainThread else { return }
@@ -136,7 +144,12 @@ final class ReaderPDFNavigationView: PDFView {
     var translateSelection: (() -> Void)?
     var readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     var addSelectionToNote: (() -> Void)?
-    var selectsReaderWords = false
+    var canFindRecognizedWord: ((PDFPage, CGPoint) -> Bool)?
+    var findRecognizedWord: RecognizedWordFinder?
+    var highlightRecognizedWord: (() -> Void)?
+    var selectsReaderWords = false {
+        didSet { if !selectsReaderWords { clearRecognizedWord() } }
+    }
     private var readerWord: ReaderPDFWordSelection?
     private var holdsReaderWord = false
     private(set) var fitMode: ReaderPDFFitMode?
@@ -148,6 +161,8 @@ final class ReaderPDFNavigationView: PDFView {
     private var pendingRestore: (() -> Void)?
     private var restoreScheduled = false
     private var ocrCitation: (page: PDFPage, regions: [CGRect])?
+    private var recognizedWord: (page: PDFPage, word: ReaderPDFOCRWordSelection)?
+    private var recognizedWordRequest: UUID?
     private lazy var ocrHighlightView: ReaderPDFOCRHighlightView = {
         let overlay = ReaderPDFOCRHighlightView(frame: .zero)
         #if os(iOS)
@@ -159,6 +174,7 @@ final class ReaderPDFNavigationView: PDFView {
     #if os(iOS)
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
+    private lazy var recognizedWordMenu = UIEditMenuInteraction(delegate: self)
     #endif
 
     override init(frame: CGRect) {
@@ -172,13 +188,20 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     var selectedReaderWord: String? {
+        if let selectedRecognizedWord { return selectedRecognizedWord.word.text }
         guard let document, !document.isLocked, document.allowsCopying,
               let readerWord, readerWord.matches(currentSelection) else { return nil }
         return readerWord.text
     }
 
+    var selectedRecognizedWord: (page: PDFPage, word: ReaderPDFOCRWordSelection)? {
+        guard let document, !document.isLocked, document.allowsCopying,
+              let recognizedWord, recognizedWord.page.document === document else { return nil }
+        return recognizedWord
+    }
+
     private var wordNeedingMenuOverride: String? {
-        guard let word = selectedReaderWord, currentSelection?.string != word else { return nil }
+        guard selectedRecognizedWord == nil, let word = selectedReaderWord, currentSelection?.string != word else { return nil }
         return word
     }
 
@@ -187,21 +210,84 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func selectReaderWord(at point: CGPoint, holding: Bool = false) -> Bool {
+        clearRecognizedWord()
         guard selectsReaderWords, !isInMarkupMode, let page = page(for: point, nearest: false) else { return false }
         let location = convert(point, to: page)
         if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
             return false
         }
-        guard let word = ReaderPDFWordSelection.chineseWord(at: location, on: page) else { return false }
-        readerWord = word
+        if canFindRecognizedWord?(page, location) == true, requestRecognizedWord(on: page, at: location, holding: holding) {
+            return true
+        }
+        if let word = ReaderPDFWordSelection.chineseWord(at: location, on: page) {
+            readerWord = word
+            holdsReaderWord = holding
+            setCurrentSelection(word.selection, animate: false)
+            return true
+        }
+        return false
+    }
+
+    func canSelectRecognizedWord(at point: CGPoint) -> Bool {
+        guard selectsReaderWords, !isInMarkupMode, let document, !document.isLocked, document.allowsCopying,
+              let page = page(for: point, nearest: false) else { return false }
+        let location = convert(point, to: page)
+        if let annotation = page.annotation(at: location), annotation.type == "Link" || annotation.type == "Widget" {
+            return false
+        }
+        return canFindRecognizedWord?(page, location) == true
+    }
+
+    private func requestRecognizedWord(on page: PDFPage, at location: CGPoint, holding: Bool) -> Bool {
+        guard let document, !document.isLocked, document.allowsCopying, let findRecognizedWord else { return false }
+        let request = UUID()
+        recognizedWordRequest = request
         holdsReaderWord = holding
-        setCurrentSelection(word.selection, animate: false)
-        return true
+        let accepted = findRecognizedWord(page, location) { [weak self, weak page] word in
+            guard let self, recognizedWordRequest == request else { return }
+            recognizedWordRequest = nil
+            guard let page, page.document === self.document, selectsReaderWords,
+                  currentPage === page || visiblePages.contains(where: { $0 === page }), let word else { return }
+            readerWord = nil
+            clearSelection()
+            ocrCitation = nil
+            recognizedWord = (page, word)
+            updateOCRCitation()
+            NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
+            #if os(iOS)
+            if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
+            let point = convert(location, from: page)
+            recognizedWordMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+            #endif
+        }
+        if !accepted {
+            recognizedWordRequest = nil
+            holdsReaderWord = false
+        }
+        return accepted
+    }
+
+    func clearRecognizedWord() {
+        recognizedWordRequest = nil
+        guard recognizedWord != nil else { return }
+        recognizedWord = nil
+        #if os(iOS)
+        recognizedWordMenu.dismissMenu()
+        #endif
+        updateOCRCitation()
+        NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
     }
 
     func releaseReaderWord() { holdsReaderWord = false }
 
     func updateReaderWord() {
+        if currentSelection?.string?.isEmpty == false {
+            if holdsReaderWord, selectedRecognizedWord != nil {
+                clearSelection()
+                return
+            }
+            if recognizedWordRequest == nil || !holdsReaderWord { clearRecognizedWord() }
+        }
         guard let readerWord, !readerWord.matches(currentSelection) else { return }
         if holdsReaderWord, selectsReaderWords, readerWord.selection.pages.first?.document === document {
             setCurrentSelection(readerWord.selection, animate: false)
@@ -221,6 +307,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func showOCRCitation(regions: [CGRect], on page: PDFPage) {
+        clearRecognizedWord()
         ocrCitation = (page, regions)
         updateOCRCitation()
     }
@@ -228,12 +315,17 @@ final class ReaderPDFNavigationView: PDFView {
     func clearOCRCitation() {
         guard ocrCitation != nil else { return }
         ocrCitation = nil
-        ocrHighlightView.removeFromSuperview()
+        updateOCRCitation()
     }
 
     func updateOCRCitation() {
-        guard let ocrCitation, let host = documentView, ocrCitation.page.document === document else { return }
-        let rects = ocrCitation.regions.map { host.convert(convert($0, from: ocrCitation.page), from: self) }
+        let active = selectedRecognizedWord
+        let highlight = active.map { ($0.page, $0.word.regions) } ?? ocrCitation
+        guard let (page, regions) = highlight, let host = documentView, page.document === document else {
+            ocrHighlightView.removeFromSuperview()
+            return
+        }
+        let rects = regions.map { host.convert(convert($0, from: page), from: self) }
         let frame = rects.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1)
         guard !frame.isEmpty, !frame.isInfinite else { return }
         let overlay = ocrHighlightView
@@ -246,12 +338,13 @@ final class ReaderPDFNavigationView: PDFView {
             host.addSubview(overlay)
             #endif
         }
-        overlay.setRegions(rects.map { overlay.convert($0, from: host) })
+        overlay.setRegions(rects.map { overlay.convert($0, from: host) }, selecting: active != nil)
     }
 
     private var offersSelectionTranslation: Bool {
-        guard translateSelection != nil, let document, !document.isLocked, document.allowsCopying,
-              let text = currentSelection?.string else { return false }
+        guard translateSelection != nil, let document, !document.isLocked, document.allowsCopying else { return false }
+        if selectedRecognizedWord != nil { return true }
+        guard let text = currentSelection?.string else { return false }
         return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -260,6 +353,24 @@ final class ReaderPDFNavigationView: PDFView {
         let point = convert(event.locationInWindow, from: nil)
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
+        if let active = selectedRecognizedWord, active.page === page,
+           let pagePoint, active.word.regions.contains(where: { $0.contains(pagePoint) }) {
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            func add(_ title: String, action: Selector) {
+                menu.addItem(withTitle: title, action: action, keyEquivalent: "").target = self
+            }
+            add(String(localized: "Copy"), action: #selector(copy(_:)))
+            add(String(localized: "Look Up"), action: #selector(lookUpReaderWord))
+            if offersSelectionTranslation { add(String(localized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
+            if highlightRecognizedWord != nil { add(String(localized: "Highlight"), action: #selector(markRecognizedWord)) }
+            if addSelectionToNote != nil { add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote)) }
+            if readAloud != nil {
+                addReadingAction(String(localized: "Read Selection"), origin: .selection, to: menu)
+                addReadingAction(String(localized: "Read from Here"), origin: .fromSelection, to: menu)
+            }
+            return menu
+        }
         let inSelection = if let page, let pagePoint {
             currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(pagePoint) } == true
         } else { false }
@@ -305,8 +416,16 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     @objc private func lookUpReaderWord() {
-        guard let word = selectedReaderWord, let selection = currentSelection, let page = selection.pages.first else { return }
-        let bounds = convert(selection.bounds(for: page), from: page).intersection(self.bounds)
+        guard let word = selectedReaderWord else { return }
+        let rect: CGRect
+        if let active = selectedRecognizedWord {
+            rect = convert(active.word.regions.first ?? .null, from: active.page)
+        } else if let selection = currentSelection, let page = selection.pages.first {
+            rect = convert(selection.bounds(for: page), from: page)
+        } else {
+            return
+        }
+        let bounds = rect.intersection(self.bounds)
         guard !bounds.isNull, !bounds.isEmpty else { return }
         showDefinition(for: NSAttributedString(string: word), at: CGPoint(x: bounds.minX, y: bounds.midY))
     }
@@ -373,6 +492,9 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     @objc private func saveSelectionToNote() { addSelectionToNote?() }
+    @objc private func markRecognizedWord() {
+        if selectedRecognizedWord != nil { highlightRecognizedWord?() }
+    }
 
     func prepareNavigation(_ update: () -> Void) {
         let previous = isAppNavigation
@@ -606,6 +728,51 @@ final class ReaderPDFNavigationView: PDFView {
         return true
     }
 }
+
+#if os(iOS)
+extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate {
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                             suggestedActions: [UIMenuElement]) -> UIMenu? {
+        guard selectedRecognizedWord != nil else { return nil }
+        var actions: [UIMenuElement] = [
+            UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
+            UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
+                [weak self] _ in self?.lookUpReaderWord()
+            },
+        ]
+        if offersSelectionTranslation {
+            actions.append(UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) {
+                [weak self] _ in self?.translateSelectedPDFText()
+            })
+        }
+        if highlightRecognizedWord != nil {
+            actions.append(UIAction(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter")) {
+                [weak self] _ in self?.markRecognizedWord()
+            })
+        }
+        if addSelectionToNote != nil {
+            actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
+                [weak self] _ in self?.saveSelectionToNote()
+            })
+        }
+        if readAloud != nil {
+            actions.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
+                [weak self] _ in self?.readAloud?(.selection)
+            })
+            actions.append(UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) {
+                [weak self] _ in self?.readAloud?(.fromSelection)
+            })
+        }
+        return UIMenu(children: actions)
+    }
+
+    func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        guard let active = selectedRecognizedWord else { return .null }
+        let rect = active.word.regions.reduce(CGRect.null) { $0.union($1) }
+        return convert(rect, from: active.page).intersection(bounds)
+    }
+}
+#endif
 
 struct ReaderPDFPageJumpView: View {
     let labels: [String?]

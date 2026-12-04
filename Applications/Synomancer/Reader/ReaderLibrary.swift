@@ -1057,7 +1057,14 @@ actor ReaderLibrary {
         let database = try store()
         return try database.transaction {
             guard try canDownload(generation) else { throw ReaderFailure.missingBook }
-            if let existing = try database.pdfRecognitionResult(key) { return existing }
+            if let existing = try database.pdfRecognitionResult(key) {
+                let upgraded = ReaderPDFRecognition.merge(existing, adding: lines, includingNewLines: false)
+                if upgraded != existing {
+                    try Task.checkCancellation()
+                    try database.writePDFRecognitionResult(upgraded, key: key)
+                }
+                return upgraded
+            }
             try migrateLegacyPDFRecognition(key.fingerprint, database: database)
             try Task.checkCancellation()
             try database.writePDFRecognitionResult(lines, key: key)

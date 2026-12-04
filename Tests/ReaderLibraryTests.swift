@@ -538,6 +538,32 @@ struct ReaderLibraryTests {
         let reopenedCache = try await library.cachedPDFRecognition(scan.id, profile: profile)
         let chinese = try ReaderPDFRecognition.recognize(source: scanFile, target: target, profile: ReaderPDFRecognition.profile(for: []))
         let scanBytes = try Data(contentsOf: scanFile)
+        let scanPage = PDFDocument(data: scanBytes)!
+        precondition(scanPage.page(at: 0)?.numberOfCharacters == 0)
+        let scanLine = chinese.first { $0.text.contains("书库") }!
+        let sourceTerm = (scanLine.text as NSString).range(of: "书库")
+        let glyphs = scanLine.glyphs!.filter { NSIntersectionRange(NSRange($0.range), sourceTerm).length > 0 }
+        precondition(glyphs.count == 2)
+        for glyph in glyphs {
+            let point = CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY)
+            let selected = ReaderPDFOCRWordSelection.word(at: point, in: chinese, rotation: 0)
+            precondition(selected?.text == "书库" && selected?.startOffset == sourceTerm.location)
+            precondition(selected?.regions == [glyphs.reduce(CGRect.null) { $0.union($1.bounds) }])
+        }
+        var legacy = scanLine
+        legacy.id = UUID()
+        legacy.glyphs = nil
+        let upgraded = ReaderPDFRecognition.merge([legacy], adding: [scanLine])
+        precondition(upgraded.count == 1 && upgraded.first?.id == legacy.id && upgraded.first?.glyphs == scanLine.glyphs)
+        let defaultProfile = ReaderPDFRecognition.profile(for: [])
+        let legacyKey = ReaderPDFRecognitionCacheKey(fingerprint: scan.id, target: target, profile: defaultProfile)
+        let existing = try await library.savePDFRecognitionResult([legacy], key: legacyKey, for: scan.generation)
+        precondition(existing == [legacy])
+        let liveUpgrade = try await library.savePDFRecognitionResult(chinese, key: legacyKey, for: scan.generation)
+        let persistedUpgrade = try await library.cachedPDFRecognitionResult(legacyKey, for: scan.generation)
+        precondition(liveUpgrade == upgraded && persistedUpgrade == upgraded)
+        let reused = try JSONDecoder().decode(ReaderPDFRecognizedLine.self, from: JSONEncoder().encode(scanLine))
+        precondition(reused == scanLine)
         let searchable = try ReaderPDFTextLayer.write(into: scanBytes, lines: [0: chinese])
         let searchablePDF = PDFDocument(data: searchable)!
         let searchablePage = searchablePDF.page(at: 0)!
@@ -549,6 +575,7 @@ struct ReaderLibraryTests {
         precondition(word?.text == "书库", "Word selection in exported OCR text layer")
         let unchangedScan = try Data(contentsOf: scanFile)
         precondition(unchangedScan == scanBytes)
+        print("OCR Chinese word selection retained Vision glyph ranges on the unchanged original scan and in the searchable export")
         let originalIDs = [pageID]
         let loader = ReaderPDFSearchPages(file: scanFile)
         let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
@@ -1449,6 +1476,10 @@ struct ReaderLibraryTests {
         let fromOCR = try passage(ReaderPDFSpeech(document: document, recognition: recognition,
                                                    selection: nil, origin: .point(page: 0, point: CGPoint(x: 334, y: 598))))
         precondition(fromOCR == "右二。下一页。", fromOCR)
+        let recognized = recognition[0]!.last!
+        let fromRecognizedWord = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
+                                                               origin: .recognized(page: 0, line: recognized.id, offset: 1)))
+        precondition(fromRecognizedWord == "二。下一页。", fromRecognizedWord)
         print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
     }
 

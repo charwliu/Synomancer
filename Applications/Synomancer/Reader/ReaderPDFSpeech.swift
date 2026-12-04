@@ -8,12 +8,14 @@ final class ReaderPDFSpeech {
         case fromSelection
         case point(page: Int, point: CGPoint)
         case visible(page: Int, rect: CGRect)
+        case recognized(page: Int, line: UUID, offset: Int)
     }
 
     private enum Start {
         case offset(Int)
         case point(CGPoint)
         case visible(CGRect)
+        case recognized(line: UUID, offset: Int)
     }
 
     typealias Position = SpeechReadingStream.Position
@@ -51,6 +53,10 @@ final class ReaderPDFSpeech {
             self.selection = nil
             self.firstPage = page
             self.start = .visible(rect)
+        case .recognized(let page, let line, let offset):
+            self.selection = nil
+            self.firstPage = page
+            self.start = .recognized(line: line, offset: offset)
         }
         guard (0..<document.pageCount).contains(firstPage) else { return nil }
     }
@@ -74,7 +80,12 @@ final class ReaderPDFSpeech {
                 paragraphs = text.split(whereSeparator: \.isNewline).map(String.init)
                 cachedPage = (index, paragraphs)
             }
-            if paragraphs.isEmpty, index == firstPage, case .point? = start { return nil }
+            if paragraphs.isEmpty, index == firstPage {
+                switch start {
+                case .point?, .recognized?: return nil
+                default: break
+                }
+            }
             let next = index == position.section ? position.offset : 0
             guard paragraphs.indices.contains(next) else { continue }
             return Segment(text: paragraphs[next], language: nil, start: .init(section: index, offset: next),
@@ -106,7 +117,7 @@ final class ReaderPDFSpeech {
         let ocr: [Line] = ReaderPDFRecognition.merge([], adding: recognition[index] ?? []).compactMap { line in
             guard !ReaderPDFRecognition.hasNativeText(line.text, in: line.bounds, on: page),
                   let bounds = ReaderPDFTranslation.displayed(line.bounds, rotation: page.rotation) else { return nil }
-            return Line(text: line.text, page: index, bounds: bounds)
+            return Line(text: line.text, page: index, bounds: bounds, recognition: line)
         }
         let all = (native + ocr).sorted {
             ($0.bounds?.midY ?? 0, $0.bounds?.midX ?? 0) < ($1.bounds?.midY ?? 0, $1.bounds?.midX ?? 0)
@@ -115,6 +126,7 @@ final class ReaderPDFSpeech {
         let source = (page.string ?? "") as NSString
         var first: Int?
         var offset: Int?
+        var recognizedOffset: Int?
         if index == firstPage, let start {
             switch start {
             case .offset(let location):
@@ -133,6 +145,11 @@ final class ReaderPDFSpeech {
                     first = ordered.firstIndex { $0.bounds?.intersects(bounds) == true }
                 }
                 if first == nil { return "" }
+            case .recognized(let line, let start):
+                guard let match = ordered.firstIndex(where: { $0.recognition?.id == line }),
+                      (0..<ordered[match].text.utf16.count).contains(start) else { return "" }
+                first = match
+                recognizedOffset = start
             }
         }
         if ocr.isEmpty, let full {
@@ -147,6 +164,8 @@ final class ReaderPDFSpeech {
         if let offset, let row = suffix.first, let range = row.sourceRange, range.contains(offset) {
             suffix[0] = Line(text: source.substring(with: NSRange(offset..<range.upperBound)), page: index,
                              bounds: row.bounds, sourceRange: offset..<range.upperBound)
+        } else if let recognizedOffset, let row = suffix.first {
+            suffix[0] = Line(text: (row.text as NSString).substring(from: recognizedOffset), page: row.page, bounds: row.bounds)
         }
         return ReaderPDFTranslation.text(from: suffix, pageLines: { _ in all })
     }

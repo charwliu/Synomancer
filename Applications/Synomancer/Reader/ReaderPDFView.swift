@@ -103,6 +103,7 @@ struct ReaderPDFView: View {
     @AppStorage("readerPDFRecognitionLanguages") private var recognitionLanguages = ""
     @Environment(\.locale) private var locale
     @State private var recognizedPages: [String: [ReaderPDFRecognizedLine]] = [:]
+    @State private var recognizedWordWork: (id: UUID, task: Task<Void, Never>)?
     @State private var latestRecognition: [Int: [ReaderPDFRecognizedLine]] = [:]
     @State private var searchPages: ReaderPDFSearchPages?
     @State private var privateRecognition: Task<ReaderPDFSessionRecognition, Error>?
@@ -339,7 +340,7 @@ struct ReaderPDFView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             pdfView.updateReaderWord()
-            selectedText = !(pdfView.currentSelection?.string?.isEmpty ?? true)
+            selectedText = pdfView.selectedRecognizedWord != nil || pdfView.currentSelection?.string?.isEmpty == false
             if selectedText { pdfView.clearOCRCitation() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFMarksChanged)) { event in
@@ -360,6 +361,8 @@ struct ReaderPDFView: View {
             if event.object as? PDFDocument === document { isSearching = false }
         }
         .onDisappear {
+            recognizedWordWork?.task.cancel()
+            recognizedWordWork = nil
             pdfView.restoreAfterLayout(nil)
             speech.stopReading(for: speechID)
             document?.cancelFindString()
@@ -480,6 +483,11 @@ struct ReaderPDFView: View {
 
     private var platformPDFView: ReaderPDFPlatformView {
         let selectsReaderWords = isTabActive && canExtractText && drawTool == nil && !choosingOCRRegion
+        let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
+            findRecognizedWord(page, point, completion)
+        }
+        let highlightWord: (() -> Void)? = selectsReaderWords && canAnnotate && !writingMarks
+            ? { markRecognizedWord(.highlight) } : nil
         let translate: (() -> Void)? = if isTabActive { { translateSelection() } } else { nil }
         let readAloud: ((ReaderPDFSpeech.Origin) -> Void)? = if isTabActive && canExtractText {
             { readPDF($0) }
@@ -497,6 +505,8 @@ struct ReaderPDFView: View {
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
+                                     highlightRecognizedWord: highlightWord,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false, toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
@@ -511,6 +521,8 @@ struct ReaderPDFView: View {
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
+                                     canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
+                                     highlightRecognizedWord: highlightWord,
                                      selectsReaderWords: selectsReaderWords, toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
@@ -540,7 +552,12 @@ struct ReaderPDFView: View {
             selection = nil
         }
         let draft: ReaderNoteExcerptDraft
-        if let selection, let passage = ReaderAIPDFCitation.capture(selection, in: document,
+        if mark == nil, let active = pdfView.selectedRecognizedWord, !document.isEncrypted,
+           let passage = ReaderAIPDFCitation.recognizedText([.init(text: active.word.text, regions: active.word.regions)],
+                in: document, index: document.index(for: active.page), fingerprint: documentFingerprint, pageIDs: pageIDs),
+           let target = passage.citation {
+            draft = .init(book: book, revision: revision?.id, target: target, quote: passage.text, annotationID: nil)
+        } else if let selection, let passage = ReaderAIPDFCitation.capture(selection, in: document,
                                                                     fingerprint: documentFingerprint, pageIDs: pageIDs),
            let target = passage.citation {
             draft = .init(book: book, revision: revision?.id, target: target, quote: passage.text, annotationID: mark?.id)
@@ -561,16 +578,23 @@ struct ReaderPDFView: View {
     }
 
     private func translateSelection() {
-        guard isTabActive, canExtractText, let selection = pdfView.currentSelection else { return }
-        let text = pdfView.selectedReaderWord ?? ReaderPDFTranslation.text(for: selection)
-        guard !text.isEmpty else { return }
-        translationAnchor = selectionAnchor(for: selection)
-        selectedTranslationText = text
+        guard isTabActive, canExtractText else { return }
+        if let active = pdfView.selectedRecognizedWord, let region = active.word.regions.first {
+            translationAnchor = selectionAnchor(for: region, on: active.page) ?? .top
+            selectedTranslationText = active.word.text
+        } else if let selection = pdfView.currentSelection {
+            let text = pdfView.selectedReaderWord ?? ReaderPDFTranslation.text(for: selection)
+            guard !text.isEmpty else { return }
+            translationAnchor = selectionAnchor(for: selection)
+            selectedTranslationText = text
+        } else {
+            return
+        }
         showingTranslation = true
     }
 
     private func readFromViewport() {
-        if pdfView.currentSelection?.string?.isEmpty == false {
+        if pdfView.selectedRecognizedWord != nil || pdfView.currentSelection?.string?.isEmpty == false {
             readPDF(.fromSelection)
             return
         }
@@ -579,8 +603,21 @@ struct ReaderPDFView: View {
         readPDF(.visible(page: document.index(for: page), rect: pdfView.convert(pdfView.bounds, to: page)))
     }
 
-    private func readPDF(_ origin: ReaderPDFSpeech.Origin) {
+    private func readPDF(_ requested: ReaderPDFSpeech.Origin) {
         guard isTabActive, canExtractText, let document else { return }
+        var origin = requested
+        if let active = pdfView.selectedRecognizedWord {
+            switch requested {
+            case .selection:
+                do { try speech.read([.init(text: active.word.text, language: nil)], for: speechID) }
+                catch { operationError = error.localizedDescription }
+                return
+            case .fromSelection:
+                origin = .recognized(page: document.index(for: active.page), line: active.word.startLineID,
+                                     offset: active.word.startOffset)
+            default: break
+            }
+        }
         var recognition: [Int: [ReaderPDFRecognizedLine]] = [:]
         for (index, id) in pageIDs.enumerated() { recognition[index] = recognizedPages[id] }
         let empty = String(localized: "There is no readable text at this position.")
@@ -619,19 +656,22 @@ struct ReaderPDFView: View {
     }
 
     private func selectionAnchor(for selection: PDFSelection) -> UnitPoint {
-        let viewport = pdfView.bounds
-        guard !viewport.isEmpty else { return .top }
         for page in selection.pages {
-            let rect = pdfView.convert(selection.bounds(for: page), from: page).intersection(viewport)
-            guard !rect.isNull, !rect.isEmpty else { continue }
-            #if os(macOS)
-            let y = pdfView.isFlipped ? rect.minY - viewport.minY : viewport.maxY - rect.maxY
-            #else
-            let y = rect.minY - viewport.minY
-            #endif
-            return UnitPoint(x: (rect.midX - viewport.minX) / viewport.width, y: y / viewport.height)
+            if let anchor = selectionAnchor(for: selection.bounds(for: page), on: page) { return anchor }
         }
         return .top
+    }
+
+    private func selectionAnchor(for region: CGRect, on page: PDFPage) -> UnitPoint? {
+        let viewport = pdfView.bounds
+        let rect = pdfView.convert(region, from: page).intersection(viewport)
+        guard !viewport.isEmpty, !rect.isNull, !rect.isEmpty else { return nil }
+        #if os(macOS)
+        let y = pdfView.isFlipped ? rect.minY - viewport.minY : viewport.maxY - rect.maxY
+        #else
+        let y = rect.minY - viewport.minY
+        #endif
+        return UnitPoint(x: (rect.midX - viewport.minX) / viewport.width, y: y / viewport.height)
     }
 
     private var sidebarSections: [ReaderSidebarSection] {
@@ -1558,6 +1598,76 @@ struct ReaderPDFView: View {
         #endif
     }
 
+    private func canFindRecognizedWord(_ page: PDFPage, _ point: CGPoint) -> Bool {
+        guard canExtractText, let document, page.document === document else { return false }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index), let lines = recognizedPages[pageIDs[index]] else { return false }
+        if ReaderPDFOCRWordSelection.word(at: point, in: lines, rotation: page.rotation) != nil { return true }
+        return canRecognize && ocrTask == nil && lines.contains { $0.glyphs == nil && $0.bounds.contains(point) }
+    }
+
+    private func findRecognizedWord(_ page: PDFPage, _ point: CGPoint,
+                                    _ complete: @escaping ReaderPDFNavigationView.RecognizedWordCompletion) -> Bool {
+        recognizedWordWork?.task.cancel()
+        recognizedWordWork = nil
+        guard canExtractText, let document, page.document === document else { return false }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index) else { return false }
+        let id = pageIDs[index]
+        let lines = recognizedPages[id] ?? []
+        if let word = ReaderPDFOCRWordSelection.word(at: point, in: lines, rotation: page.rotation) {
+            complete(word)
+            return true
+        }
+        guard canRecognize, ocrTask == nil, lines.contains(where: { $0.glyphs == nil && $0.bounds.contains(point) })
+        else { return false }
+        let request = UUID()
+        let fingerprint = documentFingerprint
+        let profile = recognitionProfile
+        let fileRevision = revision
+        let session = privateRecognition
+        let target = ReaderPDFRecognitionTarget(pageID: id, index: index, region: nil)
+        let work = Task {
+            defer { if recognizedWordWork?.id == request { recognizedWordWork = nil } }
+            do {
+                var lines: [ReaderPDFRecognizedLine]
+                if let session {
+                    lines = try await session.value.recognize(target: target, profile: profile)
+                } else {
+                    let source: URL
+                    if let fileRevision { source = try await library.file(for: fileRevision) }
+                    else { source = file }
+                    let worker = Task.detached(priority: .userInitiated) {
+                        try ReaderPDFRecognition.recognize(source: source, target: target, profile: profile)
+                    }
+                    lines = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                }
+                try Task.checkCancellation()
+                guard isTabActive, self.document === document, fingerprint == documentFingerprint,
+                      profile == recognitionProfile, pageIDs.indices.contains(index), pageIDs[index] == id else { return }
+                if !document.isEncrypted, !lines.isEmpty {
+                    let key = ReaderPDFRecognitionCacheKey(fingerprint: fingerprint, target: target, profile: profile)
+                    let persisted = try await library.savePDFRecognitionResult(lines, key: key, for: book.generation)
+                    lines = ReaderPDFRecognition.merge(persisted, adding: lines)
+                    try Task.checkCancellation()
+                    guard isTabActive, self.document === document, fingerprint == documentFingerprint,
+                          profile == recognitionProfile, pageIDs.indices.contains(index), pageIDs[index] == id else { return }
+                }
+                let updated = ReaderPDFRecognition.merge(recognizedPages[id] ?? [], adding: lines)
+                if !updated.isEmpty { recognizedPages[id] = updated }
+                complete(ReaderPDFOCRWordSelection.word(at: point, in: updated, rotation: page.rotation))
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, isTabActive, self.document === document else { return }
+                complete(nil)
+                operationError = error.localizedDescription
+            }
+        }
+        recognizedWordWork = (request, work)
+        return true
+    }
+
     private func loadRecognition() async {
         guard canRecognize, let document, !document.isEncrypted else { return }
         let fingerprint = documentFingerprint
@@ -1729,7 +1839,25 @@ struct ReaderPDFView: View {
         }
     }
 
+    private func markRecognizedWord(_ kind: ReaderPDFMark.Kind) {
+        guard canAnnotate, !writingMarks, let document, let active = pdfView.selectedRecognizedWord else { return }
+        let index = document.index(for: active.page)
+        guard pageIDs.indices.contains(index) else { return }
+        let crop = active.page.bounds(for: .cropBox)
+        let marks = active.word.regions.map { rect in
+            ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index],
+                          bounds: rect.intersection(crop), kind: kind, contents: "")
+        }.filter(\.hasValidGeometry)
+        guard !marks.isEmpty else { return }
+        pdfView.clearRecognizedWord()
+        persist(marks)
+    }
+
     private func addMark(_ kind: ReaderPDFMark.Kind) {
+        if kind != .note, pdfView.selectedRecognizedWord != nil {
+            markRecognizedWord(kind)
+            return
+        }
         guard let document, canAnnotate else { return }
         endDrawing()
         if kind == .note {
@@ -2331,6 +2459,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let addSelectionToNote: (() -> Void)?
+    let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
+    let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
+    let highlightRecognizedWord: (() -> Void)?
     let selectsReaderWords: Bool
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
@@ -2438,7 +2569,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDown:
                 pendingToggle?.cancel()
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-                let canToggle = plainClick && pane?.isReading != false && toggleControls != nil
+                let clearsWord = plainClick && view.selectedRecognizedWord != nil
+                if plainClick { view.clearRecognizedWord() }
+                let canToggle = plainClick && !clearsWord && pane?.isReading != false && toggleControls != nil
                     && canToggleReadingControls(at: point, in: view)
                 clickOrigin = canToggle ? point : nil
                 clickTime = canToggle ? event.timestamp : nil
@@ -2477,6 +2610,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.translateSelection = translateSelection
         view.readAloud = readAloud
         view.addSelectionToNote = addSelectionToNote
+        view.canFindRecognizedWord = canFindRecognizedWord
+        view.findRecognizedWord = findRecognizedWord
+        view.highlightRecognizedWord = highlightRecognizedWord
         view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
@@ -2489,6 +2625,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.translateSelection = nil
         view.readAloud = nil
         view.addSelectionToNote = nil
+        view.canFindRecognizedWord = nil
+        view.findRecognizedWord = nil
+        view.highlightRecognizedWord = nil
         view.selectsReaderWords = false
         coordinator.stop()
     }
@@ -2642,6 +2781,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
     let translateSelection: (() -> Void)?
     let readAloud: ((ReaderPDFSpeech.Origin) -> Void)?
     let addSelectionToNote: (() -> Void)?
+    let canFindRecognizedWord: (PDFPage, CGPoint) -> Bool
+    let findRecognizedWord: ReaderPDFNavigationView.RecognizedWordFinder?
+    let highlightRecognizedWord: (() -> Void)?
     let selectsReaderWords: Bool
     let toggleControls: (() -> Void)?
     let pencilOverlay: ReaderPDFPencilOverlay
@@ -2658,6 +2800,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         var didNavigate: (() -> Void)?
         weak var surface: ReaderPageKeySurface?
         private var wordOrigin: CGPoint?
+        private var pressesRecognizedWord = false
 
         override init() {
             super.init()
@@ -2670,19 +2813,26 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             pan.cancelsTouchesInView = false
             wordPress.addTarget(self, action: #selector(didPressWord))
             wordPress.delegate = self
+            wordPress.minimumPressDuration = 0.45
             wordPress.cancelsTouchesInView = false
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer === wordPress { pressesRecognizedWord = false }
             guard touch.type != .pencil, let view = gestureRecognizer.view as? PDFView else { return false }
             if gestureRecognizer === tap {
-                guard toggleControls != nil, view.canToggleReadingControls(at: touch.location(in: view)) else { return false }
+                let clearsWord = (view as? ReaderPDFNavigationView)?.selectedRecognizedWord != nil
+                guard clearsWord || (toggleControls != nil && view.canToggleReadingControls(at: touch.location(in: view)))
+                else { return false }
             }
             if gestureRecognizer === wordPress, (view as? ReaderPDFNavigationView)?.selectsReaderWords != true { return false }
             var target = touch.view
             while let node = target, node !== view {
                 if node is UIControl || node is UITextView { return false }
                 target = node.superview
+            }
+            if gestureRecognizer === wordPress, let reader = view as? ReaderPDFNavigationView {
+                pressesRecognizedWord = reader.canSelectRecognizedWord(at: touch.location(in: reader))
             }
             return true
         }
@@ -2693,11 +2843,27 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+            gestureRecognizer === wordPress && takesPriority(over: otherGestureRecognizer)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-            true
+            gestureRecognizer !== wordPress || !takesPriority(over: otherGestureRecognizer)
+        }
+
+        private func takesPriority(over other: UIGestureRecognizer) -> Bool {
+            guard pressesRecognizedWord, other !== wordPress, let view = wordPress.view, let target = other.view,
+                  target.isDescendant(of: view) else { return false }
+            return !(other is UIPanGestureRecognizer) && !(other is UIPinchGestureRecognizer)
         }
 
         @objc private func didTap() {
+            if let view = tap.view as? ReaderPDFNavigationView {
+                let hadWord = view.selectedRecognizedWord != nil
+                view.clearRecognizedWord()
+                if hadWord { return }
+            }
             surface?.focusReader()
             toggleControls?()
         }
@@ -2711,9 +2877,12 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             case .changed:
                 if let wordOrigin, hypot(point.x - wordOrigin.x, point.y - wordOrigin.y) > wordPress.allowableMovement {
                     view.releaseReaderWord()
+                    if pressesRecognizedWord { view.clearRecognizedWord() }
                 }
             case .cancelled, .ended, .failed:
                 view.releaseReaderWord()
+                if pressesRecognizedWord, wordPress.state != .ended { view.clearRecognizedWord() }
+                pressesRecognizedWord = false
                 wordOrigin = nil
             default: break
             }
@@ -2741,6 +2910,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.translateSelection = translateSelection
         view.readAloud = readAloud
         view.addSelectionToNote = addSelectionToNote
+        view.canFindRecognizedWord = canFindRecognizedWord
+        view.findRecognizedWord = findRecognizedWord
+        view.highlightRecognizedWord = highlightRecognizedWord
         view.selectsReaderWords = selectsReaderWords
         pencilOverlay.configure(in: view, color: pencilColor, onStroke: onPencil)
         context.coordinator.toggleControls = toggleControls
@@ -2758,6 +2930,9 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         view.translateSelection = nil
         view.readAloud = nil
         view.addSelectionToNote = nil
+        view.canFindRecognizedWord = nil
+        view.findRecognizedWord = nil
+        view.highlightRecognizedWord = nil
         view.selectsReaderWords = false
         view.removeGestureRecognizer(coordinator.tap)
         view.removeGestureRecognizer(coordinator.pan)

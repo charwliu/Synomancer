@@ -10,12 +10,18 @@ struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
         let height: CGFloat
     }
 
+    struct Glyph: Codable, Equatable, Sendable {
+        let range: Range<Int>
+        let bounds: CGRect
+    }
+
     var id = UUID()
     let pageID: String
     let text: String
     let bounds: CGRect
     var baseline: Baseline?
     var confidence: Float?
+    var glyphs: [Glyph]?
 }
 
 struct ReaderPDFRecognitionTarget: Sendable {
@@ -119,8 +125,10 @@ enum ReaderPDFRecognition {
         var lines: [ReaderPDFRecognizedLine] = []
         for observation in request.results ?? [] {
             guard let candidate = observation.topCandidates(1).first else { continue }
-            let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { continue }
+            guard let textStart = candidate.string.firstIndex(where: { !$0.isWhitespace }),
+                  let last = candidate.string.lastIndex(where: { !$0.isWhitespace }) else { continue }
+            let visible = candidate.string[textStart...last]
+            let text = String(visible)
             let box = observation.boundingBox
             let pixels = CGRect(x: box.minX * CGFloat(image.bitmap.width), y: box.minY * CGFloat(image.bitmap.height),
                                 width: box.width * CGFloat(image.bitmap.width), height: box.height * CGFloat(image.bitmap.height))
@@ -136,10 +144,32 @@ enum ReaderPDFRecognition {
             let top = CGPoint(x: textPixels.minX, y: textPixels.maxY).applying(image.toPage)
             let baseline = ReaderPDFRecognizedLine.Baseline(
                 start: start, end: end, height: hypot(top.x - bottom.x, top.y - bottom.y))
+            let glyphs = try locateGlyphs(in: visible, candidate: candidate, image: image)
             lines.append(ReaderPDFRecognizedLine(pageID: target.pageID, text: text, bounds: coordinates,
-                                                 baseline: baseline, confidence: candidate.confidence))
+                                                 baseline: baseline, confidence: candidate.confidence, glyphs: glyphs))
         }
         return lines
+    }
+
+    private static func locateGlyphs(in visible: Substring, candidate: VNRecognizedText,
+                                     image: PageImage) throws -> [ReaderPDFRecognizedLine.Glyph] {
+        var offset = 0
+        var glyphs: [ReaderPDFRecognizedLine.Glyph] = []
+        for index in visible.indices {
+            try Task.checkCancellation()
+            let next = visible.index(after: index)
+            let length = visible[index..<next].utf16.count
+            defer { offset += length }
+            guard !visible[index].isWhitespace,
+                  let observation = try? candidate.boundingBox(for: index..<next) else { continue }
+            let box = observation.boundingBox
+            let pixels = CGRect(x: box.minX * CGFloat(image.bitmap.width), y: box.minY * CGFloat(image.bitmap.height),
+                                width: box.width * CGFloat(image.bitmap.width), height: box.height * CGFloat(image.bitmap.height))
+            let bounds = pixels.applying(image.toPage).intersection(image.target)
+            guard !bounds.isNull, !bounds.isEmpty, !bounds.isInfinite else { continue }
+            glyphs.append(.init(range: offset..<(offset + length), bounds: bounds))
+        }
+        return glyphs
     }
 
     static func hasNativeText(_ text: String, in bounds: CGRect, on page: PDFPage) -> Bool {
@@ -161,14 +191,19 @@ enum ReaderPDFRecognition {
         return !needle.isEmpty && normalized(line.text).contains(needle)
     }
 
-    static func merge(_ lines: [ReaderPDFRecognizedLine], adding updates: [ReaderPDFRecognizedLine])
-        -> [ReaderPDFRecognizedLine] {
+    static func merge(_ lines: [ReaderPDFRecognizedLine], adding updates: [ReaderPDFRecognizedLine],
+                      includingNewLines: Bool = true) -> [ReaderPDFRecognizedLine] {
         var result = lines
         for candidate in updates {
-            if !result.contains(where: {
+            if let existing = result.firstIndex(where: {
                 $0.pageID == candidate.pageID && normalized($0.text) == normalized(candidate.text)
                     && overlap($0.bounds, candidate.bounds) > 0.65
             }) {
+                if result[existing].glyphs?.isEmpty != false, candidate.glyphs?.isEmpty == false,
+                   result[existing].text.utf8.elementsEqual(candidate.text.utf8) {
+                    result[existing].glyphs = candidate.glyphs
+                }
+            } else if includingNewLines {
                 result.append(candidate)
             }
         }

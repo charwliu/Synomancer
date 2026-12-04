@@ -325,7 +325,8 @@ final class ReaderDatabase {
     func writePDFRecognitionResult(_ lines: [ReaderPDFRecognizedLine], key: ReaderPDFRecognitionCacheKey) throws {
         try withStatement("""
             INSERT INTO reader_pdf_recognition_requests (fingerprint, profile, page_id, region, payload)
-            VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT DO NOTHING
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(fingerprint, profile, page_id, region) DO UPDATE SET payload = excluded.payload
             """) { statement in
             try bindPDFRecognitionKey(key, statement)
             try bind(JSONEncoder().encode(lines), at: 5, statement)
