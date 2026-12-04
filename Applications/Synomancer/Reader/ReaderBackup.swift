@@ -48,6 +48,7 @@ struct ReaderBackupCatalog: Sendable {
         var scopes = Set<ReaderBookGeneration>()
         var aiNotes = Set<UUID>()
         var notes = Set<UUID>()
+        var placedNotes = Set<UUID>()
         var fileSizes: [String: Int64] = [:]
         var labels: [String: String] = [:]
         var keys = Set<ReaderBackupRecord.Key>()
@@ -89,14 +90,16 @@ struct ReaderBackupCatalog: Sendable {
                 let source = try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup",
                                                      payload: record.payload).aiHistorySource()
                 if case .note(let id) = source { aiNotes.insert(id) }
-            case .bookmark, .pdfMark, .textMark, .noteRevision:
+            case .notePlacement:
+                placedNotes.insert(try decoder.decode(ReaderNotePlacement.self, from: record.payload).noteID)
+            case .bookmark, .pdfMark, .textMark, .noteRevision, .notebook:
                 break
             }
         }
         let booksByID = Dictionary(uniqueKeysWithValues: books.map { ($0.id, $0) })
         let revisionsByID = Dictionary(uniqueKeysWithValues: revisions.map { ($0.id, $0) })
         guard scopes.isSubset(of: Set(books.map(\.generation))),
-              aiNotes.isSubset(of: notes),
+              aiNotes.isSubset(of: notes), placedNotes.isSubset(of: notes),
               membership.allSatisfy({ collections.contains($0.collectionID) })
         else { throw ReaderBackupError.invalidArchive }
         let editionsByID = Dictionary(uniqueKeysWithValues: editions.map { ($0.id, $0) })
@@ -205,7 +208,7 @@ struct ReaderBackupCatalog: Sendable {
                         return result
                     }
                 }
-            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure:
+            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement:
                 return record
             }
             let payload = try JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])

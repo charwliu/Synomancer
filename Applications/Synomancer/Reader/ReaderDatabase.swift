@@ -5,9 +5,11 @@ enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
     case noteRevision
+    case notebook, notePlacement
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
+    var isNoteOrganization: Bool { self == .notebook || self == .notePlacement }
 }
 
 enum ReaderCloudChangeBatch: Int32, Sendable {
@@ -700,6 +702,9 @@ final class ReaderDatabase {
         let notes = Set(try records.filter { $0.kind.rawValue == "noteRevision" }
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
         let publishable = try records.filter { record in
+            if record.kind == .notePlacement {
+                return try notes.contains(JSONDecoder().decode(ReaderNotePlacement.self, from: record.payload).noteID)
+            }
             switch try ReaderPendingChange(kind: record.kind, id: record.id, version: "backup", payload: record.payload).aiHistorySource() {
             case .book(let scope, _): return books.contains(scope)
             case .note(let id): return notes.contains(id)
@@ -796,7 +801,7 @@ final class ReaderDatabase {
     }
 
     func hasPendingPersonalNoteChanges() throws -> Bool {
-        try withStatement("SELECT 1 FROM reader_outbox WHERE kind = 'noteRevision' LIMIT 1") {
+        try withStatement("SELECT 1 FROM reader_outbox WHERE kind IN ('noteRevision', 'notebook', 'notePlacement') LIMIT 1") {
             switch sqlite3_step($0) {
             case SQLITE_ROW: return true
             case SQLITE_DONE: return false
@@ -1115,6 +1120,7 @@ final class ReaderDatabase {
                 if ReaderCloudMerge.equivalent(payload, change.payload) {
                     try clearPending(local)
                 } else if !ReaderCloudMerge.equivalent(payload, local.payload)
+                            || kind.isNoteOrganization
                             || (kind == .pdfMark && supersedesPDFAnnotationVersion(change.version, local.version)) {
                     try recordChange(kind, id: id, after: change.version)
                 }
@@ -1133,6 +1139,9 @@ final class ReaderDatabase {
             } else if kind == .membership {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
                 payload = try ReaderCloudMerge.keepingCollectionOrderKey(in: payload, from: previous)
+            } else if kind.isNoteOrganization {
+                let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
+                payload = try ReaderCloudMerge.noteOrganizationPayload(kind, local: previous, remote: payload)
             }
             try writePayload(payload, kind: kind, id: id)
             if !ReaderCloudMerge.equivalent(payload, change.payload) { try recordChange(kind, id: id) }

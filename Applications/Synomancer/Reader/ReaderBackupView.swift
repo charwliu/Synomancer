@@ -198,6 +198,8 @@ private extension ReaderRecordKind {
         case .aiTurn: String(localized: "AI Conversation Turn")
         case .aiClosure: String(localized: "Cleared AI Conversation")
         case .noteRevision: String(localized: "Note Revision")
+        case .notebook: String(localized: "Notebook")
+        case .notePlacement: String(localized: "Notebook Membership")
         case .book: String(localized: "Book")
         case .collection: String(localized: "Collection")
         case .membership: String(localized: "Collection Membership")

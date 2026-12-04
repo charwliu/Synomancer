@@ -246,6 +246,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 struct ReaderPersonalNote: Identifiable, Sendable {
     let id: UUID
     let versions: [ReaderNoteRevision]
+    var notebookID = ReaderNotebook.defaultID
 
     var current: ReaderNoteRevision { versions[0] }
 

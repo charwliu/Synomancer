@@ -95,6 +95,14 @@ enum ReaderCloudMerge {
             let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
             try revision.validate()
             id = revision.id.uuidString
+        case .notebook:
+            let notebook = try decoder.decode(ReaderNotebook.self, from: payload)
+            guard notebook.isValid else { throw ReaderFailure.invalidCloudData }
+            id = notebook.id.uuidString
+        case .notePlacement:
+            let placement = try decoder.decode(ReaderNotePlacement.self, from: payload)
+            guard placement.revision.sequence > 0 else { throw ReaderFailure.invalidCloudData }
+            id = placement.noteID.uuidString
         case .aiTurn:
             let turn = try decoder.decode(ReaderAIRecordedTurn.self, from: payload)
             guard turn.isValid else { throw ReaderFailure.invalidCloudData }
@@ -112,6 +120,9 @@ enum ReaderCloudMerge {
     }
 
     static func merge(local: ReaderPendingChange, remote: ReaderPendingChange, base: Data?) throws -> Result {
+        if local.kind.isNoteOrganization {
+            return Result(payload: try noteOrganizationPayload(local.kind, local: local.payload, remote: remote.payload))
+        }
         if let ours = try local.scope(), let theirs = try remote.scope(), ours != theirs {
             guard ours.bookID == theirs.bookID else { throw ReaderFailure.invalidCloudData }
             return Result(payload: ours.number > theirs.number ? local.payload : remote.payload)
@@ -208,6 +219,29 @@ enum ReaderCloudMerge {
             }
         }
         return Result(payload: try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys))
+    }
+
+    static func noteOrganizationPayload(_ kind: ReaderRecordKind, local: Data?, remote: Data?) throws -> Data? {
+        guard let local, let remote else { return local ?? remote }
+        if equivalent(local, remote) { return remote }
+        let decoder = JSONDecoder()
+        let ours: ReaderManualStatusRevision
+        let theirs: ReaderManualStatusRevision
+        switch kind {
+        case .notebook:
+            let left = try decoder.decode(ReaderNotebook.self, from: local)
+            let right = try decoder.decode(ReaderNotebook.self, from: remote)
+            if (left.redirect == nil) != (right.redirect == nil) { return left.redirect == nil ? remote : local }
+            ours = left.revision
+            theirs = right.revision
+        case .notePlacement:
+            ours = try decoder.decode(ReaderNotePlacement.self, from: local).revision
+            theirs = try decoder.decode(ReaderNotePlacement.self, from: remote).revision
+        default:
+            throw ReaderFailure.invalidCloudData
+        }
+        guard ours != theirs else { throw ReaderFailure.invalidCloudData }
+        return ours > theirs ? local : remote
     }
 
     static func keepingCollectionOrderKey(in payload: Data?, from prior: Data?) throws -> Data? {

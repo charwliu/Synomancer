@@ -364,6 +364,8 @@ actor ReaderLibrary {
                         if replace { selected = try ReaderCloudMerge.restoringReadingStatus(in: selected, over: current) }
                     } else if record.kind == .membership {
                         selected = try ReaderCloudMerge.keepingCollectionOrderKey(in: selected, from: replace ? current : record.payload)
+                    } else if record.kind.isNoteOrganization {
+                        selected = try ReaderCloudMerge.noteOrganizationPayload(record.kind, local: current, remote: selected)
                     }
                     if let selected, !ReaderCloudMerge.equivalent(current, selected) {
                         try database.savePayload(selected, kind: record.kind, id: record.id)
@@ -1756,12 +1758,83 @@ actor ReaderLibrary {
     }
 
     func personalNotes() throws -> [ReaderPersonalNote] {
-        try ReaderPersonalNote.grouped(store().read(.noteRevision, as: ReaderNoteRevision.self))
+        try personalNoteShelf().notes
+    }
+
+    func personalNoteShelf() throws -> ReaderNoteShelf {
+        let database = try store()
+        let notes = try ReaderPersonalNote.grouped(database.read(.noteRevision, as: ReaderNoteRevision.self))
+        return try ReaderNoteShelf(notes: notes, notebooks: database.read(.notebook, as: ReaderNotebook.self),
+                                   placements: database.read(.notePlacement, as: ReaderNotePlacement.self))
+    }
+
+    func createNotebook(_ title: String) throws -> ReaderNotebook {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderNotebook.validName(name) else { throw ReaderNotebookError.invalidName }
+        let database = try store()
+        return try database.transaction {
+            let notebook = ReaderNotebook(id: UUID(), name: name, redirect: nil, revision: try ReaderNotebook.nextRevision())
+            try database.save(notebook, kind: .notebook, id: notebook.id.uuidString)
+            return notebook
+        }
+    }
+
+    func renameNotebook(_ id: UUID, title: String) throws {
+        let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderNotebook.validName(name) else { throw ReaderNotebookError.invalidName }
+        let database = try store()
+        try database.transaction {
+            var notebook = try activeNotebook(id, in: database)
+            guard !notebook.isDefault else { return }
+            if name != notebook.name {
+                notebook.name = name
+                notebook.revision = try ReaderNotebook.nextRevision(after: notebook.revision)
+                try database.save(notebook, kind: .notebook, id: id.uuidString)
+            }
+        }
+    }
+
+    func deleteNotebook(_ id: UUID, movingNotesTo destination: UUID) throws {
+        guard id != ReaderNotebook.defaultID else { throw ReaderNotebookError.cannotRemoveDefault }
+        guard id != destination else { throw ReaderNotebookError.unavailable }
+        let database = try store()
+        try database.transaction {
+            var notebook = try activeNotebook(id, in: database)
+            _ = try activeNotebook(destination, in: database)
+            notebook.redirect = destination
+            notebook.revision = try ReaderNotebook.nextRevision(after: notebook.revision)
+            try database.save(notebook, kind: .notebook, id: id.uuidString)
+        }
+    }
+
+    func moveNote(_ noteID: UUID, to notebookID: UUID) throws {
+        let database = try store()
+        try database.transaction {
+            guard try personalNotes().contains(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
+            try setNotePlacement(noteID, notebookID: notebookID, in: database)
+        }
+    }
+
+    private func activeNotebook(_ id: UUID, in database: ReaderDatabase) throws -> ReaderNotebook {
+        if id == ReaderNotebook.defaultID { return ReaderNotebook.defaultNotebook }
+        guard let notebook = try database.read(.notebook, id: id.uuidString, as: ReaderNotebook.self),
+              notebook.redirect == nil else { throw ReaderNotebookError.unavailable }
+        return notebook
+    }
+
+    private func setNotePlacement(_ noteID: UUID, notebookID: UUID, in database: ReaderDatabase) throws {
+        _ = try activeNotebook(notebookID, in: database)
+        let id = noteID.uuidString
+        let old = try database.read(.notePlacement, id: id, as: ReaderNotePlacement.self)
+        guard (old?.notebookID ?? ReaderNotebook.defaultID) != notebookID else { return }
+        let placement = ReaderNotePlacement(noteID: noteID, notebookID: notebookID,
+                                             revision: try ReaderNotebook.nextRevision(after: old?.revision))
+        try database.save(placement, kind: .notePlacement, id: id)
     }
 
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
-                          aiAnswer: ReaderAINoteAnswerBlock? = nil) throws -> ReaderNoteRevision {
+                          aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             if let saved = try database.read(.noteRevision, id: revisionID.uuidString, as: ReaderNoteRevision.self) {
@@ -1788,6 +1861,7 @@ actor ReaderLibrary {
             let revision = try ReaderNoteRevision(id: revisionID, noteID: noteID, parents: parents,
                                                   title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer)
             try saveNoteRevision(revision, in: database)
+            if parents.isEmpty, let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }
             return revision
         }
     }
@@ -1826,7 +1900,7 @@ actor ReaderLibrary {
     }
 
     func saveExcerpt(_ draft: ReaderNoteExcerptDraft, comment: String, to noteID: UUID?, title: String,
-                     operation: UUID) throws -> ReaderNoteRevision {
+                     operation: UUID, notebookID: UUID? = nil) throws -> ReaderNoteRevision {
         guard draft.isValid, comment.utf8.count <= 16_384 else { throw ReaderNoteError.invalidExcerpt }
         let database = try store()
         let destination = noteID ?? operation
@@ -1873,6 +1947,7 @@ actor ReaderLibrary {
             let revision = try ReaderNoteRevision(id: operation, noteID: destination, parents: parent.map { [$0] } ?? [],
                                                   title: parent?.title ?? title, source: bytes, excerpt: excerpt)
             try saveNoteRevision(revision, in: database)
+            if noteID == nil, let notebookID { try setNotePlacement(destination, notebookID: notebookID, in: database) }
             return revision
         }
     }

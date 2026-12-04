@@ -328,6 +328,8 @@ PDF 视口完成首次布局后再恢复续读页，核对实际显示的页 ID 
 
 macOS 和 iPadOS 共用 CloudKit 容器 `iCloud.com.synomancer.notebook`。本地同步分区按容器、环境和用户标识区分，切换容器后会从新容器取回书库。旧容器的云端书目和文件需要单独迁移。本地开发签名使用 `READER_CLOUD_ENVIRONMENT=Development` 和 `READER_APS_ENVIRONMENT=development`，包括使用 Apple Development 签名的 Release 构建。使用分发配置归档时，将两项分别设为 `Production` 与 `production`，并在两端使用关联到该容器的配置文件。开发环境先通过同账户往返测试，再部署 `ReaderCatalogItemV1`、`ReaderCatalogGenerationV1`、`ReaderDerivedEPUBV1`、`ReaderAssetGateV1`、`ReaderAssetRegistrationV1`、`ReaderFileManifestV1` 与 `ReaderFileChunkV1` 到生产环境。关闭标记和重导后的新代次写入 `ReaderCatalogGenerationV1`，旧客户端只处理原有记录类型。 [CloudKit 容器配置](https://developer.apple.com/documentation/cloudkit/enabling-cloudkit-in-your-app) · [生产 schema 部署](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
 
+笔记本与笔记归属使用 CloudKit 记录类型 `ReaderNoteOrganizationV1`。完成开发环境双端验证后，将该类型及 `operationVersion`、`tombstone` 和 `body` 字段一并部署到生产环境。升级后首次同步会重新读取目录，以接收旧客户端跳过的笔记本记录。
+
 新容器的 Development 环境已在同一 iCloud 账户下验证过 PDF 书库记录的往返。iPad 真机用 Release 阅读器导入一页 PDF，Mac 在临时书库中使用阅读器同步与下载代码取回书目和原件，SHA-256 与导入文件一致。Mac 修改书名后，iPad 冷启动同步取得同一指纹对应的新标题，本地记录与云端基线一致，待上传队列中没有该书的变更。随后 Mac 将样书移到「最近删除」，iPad 再次启动后收到相同状态。
 
 同一开发容器也已验证阅读器运行期间的收藏同步。Mac 创建的空收藏在 iPad 原进程中出现。将「设置」切到前台后，Mac 删除该收藏。开始观察约 83 秒后，iPad 本地书库已移除收藏并保存云端删除回执。前后阅读器进程标识相同。此时间是一次实测值。

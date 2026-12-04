@@ -1968,7 +1968,88 @@ struct ReaderLibraryTests {
         })
     }
 
+    private static func checkNotebookOrganization(in root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Notebook Mac"))
+        let iPad = ReaderLibrary(root: root.appending(path: "Notebook iPad"))
+        let recovered = ReaderLibrary(root: root.appending(path: "Notebook Restore"))
+        let legacy = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                    title: "Legacy", source: Data("Existing note".utf8))
+        let reading = try await mac.createNotebook("Reading")
+        let discussion = try await mac.createNotebook("Discussion")
+        let note = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                   title: "Notes", source: Data("正文\n".utf8), notebookID: reading.id)
+        let initial = try await mac.personalNoteShelf()
+        precondition(initial.notes.first { $0.id == legacy.noteID }?.notebookID == ReaderNotebook.defaultID)
+        precondition(initial.notes.first { $0.id == note.noteID }?.notebookID == reading.id)
+
+        func deliver(_ changes: [ReaderPendingChange], to library: ReaderLibrary, cursor: UInt8) async throws {
+            let records = changes.map { ReaderRemoteRecord(change: $0, systemFields: Data()) }
+            _ = try await library.applyCloudCatalogPage(records, account: "notebooks", checkpoint: Data([cursor]))
+        }
+
+        func confirmUploads(_ changes: [ReaderPendingChange]) async throws {
+            for change in changes {
+                let upload = try await mac.prepareCloudUpload(for: change)
+                precondition(upload != nil)
+                try await mac.acknowledgeCloudChange(change, systemFields: Data([1]))
+            }
+        }
+
+        let initialChanges = try await mac.pendingCloudChanges()
+        let placement = initialChanges.filter { $0.kind == .notePlacement }
+        let bodies = initialChanges.filter { $0.kind == .noteRevision }
+        let notebooks = initialChanges.filter { $0.kind == .notebook }
+        precondition(placement.count == 1 && bodies.count == 2 && notebooks.count == 2)
+        try await deliver(placement, to: iPad, cursor: 1)
+        let incompleteBackup = try await iPad.freezeBackup()
+        precondition(incompleteBackup.catalog.records.isEmpty)
+        try await deliver(bodies, to: iPad, cursor: 2)
+        let incomplete = try await iPad.personalNotes()
+        precondition(incomplete.allSatisfy { $0.notebookID == ReaderNotebook.defaultID })
+        try await deliver(notebooks, to: iPad, cursor: 3)
+        let arrived = try await iPad.personalNotes()
+        precondition(arrived.first { $0.id == note.noteID }?.notebookID == reading.id)
+        try await confirmUploads(initialChanges)
+
+        try await mac.renameNotebook(reading.id, title: "Reference")
+        try await iPad.moveNote(legacy.noteID, to: reading.id)
+        let rename = try await mac.pendingCloudChanges()
+        let moved = try await iPad.pendingCloudChanges()
+        precondition(rename.map(\.kind) == [.notebook] && moved.map(\.kind) == [.notePlacement])
+        try await deliver(rename, to: iPad, cursor: 4)
+        try await iPad.renameNotebook(reading.id, title: "Research")
+        try await iPad.renameNotebook(reading.id, title: "Research Notes")
+        let staleRename = try await iPad.pendingCloudChanges().filter { $0.kind == .notebook }
+        try await mac.deleteNotebook(reading.id, movingNotesTo: discussion.id)
+        let deletion = try await mac.pendingCloudChanges()
+        precondition(deletion.map(\.kind) == [.notebook])
+        try await deliver(deletion, to: iPad, cursor: 5)
+        try await deliver(moved, to: mac, cursor: 1)
+        try await confirmUploads(deletion)
+        let pending = try await mac.hasPendingPersonalNoteChanges()
+        precondition(!pending)
+        try await deliver(staleRename, to: mac, cursor: 2)
+
+        for library in [mac, iPad] {
+            let shelf = try await library.personalNoteShelf()
+            precondition(shelf.notebooks.map(\.id) == [ReaderNotebook.defaultID, discussion.id])
+            precondition(shelf.notes.count == 2 && shelf.notes.allSatisfy { $0.notebookID == discussion.id })
+            precondition(shelf.notes.first { $0.id == note.noteID }?.versions == [note])
+        }
+        let archive = try await ReaderBackupArchive.create(from: mac.freezeBackup())
+        let preview = try await recovered.previewRestore(ReaderBackupArchive.read(archive.url))
+        try await recovered.restoreBackup(preview, replaceConflicts: false)
+        let fromBackup = try await recovered.personalNoteShelf()
+        precondition(fromBackup.notebooks.map(\.id) == [ReaderNotebook.defaultID, discussion.id])
+        precondition(fromBackup.notes.count == 2 && fromBackup.notes.allSatisfy { $0.notebookID == discussion.id })
+        try await recovered.moveNote(note.noteID, to: ReaderNotebook.defaultID)
+        let movedToDefault = try await recovered.personalNotes()
+        precondition(movedToDefault.first { $0.id == note.noteID }?.notebookID == ReaderNotebook.defaultID)
+        print("Notebook organization survives out-of-order catalog replay and backup restoration")
+    }
+
     private static func checkPersonalNotes(in root: URL) async throws {
+        try await checkNotebookOrganization(in: root)
         let macRoot = root.appending(path: "Mac Notes")
         let mac = ReaderLibrary(root: macRoot)
         let pad = ReaderLibrary(root: root.appending(path: "iPad Notes"))

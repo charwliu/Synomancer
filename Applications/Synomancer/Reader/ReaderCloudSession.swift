@@ -22,13 +22,15 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     static let catalogZone = CKRecordZone.ID(zoneName: "ReaderLibraryV1", ownerName: CKCurrentUserDefaultName)
     private static let recordType = "ReaderCatalogItemV1"
     private static let noteRevisionRecordType = "ReaderNoteRevisionV1"
+    private static let noteOrganizationRecordType = "ReaderNoteOrganizationV1"
     private static let editionRecordType = "ReaderDerivedEPUBV1"
     private static let generationRecordType = "ReaderCatalogGenerationV1"
     private static let aiHistoryRecordType = "ReaderAIHistoryV1"
 
     private let library: ReaderLibrary
     private let account: String
-    private var catalogCheckpoint: String { "\(account):catalog" }
+    // Replay once on upgrade to fetch organization records a legacy client skipped.
+    private var catalogCheckpoint: String { "\(account):catalog-v2" }
     private let assets: ReaderCloudAssets
     private let notify: @Sendable (ReaderCloudEvent) async -> Void
     private var engine: CKSyncEngine?
@@ -574,11 +576,12 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private static func isCatalogRecord(_ record: CKRecord) -> Bool {
         record.recordType == recordType || record.recordType == generationRecordType
             || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType
-            || record.recordType == aiHistoryRecordType
+            || record.recordType == aiHistoryRecordType || record.recordType == noteOrganizationRecordType
     }
 
     private static func type(for change: ReaderPendingChange) throws -> String {
         if change.kind.isAIHistory { return aiHistoryRecordType }
+        if change.kind.isNoteOrganization { return noteOrganizationRecordType }
         if change.kind == .noteRevision { return noteRevisionRecordType }
         if change.kind == .epubRevision { return editionRecordType }
         if change.kind == .bookClosure { return generationRecordType }

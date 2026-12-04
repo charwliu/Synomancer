@@ -9,13 +9,14 @@ import UIKit
 
 struct ReaderPersonalNotesView: View {
     private enum Scope: Hashable {
-        case all, conflicts, privateNotes
+        case all, conflicts, privateNotes, notebook(UUID)
 
         var title: LocalizedStringKey {
             switch self {
             case .all: "All Notes"
             case .conflicts: "Multiple Versions"
             case .privateNotes: "Private Notes"
+            case .notebook: "Notebook"
             }
         }
     }
@@ -26,6 +27,8 @@ struct ReaderPersonalNotesView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var library: ReaderLibrary?
     @State private var notes: [ReaderPersonalNote] = []
+    @State private var notebooks = [ReaderNotebook.defaultNotebook]
+    @State private var notebookRequest: ReaderNotebookEditor.Request?
     @State private var selection: UUID?
     @State private var query = ""
     @State private var showsAI = false
@@ -44,7 +47,7 @@ struct ReaderPersonalNotesView: View {
                 .navigationSplitViewColumnWidth(min: 150, ideal: 185, max: 265)
         } content: {
             noteList
-                .navigationTitle((scope ?? .all).title)
+                .navigationTitle(scopeTitle)
                 .navigationSplitViewColumnWidth(min: 225, ideal: 285, max: 405)
         } detail: {
             if let selection {
@@ -62,6 +65,9 @@ struct ReaderPersonalNotesView: View {
         }
         .onChange(of: requestedNote) { _, id in
             if let id { openRequestedNote(id) }
+        }
+        .sheet(item: $notebookRequest) { request in
+            ReaderNotebookEditor(request: request, notebooks: notebooks, apply: updateNotebook)
         }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
@@ -109,6 +115,28 @@ struct ReaderPersonalNotesView: View {
                 }
                 NavigationLink(value: Scope.conflicts) {
                     Label(Scope.conflicts.title, systemImage: "exclamationmark.circle")
+                }
+            }
+            Section {
+                ForEach(notebooks) { notebook in
+                    NavigationLink(value: Scope.notebook(notebook.id)) {
+                        Label(notebook.name, systemImage: "folder")
+                    }
+                    .contextMenu {
+                        if !notebook.isDefault {
+                            Button("Rename Notebook") { notebookRequest = .init(kind: .rename(notebook)) }
+                            Button("Delete Notebook", role: .destructive) { notebookRequest = .init(kind: .delete(notebook)) }
+                        }
+                    }
+                }
+            } header: {
+                HStack {
+                    Text("Notebooks")
+                    Spacer()
+                    Button("New Notebook", systemImage: "plus") { notebookRequest = .init(kind: .create) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .disabled(library == nil)
                 }
             }
         }
@@ -168,6 +196,16 @@ struct ReaderPersonalNotesView: View {
                         Section {
                             ForEach(month.notes) { note in
                                 NavigationLink(value: note.id) { noteRow(note) }
+                                    .contextMenu {
+                                        Menu("Move to Notebook", systemImage: "folder") {
+                                            ForEach(notebooks) { notebook in
+                                                Button { moveNote(note.id, to: notebook.id) } label: {
+                                                    Label(notebook.name, systemImage: note.notebookID == notebook.id ? "checkmark" : "folder")
+                                                }
+                                                .disabled(note.notebookID == notebook.id)
+                                            }
+                                        }
+                                    }
                             }
                         } header: {
                             HStack {
@@ -219,9 +257,66 @@ struct ReaderPersonalNotesView: View {
             case .privateNotes: guard note.current.isPrivate else { return false }
             case .conflicts: guard note.versions.count > 1, !note.current.isPrivate else { return false }
             case .all, nil: guard !note.current.isPrivate else { return false }
+            case .notebook(let id): guard note.notebookID == id, !note.current.isPrivate else { return false }
             }
             return search.isEmpty || note.versions.contains {
                 $0.title.localizedStandardContains(search) || $0.markdown.localizedStandardContains(search)
+            }
+        }
+    }
+
+    private var selectedNotebook: UUID? {
+        if case .notebook(let id) = scope { return id }
+        return nil
+    }
+
+    private var scopeTitle: String {
+        if let selectedNotebook, let notebook = notebooks.first(where: { $0.id == selectedNotebook }) { return notebook.name }
+        switch scope ?? .all {
+        case .all: return String(localized: "All Notes")
+        case .conflicts: return String(localized: "Multiple Versions")
+        case .privateNotes: return String(localized: "Private Notes")
+        case .notebook: return String(localized: "Notebook")
+        }
+    }
+
+    private func updateNotebook(_ action: ReaderNotebookEditor.Action) async throws {
+        guard let library else { throw ReaderNotebookError.unavailable }
+        let account = cloud.libraryRevision
+        var showNotebook: UUID?
+        switch action {
+        case .create(let name):
+            let notebook = try await library.createNotebook(name)
+            showNotebook = notebook.id
+        case .rename(let id, let title):
+            try await library.renameNotebook(id, title: title)
+        case .delete(let id, let destination):
+            try await library.deleteNotebook(id, movingNotesTo: destination)
+            if selectedNotebook == id { showNotebook = destination }
+        }
+        guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        ReaderNoteEditing.didSave()
+        await refresh()
+        guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        if let showNotebook {
+            query = ""
+            scope = .notebook(showNotebook)
+            compactColumn = .content
+        }
+    }
+
+    private func moveNote(_ noteID: UUID, to notebookID: UUID) {
+        guard let library else { return }
+        let account = cloud.libraryRevision
+        Task {
+            do {
+                try await library.moveNote(noteID, to: notebookID)
+                guard account == cloud.libraryRevision else { return }
+                ReaderNoteEditing.didSave()
+                await refresh()
+                if selection == noteID, !visibleNotes.contains(where: { $0.id == noteID }) { changeSelection(nil) }
+            } catch {
+                if account == cloud.libraryRevision { self.error = error.localizedDescription }
             }
         }
     }
@@ -255,12 +350,14 @@ struct ReaderPersonalNotesView: View {
         let account = cloud.libraryRevision
         readRequest = request
         do {
-            let result = try await library.personalNotes()
+            let shelf = try await library.personalNoteShelf()
             let pending = try await library.hasPendingPersonalNoteChanges()
             guard !Task.isCancelled, request == readRequest, account == cloud.libraryRevision else { return }
-            notes = result
+            notes = shelf.notes
+            notebooks = shelf.notebooks
+            if let selectedNotebook, !notebooks.contains(where: { $0.id == selectedNotebook }) { scope = .all }
             pendingSync = pending
-            for note in result { drafts.editors[note.id]?.receive(note) }
+            for note in notes { drafts.editors[note.id]?.receive(note) }
             if let requestedNote { openRequestedNote(requestedNote) }
         } catch {
             guard request == readRequest, account == cloud.libraryRevision else { return }
@@ -290,18 +387,20 @@ struct ReaderPersonalNotesView: View {
     private func createNote(title: String = "", source: Data = Data(), privateNote: Bool? = nil) {
         guard let library, !creating else { return }
         let isPrivate = privateNote ?? (scope == .privateNotes)
+        let notebookID = selectedNotebook ?? ReaderNotebook.defaultID
         let account = cloud.libraryRevision
         creating = true
         Task {
             defer { creating = false }
             do {
                 let revision = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
-                                                                  title: title, source: source, privateNote: isPrivate)
+                                                                  title: title, source: source, privateNote: isPrivate, notebookID: notebookID)
                 ReaderNoteEditing.didSave()
                 guard account == cloud.libraryRevision else { return }
-                let note = ReaderPersonalNote(id: revision.noteID, versions: [revision])
+                let note = ReaderPersonalNote(id: revision.noteID, versions: [revision], notebookID: notebookID)
                 if !notes.contains(where: { $0.id == note.id }) { notes.insert(note, at: 0) }
-                scope = isPrivate ? .privateNotes : .all
+                if isPrivate { scope = .privateNotes }
+                else if selectedNotebook != notebookID { scope = .all }
                 query = ""
                 changeSelection(note.id)
                 compactColumn = .detail

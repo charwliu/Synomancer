@@ -788,8 +788,9 @@ private struct ReaderSourceAIChat: View {
                         let draft = conversation.noteDraft(for: turn)
                         saveRequest = SaveRequest(draft: draft, destination: .newNote, titleModel: titleModel,
                                                   writer: answerNoteWriter) { confirmation, id, revision in
-                            guard case .newNote(let title) = confirmation else { throw ReaderNoteError.unavailable }
-                            return try await answerNoteWriter.save(draft, title: title, noteID: id, revisionID: revision)
+                            guard case .newNote(let title, let notebookID) = confirmation else { throw ReaderNoteError.unavailable }
+                            return try await answerNoteWriter.save(draft, title: title, notebookID: notebookID,
+                                                                   noteID: id, revisionID: revision)
                         }
                     }
                     Button("Append to Existing Note") {

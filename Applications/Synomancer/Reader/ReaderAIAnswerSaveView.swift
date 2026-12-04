@@ -27,19 +27,19 @@ final class ReaderAIAnswerNoteWriter {
         if account == ReaderCloudController.shared.libraryRevision { open(id) }
     }
 
-    func notes() async throws -> [ReaderPersonalNote] {
+    func shelf() async throws -> ReaderNoteShelf {
         let library = try await currentLibrary()
-        let notes = try await library.personalNotes()
+        let shelf = try await library.personalNoteShelf()
         guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        return notes
+        return shelf
     }
 
-    func save(_ draft: ReaderAINoteDraft, title: String, noteID: UUID, revisionID: UUID) async throws -> UUID {
+    func save(_ draft: ReaderAINoteDraft, title: String, notebookID: UUID, noteID: UUID, revisionID: UUID) async throws -> UUID {
         let library = try await currentLibrary()
         let bytes = draft.answer.source
         let block = draft.block(operation: noteID, noteBytes: 0..<bytes.count)
         _ = try await library.savePersonalNote(noteID: noteID, revisionID: revisionID, baseID: nil,
-                                               title: title, source: bytes, aiAnswer: block)
+                                               title: title, source: bytes, aiAnswer: block, notebookID: notebookID)
         guard account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         drafts.didSaveNote()
         return noteID
@@ -64,7 +64,7 @@ struct ReaderAIAnswerSaveView: View {
     }
 
     enum Confirmation {
-        case newNote(String)
+        case newNote(title: String, notebookID: UUID)
         case currentNote
         case existingNote(UUID)
     }
@@ -88,6 +88,8 @@ struct ReaderAIAnswerSaveView: View {
     @State private var saving = false
     @State private var failure: String?
     @State private var notes: [ReaderPersonalNote] = []
+    @State private var notebooks = [ReaderNotebook.defaultNotebook]
+    @State private var notebookID = ReaderNotebook.defaultID
     @State private var selectedNote: UUID?
     @State private var existingOperations: [UUID: UUID] = [:]
     @State private var loadingNotes = false
@@ -143,6 +145,8 @@ struct ReaderAIAnswerSaveView: View {
                 switch destination {
                 case .newNote:
                     TextField("Note Title", text: Binding(get: { title.title }, set: { title.edit($0) }))
+                        .disabled(saving || savedNote != nil)
+                    ReaderNotebookPicker(notebooks: notebooks, selection: $notebookID)
                         .disabled(saving || savedNote != nil)
                     if savedNote == nil { titleGenerationStatus }
                 case .currentNote(let name):
@@ -255,7 +259,7 @@ struct ReaderAIAnswerSaveView: View {
         let operation: UUID
         switch destination {
         case .newNote:
-            confirmation = .newNote(title.title)
+            confirmation = .newNote(title: title.title, notebookID: notebookID)
             operation = operationID
         case .currentNote:
             confirmation = .currentNote
@@ -282,13 +286,16 @@ struct ReaderAIAnswerSaveView: View {
     }
 
     private func refreshNotes() async {
-        guard case .existingNote = destination, let writer, !loadingNotes else { return }
+        if case .currentNote = destination { return }
+        guard let writer, !loadingNotes else { return }
         loadingNotes = true
         defer { loadingNotes = false }
         do {
-            let available = try await writer.notes()
+            let shelf = try await writer.shelf()
             guard !Task.isCancelled else { return }
-            notes = available
+            notes = shelf.notes
+            notebooks = shelf.notebooks
+            if !notebooks.contains(where: { $0.id == notebookID }) { notebookID = ReaderNotebook.defaultID }
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
         }

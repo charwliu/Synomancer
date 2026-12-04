@@ -13,6 +13,8 @@ struct ReaderExcerptSaveView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var library: ReaderLibrary?
     @State private var notes: [ReaderPersonalNote] = []
+    @State private var notebooks = [ReaderNotebook.defaultNotebook]
+    @State private var notebookID = ReaderNotebook.defaultID
     @State private var existing = false
     @State private var selection: UUID?
     @State private var title = ""
@@ -40,6 +42,7 @@ struct ReaderExcerptSaveView: View {
                 ReaderNoteDestinationPicker(notes: notes, selection: $selection)
             } else {
                 TextField("Note Title", text: $title).textFieldStyle(.roundedBorder)
+                ReaderNotebookPicker(notebooks: notebooks, selection: $notebookID).disabled(saving)
             }
             TextField("Comment", text: $comment, axis: .vertical)
                 .textFieldStyle(.roundedBorder)
@@ -56,17 +59,17 @@ struct ReaderExcerptSaveView: View {
         .padding(20)
         .frame(idealWidth: 510)
         .interactiveDismissDisabled(saving)
-        .task { await load() }
+        .task {
+            title = request.draft.bookTitle
+            await load()
+        }
     }
 
     private func load() async {
-        title = request.draft.bookTitle
         do {
             let loaded = try await ReaderLibrary.shared.currentLibrary()
-            let available = try await loaded.personalNotes()
-            guard request.account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await loadShelf(from: loaded)
             library = loaded
-            notes = available
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
@@ -75,6 +78,7 @@ struct ReaderExcerptSaveView: View {
     private func save() {
         guard let library, !saving, !existing || selection != nil else { return }
         let destination = existing ? selection : nil
+        let notebookID = notebookID
         let comment = comment
         let trimmedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = trimmedTitle.isEmpty ? String(localized: "Book Excerpt") : trimmedTitle
@@ -86,14 +90,23 @@ struct ReaderExcerptSaveView: View {
                 if let destination { try await drafts.flushBeforeAppend(to: destination) }
                 guard request.account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
                 _ = try await library.saveExcerpt(request.draft, comment: comment, to: destination,
-                                                  title: title, operation: request.id)
+                                                  title: title, operation: request.id, notebookID: notebookID)
                 guard request.account == ReaderCloudController.shared.libraryRevision else { return }
                 drafts.didSaveNote()
                 dismiss()
             } catch {
                 self.error = error.localizedDescription
+                if case ReaderNotebookError.unavailable = error { try? await loadShelf(from: library) }
             }
         }
+    }
+
+    private func loadShelf(from library: ReaderLibrary) async throws {
+        let shelf = try await library.personalNoteShelf()
+        guard request.account == ReaderCloudController.shared.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        notes = shelf.notes
+        notebooks = shelf.notebooks
+        if !notebooks.contains(where: { $0.id == notebookID }) { notebookID = ReaderNotebook.defaultID }
     }
 }
 
