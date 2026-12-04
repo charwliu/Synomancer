@@ -2607,7 +2607,7 @@ struct ReaderLibraryTests {
         precondition(authoredKern.map { abs($0.doubleValue - 2.2) < 0.01 } == true)
         precondition(typography.attributed.attribute(spacing, at: plain, effectiveRange: nil) == nil)
         precondition(tightKern.map { $0.doubleValue < 0 } == true)
-        precondition(descenderLift.map { (22 * 0.075...22 * 0.10).contains($0.doubleValue) } == true)
+        precondition(descenderLift.map { (22 * 0.105...22 * 0.125).contains($0.doubleValue) } == true)
         precondition(typography.attributed.attribute(liftKey, at: plain + 1, effectiveRange: nil) == nil)
         precondition(typography.attributed.attribute(liftKey, at: word.location, effectiveRange: nil) == nil)
         let raisedWord = typography.attributed.attributedSubstring(from: NSRange(location: english, length: 7))
