@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFloatingImages(in: root)
+        try checkNativeEPUBSpanningImages(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try checkNativeEPUBFonts(in: root)
         try checkNativeKF8Fonts(in: root)
@@ -2614,6 +2615,102 @@ struct ReaderLibraryTests {
         precondition(first.columns[1].lines.contains { $0.bounds.width > first.columns[1].bounds.width * 0.8 })
         precondition(spread.pages.indices.map { spread.visibleText(onPage: $0) }.joined() == spreadChapter.text.string)
         print("Native EPUB left and right image wraps, double columns, bitmap drawing, caption anchors, and deferred pagination passed")
+    }
+
+    private static func checkNativeEPUBSpanningImages(in root: URL) throws {
+        let before = String(repeating: "Reading order starts with this paragraph before the illustration. ", count: 7)
+        let after = String(repeating: "The following paragraph continues in columns after the figure. ", count: 14)
+        let captionText = "A full-width atlas caption remains attached to its illustration and retains its original position."
+        let longer = String(repeating: "A long atlas caption can continue on the following page. ", count: 40)
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="layout.css"/></head><body>
+            <p id="before">\(before)</p>
+            <figure class="span"><a href="#after"><img src="cover.png" alt="Atlas"/></a>
+            <figcaption id="caption">\(captionText)</figcaption></figure>
+            <p id="after">\(after)</p></body></html>
+            """
+        let continuation = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <figure><img src="cover.png"/><figcaption id="long">\(longer)Final caption words.</figcaption></figure>
+            <p id="beyond">\(after)</p></body></html>
+            """
+        let name = "Native spanning illustrations"
+        _ = try makeEPUB(in: root, name: name, chapterMarkup: markup, notesMarkup: continuation, notesLinear: true,
+                         stylesheet: "figure.span { column-span: all; } .span img { width: 100%; }")
+        let staging = root.appending(path: name)
+        let wide = CGContext(data: nil, width: 750, height: 225, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        wide.setFillColor(red: 0.15, green: 0.42, blue: 0.72, alpha: 1)
+        wide.fill(CGRect(x: 0, y: 0, width: 750, height: 225))
+        let png = CGImageDestinationCreateWithURL(staging.appending(path: "cover.png") as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(png, wide.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(png))
+        let url = root.appending(path: "Wide figure.epub")
+        try zipEPUB(url, source: staging, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png",
+                                                    "chapter.xhtml", "notes.xhtml", "layout.css"])
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        let appearance = ReaderWebAppearance(columns: .double)
+        let viewport = CGSize(width: 660, height: 540)
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+        precondition(layout.pages.flatMap(\.spanningImages).count == 1 && layout.pages[0].spanningImages.count == 1)
+        let first = layout.pages[0]
+        let image = first.spanningImages[0]
+        let leading = first.columns.filter { $0.lines.allSatisfy { $0.bounds.maxY <= image.rect.minY } }
+        precondition(leading.count == 2 && image.rect.width > leading[0].bounds.width * 2)
+        precondition(abs(image.rect.height / image.rect.width - 0.3) < 0.001)
+        let caption = chapter.element(withFragment: "caption")!.range
+        let selector = chapter.selector(for: caption)!
+        let captionRects = layout.selectionRects(for: caption, onPage: 0)
+        precondition(captionRects.contains { $0.width > image.rect.width * 0.6 && $0.minY > image.rect.maxY })
+        let afterOffset = chapter.element(withFragment: "after")!.range.lowerBound
+        precondition(layout.pageIndex(forLogicalOffset: afterOffset) == 0)
+        let afterRects = layout.selectionRects(for: afterOffset..<(afterOffset + 25), onPage: 0)
+        precondition(afterRects.first.map { $0.minY > captionRects.map(\.maxY).max()! && $0.minX < image.rect.midX } == true)
+        let captionBottom = captionRects.map(\.maxY).max()!
+        let lowerColumns = first.columns.filter { $0.bounds.minY > captionBottom }
+        precondition(lowerColumns.count == 2 && abs(lowerColumns[0].lines[0].baseline.y - lowerColumns[1].lines[0].baseline.y) < 0.5)
+        let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
+        precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "after")))
+        precondition(layout.hit(at: center, onPage: 0) == nil)
+        precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+
+        let tight = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 660, height: 485), appearance: appearance))
+        precondition(tight.pages[0].spanningImages.count == 1)
+        precondition(tight.pageIndex(forLogicalOffset: afterOffset) == 1)
+        precondition(tight.visibleText(onPage: 1).trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("The following paragraph"))
+        precondition(tight.selectionRects(for: afterOffset..<(afterOffset + 3), onPage: 1).first?.width ?? 0 > 12)
+
+        let bitmap = CGContext(data: nil, width: Int(viewport.width), height: Int(viewport.height), bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        bitmap.translateBy(x: 0, y: viewport.height)
+        bitmap.scaleBy(x: 1, y: -1)
+        layout.draw(page: 0, in: bitmap)
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        let pixel = Int(center.y) * bitmap.bytesPerRow + Int(center.x) * 4
+        precondition(pixels[pixel] < 65 && pixels[pixel + 1] > 80 && pixels[pixel + 2] > 145)
+
+        var narrow = appearance
+        narrow.textSize = 145
+        let single = try ReaderEPUBLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 310, height: 365), appearance: narrow))
+        precondition(single.pages.flatMap(\.spanningImages).isEmpty)
+        let restored = single.pageIndex(forSelector: selector)!
+        precondition(single.visibleText(onPage: restored).contains("A full-width atlas caption"))
+        precondition(chapter.logicalRange(for: selector) == caption)
+
+        let long = try book.chapter(at: 1)
+        let shortPages = try ReaderEPUBLayout(package: book, chapter: long,
+            configuration: .init(viewport: CGSize(width: 590, height: 220), appearance: appearance))
+        precondition(shortPages.pages.flatMap(\.spanningImages).count == 1 && shortPages.pages[0].spanningImages.count == 1)
+        precondition(shortPages.visibleText(onPage: 0).hasPrefix("A long atlas caption"))
+        precondition(shortPages.pages[1].columns[0].bounds.width > 400)
+        precondition(shortPages.pages.indices.map { shortPages.visibleText(onPage: $0) }.joined() == long.text.string)
+        let endOffset = long.element(withFragment: "beyond")!.range.lowerBound
+        let following = shortPages.pageIndex(forLogicalOffset: endOffset)!
+        precondition(shortPages.visibleText(onPage: following).contains("The following paragraph"))
+        print("Native EPUB spanning illustrations, balanced columns, caption continuation, linked bitmap and single-column anchors passed")
     }
 
     private static func checkNativeEPUBImageAlternatives(in root: URL) throws {
