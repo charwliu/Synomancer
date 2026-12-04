@@ -2196,7 +2196,9 @@ struct ReaderLibraryTests {
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
-            let kindle = try await library.importBook(from: URL(fileURLWithPath: fixture))
+            let url = URL(fileURLWithPath: fixture)
+            try checkLargeNativeKF8(url)
+            let kindle = try await library.importBook(from: url)
             precondition(kindle.format == .azw3)
             try await checkDerivedEPUB(in: root, library: library, kindle: kindle, epub: valid, invalid: missingSection)
             if let preview = kindle.coverPreview {
@@ -2837,10 +2839,12 @@ struct ReaderLibraryTests {
         // The two KindleGen files use different KF8 markup. Hashes were produced
         // independently using calibre's HuffReader and the uncompressed record payloads.
         let fixtures = [
-            ("sample-unicode-huffdic.mobi", 108_331, "3da1a1c2e82fd0d257f4ca8208827564ed3e2fdbc9195963ce537483e777595d"),
-            ("sample-unicode-uncompressed.mobi", 108_333, "b3afb3edbd270ad024004792fc6c3c424c9fe545eb1f0638e303f990d0cf5e83"),
+            ("sample-unicode-huffdic.mobi", 108_331, "3da1a1c2e82fd0d257f4ca8208827564ed3e2fdbc9195963ce537483e777595d",
+             "4811c6e4bac8d51c610f945c69a9d0fa9c4988023ecd102ecabe071271b5ae33"),
+            ("sample-unicode-uncompressed.mobi", 108_333, "b3afb3edbd270ad024004792fc6c3c424c9fe545eb1f0638e303f990d0cf5e83",
+             "cf8756295c0b98c502fc56d0ffcf9b8c3ae4a88577b3c7632bfc768bfd749c09"),
         ]
-        for (name, size, expected) in fixtures {
+        for (name, size, expected, firstHash) in fixtures {
             let url = folder.appending(path: name)
             let file = try ReaderKindleFile(file: url)
             precondition(file.format == .mobi && file.usesKF8 && file.headerRecord > 0)
@@ -2853,10 +2857,30 @@ struct ReaderLibraryTests {
             }
             let hash = hasher.finalize().map { String(format: "%02x", $0) }.joined()
             precondition(end == size && hash == expected, "KindleGen record mismatch for \(name), \(end) bytes, \(hash)")
+            let book = try ReaderKF8Publication(file: file)
+            precondition(book.sections.count == 2 && book.outline.count == 2)
+            try checkKF8Chapter(book, at: 0, hash: firstHash)
+            try checkKF8Chapter(book, at: 1, hash: "327f4d9d948ae8500e71a53eb1da5f1e73a190d69f5e0c0502c4e32b45cf7460")
             let imported = try await library.importBook(from: url)
             precondition(imported.format == .mobi)
         }
-        print("KindleGen KF8 HUFF/CDIC and uncompressed record SHA-256 matched independent extraction")
+        print("KindleGen KF8 HUFF/CDIC, uncompressed records and reconstructed chapters matched independent extraction")
+    }
+
+    private static func checkKF8Chapter(_ book: ReaderKF8Publication, at index: Int, hash: String) throws {
+        let chapter = try book.chapter(at: index)
+        let digest = SHA256.hash(data: chapter.bytes).map { String(format: "%02x", $0) }.joined()
+        precondition(hash == digest, "KF8 reconstructed chapter \(index) has SHA-256 \(digest)")
+    }
+
+    private static func checkLargeNativeKF8(_ url: URL) throws {
+        guard url.lastPathComponent == "kf8-30mib.azw3" else { return }
+        let book = try ReaderKF8Publication(file: ReaderKindleFile(file: url))
+        precondition(book.sections.count == 81 && book.outline.count == 80)
+        precondition(book.outline.first?.title == "Field notes 001" && book.outline.last?.title == "Field notes 080")
+        try checkKF8Chapter(book, at: 80, hash: "ed03723d8cc83cca08f9b9126ddebc69f63cd4d8225454cfa5a8b2384e155d07")
+        try checkKF8Chapter(book, at: 0, hash: "001e5dab09214311db308582fcb963f6762188df56e23b7fb0d42a4cb3bd22c6")
+        print("30 MiB KF8 read both ends on demand with exact chapter bytes and all 80 outline entries")
     }
 
     @MainActor
@@ -2881,6 +2905,20 @@ struct ReaderLibraryTests {
             precondition(book.coverPreview.map(ReaderPublicationMetadata.isDisplayableCover) == true)
             validIDs.insert(book.id)
             let managed = try await library.file(for: book)
+            if variant != "old" {
+                let native = try ReaderKF8Publication(file: ReaderKindleFile(file: managed))
+                var images: [String] = []
+                for index in native.sections.indices {
+                    let document = try native.chapter(at: index).markup()
+                    if document.rawText.contains("中文与 English 排版样本。"),
+                       let image = document.firstDescendant(where: { $0.name == "img" })?.attributes["src"] {
+                        images.append(image)
+                    }
+                }
+                precondition(images.count == 1)
+                let resource = try native.resource(for: images[0])
+                precondition(resource.flatMap { CGImageSourceCreateWithData($0 as CFData, nil) } != nil)
+            }
             let browser = try await openPublicationFixture(managed, revision: book.id)
             let check = try await browser.callAsyncJavaScript("""
                 const view = document.querySelector('foliate-view');
@@ -2902,6 +2940,22 @@ struct ReaderLibraryTests {
                 try FileManager.default.copyItem(at: file, to: alias)
                 let duplicate = try await library.importBook(from: alias)
                 precondition(duplicate.id == book.id && duplicate.format == .azw3)
+                var damaged = try Data(contentsOf: file)
+                func word(_ offset: Int) -> Int {
+                    damaged[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+                }
+                let header = word(78)
+                let skeleton = word(header + 252)
+                let dataRecord = word(78 + (skeleton + 1) * 8)
+                let firstIDXTEntry = dataRecord + word(dataRecord + 20) + 4
+                damaged[firstIDXTEntry] = 0xFF
+                damaged[firstIDXTEntry + 1] = 0xFF
+                let broken = folder.appending(path: "Invalid IDXT Entry.azw3")
+                try damaged.write(to: broken)
+                do {
+                    _ = try await library.importBook(from: broken)
+                    preconditionFailure("A KF8 chapter index with an out-of-range IDXT entry reached the library")
+                } catch ReaderFailure.damagedKindleBook {}
             }
             if variant == "both" {
                 let bytes = try Data(contentsOf: file)
@@ -3258,8 +3312,35 @@ struct ReaderLibraryTests {
                                       chapterMarkup: chapter.replacingOccurrences(of: "%E8%84%9A%E6%B3%A8%E4%B8%80", with: "note-one"),
                                       notesMarkup: notes.replacingOccurrences(of: "脚注一", with: "note-one"))
             let kindle = try kindleFixture(source, converter: converter)
+            try checkNativeKF8Footnote(kindle)
             try await checkFootnoteNavigation(kindle)
         }
+    }
+
+    private static func checkNativeKF8Footnote(_ url: URL) throws {
+        let file = try ReaderKindleFile(file: url)
+        let book = try ReaderKF8Publication(file: file)
+        for index in book.sections.indices {
+            let document = try book.chapter(at: index).markup()
+            guard let href = document.firstDescendant(where: { $0.name == "a" && $0.label == "Note one" })?.attributes["href"] else {
+                continue
+            }
+            guard let target = book.location(for: href), target.section != index, let source = book.source(at: target) else {
+                preconditionFailure("Native KF8 footnote did not resolve to a source fragment")
+            }
+            precondition(source.fragmentID != nil && source.fragmentByte != nil && book.location(for: href + "#bad") == nil)
+            let chapter = try book.chapter(at: target.section)
+            let fragmentStart = chapter.bytes[target.byte..<min(target.byte + 1200, chapter.bytes.count)]
+            precondition(chapter.encoding.decode(Data(fragmentStart)).contains("The exact footnote target."))
+            var original: UInt8?
+            try file.readTextRecords { range, bytes in
+                if range.contains(source.originalByte) { original = bytes[source.originalByte - range.lowerBound] }
+            }
+            precondition(original == chapter.bytes[target.byte])
+            print("Native KF8 footnote resolved across chapters to the exact original fragment byte")
+            return
+        }
+        preconditionFailure("Native KF8 chapter did not contain the footnote reference")
     }
 
     @MainActor

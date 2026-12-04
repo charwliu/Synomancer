@@ -582,7 +582,6 @@ enum ReaderFailure: LocalizedError {
     case insufficientStorage
     case importPermissionDenied
     case importSourceUnavailable
-    case publicationValidationTimedOut
     case publicationResourceLimit
     case missingBook
     case invalidCloudData
@@ -650,8 +649,6 @@ enum ReaderFailure: LocalizedError {
             String(localized: "Permission to read this book or write to the library was denied.")
         case .importSourceUnavailable:
             String(localized: "The file provider could not make this book available. Reconnect or sign in to the provider and retry.")
-        case .publicationValidationTimedOut:
-            String(localized: "Checking the book took too long. Try importing it again.")
         case .publicationResourceLimit:
             String(localized: "This book contains more or larger resources than the reader can open.")
         case .missingBook:

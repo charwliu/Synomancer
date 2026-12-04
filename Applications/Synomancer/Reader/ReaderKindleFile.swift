@@ -4,6 +4,14 @@ import Foundation
 /// The Palm database table is kept in memory. Payloads are read from the original
 /// file by record number using a handle scoped to each read operation.
 struct ReaderKindleFile: Sendable {
+    struct KF8Records: Sendable {
+        let skeleton: Int?
+        let fragments: Int?
+        let navigation: Int?
+        let flowTable: Int?
+        let flowCount: Int
+    }
+
     enum Encoding: Int, Sendable {
         case windows1252 = 1252
         case utf8 = 65001
@@ -46,6 +54,7 @@ struct ReaderKindleFile: Sendable {
         let authors: [String]
         let language: String?
         let coverOffsets: [Int]
+        let kf8Records: KF8Records?
 
         init(_ bytes: Data, expectsKF8: Bool = false) throws {
             guard bytes.count >= 40, bytes.kindleMatches("MOBI", at: 16) else { throw ReaderFailure.damagedKindleBook }
@@ -77,6 +86,11 @@ struct ReaderKindleFile: Sendable {
             huffmanRecord = field(112) ?? 0
             huffmanRecordCount = field(116) ?? 0
             resourceStart = field(108).flatMap(Self.recordIndex)
+            kf8Records = version == 8 ? KF8Records(skeleton: field(252).flatMap(Self.recordIndex),
+                                                  fragments: field(248).flatMap(Self.recordIndex),
+                                                  navigation: field(244).flatMap(Self.recordIndex),
+                                                  flowTable: field(192).flatMap(Self.recordIndex),
+                                                  flowCount: field(196) ?? 0) : nil
 
             let titleStart = field(84) ?? 0
             let titleLength = field(88) ?? 0
@@ -183,15 +197,24 @@ struct ReaderKindleFile: Sendable {
     let headerRecord: Int
     var usesKF8: Bool { header.version == 8 }
     var encoding: Encoding { header.encoding }
+    var kf8Records: KF8Records? { header.kf8Records }
+    var recordCount: Int { offsets.count - 1 - headerRecord }
 
     @concurrent
-    static func validateForImport(file: URL, format: ReaderFormat) async throws -> ReaderPublicationMetadata? {
+    static func validateForImport(file: URL, format: ReaderFormat) async throws -> ReaderPublicationMetadata {
         let book = try Self(file: file)
         guard book.format == format else { throw ReaderFailure.damagedKindleBook }
-        try book.readTextRecords { _, _ in }
+        if book.usesKF8 {
+            let publication = try ReaderKF8Publication(file: book)
+            guard let first = publication.sections.firstIndex(where: \.isLinear) ?? publication.sections.indices.first else {
+                throw ReaderFailure.damagedKindleBook
+            }
+            _ = try publication.chapter(at: first).markup()
+        } else {
+            try book.readTextRecords { _, _ in }
+        }
         try Task.checkCancellation()
-        // KF8 still needs its skeleton and fragment indexes validated by the current reader.
-        return book.usesKF8 ? nil : try book.metadata()
+        return try book.metadata()
     }
 
     init(file: URL) throws {
@@ -234,24 +257,51 @@ struct ReaderKindleFile: Sendable {
     /// The reported ranges are offsets in the decoded original, before character decoding.
     /// A UTF-8 sequence may span several records.
     func readTextRecords(_ consume: (Range<Int>, Data) throws -> Void) throws {
-        let input = try FileHandle(forReadingFrom: file)
-        defer { try? input.close() }
         let limit = usesKF8 ? Self.expandedKF8Limit : Self.recordLimit
         guard header.textLength <= limit else { throw ReaderFailure.publicationResourceLimit }
+        var end = 0
+        try withTextRecordReader { read in
+            for index in 0..<header.textRecordCount {
+                let decoded = try read(index)
+                guard decoded.count <= limit - end else { throw ReaderFailure.publicationResourceLimit }
+                let next = end + decoded.count
+                try consume(end..<next, decoded)
+                end = next
+            }
+        }
+        guard end > 0, end >= header.textLength else { throw ReaderFailure.damagedKindleBook }
+    }
+
+    func withTextRecordReader<T>(_ operation: ((Int) throws -> Data) throws -> T) throws -> T {
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
         let compression = try ReaderKindleCompression(header.compression, dictionaryCount: header.huffmanRecordCount) { index in
             try Self.record(headerRecord + header.huffmanRecord + index, from: input, offsets: offsets)
         }
-        var end = 0
-        for index in 1...header.textRecordCount {
+        return try operation { index in
             try Task.checkCancellation()
-            let record = try Self.record(headerRecord + index, from: input, offsets: offsets)
-            let decoded = try compression.decode(try Self.textPayload(in: record, flags: header.trailingFlags))
-            guard decoded.count <= limit - end else { throw ReaderFailure.publicationResourceLimit }
-            let next = end + decoded.count
-            try consume(end..<next, decoded)
-            end = next
+            guard (0..<header.textRecordCount).contains(index) else { throw ReaderFailure.damagedKindleBook }
+            let record = try Self.record(headerRecord + index + 1, from: input, offsets: offsets)
+            return try compression.decode(try Self.textPayload(in: record, flags: header.trailingFlags))
         }
-        guard end > 0, end >= header.textLength else { throw ReaderFailure.damagedKindleBook }
+    }
+
+    func record(at index: Int) throws -> Data {
+        try Task.checkCancellation()
+        guard (0..<recordCount).contains(index) else { throw ReaderFailure.damagedKindleBook }
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        return try Self.record(headerRecord + index, from: input, offsets: offsets)
+    }
+
+    func resource(at index: Int) throws -> Data {
+        try Task.checkCancellation()
+        guard let resourceStart, index >= 0, index < offsets.count - 1 - resourceStart else {
+            throw ReaderFailure.damagedKindleBook
+        }
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        return try Self.record(resourceStart + index, from: input, offsets: offsets)
     }
 
     func metadata() throws -> ReaderPublicationMetadata {

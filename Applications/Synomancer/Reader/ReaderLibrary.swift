@@ -456,7 +456,7 @@ actor ReaderLibrary {
         defer { try? FileManager.default.removeItem(at: stage) }
         let (hash, bytes) = try Self.copyAndHash(source: source, destination: stage)
         guard try Self.detectFormat(stage, size: bytes) == .epub else { throw ReaderFailure.invalidEdition }
-        _ = try await ReaderPublicationValidation.read(file: stage, format: .epub, bytes: bytes)
+        _ = try await ReaderPublicationValidation.read(file: stage, format: .epub)
         try Task.checkCancellation()
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         let database = try store()
@@ -571,7 +571,7 @@ actor ReaderLibrary {
             metadata = nil
         } else {
             originalPDF = nil
-            metadata = try await ReaderPublicationValidation.read(file: staging, format: format, bytes: size)
+            metadata = try await ReaderPublicationValidation.read(file: staging, format: format)
         }
         try Task.checkCancellation()
         guard partitionRevision == destinationPartition else { throw ReaderFailure.cloudAccountChanged }
