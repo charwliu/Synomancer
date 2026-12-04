@@ -2150,6 +2150,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBFloatingImages(in: root)
+        try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBSpanningImages(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try checkNativeEPUBFonts(in: root)
@@ -2615,6 +2616,72 @@ struct ReaderLibraryTests {
         precondition(first.columns[1].lines.contains { $0.bounds.width > first.columns[1].bounds.width * 0.8 })
         precondition(spread.pages.indices.map { spread.visibleText(onPage: $0) }.joined() == spreadChapter.text.string)
         print("Native EPUB left and right image wraps, double columns, bitmap drawing, caption anchors, and deferred pagination passed")
+    }
+
+    private static func checkNativeEPUBFloatingFigures(in root: URL) throws {
+        let prose = String(repeating: "Words wrap beside the image and continue below the group. ", count: 16)
+        let introduction = (1...8).map { "<p>Line \($0) before the figure.</p>" }.joined()
+        func markup(side: String, before: String) -> String {
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>\(before)
+            <figure style="float:\(side);width:114px">
+              <a href="#following"><img src="cover.png"/></a><img src="cover.png"/>
+              <figcaption id="label"><em>Paired atlas</em> <a href="#following">see notes</a>.</figcaption>
+            </figure>
+            <p id="following">\(prose)</p>
+            </body></html>
+            """
+        }
+        let url = try makeEPUB(in: root, name: "Floating figure groups", chapterMarkup: markup(side: "left", before: ""),
+                               notesMarkup: markup(side: "inline-end", before: introduction), notesLinear: true)
+        let book = try ReaderEPUBPackage(file: url)
+        let viewport = CGSize(width: 400, height: 504)
+        let appearance = ReaderWebAppearance(columns: .single)
+        for section in 0...1 {
+            let chapter = try book.chapter(at: section)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: appearance))
+            let range = chapter.element(withFragment: "label")!.range
+            let selector = chapter.selector(for: range)!
+            let index = layout.pageIndex(forSelector: selector)!
+            precondition(index == section, "The right figure should move to the next page as a unit")
+            let page = layout.pages[index]
+            precondition(page.floatingImages.count == 2 && layout.pages.flatMap(\.floatingImages).count == 2)
+            let first = page.floatingImages[0]
+            let last = page.floatingImages[1]
+            precondition(first.exclusion == last.exclusion && first.rect.maxY < last.rect.minY)
+            precondition(abs(last.rect.height / last.rect.width - 2) < 0.001)
+            let body = page.columns[0]
+            let beside = body.lines.filter { $0.baseline.y < last.exclusion.maxY && $0.bounds.width > 2 }
+            precondition(beside.count > 2 && beside.allSatisfy {
+                section == 0 ? $0.bounds.minX >= first.exclusion.maxX - 0.5 : $0.bounds.maxX <= first.rect.minX + 0.5
+            }, "Text should wrap beside the entire figure")
+            precondition(body.lines.contains { $0.bounds.minY >= last.exclusion.maxY && $0.bounds.width > body.bounds.width * 0.8 })
+            let highlighted = layout.selectionRects(for: range, onPage: index)
+            precondition(!highlighted.isEmpty && highlighted.allSatisfy {
+                last.exclusion.contains($0) && $0.minY >= last.rect.maxY
+            }, "The caption should have one visible selection below the images")
+            let label = highlighted[0]
+            let hit = layout.hit(at: CGPoint(x: label.midX, y: label.midY), onPage: index)!
+            precondition(range.contains(hit.logicalOffset) && chapter.logicalRange(for: selector) == range)
+            let caret = layout.selectionCaret(at: range.lowerBound, edge: .start, onPage: index)!
+            precondition(last.exclusion.insetBy(dx: -1, dy: 0).contains(caret.bar))
+            let imagePoint = CGPoint(x: first.rect.midX, y: first.rect.midY)
+            let target = ReaderEPUBReference(path: section == 0 ? "chapter.xhtml" : "notes.xhtml", fragment: "following")
+            precondition(layout.hit(at: imagePoint, onPage: index) == nil)
+            precondition(layout.graphicalLink(at: imagePoint, onPage: index) == .book(target))
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+
+            var larger = appearance
+            larger.textSize = 140
+            let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 320, height: 400), appearance: larger))
+            let newPage = resized.pageIndex(forSelector: selector)!
+            precondition(resized.pages[newPage].floatingImages.count == 2)
+            precondition(resized.visibleText(onPage: newPage).contains("Paired atlas see notes."))
+            precondition(!resized.selectionRects(for: range, onPage: newPage).isEmpty)
+        }
+        print("Native EPUB floating figure groups preserved wrap, page boundaries, captions, linked images and resized anchors")
     }
 
     private static func checkNativeEPUBSpanningImages(in root: URL) throws {
