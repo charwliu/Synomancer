@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBMath(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -2364,6 +2365,129 @@ struct ReaderLibraryTests {
         precondition(blue, "The inline image should have been drawn from the EPUB")
         try checkVerticalDescenderDrawing(in: root)
         print("Native Core Text pagination, reflow anchors, bidi highlights, vertical hits and EPUB image rendering passed")
+    }
+
+    private static func checkNativeEPUBMath(in root: URL) throws {
+        let namespace = "http://www.w3.org/1998/Math/MathML"
+        let rows = (1...14).map { row in
+            "<mtr>" + (1...14).map { column in "<mtd><mtext>R\(row)C\(column)</mtext></mtd>" }.joined() + "</mtr>"
+        }.joined()
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+          <p id="sentence">Before <math xmlns="\(namespace)" id="script"><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup></math>
+            after the power and <math xmlns="\(namespace)" id="frac"><mfrac><mn>35</mn><mn>79</mn></mfrac></math> after the fraction.</p>
+          <math xmlns="\(namespace)" id="root" display="block" alttext="Square root of a plus b"><msqrt><mrow><mi>a</mi><mo>+</mo><mi>b</mi></mrow></msqrt></math>
+          <math xmlns="\(namespace)" id="matrix" display="block"><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mo>−</mo><mn>2</mn></mtd></mtr>
+            <mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable></math>
+          <p><img id="diagram" role="math" src="cover.png" alt="Formula diagram"/>
+            <math xmlns="\(namespace)" id="static" alttext="Static formula" altimg="cover.png"><menclose><mi>n</mi></menclose></math>
+            <math xmlns="\(namespace)" id="alt" alttext="Accessible substitute"><mphantom><mi>n</mi></mphantom></math>
+            <math xmlns="\(namespace)" id="unknown"><mphantom><mi>q</mi></mphantom></math></p>
+          <math xmlns="\(namespace)" id="large" display="block"><mtable>\(rows)</mtable></math>
+          <p id="end">Readable paragraph after the formula.</p>
+        </body></html>
+        """
+        let url = try makeEPUB(in: root, name: "MathML fixture", chapterMarkup: markup)
+        let package = try ReaderEPUBPackage(file: url)
+        let chapter = try package.chapter(at: 0)
+        let ids = ["script", "frac", "root", "matrix", "diagram", "static", "alt", "unknown", "large"]
+        precondition(chapter.formulas.count == ids.count)
+        let plain = chapter.text.string as NSString
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        func excerpt(_ id: String) -> String { plain.substring(with: NSRange(range(id))) }
+        precondition(excerpt("script") == "x_(i)^(2)" && excerpt("frac") == "(35)/(79)")
+        precondition(excerpt("root") == "Square root of a plus b" && excerpt("matrix") == "[[1, −2]; [3, 4]]")
+        precondition(excerpt("diagram") == "Formula diagram" && excerpt("static") == "Static formula")
+        precondition(excerpt("alt") == "Accessible substitute" && excerpt("unknown") == String(localized: "Formula"))
+        precondition(excerpt("large").contains("R14C14"))
+        for id in ids {
+            guard let selector = chapter.selector(for: range(id)), let parsed = ReaderEPUBCFI(selector) else {
+                preconditionFailure("No whole-formula CFI for \(id)")
+            }
+            precondition(parsed.start.offset != nil && parsed.end?.offset != nil)
+            precondition(parsed.start.affinity == nil && parsed.end?.affinity == nil)
+            precondition(chapter.logicalRange(for: selector) == range(id), "Formula CFI failed to round-trip for \(id)")
+            precondition(chapter.offset(for: ReaderEPUBReference(path: "chapter.xhtml", fragment: id)) == range(id).lowerBound)
+        }
+        let sentence = range("sentence")
+        let highlight = ReaderEPUBAnchor.location(in: chapter, range: sentence, revision: "math", spineID: "chapter", sectionCount: 1)!
+        precondition(ReaderEPUBAnchor.resolve(highlight, in: chapter, revision: "math") == sentence)
+        let inside = range("frac").lowerBound + 1
+        precondition(chapter.expandingFormulas(in: inside..<(inside + 1)) == range("frac"))
+        let point = ReaderEPUBAnchor.location(in: chapter, range: inside..<inside, revision: "math", spineID: "chapter", sectionCount: 1)
+        let start = range("frac").lowerBound
+        precondition(point.flatMap { ReaderEPUBAnchor.resolve($0, in: chapter, revision: "math") } == start..<start)
+
+        var fractionHeight: CGFloat?
+        for (size, font) in [(CGSize(width: 320, height: 250), 100), (CGSize(width: 440, height: 300), 145)] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+            let oversized = layout.pages.indices.flatMap { layout.expandableFormulas(onPage: $0) }
+            precondition(oversized.filter { $0.formula.range == range("large") }.count == 1)
+            for id in ids {
+                let textRange = range(id)
+                guard let page = layout.pageIndex(forLogicalOffset: textRange.lowerBound),
+                      let rect = layout.selectionRects(for: textRange, onPage: page).first,
+                      let formula = layout.formula(at: CGPoint(x: rect.midX, y: rect.midY), onPage: page) else {
+                    preconditionFailure("Formula \(id) has no native bounds at \(font)%")
+                }
+                precondition(formula.formula.range == textRange, "Hit returned a different formula at \(id)")
+                let start = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.2, y: rect.midY), onPage: page)
+                let end = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.8, y: rect.midY), onPage: page)
+                precondition(start?.logicalOffset == textRange.lowerBound && end?.logicalOffset == textRange.upperBound)
+                if id == "diagram" || id == "static" {
+                    guard case .image = formula.drawing else { preconditionFailure("Static formula image fell back to text") }
+                }
+                if id == "frac" {
+                    if let fractionHeight { precondition(rect.height > fractionHeight * 1.25) }
+                    fractionHeight = rect.height
+                    let bitmap = FormulaBitmap.make(size: layout.pages[page].size)
+                    layout.draw(page: page, in: bitmap)
+                    precondition(FormulaBitmap.hasRule(in: rect, buffer: bitmap), "Fraction bar missing from page bitmap")
+                }
+            }
+            let large = oversized.first { $0.formula.range == range("large") }!
+            let detail = FormulaBitmap.make(size: CGSize(width: 148, height: 120))
+            detail.setFillColor(CGColor(gray: 1, alpha: 1))
+            detail.fill(CGRect(x: 0, y: 0, width: 148, height: 120))
+            detail.translateBy(x: 148 - large.size.width, y: 120 - large.size.height)
+            layout.drawFormula(large, in: detail, scale: 1)
+            precondition(FormulaBitmap.hasInk(buffer: detail), "Bottom-right cells cannot be drawn at native scale")
+            let last = layout.pageIndex(forLogicalOffset: range("end").lowerBound)!
+            precondition(layout.visibleText(onPage: last).contains("Readable paragraph"))
+        }
+        print("Native MathML scripts, fractions, radicals, matrices, image alternatives, atomic CFI, bitmap and oversized detail passed")
+    }
+
+    private enum FormulaBitmap {
+        static func make(size: CGSize) -> CGContext {
+            let context = CGContext(data: nil, width: Int(size.width.rounded(.up)), height: Int(size.height.rounded(.up)),
+                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            context.translateBy(x: 0, y: CGFloat(context.height))
+            context.scaleBy(x: 1, y: -1)
+            return context
+        }
+
+        static func hasRule(in rect: CGRect, buffer: CGContext) -> Bool {
+            let pixels = buffer.data!.assumingMemoryBound(to: UInt8.self)
+            let minY = max(0, Int(rect.minY.rounded(.up)))
+            let maxY = min(buffer.height, Int(rect.maxY))
+            let minX = max(0, Int(rect.minX.rounded(.up)))
+            let maxX = min(buffer.width, Int(rect.maxX))
+            return (minY..<maxY).contains { y in
+                let count = (minX..<maxX).count { x in pixels[y * buffer.bytesPerRow + x * 4] < 160 }
+                return count >= max(3, (maxX - minX) * 3 / 4)
+            }
+        }
+
+        static func hasInk(buffer: CGContext) -> Bool {
+            let pixels = buffer.data!.assumingMemoryBound(to: UInt8.self)
+            return (0..<buffer.height).contains { y in
+                (0..<buffer.width).contains { x in pixels[y * buffer.bytesPerRow + x * 4] < 120 }
+            }
+        }
     }
 
     private static func checkNativeEPUBFixedPages(in root: URL) throws {

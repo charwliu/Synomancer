@@ -7,6 +7,7 @@ enum ReaderEPUBAnchor {
 
     static func location(in chapter: ReaderEPUBChapter, range: Range<Int>, revision: String, spineID: String,
                          sectionCount: Int, reachedEnd: Bool = false) -> ReaderLocation? {
+        let range = chapter.expandingFormulas(in: range)
         guard let selector = chapter.selector(for: range) else { return nil }
         let text = chapter.text.string as NSString
         let length = text.length

@@ -74,6 +74,30 @@ final class ReaderEPUBLayout {
         let color: ReaderTextMark.Color
     }
 
+    struct EmbeddedFormula: Identifiable {
+        enum Drawing {
+            case math(ReaderEPUBMathLayout)
+            case image(ReaderEPUBReference)
+        }
+
+        let formula: ReaderEPUBFormula
+        var layoutOffset: Int
+        let drawing: Drawing
+        let width: CGFloat
+        let ascent: CGFloat
+        let descent: CGFloat
+        let pageScale: CGFloat
+
+        var id: Int { formula.range.lowerBound }
+        var size: CGSize { CGSize(width: width, height: ascent + descent) }
+        var canExpand: Bool { pageScale < 0.999 }
+    }
+
+    private struct FormulaPlacement {
+        let item: EmbeddedFormula
+        let rect: CGRect
+    }
+
     fileprivate struct ImagePlacement {
         let reference: ReaderEPUBReference
         let rect: CGRect
@@ -174,6 +198,16 @@ final class ReaderEPUBLayout {
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
         for column in columns where column.bounds.contains(point) {
             for line in column.lines where line.bounds.contains(point) {
+                if let formula = formulaPlacements(on: line).first(where: { $0.rect.contains(point) }) {
+                    let along = writingMode == .horizontal ? point.x >= formula.rect.midX : point.y >= formula.rect.midY
+                    let affinity: ReaderEPUBAffinity = along ? .before : .after
+                    let offset = along ? formula.item.formula.range.upperBound : formula.item.formula.range.lowerBound
+                    if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
+                        return Hit(logicalOffset: offset, source: source, affinity: affinity)
+                    }
+                }
+            }
+            for line in column.lines where line.bounds.contains(point) {
                 for note in rubyPlacements(on: line) where note.bounds.contains(point) {
                     let along = writingMode == .horizontal ? point.x - note.baseline.x : point.y - note.baseline.y
                     let offset = CTLineGetStringIndexForPosition(note.group.line, CGPoint(x: along / note.scale, y: 0))
@@ -235,14 +269,18 @@ final class ReaderEPUBLayout {
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
+        let selection = chapter.expandingFormulas(in: selection)
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
         let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
         var rectangles: [CGRect] = []
         for column in pages[index].columns {
             for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
+                let formulas = formulaPlacements(on: line).filter { selection.overlaps($0.item.formula.range) }
+                rectangles += formulas.map { $0.rect.intersection(column.bounds) }.filter { !$0.isEmpty }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 for run in runs {
                     let range = CTRunGetStringRange(run)
+                    if formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
                     let lower = max(range.location, start)
                     let upper = min(range.location + range.length, end)
                     guard lower < upper else { continue }
@@ -304,6 +342,17 @@ final class ReaderEPUBLayout {
         context.clip(to: column.bounds)
         for line in column.lines {
             for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
+            for placement in formulaPlacements(on: line) {
+                context.saveGState()
+                if writingMode == .horizontal {
+                    context.translateBy(x: placement.rect.minX, y: placement.rect.minY)
+                } else {
+                    context.translateBy(x: placement.rect.maxX, y: placement.rect.minY)
+                    context.rotate(by: .pi / 2)
+                }
+                drawFormula(placement.item, in: context, scale: placement.item.pageScale)
+                context.restoreGState()
+            }
             for attachment in text.attachments(in: line.layoutRange) {
                 let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
                 let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
@@ -318,6 +367,49 @@ final class ReaderEPUBLayout {
                 }
                 drawImage(.init(reference: attachment.reference, rect: rect), in: context)
             }
+        }
+    }
+
+    func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
+        guard pages.indices.contains(index) else { return nil }
+        for column in pages[index].columns where column.bounds.contains(point) {
+            for line in column.lines where line.bounds.contains(point) {
+                if let item = formulaPlacements(on: line).first(where: { $0.rect.contains(point) })?.item { return item }
+            }
+        }
+        return nil
+    }
+
+    func expandableFormulas(onPage index: Int) -> [EmbeddedFormula] {
+        guard pages.indices.contains(index) else { return [] }
+        return text.formulas(in: pages[index].layoutRange).filter(\.canExpand)
+    }
+
+    private func formulaPlacements(on line: Line) -> [FormulaPlacement] {
+        text.formulas(in: line.layoutRange).compactMap { item in
+            let a = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset, nil)
+            let b = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset + 1, nil)
+            guard a.isFinite, b.isFinite else { return nil }
+            let start = min(a, b)
+            let scale = item.pageScale
+            let rect: CGRect
+            if writingMode == .horizontal {
+                rect = CGRect(x: line.baseline.x + start, y: line.baseline.y - item.ascent * scale,
+                              width: item.width * scale, height: item.size.height * scale)
+            } else {
+                rect = CGRect(x: line.baseline.x - item.descent * scale, y: line.baseline.y + start,
+                              width: item.size.height * scale, height: item.width * scale)
+            }
+            return FormulaPlacement(item: item, rect: rect)
+        }
+    }
+
+    func drawFormula(_ item: EmbeddedFormula, in context: CGContext, scale: CGFloat) {
+        switch item.drawing {
+        case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
+        case .image(let reference):
+            let size = CGSize(width: item.width * scale, height: item.size.height * scale)
+            drawImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)), in: context)
         }
     }
 
@@ -755,17 +847,29 @@ private struct ReaderEPUBLayoutText {
 
     private enum Insertion {
         case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
+        case formula(ReaderEPUBLayout.EmbeddedFormula)
     }
 
     private struct Edit {
         let sourceOffset: Int
         let value: Insertion
+
+        var sourceRange: Range<Int> {
+            if case .formula(let item) = value { return item.formula.range }
+            return sourceOffset..<sourceOffset
+        }
+    }
+
+    private struct OffsetEdit {
+        let source: Range<Int>
+        let layoutOffset: Int
     }
 
     let attributed: NSAttributedString
     private let attachments: [Attachment]
     private let rubyMarks: [RubyMark]
-    private let insertedOffsets: [Int]
+    private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
+    private let offsets: [OffsetEdit]
 
     init(chapter: ReaderEPUBChapter, typography: ReaderEPUBTypography, mode: ReaderEPUBWritingMode,
          maxAttachmentSize: CGSize, package: any ReaderReflowPublication) throws {
@@ -775,6 +879,7 @@ private struct ReaderEPUBLayoutText {
         var edits: [Edit] = []
         for group in typography.rubyGroups {
             let base = group.base
+            if chapter.formulas.contains(where: { base.overlaps($0.range) }) { continue }
             edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyMarker(group)))
             edits.append(Edit(sourceOffset: base.lowerBound, value: .rubyJoiner))
             var offset = NSMaxRange(originalText.rangeOfComposedCharacterSequence(at: base.lowerBound))
@@ -785,7 +890,7 @@ private struct ReaderEPUBLayoutText {
         }
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
-            guard let reference = element.image else { continue }
+            guard let reference = element.image, !element.isFormula else { continue }
             let original: CGSize
             if let cached = sizes[reference.path] { original = cached }
             else {
@@ -807,14 +912,21 @@ private struct ReaderEPUBLayoutText {
                 edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak))
             }
         }
+        for formula in chapter.formulas where !chapter.fixedMarkup {
+            try Task.checkCancellation()
+            let item = Self.formula(formula, in: attributed, mode: mode, limit: maxAttachmentSize, package: package)
+            edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
+        }
         let ordered = edits.enumerated().sorted { ($0.element.sourceOffset, $0.offset) < ($1.element.sourceOffset, $1.offset) }.map(\.element)
-        insertedOffsets = ordered.map(\.sourceOffset)
         let output = NSMutableAttributedString()
         var attachments: [Attachment] = []
         var rubyMarks: [RubyMark] = []
+        var formulaMarks: [ReaderEPUBLayout.EmbeddedFormula] = []
+        var offsets: [OffsetEdit] = []
         var offset = 0
-        for edit in ordered {
+        for edit in ordered where edit.sourceOffset >= offset {
             output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
+            offsets.append(OffsetEdit(source: edit.sourceRange, layoutOffset: output.length))
             switch edit.value {
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
@@ -829,24 +941,43 @@ private struct ReaderEPUBLayoutText {
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
                 output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: mode))
+            case .formula(var item):
+                item.layoutOffset = output.length
+                formulaMarks.append(item)
+                let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
+                output.append(Self.marker(ascent: item.ascent * item.pageScale, descent: item.descent * item.pageScale,
+                                          advance: item.width * item.pageScale, mode: mode, attributes: attributes))
             }
-            offset = edit.sourceOffset
+            offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
         self.attachments = attachments
         self.rubyMarks = rubyMarks
+        self.formulaMarks = formulaMarks
+        self.offsets = offsets
         self.attributed = NSAttributedString(attributedString: output)
     }
 
     func sourceOffset(forLayout offset: Int) -> Int {
-        offset - ReaderEPUBLayout.lowerBound(insertedOffsets.count) { insertedOffsets[$0] + $0 >= offset }
+        let index = ReaderEPUBLayout.lowerBound(offsets.count) { offsets[$0].layoutOffset >= offset }
+        if index < offsets.count, offsets[index].layoutOffset == offset { return offsets[index].source.lowerBound }
+        guard index > 0 else { return offset }
+        let previous = offsets[index - 1]
+        return offset + previous.source.upperBound - previous.layoutOffset - 1
     }
 
     func layoutOffset(forSource offset: Int, affinity: ReaderEPUBAffinity) -> Int {
-        offset + ReaderEPUBLayout.lowerBound(insertedOffsets.count) {
-            let source = insertedOffsets[$0]
-            return source > offset || (source == offset && affinity == .before)
+        let index = ReaderEPUBLayout.lowerBound(offsets.count) {
+            let source = offsets[$0].source
+            return source.upperBound > offset || (source.isEmpty && source.lowerBound == offset && affinity == .before)
         }
+        if index < offsets.count, offsets[index].source.contains(offset) {
+            let edit = offsets[index]
+            return edit.layoutOffset + (offset > edit.source.lowerBound && affinity == .before ? 1 : 0)
+        }
+        guard index > 0 else { return offset }
+        let previous = offsets[index - 1]
+        return offset + previous.layoutOffset + 1 - previous.source.upperBound
     }
 
     func inclusiveLayoutRange(_ range: Range<Int>) -> Range<Int> {
@@ -865,32 +996,68 @@ private struct ReaderEPUBLayoutText {
         return rubyMarks[lower..<upper]
     }
 
-    private static func marker(ascent: CGFloat, advance: CGFloat, mode: ReaderEPUBWritingMode) -> NSAttributedString {
-        var style: [NSAttributedString.Key: Any] = [
-            .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 0),
-            .init(kCTVerticalFormsAttributeName as String): mode != .horizontal
-        ]
-        style[.init(kCTRunDelegateAttributeName as String)] = AttachmentMetrics.delegate(ascent: ascent, advance: advance)
+    func formulas(in range: Range<Int>) -> ArraySlice<ReaderEPUBLayout.EmbeddedFormula> {
+        let lower = ReaderEPUBLayout.lowerBound(formulaMarks.count) { formulaMarks[$0].layoutOffset >= range.lowerBound }
+        let upper = ReaderEPUBLayout.lowerBound(formulaMarks.count) { formulaMarks[$0].layoutOffset >= range.upperBound }
+        return formulaMarks[lower..<upper]
+    }
+
+    private static func formula(_ formula: ReaderEPUBFormula, in text: NSAttributedString, mode: ReaderEPUBWritingMode,
+                                limit: CGSize, package: any ReaderReflowPublication) -> ReaderEPUBLayout.EmbeddedFormula {
+        let attributes = text.attributes(at: formula.range.lowerBound, effectiveRange: nil)
+        let font = attributes[.init(kCTFontAttributeName as String)]! as! CTFont
+        let color = attributes[.init(kCTForegroundColorAttributeName as String)]! as! CGColor
+        let drawing: ReaderEPUBLayout.EmbeddedFormula.Drawing
+        let size: CGSize
+        let ascent: CGFloat
+        if formula.expression == nil, let image = formula.fallbackImage, let dimensions = try? ReaderEPUBLayout.imageSize(image, in: package) {
+            drawing = .image(image)
+            size = dimensions
+            ascent = dimensions.height
+        } else {
+            let math = ReaderEPUBMathLayout(formula.expression ?? .token(formula.description, .text),
+                                            font: font, color: color, display: formula.display)
+            drawing = .math(math)
+            size = CGSize(width: math.width, height: math.ascent + math.descent)
+            ascent = math.ascent
+        }
+        let inline = mode == .horizontal ? limit.width : limit.height
+        let cross = mode == .horizontal ? limit.height : limit.width
+        let scale = min(1, max(1, inline - 4) / size.width, max(1, cross - 24) / size.height)
+        return ReaderEPUBLayout.EmbeddedFormula(formula: formula, layoutOffset: 0, drawing: drawing, width: size.width,
+                                               ascent: ascent, descent: size.height - ascent, pageScale: scale)
+    }
+
+    private static func marker(ascent: CGFloat, descent: CGFloat = 0, advance: CGFloat, mode: ReaderEPUBWritingMode,
+                               attributes: [NSAttributedString.Key: Any] = [:]) -> NSAttributedString {
+        var style = attributes
+        style[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
+        style[.init(kCTVerticalFormsAttributeName as String)] = mode != .horizontal
+        style[.init(kCTForegroundColorFromContextAttributeName as String)] = false
+        style.removeValue(forKey: ReaderEPUBTypography.verticalDescenderLift)
+        style[.init(kCTRunDelegateAttributeName as String)] = AttachmentMetrics.delegate(ascent: ascent, descent: descent, advance: advance)
         return NSAttributedString(string: "\u{fffc}", attributes: style)
     }
 }
 
 private final class AttachmentMetrics {
     let ascent: CGFloat
+    let descent: CGFloat
     let advance: CGFloat
 
-    private init(ascent: CGFloat, advance: CGFloat) {
+    private init(ascent: CGFloat, descent: CGFloat, advance: CGFloat) {
         self.ascent = ascent
+        self.descent = descent
         self.advance = advance
     }
 
-    static func delegate(ascent: CGFloat, advance: CGFloat) -> CTRunDelegate? {
+    static func delegate(ascent: CGFloat, descent: CGFloat, advance: CGFloat) -> CTRunDelegate? {
         var callbacks = CTRunDelegateCallbacks(version: kCTRunDelegateVersion1,
             dealloc: { Unmanaged<AttachmentMetrics>.fromOpaque($0).release() },
             getAscent: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().ascent },
-            getDescent: { _ in 0 },
+            getDescent: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().descent },
             getWidth: { context in Unmanaged<AttachmentMetrics>.fromOpaque(context).takeUnretainedValue().advance })
-        let context = Unmanaged.passRetained(AttachmentMetrics(ascent: ascent, advance: advance))
+        let context = Unmanaged.passRetained(AttachmentMetrics(ascent: ascent, descent: descent, advance: advance))
         guard let result = CTRunDelegateCreate(&callbacks, context.toOpaque()) else {
             context.release()
             return nil

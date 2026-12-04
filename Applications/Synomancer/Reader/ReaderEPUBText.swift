@@ -21,6 +21,7 @@ struct ReaderEPUBText: Sendable {
         var logical: Range<Int>
         var sources: [Source]
         let linear: Bool
+        var atomic = false
     }
 
     let string: String
@@ -74,6 +75,7 @@ struct ReaderEPUBText: Sendable {
     func logicalOffset(of point: ReaderEPUBPoint, affinity: ReaderEPUBAffinity) -> Int? {
         guard let indices = byPath[point.path] else { return nil }
         var candidates: [Int] = []
+        var atomicBoundaries: [Int] = []
         for index in indices {
             let span = spans[index]
             for (position, source) in span.sources.enumerated() where source.path == point.path &&
@@ -82,13 +84,16 @@ struct ReaderEPUBText: Sendable {
                     candidates.append(span.logical.lowerBound + point.offset - source.range.lowerBound)
                 } else if position == 0 && point.offset == source.range.lowerBound {
                     candidates.append(span.logical.lowerBound)
+                    if span.atomic, affinity == .after { atomicBoundaries.append(span.logical.lowerBound) }
                 } else if position == span.sources.count - 1 && point.offset == source.range.upperBound {
                     candidates.append(span.logical.upperBound)
+                    if span.atomic, affinity == .before { atomicBoundaries.append(span.logical.upperBound) }
                 } else {
                     candidates.append(affinity == .before ? span.logical.upperBound : span.logical.lowerBound)
                 }
             }
         }
+        if !atomicBoundaries.isEmpty { candidates = atomicBoundaries }
         return affinity == .before ? candidates.max() : candidates.min()
     }
 }
@@ -143,6 +148,19 @@ struct ReaderEPUBTextBuilder {
         text += "\n"
         length += 1
         mayAddSpace = false
+    }
+
+    /// Gives a rendered non-text element a single selectable source boundary on each side.
+    mutating func appendAtomic(_ value: String, from start: ReaderEPUBPoint, to end: ReaderEPUBPoint) -> Range<Int> {
+        emitSpace()
+        beginParagraph()
+        let range = length..<length + value.utf16.count
+        let boundaries = [start, end].map { ReaderEPUBText.Source(path: $0.path, range: $0.offset..<$0.offset) }
+        spans.append(.init(logical: range, sources: boundaries, linear: false, atomic: true))
+        text += value
+        length = range.upperBound
+        mayAddSpace = true
+        return range
     }
 
     mutating func finishParagraph() {

@@ -24,11 +24,15 @@ struct ReaderEPUBChapter: Sendable {
         var range: Range<Int>
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
+        var isFormula: Bool {
+            name == "math" || (name == "img" && attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true)
+        }
     }
 
     let spineIndex: Int
     let reference: ReaderEPUBReference
     let text: ReaderEPUBText
+    let formulas: [ReaderEPUBFormula]
     let elements: [Element]
     let stylesheets: [Stylesheet]
     let imagePage: ReaderEPUBReference?
@@ -42,13 +46,14 @@ struct ReaderEPUBChapter: Sendable {
     private let kindleText: ReaderKF8TextSource?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
-                     text: ReaderEPUBText, elements: [Element],
+                     text: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
         self.reference = reference
         self.text = text
+        self.formulas = formulas
         self.elements = elements
         self.stylesheets = stylesheets
         self.imagePage = imagePage
@@ -73,6 +78,17 @@ struct ReaderEPUBChapter: Sendable {
 
     func element(withFragment fragment: String) -> Element? {
         fragments[fragment].map { elements[$0] }
+    }
+
+    func expandingFormulas(in range: Range<Int>) -> Range<Int> {
+        if range.isEmpty {
+            let offset = formulas.first { $0.range.contains(range.lowerBound) }?.range.lowerBound ?? range.lowerBound
+            return offset..<offset
+        }
+        return formulas.reduce(range) { current, formula in
+            guard range.overlaps(formula.range) else { return current }
+            return min(current.lowerBound, formula.range.lowerBound)..<max(current.upperBound, formula.range.upperBound)
+        }
     }
 
     func offset(for target: ReaderEPUBReference) -> Int? {
@@ -129,6 +145,7 @@ struct ReaderEPUBChapter: Sendable {
     }
 
     func selector(for range: Range<Int>) -> String? {
+        let range = expandingFormulas(in: range)
         guard text.isScalarBoundary(range.lowerBound), text.isScalarBoundary(range.upperBound),
               let lower = text.sourcePoint(at: range.lowerBound, affinity: .after) else { return nil }
         let start = endpoint(lower)
@@ -202,6 +219,7 @@ struct ReaderEPUBChapterBuilder {
     private let usesMobipocketAttributes: Bool
     private var text = ReaderEPUBTextBuilder()
     private var elements: [ReaderEPUBChapter.Element] = []
+    private var formulas: [ReaderEPUBFormula] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
     private var viewport: String?
     private var hasViewport = false
@@ -220,7 +238,7 @@ struct ReaderEPUBChapterBuilder {
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
                          fixedMarkup: Bool = false, kindle: ReaderKF8Publication.Chapter? = nil,
                          kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
-        ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements,
+        ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements, formulas: formulas,
                           stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, fixedMarkup: fixedMarkup,
                           kindle: kindle, kindleText: kindleText)
     }
@@ -235,7 +253,8 @@ struct ReaderEPUBChapterBuilder {
         "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
     ]
 
-    private mutating func visit(_ node: ReaderEPUBMarkup.Node, path: [Int], inherited: Context) throws {
+    private mutating func visit(_ node: ReaderEPUBMarkup.Node, path: [Int], inherited: Context,
+                                surroundingText: (before: ReaderEPUBPoint, after: ReaderEPUBPoint)? = nil) throws {
         try Task.checkCancellation()
         let name = node.name.lowercased()
         if name == "head" {
@@ -252,7 +271,9 @@ struct ReaderEPUBChapterBuilder {
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
-        let block = Self.blocks.contains(name)
+        let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
+        let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
+        let block = Self.blocks.contains(name) || (math && node.attributes["display"] == "block")
         if block { text.finishParagraph() }
         let start = text.length
         let elementIndex = elements.count
@@ -270,18 +291,30 @@ struct ReaderEPUBChapterBuilder {
         elements.append(.init(path: path, name: name, namespace: node.namespace, attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
                               image: image(for: node), auxiliaryText: auxiliaryText, range: start..<start))
-        if name == "br" {
+        if math || formulaImage {
+            let formula = try readFormula(node, path: path, display: block, surroundingText: surroundingText)
+            formulas.append(formula)
+            elements[elementIndex].range = formula.range
+            if block { text.finishParagraph() }
+            return
+        } else if name == "br" {
             text.breakLine()
         } else if !isAuxiliary {
             var childIndex = 0
+            var previousChunkLength = 0
             for item in node.content {
                 switch item {
                 case .element(let child):
                     childIndex += 1
-                    try visit(child, path: path + [childIndex * 2], inherited: context)
+                    let step = childIndex * 2
+                    let before = ReaderEPUBPoint(path: path + [step - 1], offset: previousChunkLength)
+                    let after = ReaderEPUBPoint(path: path + [step + 1], offset: 0)
+                    try visit(child, path: path + [step], inherited: context, surroundingText: (before, after))
+                    previousChunkLength = 0
                 case .text(let value):
                     // CFI counts only element siblings. Character data lies between two even steps.
                     try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                    previousChunkLength += value.utf16.count
                 }
             }
         }
@@ -291,6 +324,27 @@ struct ReaderEPUBChapterBuilder {
 
     private static let urlAttributes: Set<String> = ["action", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
     private static let xlinkHref = "{http://www.w3.org/1999/xlink}href"
+
+    private mutating func readFormula(_ node: ReaderEPUBMarkup.Node, path: [Int], display: Bool,
+                                     surroundingText: (before: ReaderEPUBPoint, after: ReaderEPUBPoint)?) throws -> ReaderEPUBFormula {
+        let expression = try ReaderEPUBMathExpression.parse(node)
+        let staticImage = node.firstDescendant { $0.name.lowercased() == "annotation-xml" }?
+            .firstDescendant { ["img", "image"].contains($0.name.lowercased()) }
+        let fallback = image(for: node) ?? node.attributes["altimg"].flatMap(resolveReference) ?? staticImage.flatMap(image(for:))
+        let descriptions = [node.attributes["alttext"], node.attributes["alt"], node.attributes["aria-label"],
+                            staticImage?.attributes["alt"], expression?.linearText]
+        let description = descriptions.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0.utf16.count <= 16_384 } ?? String(localized: "Formula")
+        let trailingLength: Int
+        if case .text(let value) = node.content.last { trailingLength = value.utf16.count }
+        else { trailingLength = 0 }
+        // Generated descriptions have no source character offsets of their own.
+        let first = ReaderEPUBPoint(path: path + [1], offset: 0)
+        let last = ReaderEPUBPoint(path: path + [node.children.count * 2 + 1], offset: trailingLength)
+        let boundaries = first == last ? surroundingText ?? (first, last) : (first, last)
+        let range = text.appendAtomic(description, from: boundaries.0, to: boundaries.1)
+        return ReaderEPUBFormula(range: range, display: display, expression: expression, fallbackImage: fallback, description: description)
+    }
 
     private func whitespaceMode(of node: ReaderEPUBMarkup.Node, inherited: Bool) -> Bool {
         let declaration = node.attributes["style"]?.split(separator: ";").last { entry in

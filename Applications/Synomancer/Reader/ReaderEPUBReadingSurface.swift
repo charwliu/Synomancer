@@ -10,6 +10,7 @@ struct ReaderEPUBReadingSurface: View {
     @State private var pan = ScrollPosition()
     @State private var fixedVisible = CGRect.zero
     @State private var userScrolling = false
+    @State private var expandedFormula: ReaderEPUBFormulaDetail?
 
     var body: some View {
         GeometryReader { geometry in
@@ -31,6 +32,7 @@ struct ReaderEPUBReadingSurface: View {
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { session.setViewport($0) }
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
+        .sheet(item: $expandedFormula) { $0 }
         #if os(macOS)
         .background {
             ReaderTrackpadPageInput(enabled: acceptsArrows && (session.fixed ? fixedFitsHorizontally : pageMode),
@@ -49,6 +51,7 @@ struct ReaderEPUBReadingSurface: View {
         page.onGraphicalLink = { session.tapLink($0, on: layout, point: $1) }
         page.onImageHit = { session.tapImage(at: $0, on: layout) }
         page.onBlankHit = { session.tapBlank() }
+        page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
         page.onSelection = { session.select($0, on: layout) }
         if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode {
             page.onSwipe = { session.turnWithArrow($0) }
@@ -143,4 +146,40 @@ struct ReaderEPUBReadingSurface: View {
         }
         return false
     }
+}
+
+private struct ReaderEPUBFormulaDetail: View, Identifiable {
+    let layout: ReaderEPUBLayout
+    let formula: ReaderEPUBLayout.EmbeddedFormula
+    let id = UUID()
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale = 1.0
+
+    var body: some View {
+        NavigationStack {
+            ScrollView([.horizontal, .vertical]) {
+                Canvas { context, _ in
+                    context.withCGContext { canvas in
+                        layout.drawFormula(formula, in: canvas, scale: scale)
+                    }
+                }
+                .frame(width: formula.size.width * scale, height: formula.size.height * scale)
+                .padding(24)
+                .accessibilityLabel(formula.formula.description)
+            }
+            .background(Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme)))
+            .simultaneousGesture(MagnifyGesture().onEnded { adjust(by: $0.magnification) })
+            .navigationTitle("Formula")
+            .toolbar {
+                Button("Zoom Out", systemImage: "minus.magnifyingglass") { adjust(by: 0.8) }.disabled(scale <= 0.25)
+                Button("Zoom In", systemImage: "plus.magnifyingglass") { adjust(by: 1.25) }.disabled(scale >= 4)
+                Button("Done") { dismiss() }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 480, minHeight: 300)
+        #endif
+    }
+
+    private func adjust(by amount: CGFloat) { scale = min(4, max(0.25, scale * amount)) }
 }

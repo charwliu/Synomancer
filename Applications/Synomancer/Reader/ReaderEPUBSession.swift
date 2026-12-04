@@ -695,8 +695,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func select(_ range: Range<Int>?, on page: ReaderEPUBLayout) {
-        guard let range, !range.isEmpty else { if page === layout { clearSelection() }; return }
+        guard let requestedRange = range, !requestedRange.isEmpty else { if page === layout { clearSelection() }; return }
         guard activate(page), let chapter, let package else { return }
+        let range = chapter.expandingFormulas(in: requestedRange)
         selection = range
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
                                                       spineID: package.spine[chapter.spineIndex].resource.id,
@@ -802,9 +803,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 session.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
                 return
             }
-            try await session.move(to: Address(section: hit.unit, offset: start), chapter: chapter,
+            let selection = chapter.expandingFormulas(in: range)
+            try await session.move(to: Address(section: hit.unit, offset: selection.lowerBound), chapter: chapter,
                                    token: token, recordHistory: true, reading: true)
-            session.selection = range
+            session.selection = selection
         }
     }
 

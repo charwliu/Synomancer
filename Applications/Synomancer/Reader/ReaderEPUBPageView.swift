@@ -11,6 +11,7 @@ struct ReaderEPUBPageView: View {
     var onGraphicalLink: ((ReaderEPUBChapter.Link, ReaderPagePoint?) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
     var onBlankHit: (() -> Void)?
+    var onOpenFormula: ((ReaderEPUBLayout.EmbeddedFormula) -> Void)?
     var onSelection: ((Range<Int>?) -> Void)?
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
@@ -20,6 +21,11 @@ struct ReaderEPUBPageView: View {
             let size = layout.pages[index].size
             ReaderEPUBPlatformPage(page: self)
                 .frame(width: size.width, height: size.height)
+                .accessibilityActions {
+                    ForEach(layout.expandableFormulas(onPage: index)) { formula in
+                        Button(formula.formula.description) { onOpenFormula?(formula) }
+                    }
+                }
         }
     }
 
@@ -28,6 +34,10 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func hit(_ point: CGPoint) {
+        if let formula = layout.formula(at: point, onPage: index), formula.canExpand {
+            onOpenFormula?(formula)
+            return
+        }
         let pagePoint = layout.imagePoint(at: point, onPage: index)
         if let hit = textHit(point) { onTextHit?(hit, pagePoint) }
         else if let link = layout.graphicalLink(at: point, onPage: index) { onGraphicalLink?(link, pagePoint) }
@@ -40,6 +50,7 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func word(at point: CGPoint) -> Range<Int>? {
+        if let formula = layout.formula(at: point, onPage: index) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
         let text = layout.chapter.text.string as NSString
         guard text.length > 0 else { return nil }
