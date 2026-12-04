@@ -599,7 +599,8 @@ struct ReaderLibraryTests {
         let record = try JSONDecoder().decode(ReaderAICitationTarget.self, from: JSONEncoder().encode(citation))
         let cleanViewer = PDFDocument(url: scanFile)!
         let resolved = ReaderAIPDFCitation.resolveOCR(record, in: cleanViewer, fingerprint: scan.id, pageIDs: originalIDs)
-        precondition(resolved?.page === cleanViewer.page(at: 0) && resolved?.regions == ocr.regions)
+        precondition(resolved?.count == 1 && resolved?.first?.page === cleanViewer.page(at: 0)
+                     && resolved?.first?.regions == ocr.regions)
         let summaryCache = try await library.pdfRecognitionForSummary(scan.id, profile: profile)
         let complete = try await loader.summaryContents(on: 0, fingerprint: scan.id, pageIDs: originalIDs,
                                                          recognized: summaryCache.pages[pageID] ?? [],
@@ -2821,6 +2822,7 @@ struct ReaderLibraryTests {
         try await checkHistoricalPDFCitation(in: root)
         try await checkHistoricalNoteCitation(in: root)
         try await checkBookExcerpts(in: root)
+        try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
     }
@@ -2969,6 +2971,141 @@ struct ReaderLibraryTests {
             preconditionFailure("Copy-restricted PDF text was saved")
         } catch ReaderAINoteCitationError.protectedPDF {}
         print("Book excerpts retained PDF and EPUB anchors, escaped markup, synced edits, and saved copy-restricted positions without text")
+    }
+
+    @MainActor
+    private static func checkScannedBookExcerpts(in root: URL) async throws {
+        let file = root.appending(path: "Scanned Excerpt.pdf")
+        let phrases = ["Alpha scan begins.", "", "Beta scan ends."]
+        var box = CGRect(x: 0, y: 0, width: 400, height: 200)
+        let output = CGContext(file as CFURL, mediaBox: &box, nil)!
+        let font = CTFontCreateWithName("Helvetica" as CFString, 64, nil)
+        for phrase in phrases {
+            let bitmap = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.setFillColor(gray: 1, alpha: 1)
+            bitmap.fill(CGRect(x: 0, y: 0, width: 800, height: 400))
+            bitmap.textPosition = CGPoint(x: 52, y: 225)
+            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: phrase, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1),
+            ])), bitmap)
+            output.beginPDFPage(nil)
+            output.draw(bitmap.makeImage()!, in: box)
+            output.endPDFPage()
+        }
+        output.closePDF()
+        let document = PDFDocument(url: file)!
+        let pageIDs = ReaderPDFAnchor.originalPages(count: phrases.count)
+        let layouts = try Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { index, pageID in
+            let page = document.page(at: index)!
+            precondition(page.numberOfCharacters == 0)
+            let lines = try ReaderPDFRecognition.recognize(source: file, target: .init(pageID: pageID, index: index, region: nil),
+                                                          languages: ["en-US"])
+            precondition(lines.map(\.text).joined() == phrases[index], "Unexpected scan text \(lines.map(\.text))")
+            return (index, ReaderPDFOCRSelection.Page(rotation: page.rotation, bounds: page.bounds(for: .cropBox),
+                                                       lines: lines, complete: true))
+        })
+        let first = layouts[0]!.lines[0]
+        let last = layouts[2]!.lines[0]
+        let start = ReaderPDFOCRSelection.Endpoint(page: 0, line: first.id, offset: 0)
+        let end = ReaderPDFOCRSelection.Endpoint(page: 2, line: last.id, offset: last.text.utf16.count)
+        let selection = ReaderPDFOCRSelection(from: end, to: start, pages: layouts)!
+        let library = ReaderLibrary(root: root.appending(path: "Scanned Excerpt Library"))
+        let book = try await library.importBook(from: file)
+        let oldRevision = try await library.savePDFRevision(from: file, bookID: book.id, expectedParent: nil, pages: pageIDs)
+        let passage = ReaderAIPDFCitation.captureOCR(selection, in: document, fingerprint: oldRevision.file.fingerprint,
+                                                     pageIDs: pageIDs)!
+        let target = passage.citation!
+        let expected = [phrases[0], phrases[2]].joined(separator: "\n")
+        precondition(passage.text.utf8.elementsEqual(expected.utf8))
+        precondition(target.ocrPages?.map(\.pageID) == [pageIDs[0], pageIDs[2]])
+        precondition(target.ocrPages?.map(\.regions) == selection.fragments.map(\.regions))
+
+        let draft = ReaderNoteExcerptDraft(book: book, revision: oldRevision.id, target: target, quote: passage.text)
+        let operation = UUID()
+        let note = try await library.saveExcerpt(draft, comment: "", to: nil, title: "Scanned Excerpt", operation: operation)
+        let replay = try await library.saveExcerpt(draft, comment: "", to: nil, title: note.title, operation: operation)
+        precondition(note == replay && note.excerpts?.first?.draft == draft)
+        let singleEnd = ReaderPDFOCRSelection.Endpoint(page: 0, line: first.id, offset: first.text.utf16.count)
+        let single = ReaderPDFOCRSelection(from: start, to: singleEnd, pages: layouts)!
+        let singlePassage = ReaderAIPDFCitation.captureOCR(single, in: document, fingerprint: oldRevision.file.fingerprint,
+                                                           pageIDs: pageIDs)!
+        let singleDraft = ReaderNoteExcerptDraft(book: book, revision: oldRevision.id, target: singlePassage.citation!,
+                                                 quote: singlePassage.text)
+        let appended = try await library.saveExcerpt(singleDraft, comment: "", to: note.noteID, title: "", operation: UUID())
+        precondition(singleDraft.target.ocrContinuation == nil && appended.excerpts?.map(\.draft) == [draft, singleDraft])
+
+        struct LegacyTarget: Codable {
+            let anchor: ReaderAICitationTarget.Anchor
+            let label: String
+            let digest: String
+        }
+        let legacy = try JSONDecoder().decode(LegacyTarget.self, from: JSONEncoder().encode(target))
+        let firstPageOnly = try JSONDecoder().decode(ReaderAICitationTarget.self, from: JSONEncoder().encode(legacy))
+        precondition(firstPageOnly.anchor == target.anchor && firstPageOnly.matches(expected) && firstPageOnly.ocrContinuation == nil)
+        let legacyPage = ReaderAIPDFCitation.resolveOCR(firstPageOnly, in: document, fingerprint: book.id, pageIDs: pageIDs)
+        precondition(legacyPage?.count == 1 && legacyPage?.first?.page === document.page(at: 0))
+
+        let invalid = ReaderAICitationTarget(label: target.label, anchor: target.anchor, text: expected,
+            ocrContinuation: [.init(pageID: pageIDs[2], regions: [CGRect(x: -10, y: 20, width: 2, height: 8)])])
+        let invalidDraft = ReaderNoteExcerptDraft(book: book, revision: oldRevision.id, target: invalid, quote: expected)
+        do {
+            _ = try await library.saveExcerpt(invalidDraft, comment: "", to: nil, title: "Invalid", operation: UUID())
+            preconditionFailure("A malformed second OCR page was saved")
+        } catch ReaderAINoteCitationError.passageUnavailable {}
+        precondition(ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: book.id, pageIDs: pageIDs.reversed()) == nil)
+
+        let newerFile = root.appending(path: "Edited Scanned Excerpt.pdf")
+        let edit = PDFDocument(url: file)!
+        edit.removePage(at: 2)
+        precondition(edit.write(to: newerFile))
+        let newer = try await library.savePDFRevision(from: newerFile, bookID: book.id, expectedParent: oldRevision.id,
+                                                       pages: Array(pageIDs.prefix(2)))
+
+        func verify(_ reference: ReaderSourceCitation, in replica: ReaderLibrary) async throws {
+            let edition = try await replica.citedBookEdition(for: reference)
+            precondition(edition.content == .pdf(oldRevision) && !edition.isCurrent && edition.book.pdfRevisionID == newer.id)
+            let original = try await replica.file(for: oldRevision)
+            try await ReaderLibrary.verifyCitedBookFile(original, identity: edition.file)
+            let reopened = PDFDocument(url: original)!
+            let pages = ReaderAIPDFCitation.resolveOCR(reference.target, in: reopened, fingerprint: edition.file.fingerprint,
+                                                        pageIDs: oldRevision.pages)
+            precondition(pages?.map { reopened.index(for: $0.page) } == [0, 2])
+            precondition(pages?.map(\.regions) == selection.fragments.map(\.regions))
+        }
+        try await verify(draft.citation, in: library)
+
+        let peer = ReaderLibrary(root: root.appending(path: "Scanned Excerpt Peer"))
+        let records = try [note, appended].reversed().map {
+            try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString)
+        }
+        _ = try await peer.applyCloudCatalogPage(records, account: "ocr-excerpts", checkpoint: Data([1]))
+        let peerDraft = try await peer.personalNotes().first!.current.excerpts!.first!.draft
+        precondition(peerDraft == draft)
+        do {
+            _ = try await peer.citedBookEdition(for: peerDraft.citation)
+            preconditionFailure("Missing source was treated as an available PDF")
+        } catch ReaderAINoteCitationError.sourceUnavailable {}
+        let edition = try await library.citedBookEdition(for: draft.citation)
+        let catalog = try [
+            remote(edition.book, kind: .book, id: book.id, version: UUID().uuidString),
+            remote(oldRevision, kind: .pdfRevision, id: oldRevision.id, version: UUID().uuidString),
+            remote(newer, kind: .pdfRevision, id: newer.id, version: UUID().uuidString),
+        ]
+        _ = try await peer.applyCloudCatalogPage(catalog, account: "ocr-excerpts", checkpoint: Data([2]))
+        _ = try await peer.installCloudRevision(file, for: oldRevision)
+        try await verify(peerDraft.citation, in: peer)
+
+        let archive = try await ReaderBackupArchive.create(from: library.freezeBackup())
+        defer { try? FileManager.default.removeItem(at: archive.url) }
+        let restored = ReaderLibrary(root: root.appending(path: "Scanned Excerpt Restore"))
+        let preview = try await restored.previewRestore(ReaderBackupArchive.read(archive.url))
+        try await restored.restoreBackup(preview, replaceConflicts: false)
+        let restoredDraft = try await restored.personalNotes().first!.current.excerpts!.first!.draft
+        precondition(restoredDraft == draft)
+        try await verify(restoredDraft.citation, in: restored)
+        print("Scanned PDF excerpts restored OCR regions across original pages after edits, catalog replay and backup")
     }
 
     private static func checkHistoricalNoteCitation(in root: URL) async throws {

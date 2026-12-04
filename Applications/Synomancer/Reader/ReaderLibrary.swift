@@ -2323,8 +2323,10 @@ actor ReaderLibrary {
                 guard let document = PDFDocument(url: file), !document.isLocked,
                       !document.isEncrypted, document.allowsCopying else { throw ReaderAINoteCitationError.protectedPDF }
                 let pages = savedPages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
-                guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: captured.file.fingerprint,
-                                                  pageIDs: pages) != nil else { throw ReaderAINoteCitationError.passageUnavailable }
+                let fingerprint = captured.file.fingerprint
+                guard ReaderAIPDFCitation.resolve(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
+                        || ReaderAIPDFCitation.resolveOCR(draft.target, in: document, fingerprint: fingerprint, pageIDs: pages) != nil
+                else { throw ReaderAINoteCitationError.passageUnavailable }
             }
             let parent: ReaderNoteRevision?
             if let noteID {

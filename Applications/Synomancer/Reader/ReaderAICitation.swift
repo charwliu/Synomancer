@@ -11,7 +11,18 @@ struct ReaderAIPDFPageRanges: Codable, Equatable, Sendable {
     }
 }
 
+struct ReaderAIPDFOCRPageRegions: Codable, Equatable, Sendable {
+    let pageID: String
+    let regions: [CGRect]
+
+    var isValid: Bool {
+        ReaderPDFAnchor.valid(pageID) && (1...ReaderAICitationTarget.maximumOCRRegions).contains(regions.count)
+            && regions.allSatisfy { !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite) }
+    }
+}
+
 struct ReaderAICitationTarget: Codable, Equatable, Sendable {
+    static let maximumPDFPages = 16
     static let maximumOCRRegions = 64
 
     enum Anchor: Codable, Equatable, Sendable {
@@ -26,24 +37,34 @@ struct ReaderAICitationTarget: Codable, Equatable, Sendable {
     let label: String
     let anchor: Anchor
     let digest: String
+    // Keep the first page in the existing anchor so older readers can still open it.
+    let ocrContinuation: [ReaderAIPDFOCRPageRegions]?
 
-    init(label: String, anchor: Anchor, text: String) {
+    init(label: String, anchor: Anchor, text: String, ocrContinuation: [ReaderAIPDFOCRPageRegions]? = nil) {
         self.label = String(label.prefix(120))
         self.anchor = anchor
         digest = Self.digest(text)
+        self.ocrContinuation = ocrContinuation
+    }
+
+    var ocrPages: [ReaderAIPDFOCRPageRegions]? {
+        guard case .pdfOCR(_, let pageID, let regions) = anchor else { return nil }
+        return [ReaderAIPDFOCRPageRegions(pageID: pageID, regions: regions)] + (ocrContinuation ?? [])
     }
 
     var isValid: Bool {
         guard !label.isEmpty, label.utf8.count <= 512, ReaderCloudMerge.isFingerprint(digest) else { return false }
+        if ocrContinuation != nil {
+            guard case .pdfOCR = anchor else { return false }
+        }
         switch anchor {
         case .pdf(let fingerprint, let pages):
-            return ReaderCloudMerge.isFingerprint(fingerprint) && (1...16).contains(pages.count)
+            return ReaderCloudMerge.isFingerprint(fingerprint) && (1...Self.maximumPDFPages).contains(pages.count)
                 && pages.allSatisfy(\.isValid) && Set(pages.map(\.pageID)).count == pages.count
-        case .pdfOCR(let fingerprint, let pageID, let regions):
-            return ReaderCloudMerge.isFingerprint(fingerprint) && ReaderPDFAnchor.valid(pageID)
-                && (1...Self.maximumOCRRegions).contains(regions.count) && regions.allSatisfy {
-                    !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite)
-                }
+        case .pdfOCR(let fingerprint, _, _):
+            guard let pages = ocrPages else { return false }
+            return ReaderCloudMerge.isFingerprint(fingerprint) && (1...Self.maximumPDFPages).contains(pages.count)
+                && pages.allSatisfy(\.isValid) && Set(pages.map(\.pageID)).count == pages.count
         case .pdfPosition(let fingerprint, let pageID, let rect):
             return ReaderCloudMerge.isFingerprint(fingerprint) && ReaderPDFAnchor.valid(pageID) && matches("")
                 && (rect.map { !$0.isEmpty && [$0.minX, $0.minY, $0.maxX, $0.maxY].allSatisfy(\.isFinite) } ?? true)

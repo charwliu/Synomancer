@@ -183,7 +183,7 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
 private struct ReaderCitedPDFView {
     private enum Focus {
         case text(PDFSelection)
-        case ocr(PDFPage, [CGRect])
+        case ocr([ReaderAIPDFCitation.ResolvedOCRPage])
         case position(PDFPage, CGRect?)
     }
     private let document: PDFDocument
@@ -195,7 +195,7 @@ private struct ReaderCitedPDFView {
         if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: fingerprint, pageIDs: pages) {
             focus = .text(selection)
         } else if let match = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pages) {
-            focus = .ocr(match.page, match.regions)
+            focus = .ocr(match)
         } else if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: fingerprint, pageIDs: pages) {
             focus = .position(location.page, location.rect)
         } else {
@@ -214,10 +214,8 @@ private struct ReaderCitedPDFView {
             case .text(let selection):
                 view.setCurrentSelection(selection, animate: false)
                 view.go(to: selection)
-            case .ocr(let page, let regions):
-                let bounds = regions.reduce(CGRect.null) { $0.union($1) }
-                view.go(to: bounds, on: page)
-                view.showOCRCitation(regions: regions, on: page)
+            case .ocr(let pages):
+                view.go(toOCRCitation: pages)
             case .position(let page, let rect):
                 if let rect { view.go(to: rect, on: page) }
                 else { view.go(to: page) }

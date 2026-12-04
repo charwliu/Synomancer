@@ -459,10 +459,10 @@ struct ReaderPDFView: View {
     private func turnWithArrow(_ right: Bool) {
         if mode == .singlePageContinuous {
             guard let page = adjacentContinuousPage(right) else { return }
-            navigate { pdfView.go(toReaderPage: page) }
+            navigate(preservesOCRCitation: true) { pdfView.go(toReaderPage: page) }
             return
         }
-        navigate {
+        navigate(preservesOCRCitation: true) {
             if right { pdfView.goToNextPage(nil) }
             else { pdfView.goToPreviousPage(nil) }
         }
@@ -564,9 +564,8 @@ struct ReaderPDFView: View {
         }
         let draft: ReaderNoteExcerptDraft
         if mark == nil, let active = pdfView.selectedOCRText, !document.isEncrypted,
-           active.fragments.count == 1, let fragment = active.fragments.first,
-           let passage = ReaderAIPDFCitation.recognizedText([.init(text: active.text, regions: fragment.regions)],
-                in: document, index: fragment.page, fingerprint: documentFingerprint, pageIDs: pageIDs),
+           let passage = ReaderAIPDFCitation.captureOCR(active, in: document, fingerprint: documentFingerprint,
+                                                        pageIDs: pageIDs),
            let target = passage.citation {
             draft = .init(book: book, revision: revision?.id, target: target, quote: passage.text, annotationID: nil)
         } else if let selection, let passage = ReaderAIPDFCitation.capture(selection, in: document,
@@ -833,12 +832,7 @@ struct ReaderPDFView: View {
         }
         guard let match = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: documentFingerprint,
                                                          pageIDs: pageIDs) else { return false }
-        let bounds = match.regions.reduce(CGRect.null) { $0.union($1) }
-        navigate(recordingJump: true, recordsReading: false) {
-            pdfView.setCurrentSelection(nil, animate: false)
-            pdfView.go(to: bounds, on: match.page)
-        }
-        pdfView.showOCRCitation(regions: match.regions, on: match.page)
+        navigate(recordingJump: true, recordsReading: false) { pdfView.go(toOCRCitation: match) }
         return true
     }
 
@@ -895,7 +889,7 @@ struct ReaderPDFView: View {
                 if saveReaderNoteExcerpt != nil {
                     if canExtractText && !document.isEncrypted {
                         Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
-                            .disabled(!selectedText || (pdfView.selectedOCRText?.fragments.count ?? 0) > 1)
+                            .disabled(!selectedText)
                     } else {
                         Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
                     }
@@ -1459,9 +1453,10 @@ struct ReaderPDFView: View {
         storeCurrentPage()
     }
 
-    private func navigate(recordingJump: Bool = false, recordsReading: Bool = true, _ action: () -> Void) {
+    private func navigate(recordingJump: Bool = false, recordsReading: Bool = true,
+                          preservesOCRCitation: Bool = false, _ action: () -> Void) {
         pdfView.clearOCRSelection()
-        pdfView.clearOCRCitation()
+        if !preservesOCRCitation { pdfView.clearOCRCitation() }
         let origin = recordingJump && !restoring ? currentViewport() : nil
         if !restoring { navigationInput.lastAction = recordsReading ? .now : nil }
         pdfView.prepareNavigation(action)

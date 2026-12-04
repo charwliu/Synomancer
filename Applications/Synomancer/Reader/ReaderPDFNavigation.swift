@@ -172,7 +172,7 @@ final class ReaderPDFNavigationView: PDFView {
     private var isAppNavigation = false
     private var pendingRestore: (() -> Void)?
     private var restoreScheduled = false
-    private var ocrCitation: (page: PDFPage, regions: [CGRect])?
+    private var ocrCitation: [ReaderAIPDFCitation.ResolvedOCRPage] = []
     private struct OCRDrag {
         let id = UUID()
         let document: PDFDocument
@@ -208,11 +208,15 @@ final class ReaderPDFNavigationView: PDFView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         delegate = linkDelegate
+        NotificationCenter.default.addObserver(self, selector: #selector(updateOCRCitation),
+                                               name: .PDFViewVisiblePagesChanged, object: self)
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         delegate = linkDelegate
+        NotificationCenter.default.addObserver(self, selector: #selector(updateOCRCitation),
+                                               name: .PDFViewVisiblePagesChanged, object: self)
     }
 
     var selectedReaderWord: String? {
@@ -280,7 +284,7 @@ final class ReaderPDFNavigationView: PDFView {
                   currentPage === page || visiblePages.contains(where: { $0 === page }), let word else { return }
             readerWord = nil
             clearSelection()
-            ocrCitation = nil
+            ocrCitation.removeAll()
             guard let document = self.document else { return }
             ocrSelection = (document, .init(word: word, page: document.index(for: page)))
             ocrSelectionChanged()
@@ -324,7 +328,7 @@ final class ReaderPDFNavigationView: PDFView {
         let preview = preservingSelection ? selectedOCRText : nil
         clearOCRSelection()
         readerWord = nil
-        ocrCitation = nil
+        ocrCitation.removeAll()
         clearSelection()
         let layout = ocrSelectionPage?(anchor.page)
         let caret = layout?.caret(for: anchor, after: preview?.end == anchor)
@@ -542,29 +546,37 @@ final class ReaderPDFNavigationView: PDFView {
         #endif
     }
 
-    func showOCRCitation(regions: [CGRect], on page: PDFPage) {
+    func go(toOCRCitation pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {
+        guard let document, let first = pages.first, let rect = first.regions.first,
+              pages.allSatisfy({ $0.page.document === document }) else { return }
         clearOCRSelection()
-        ocrCitation = (page, regions)
+        setCurrentSelection(nil, animate: false)
+        go(to: rect, on: first.page)
+        ocrCitation = pages
         updateOCRCitation()
     }
 
     func clearOCRCitation() {
-        guard ocrCitation != nil else { return }
-        ocrCitation = nil
+        guard !ocrCitation.isEmpty else { return }
+        ocrCitation.removeAll()
         updateOCRCitation()
     }
 
-    func updateOCRCitation() {
+    @objc func updateOCRCitation() {
         let active = selectedOCRText ?? ocrDrag?.preview
-        guard let host = documentView else { return }
+        guard let host = documentView else {
+            ocrHighlightView.removeFromSuperview()
+            return
+        }
         let rects: [CGRect]
         if let active {
             rects = ocrRects(for: active, visibleOnly: true)
-        } else if let citation = ocrCitation, citation.page.document === document {
-            rects = citation.regions.map { convert($0, from: citation.page) }
         } else {
-            ocrHighlightView.removeFromSuperview()
-            return
+            var visible = Set(visiblePages)
+            if let currentPage { visible.insert(currentPage) }
+            rects = ocrCitation.filter { $0.page.document === document && visible.contains($0.page) }.flatMap { citation in
+                citation.regions.map { convert($0, from: citation.page) }
+            }
         }
         #if os(iOS)
         let handles = selectedOCRText.map { selection in
@@ -634,7 +646,7 @@ final class ReaderPDFNavigationView: PDFView {
             add(String(localized: "Look Up"), action: #selector(lookUpReaderWord))
             if offersSelectionTranslation { add(String(localized: "Translate Selection"), action: #selector(translateSelectedPDFText)) }
             if highlightRecognizedWord != nil { add(String(localized: "Highlight"), action: #selector(markRecognizedWord)) }
-            if addSelectionToNote != nil, active.fragments.count == 1 {
+            if addSelectionToNote != nil {
                 add(String(localized: "Add to Note"), action: #selector(saveSelectionToNote))
             }
             if readAloud != nil {
@@ -1005,7 +1017,7 @@ final class ReaderPDFNavigationView: PDFView {
 extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate {
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let selection = selectedOCRText else { return nil }
+        guard selectedOCRText != nil else { return nil }
         var actions: [UIMenuElement] = [
             UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
             UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
@@ -1022,7 +1034,7 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
                 [weak self] _ in self?.markRecognizedWord()
             })
         }
-        if addSelectionToNote != nil, selection.fragments.count == 1 {
+        if addSelectionToNote != nil {
             actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) {
                 [weak self] _ in self?.saveSelectionToNote()
             })
