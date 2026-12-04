@@ -1,0 +1,287 @@
+import Foundation
+
+struct ReaderEPUBChapter: Sendable {
+    enum Link: Equatable, Sendable {
+        case book(ReaderEPUBReference)
+        case web(URL)
+    }
+
+    enum Stylesheet: Sendable {
+        case embedded(String, media: String?)
+        case resource(ReaderEPUBReference, media: String?)
+    }
+
+    struct Element: Sendable {
+        let path: [Int]
+        let name: String
+        let namespace: String?
+        let attributes: [String: String]
+        let language: String?
+        let direction: String?
+        let link: Link?
+        let image: ReaderEPUBReference?
+        let auxiliaryText: ReaderEPUBText?
+        var range: Range<Int>
+
+        var id: String? { attributes["id"] ?? attributes["xml:id"] }
+    }
+
+    let spineIndex: Int
+    let reference: ReaderEPUBReference
+    let text: ReaderEPUBText
+    let elements: [Element]
+    let stylesheets: [Stylesheet]
+    let imagePage: ReaderEPUBReference?
+    let viewport: String?
+    private let packageSteps: [ReaderEPUBCFI.Step]
+    private let elementsByPath: [[Int]: Int]
+    private let fragments: [String: Int]
+
+    fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
+                     text: ReaderEPUBText, elements: [Element],
+                     stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?) {
+        self.spineIndex = spineIndex
+        self.packageSteps = packageSteps
+        self.reference = reference
+        self.text = text
+        self.elements = elements
+        self.stylesheets = stylesheets
+        self.imagePage = imagePage
+        self.viewport = viewport
+        elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
+        var fragments: [String: Int] = [:]
+        for (index, element) in elements.enumerated() {
+            if let fragment = element.id ?? (element.name == "a" ? element.attributes["name"] : nil),
+               fragments[fragment] == nil {
+                fragments[fragment] = index
+            }
+        }
+        self.fragments = fragments
+    }
+
+    func element(at path: [Int]) -> Element? {
+        elementsByPath[path].map { elements[$0] }
+    }
+
+    func element(withFragment fragment: String) -> Element? {
+        fragments[fragment].map { elements[$0] }
+    }
+
+    func selector(for range: Range<Int>) -> String? {
+        guard text.isScalarBoundary(range.lowerBound), text.isScalarBoundary(range.upperBound),
+              let lower = text.sourcePoint(at: range.lowerBound, affinity: .after) else { return nil }
+        let start = endpoint(lower)
+        if range.isEmpty { return ReaderEPUBCFI(package: packageSteps, start: start).selector }
+        guard let upper = text.sourcePoint(at: range.upperBound, affinity: .before), lower != upper else { return nil }
+        return ReaderEPUBCFI(package: packageSteps, start: start, end: endpoint(upper)).selector
+    }
+
+    func logicalRange(for selector: String) -> Range<Int>? {
+        guard let cfi = ReaderEPUBCFI(selector), cfi.package.count == packageSteps.count,
+              zip(cfi.package, packageSteps).allSatisfy({ saved, actual in
+                  saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
+              }), let start = logicalOffset(of: cfi.start, affinity: .after) else { return nil }
+        guard let end = cfi.end else { return start..<start }
+        guard let finish = logicalOffset(of: end, affinity: .before), start < finish else { return nil }
+        return start..<finish
+    }
+
+    private func endpoint(_ point: ReaderEPUBPoint) -> ReaderEPUBCFI.Endpoint {
+        var path: [Int] = []
+        let steps = point.path.map { index in
+            path.append(index)
+            return ReaderEPUBCFI.Step(index: index, id: element(at: path)?.id)
+        }
+        return ReaderEPUBCFI.Endpoint(steps: steps, offset: point.offset)
+    }
+
+    private func logicalOffset(of endpoint: ReaderEPUBCFI.Endpoint, affinity: ReaderEPUBAffinity) -> Int? {
+        var path: [Int] = []
+        for step in endpoint.steps {
+            path.append(step.index)
+            if let id = step.id, element(at: path)?.id != id { return nil }
+        }
+        if path.last?.isMultiple(of: 2) == true, endpoint.offset == nil {
+            return element(at: path)?.range.lowerBound
+        }
+        guard let offset = text.logicalOffset(of: .init(path: path, offset: endpoint.offset ?? 0),
+                                              affinity: endpoint.affinity ?? affinity), text.isScalarBoundary(offset) else { return nil }
+        return offset
+    }
+}
+
+extension ReaderEPUBPackage {
+    func chapter(at spineIndex: Int) throws -> ReaderEPUBChapter {
+        try Task.checkCancellation()
+        guard spine.indices.contains(spineIndex), let resource = contentResource(for: spine[spineIndex]),
+              let reference = resource.reference, let data = try data(for: reference) else {
+            throw ReaderEPUBError.invalidPackage
+        }
+        var builder = ReaderEPUBChapterBuilder(reference: reference)
+        let packageSteps = spine[spineIndex].cfiSteps
+        if resource.mediaType.hasPrefix("image/"), resource.mediaType != "image/svg+xml" {
+            return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: reference)
+        }
+        let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
+        try builder.read(root, publicationLanguage: language)
+        return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil)
+    }
+}
+
+private struct ReaderEPUBChapterBuilder {
+    struct Context {
+        var language: String?
+        var direction: String?
+        var preservingWhitespace = false
+    }
+
+    let reference: ReaderEPUBReference
+    private var text = ReaderEPUBTextBuilder()
+    private var elements: [ReaderEPUBChapter.Element] = []
+    private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
+    private var viewport: String?
+
+    init(reference: ReaderEPUBReference) {
+        self.reference = reference
+    }
+
+    mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?) throws {
+        try visit(root, path: [], inherited: Context(language: publicationLanguage))
+    }
+
+    mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?) -> ReaderEPUBChapter {
+        ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements,
+                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport)
+    }
+
+    private static let blocks: Set<String> = [
+        "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "figcaption", "figure", "footer",
+        "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li", "main", "nav", "ol", "p", "pre", "section",
+        "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"
+    ]
+    private static let ignored: Set<String> = [
+        "applet", "audio", "base", "button", "embed", "foreignobject", "form", "frame", "frameset", "iframe", "input",
+        "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
+    ]
+
+    private mutating func visit(_ node: ReaderEPUBMarkup.Node, path: [Int], inherited: Context) throws {
+        try Task.checkCancellation()
+        let name = node.name.lowercased()
+        if name == "head" {
+            for child in node.children { readHeadContent(child) }
+            return
+        }
+        if name == "style" || name == "link" || name == "meta" {
+            readHeadContent(node)
+            return
+        }
+        guard !Self.ignored.contains(name), node.attributes["hidden"] == nil else { return }
+
+        var context = inherited
+        context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
+        context.direction = node.attributes["dir"] ?? inherited.direction
+        context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
+        let block = Self.blocks.contains(name)
+        if block { text.finishParagraph() }
+        let start = text.length
+        let elementIndex = elements.count
+        let isAuxiliary = name == "rt" || name == "annotation" || name == "annotation-xml"
+        var auxiliaryText: ReaderEPUBText?
+        if isAuxiliary {
+            var builder = ReaderEPUBTextBuilder()
+            try appendAuxiliary(node, path: path, to: &builder)
+            auxiliaryText = builder.finish()
+        }
+        let attributes = node.attributes.filter { key, _ in
+            let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
+            return !local.hasPrefix("on") && !Self.urlAttributes.contains(local)
+        }
+        elements.append(.init(path: path, name: name, namespace: node.namespace, attributes: attributes,
+                              language: context.language, direction: context.direction, link: link(for: node),
+                              image: image(for: node), auxiliaryText: auxiliaryText, range: start..<start))
+        if name == "br" {
+            text.breakLine()
+        } else if !isAuxiliary {
+            var childIndex = 0
+            for item in node.content {
+                switch item {
+                case .element(let child):
+                    childIndex += 1
+                    try visit(child, path: path + [childIndex * 2], inherited: context)
+                case .text(let value):
+                    // CFI counts only element siblings. Character data lies between two even steps.
+                    try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                }
+            }
+        }
+        elements[elementIndex].range = text.contentRange(from: start)
+        if block { text.finishParagraph() }
+    }
+
+    private static let urlAttributes: Set<String> = ["action", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
+    private static let xlinkHref = "{http://www.w3.org/1999/xlink}href"
+
+    private func whitespaceMode(of node: ReaderEPUBMarkup.Node, inherited: Bool) -> Bool {
+        let declaration = node.attributes["style"]?.split(separator: ";").last { entry in
+            entry.split(separator: ":", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased() == "white-space"
+        }
+        let value = declaration?.split(separator: ":", maxSplits: 1).last?.trimmingCharacters(in: .whitespaces).lowercased()
+        switch value {
+        case "pre", "pre-wrap", "break-spaces": return true
+        case "normal", "nowrap", "pre-line": return false
+        default: return node.name.lowercased() == "pre" || inherited
+        }
+    }
+
+    private func appendAuxiliary(_ node: ReaderEPUBMarkup.Node, path: [Int], to builder: inout ReaderEPUBTextBuilder) throws {
+        try Task.checkCancellation()
+        var childIndex = 0
+        for item in node.content {
+            switch item {
+            case .element(let child):
+                childIndex += 1
+                if !Self.ignored.contains(child.name.lowercased()) {
+                    try appendAuxiliary(child, path: path + [childIndex * 2], to: &builder)
+                }
+            case .text(let value):
+                try builder.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: false)
+            }
+        }
+    }
+
+    private mutating func readHeadContent(_ node: ReaderEPUBMarkup.Node) {
+        let attributes = node.attributes
+        let media = attributes["media"]
+        switch node.name.lowercased() {
+        case "style":
+            stylesheets.append(.embedded(node.rawText, media: media))
+        case "link":
+            if attributes["rel"]?.lowercased().split(whereSeparator: \.isWhitespace).contains("stylesheet") == true,
+               let href = attributes["href"], let target = ReaderEPUBReference(href: href, from: reference.path) {
+                stylesheets.append(.resource(target, media: media))
+            }
+        case "meta":
+            if attributes["name"]?.lowercased() == "viewport" { viewport = attributes["content"] }
+        default: break
+        }
+    }
+
+    private func link(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBChapter.Link? {
+        guard node.name.lowercased() == "a", let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"],
+              !href.isEmpty else { return nil }
+        if let target = ReaderEPUBReference(href: href, from: reference.path) { return .book(target) }
+        if let url = URL(string: href), ReaderExternalLink.isWebURL(url) { return .web(url) }
+        return nil
+    }
+
+    private func image(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBReference? {
+        let target: String?
+        switch node.name.lowercased() {
+        case "img": target = node.attributes["src"]
+        case "image": target = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"]
+        default: return nil
+        }
+        guard let target, !target.isEmpty else { return nil }
+        return ReaderEPUBReference(href: target, from: reference.path)
+    }
+}

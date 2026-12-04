@@ -2147,6 +2147,7 @@ struct ReaderLibraryTests {
         let prefix = root.appending(path: "Truncated.epub")
         try Data(contentsOf: valid).prefix(58).write(to: prefix)
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
+        try await checkNativeEPUBChapter(in: root)
         let forged = root.appending(path: "Truncated.azw3")
         var header = Data(repeating: 0, count: 136)
         header.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
@@ -2205,6 +2206,86 @@ struct ReaderLibraryTests {
         }
     }
 
+    @MainActor
+    private static func checkNativeEPUBChapter(in root: URL) async throws {
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml" xml:lang="ja"><head>
+            <meta name="viewport" content="width=800,height=600"/>
+            <style>p::before { content: 'a  b'; }</style>
+            <link rel="stylesheet" href="local%20style.css"/><link rel="stylesheet" href="https://example.org/style.css"/>
+            </head><body>
+            <p id="first" dir="rtl">  甲🙂乙<!-- a comment --><![CDATA[丙]]>&amp; <a id="cross" href="notes.xhtml#脚注" onclick="ignored()">   下一段 </a> <em>   终 </em><br/>再行<ruby>漢<rt>かん</rt><rp>(</rp></ruby></p>
+            <p id="second"><img src="cover.png" alt="Cover"/><img src="https://example.org/cover.png"/><script>script text</script><span hidden="hidden">hidden text</span>末行</p>
+            <pre> a  b
+            c</pre>
+            </body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Native Chapter", chapterMarkup: markup,
+                                notesMarkup: "<html><body><p id=\"脚注\">注释</p></body></html>")
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let text = chapter.text
+        precondition(text.string == "甲🙂乙丙& 下一段 终\n再行漢\n末行\n a  b\nc", "Native chapter text: \(text.string)")
+        precondition(text.paragraphs.count == 3 && chapter.viewport == "width=800,height=600")
+        precondition(chapter.element(withFragment: "first")?.language == "ja" && chapter.element(withFragment: "first")?.direction == "rtl")
+        guard let link = chapter.element(withFragment: "cross"), case .book(let note) = link.link else {
+            preconditionFailure("Missing native cross-chapter footnote")
+        }
+        precondition(note.path == "notes.xhtml" && note.fragment == "脚注" && link.attributes["onclick"] == nil)
+        let footnote = try package.chapter(at: 1)
+        precondition(footnote.element(withFragment: "脚注")?.range == 0..<2)
+        precondition(chapter.elements.compactMap(\.image).map(\.path) == ["cover.png"])
+        guard chapter.stylesheets.count == 2, case .embedded(let css, _) = chapter.stylesheets[0],
+              case .resource(let stylesheet, _) = chapter.stylesheets[1] else { preconditionFailure("Missing local stylesheets") }
+        precondition(css.contains("a  b") && stylesheet.path == "local style.css")
+        let source = ReaderEPUBPoint(path: [4, 2, 1], offset: 5)
+        precondition(text.sourcePoint(at: 3, affinity: .after) == source)
+        precondition(text.logicalOffset(of: source, affinity: .after) == 3)
+        let collapsed = text.sourcePoint(at: 7, affinity: .before)
+        precondition(collapsed == ReaderEPUBPoint(path: [4, 2, 2, 1], offset: 3))
+        precondition(collapsed.flatMap { text.logicalOffset(of: $0, affinity: .before) } == 7)
+        let ruby = chapter.elements.first { $0.name == "rt" }
+        precondition(ruby?.auxiliaryText?.string == "かん")
+        if let ruby {
+            let reading = ruby.auxiliaryText?.sourcePoint(at: 1, affinity: .after)
+            precondition(reading == ReaderEPUBPoint(path: ruby.path + [1], offset: 1))
+        }
+        let range = 3..<10
+        guard let selector = chapter.selector(for: range) else { preconditionFailure("Missing native range CFI") }
+        precondition(chapter.logicalRange(for: selector) == range && footnote.logicalRange(for: selector) == nil)
+        let pointSelector = chapter.selector(for: 3..<3)
+        precondition(pointSelector.flatMap { chapter.logicalRange(for: $0) } == 3..<3)
+        precondition(chapter.selector(for: 2..<3) == nil)
+        precondition(chapter.logicalRange(for: "epubcfi(/6/2!/4/2[wrong]/1:5)") == nil)
+        precondition(chapter.logicalRange(for: "epubcfi(/6/2!/4/2[first]/1:5)") == 3..<3)
+        let escaped = ReaderEPUBCFI(package: [.init(index: 6), .init(index: 2, id: "a[乙],;^=()")],
+                                    start: .init(steps: [.init(index: 4), .init(index: 1)], offset: 5, affinity: .before))
+        precondition(ReaderEPUBCFI(escaped.selector) == escaped)
+
+        let browser = try await openPublicationFixture(file, handler: OpenCapture())
+        let legacy = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            const doc = view.renderer.getContents()[0].doc;
+            const range = doc.createRange();
+            range.setStart(doc.getElementById('first').firstChild, 5);
+            range.setEnd(doc.getElementById('cross').firstChild, 6);
+            const decoded = view.resolveCFI(selector).anchor(doc).toString().replace(/\\s+/g, ' ');
+            return [view.getCFI(0, range), decoded];
+            """, arguments: ["selector": selector], in: nil, contentWorld: .page)
+        guard let values = legacy as? [String], values.count == 2 else { preconditionFailure("Missing legacy EPUB CFI") }
+        precondition(chapter.logicalRange(for: values[0]) == range && values[1] == "乙丙& 下一段", "CFI bridge: \(values)")
+
+        let malformed = try makeEPUB(in: root, name: "Older XHTML",
+                                     chapterMarkup: "<!doctype html><p hidden id=\"gone\">hidden<p>旧&nbsp;文<br>末行")
+        let olderPackage = try ReaderEPUBPackage(file: malformed)
+        let older = try olderPackage.chapter(at: 0)
+        precondition(older.text.string == "旧\u{00a0}文\n末行" && older.element(withFragment: "gone") == nil)
+        precondition(older.logicalRange(for: "epubcfi(/6/2!/4/4/1:0)") == 0..<0)
+        let imported = try await ReaderLibrary(root: root.appending(path: "Native Chapter Import")).importBook(from: malformed)
+        precondition(imported.format == .epub)
+        print("Native EPUB logical paragraphs, UTF-16 maps, CFI interoperability, static resources, ruby and legacy HTML passed")
+    }
+
     private static func checkNativeEPUBPackage(in root: URL, valid: URL, protected: URL, oversized: URL,
                                                truncated: URL) throws {
         let epub = try ReaderEPUBPackage(file: valid)
@@ -2255,7 +2336,7 @@ struct ReaderLibraryTests {
                 <item id="chapter" href="Text/章节%201.xhtml" media-type="application/xhtml+xml"/>
                 <item id="front" href="Images/front.jpg" media-type="image/jpeg"/>
               </manifest>
-              <spine toc="toc" page-progression-direction="rtl"><itemref idref="foreign" id="first"/></spine>
+              <spine toc="toc" page-progression-direction="rtl"><itemref idref="foreign" id="first"/><itemref idref="chapter" id="second"/></spine>
             </package>
             """,
             "OPS/Navigation/toc.ncx": """
@@ -2285,6 +2366,11 @@ struct ReaderLibraryTests {
         let outline = try package.navigation()
         precondition(outline.contents.first?.children.first?.target?.fragment == "段")
         precondition(outline.pages.first?.target == fallback.reference)
+        let firstChapter = try package.chapter(at: 0)
+        let repeatedChapter = try package.chapter(at: 1)
+        let firstSelector = firstChapter.selector(for: 0..<1)
+        precondition(firstChapter.reference == repeatedChapter.reference && firstSelector != repeatedChapter.selector(for: 0..<1))
+        precondition(firstSelector.flatMap { repeatedChapter.logicalRange(for: $0) } == nil)
         precondition(ReaderEPUBReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
         precondition(ReaderEPUBReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
         print("Native EPUB 2 and 3 archive, spine, NCX, navigation, path and resource checks passed")

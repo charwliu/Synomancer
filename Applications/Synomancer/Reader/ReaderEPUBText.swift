@@ -1,0 +1,204 @@
+import Foundation
+
+/// A point in a character-data chunk, counted in UTF-16 per EPUB CFI.
+/// https://idpf.org/epub/linking/cfi/epub-cfi-20170105.html
+struct ReaderEPUBPoint: Equatable, Sendable {
+    let path: [Int]
+    let offset: Int
+}
+
+enum ReaderEPUBAffinity: Equatable, Sendable {
+    case before, after
+}
+
+struct ReaderEPUBText: Sendable {
+    struct Source: Sendable {
+        let path: [Int]
+        var range: Range<Int>
+    }
+
+    struct Span: Sendable {
+        var logical: Range<Int>
+        var sources: [Source]
+        let linear: Bool
+    }
+
+    let string: String
+    let length: Int
+    let paragraphs: [Range<Int>]
+    private let spans: [Span]
+    private let byPath: [[Int]: [Int]]
+
+    fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], spans: [Span]) {
+        self.string = string
+        self.length = length
+        self.paragraphs = paragraphs
+        self.spans = spans
+        var index: [[Int]: [Int]] = [:]
+        for (position, span) in spans.enumerated() {
+            for source in span.sources where index[source.path]?.last != position {
+                index[source.path, default: []].append(position)
+            }
+        }
+        self.byPath = index
+    }
+
+    func isScalarBoundary(_ offset: Int) -> Bool {
+        guard (0...length).contains(offset) else { return false }
+        return offset == length || !(0xdc00...0xdfff).contains((string as NSString).character(at: offset))
+    }
+
+    func sourcePoint(at offset: Int, affinity: ReaderEPUBAffinity) -> ReaderEPUBPoint? {
+        guard (0...length).contains(offset), !spans.isEmpty else { return nil }
+        var lower = 0
+        var upper = spans.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            let boundary = spans[middle].logical.upperBound
+            if boundary < offset || (boundary == offset && affinity == .after) { lower = middle + 1 }
+            else { upper = middle }
+        }
+        var index = min(lower, spans.count - 1)
+        if affinity == .before, index > 0, offset <= spans[index].logical.lowerBound { index -= 1 }
+        let span = spans[index]
+        let delta = min(max(0, offset - span.logical.lowerBound), span.logical.count)
+        if span.linear, let source = span.sources.first {
+            return ReaderEPUBPoint(path: source.path, offset: source.range.lowerBound + delta)
+        }
+        if delta == 0, let source = span.sources.first {
+            return ReaderEPUBPoint(path: source.path, offset: source.range.lowerBound)
+        }
+        return span.sources.last.map { ReaderEPUBPoint(path: $0.path, offset: $0.range.upperBound) }
+    }
+
+    func logicalOffset(of point: ReaderEPUBPoint, affinity: ReaderEPUBAffinity) -> Int? {
+        guard let indices = byPath[point.path] else { return nil }
+        var candidates: [Int] = []
+        for index in indices {
+            let span = spans[index]
+            for (position, source) in span.sources.enumerated() where source.path == point.path &&
+                (source.range.lowerBound...source.range.upperBound).contains(point.offset) {
+                if span.linear {
+                    candidates.append(span.logical.lowerBound + point.offset - source.range.lowerBound)
+                } else if position == 0 && point.offset == source.range.lowerBound {
+                    candidates.append(span.logical.lowerBound)
+                } else if position == span.sources.count - 1 && point.offset == source.range.upperBound {
+                    candidates.append(span.logical.upperBound)
+                } else {
+                    candidates.append(affinity == .before ? span.logical.upperBound : span.logical.lowerBound)
+                }
+            }
+        }
+        return affinity == .before ? candidates.max() : candidates.min()
+    }
+}
+
+struct ReaderEPUBTextBuilder {
+    private(set) var length = 0
+    private var text = ""
+    private var spans: [ReaderEPUBText.Span] = []
+    private var paragraphs: [Range<Int>] = []
+    private var blockBreaks: Set<Int> = []
+    private var paragraphStart: Int?
+    private var pendingSpace: [ReaderEPUBText.Source] = []
+    private var mayAddSpace = false
+
+    mutating func append(_ value: String, at path: [Int], preservingWhitespace: Bool) throws {
+        let units = value.utf16
+        if preservingWhitespace && !units.isEmpty {
+            emitSpace()
+            beginParagraph()
+            append(value, count: units.count, source: .init(path: path, range: 0..<units.count))
+            mayAddSpace = true
+            return
+        }
+        var start = units.startIndex
+        var offset = 0
+        while start < units.endIndex {
+            try Task.checkCancellation()
+            let whitespace = Self.isCollapsible(units[start])
+            var end = start
+            var next = offset
+            repeat {
+                units.formIndex(after: &end)
+                next += 1
+            } while end < units.endIndex && Self.isCollapsible(units[end]) == whitespace
+            let source = ReaderEPUBText.Source(path: path, range: offset..<next)
+            if whitespace {
+                if mayAddSpace { pendingSpace.append(source) }
+            } else {
+                emitSpace()
+                beginParagraph()
+                append(String(decoding: units[start..<end], as: UTF16.self), count: next - offset, source: source)
+                mayAddSpace = true
+            }
+            start = end
+            offset = next
+        }
+    }
+
+    mutating func breakLine() {
+        pendingSpace.removeAll(keepingCapacity: true)
+        beginParagraph()
+        text += "\n"
+        length += 1
+        mayAddSpace = false
+    }
+
+    mutating func finishParagraph() {
+        pendingSpace.removeAll(keepingCapacity: true)
+        mayAddSpace = false
+        guard let paragraphStart else { return }
+        if paragraphStart < length { paragraphs.append(paragraphStart..<length) }
+        self.paragraphStart = nil
+    }
+
+    mutating func finish() -> ReaderEPUBText {
+        finishParagraph()
+        return ReaderEPUBText(string: text, length: length, paragraphs: paragraphs, spans: spans)
+    }
+
+    func contentRange(from start: Int) -> Range<Int> {
+        let lower = start < length && blockBreaks.contains(start) ? start + 1 : start
+        return lower..<length
+    }
+
+    private mutating func beginParagraph() {
+        guard paragraphStart == nil else { return }
+        if !paragraphs.isEmpty {
+            blockBreaks.insert(length)
+            text += "\n"
+            length += 1
+        }
+        paragraphStart = length
+    }
+
+    private mutating func emitSpace() {
+        guard let first = pendingSpace.first else { return }
+        if pendingSpace.count == 1, first.range.count == 1 {
+            append(" ", count: 1, source: first)
+        } else {
+            spans.append(.init(logical: length..<length + 1, sources: pendingSpace, linear: false))
+            text += " "
+            length += 1
+        }
+        pendingSpace.removeAll(keepingCapacity: true)
+    }
+
+    private mutating func append(_ value: String, count: Int, source: ReaderEPUBText.Source) {
+        let end = length + count
+        if let last = spans.indices.last, spans[last].linear, spans[last].logical.upperBound == length,
+           spans[last].sources[0].path == source.path, spans[last].sources[0].range.upperBound == source.range.lowerBound {
+            spans[last].logical = spans[last].logical.lowerBound..<end
+            spans[last].sources[0].range = spans[last].sources[0].range.lowerBound..<source.range.upperBound
+        } else {
+            spans.append(.init(logical: length..<end, sources: [source], linear: true))
+        }
+        text += value
+        length = end
+    }
+
+    private static func isCollapsible(_ unit: UInt16) -> Bool {
+        unit == 0x20 || unit == 0x09 || unit == 0x0a || unit == 0x0c || unit == 0x0d
+    }
+}
