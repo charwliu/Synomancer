@@ -7,38 +7,42 @@ final class ReaderReadingPositionWriter {
         let location: ReaderLocation
         let basis: ReaderPositionBasis?
         let statusObservation: ReaderStatusObservation?
+        let reachedEnd: Bool
     }
 
-    private struct Pending {
+    private struct Write {
         let id: UUID
         let position: Position
         let task: Task<Void, Never>
-        var write: (@MainActor () async -> Void)?
+        let debouncing: Bool
+        let perform: @MainActor () async -> Void
     }
 
-    private var pending: [String: Pending] = [:]
-    var hasPendingWrites: Bool { !pending.isEmpty }
+    private var queued: [String: Write] = [:]
+    private var committing: [String: Write] = [:]
+    var hasPendingWrites: Bool { !queued.isEmpty || !committing.isEmpty }
 
     func schedule(bookID: String, location: ReaderLocation, basis: ReaderPositionBasis? = nil,
-                  statusObservation: ReaderStatusObservation? = nil,
+                  statusObservation: ReaderStatusObservation? = nil, reachedEnd: Bool = false,
                   write: @escaping @MainActor () async -> Void) {
-        let position = Position(location: location, basis: basis, statusObservation: statusObservation)
-        guard pending[bookID]?.position != position else { return }
-        pending[bookID]?.task.cancel()
+        let position = Position(location: location, basis: basis, statusObservation: statusObservation,
+                                reachedEnd: reachedEnd)
+        guard (queued[bookID] ?? committing[bookID])?.position != position else { return }
+        queued[bookID]?.task.cancel()
         enqueue(bookID: bookID, position: position, delay: .milliseconds(350), write: write)
     }
 
     func flush(bookID: String? = nil) async {
-        // Start every queued write before awaiting any of them. Writes already committing
-        // are awaited in place so a second lifecycle event cannot repeat the same write.
-        let queued = pending
-        let tasks: [Task<Void, Never>] = queued.compactMap { key, operation in
-            guard bookID == nil || bookID == key else { return nil }
-            guard let write = operation.write else { return operation.task }
-            operation.task.cancel()
-            return enqueue(bookID: key, position: operation.position, delay: nil, write: write)
+        var tasks = committing.filter { bookID == nil || bookID == $0.key }.mapValues(\.task)
+        for (key, operation) in queued where bookID == nil || bookID == key {
+            if operation.debouncing {
+                operation.task.cancel()
+                tasks[key] = enqueue(bookID: key, position: operation.position, delay: nil, write: operation.perform)
+            } else {
+                tasks[key] = operation.task
+            }
         }
-        for task in tasks { await task.value }
+        for task in tasks.values { await task.value }
     }
 
     @discardableResult
@@ -47,23 +51,29 @@ final class ReaderReadingPositionWriter {
         let id = UUID()
         let task = Task {
             defer {
-                if pending[bookID]?.id == id { pending[bookID] = nil }
+                if queued[bookID]?.id == id { queued[bookID] = nil }
+                if committing[bookID]?.id == id { committing[bookID] = nil }
             }
             if let delay {
                 do { try await Task.sleep(for: delay) }
                 catch { return }
             }
-            guard !Task.isCancelled else { return }
-            pending[bookID]?.write = nil
-            await write()
+            // Let a write that already started finish before capturing the next position basis.
+            await committing[bookID]?.task.value
+            guard !Task.isCancelled, let operation = queued[bookID], operation.id == id else { return }
+            queued[bookID] = nil
+            committing[bookID] = operation
+            await operation.perform()
         }
-        pending[bookID] = Pending(id: id, position: position, task: task, write: delay == nil ? nil : write)
+        queued[bookID] = Write(id: id, position: position, task: task, debouncing: delay != nil, perform: write)
         return task
     }
 
     func cancelPending() {
-        pending.values.forEach { $0.task.cancel() }
-        pending.removeAll()
+        queued.values.forEach { $0.task.cancel() }
+        committing.values.forEach { $0.task.cancel() }
+        queued.removeAll()
+        committing.removeAll()
     }
 }
 

@@ -1855,6 +1855,45 @@ struct ReaderLibraryTests {
         writer.cancelPending()
         await writer.flush()
         precondition(writes == [4, 5])
+
+        // Hold an in-flight write while the same book turns again and another book flushes.
+        writes.removeAll()
+        let (started, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let firstTurn = ReaderLocation(pageIndex: 0)
+        writer.schedule(bookID: first.id, location: firstTurn) {
+            start.yield(())
+            start.finish()
+            for await _ in released { break }
+            let saved = try? await library.savePosition(firstTurn, for: first.id, reachedEnd: false)
+            precondition(saved?.location == firstTurn)
+            writes.append(0)
+        }
+        let inFlight = Task { await writer.flush(bookID: first.id) }
+        for await _ in started { break }
+        navigate(first, to: 1)
+        navigate(first, to: 2)
+        navigate(second, to: 3)
+        let bothBooks = Task { await writer.flush() }
+        await writer.flush(bookID: second.id)
+        precondition(writes == [3] && writer.hasPendingWrites)
+        release.yield(())
+        release.finish()
+        await inFlight.value
+        await bothBooks.value
+        precondition(writes == [3, 0, 2] && !writer.hasPendingWrites)
+        let afterOverlap = try await ReaderLibrary(root: root).snapshot().books
+        precondition(afterOverlap.first(where: { $0.id == first.id })?.location?.pageIndex == 2)
+
+        // Reaching the end remains a distinct action when the visible anchor stays the same.
+        let lastPage = ReaderLocation(pageIndex: 4)
+        navigate(first, to: 4)
+        writer.schedule(bookID: first.id, location: lastPage, reachedEnd: true) {
+            _ = try? await library.savePosition(lastPage, for: first.id, reachedEnd: true)
+        }
+        await writer.flush(bookID: first.id)
+        let finished = try await library.snapshot().books.first { $0.id == first.id }
+        precondition(finished?.status == .finished && finished?.location == lastPage)
     }
 
     @MainActor
@@ -9173,6 +9212,22 @@ struct ReaderLibraryTests {
         _ = try await publish(ipad, to: macReopened, sequence: 8)
         let reunited = try await macReopened.snapshot().books.first!
         precondition(reunited.readingPositions == iPadConflict.readingPositions)
+
+        // The viewport can still hold an earlier basis when the intermediate turn commits.
+        // Turning back to that exact anchor must create a new event on the iPad branch.
+        let staleBasis = ReaderPositionBasis(current: ipadOffline)
+        let intermediate = try await ipad.savePosition(.init(pageIndex: 6), for: book.id, reachedEnd: false,
+                                                       from: staleBasis)!
+        let returned = try await ipad.savePosition(ipadOffline.location, for: book.id, reachedEnd: false,
+                                                   from: staleBasis)!
+        precondition(returned.revision!.version.sequence > intermediate.revision!.version.sequence)
+        let updated = try await ipad.snapshot().books.first!
+        precondition(updated.readingPositions.count == 2 && updated.readingPositions.contains(returned)
+                     && updated.readingPositions.contains(macOffline))
+        _ = try await publish(ipad, to: macReopened, sequence: 9)
+        let reopenedPeer = try await ReaderLibrary(root: macRoot).snapshot().books.first!
+        precondition(reopenedPeer.readingPositions == updated.readingPositions)
+        print("Rapid page turns preserved the final position and its independent cloud sibling")
     }
 
     private static func checkCloudMerge(_ url: URL, book: ReaderBook, other: ReaderBook,

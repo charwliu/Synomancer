@@ -1610,7 +1610,8 @@ actor ReaderLibrary {
                 }
             }
             let basis = visibleBasis ?? ReaderPositionBasis(current: book.primaryPosition)
-            if basis.resolving == nil, let existing = basis.current, existing.location == location {
+            if basis.resolving == nil, let existing = basis.current, existing.location == location,
+               book.readingPositions.contains(existing) {
                 if book.status != previousStatus { try database.save(book, kind: .book, id: bookID) }
                 return existing
             }

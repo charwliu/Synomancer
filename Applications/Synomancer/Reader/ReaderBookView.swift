@@ -20,6 +20,7 @@ struct ReaderBookView: View {
     @State private var bookmarks: [ReaderBookmark] = []
     @State private var lastPosition: ReaderLocation?
     @State private var positionBasis = ReaderPositionBasis()
+    @State private var positionBranch = UUID()
     @State private var openingPosition: ReaderPositionCandidate?
     @State private var pendingResume: PendingResume?
     @State private var error: String?
@@ -155,7 +156,7 @@ struct ReaderBookView: View {
 
     private func confirmOpeningPosition() {
         guard let openingPosition else { return }
-        positionBasis = .init(current: openingPosition)
+        beginPositionBranch(.init(current: openingPosition))
         self.openingPosition = nil
     }
 
@@ -163,7 +164,7 @@ struct ReaderBookView: View {
         guard let pendingResume, pendingResume.request.id == id else { return }
         self.pendingResume = nil
         guard let location else { return }
-        positionBasis = pendingResume.basis
+        beginPositionBranch(pendingResume.basis)
         updateLocation(location, reachedEnd, true)
     }
 
@@ -271,9 +272,14 @@ struct ReaderBookView: View {
     private func resetNavigation() {
         lastPosition = nil
         jump = nil
-        positionBasis = .init()
+        beginPositionBranch(.init())
         openingPosition = nil
         pendingResume = nil
+    }
+
+    private func beginPositionBranch(_ basis: ReaderPositionBasis) {
+        positionBranch = UUID()
+        positionBasis = basis
     }
 
     private func updateLocation(_ location: ReaderLocation, _ end: Bool, _ userNavigation: Bool) {
@@ -283,18 +289,21 @@ struct ReaderBookView: View {
               expected == cloud.libraryRevision else { return }
         openingPosition = nil
         let library = library
-        let basis = positionBasis
+        let submittedBasis = positionBasis
+        let branch = positionBranch
         let status = ReaderStatusObservation(manualRevision: book.manualStatusRevision)
         let session = loadID
         let readingEditionID = book.format == .azw3 ? edition?.id ?? book.id : nil
-        positionWriter.schedule(bookID: bookID, location: location, basis: basis, statusObservation: status) {
+        positionWriter.schedule(bookID: bookID, location: location, basis: submittedBasis,
+                                statusObservation: status, reachedEnd: end) {
             guard expected == cloud.libraryRevision else { return }
+            let basis = session == loadID && branch == positionBranch ? positionBasis : submittedBasis
             do {
                 let saved = try await library.savePosition(location, for: bookID, reachedEnd: end,
                                                            expectedGeneration: book.generation.number, from: basis,
                                                            observingStatus: status, readingEditionID: readingEditionID)
                 guard expected == cloud.libraryRevision, let saved else { return }
-                if session == loadID, basis == positionBasis {
+                if session == loadID, branch == positionBranch {
                     positionBasis = .init(current: saved)
                 }
                 notify()
