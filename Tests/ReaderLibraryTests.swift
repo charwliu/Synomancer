@@ -2055,6 +2055,7 @@ struct ReaderLibraryTests {
         precondition(recovered.id != book.id && recovered.title == book.title)
         try await checkGroupedOutline(in: root)
         try await checkChapterResume(in: root)
+        try await checkViewportResume(in: root)
         try await checkVerticalPublicationLayout(in: root)
         try await checkFootnoteHistory(in: root)
         try await checkRubySearch(in: root)
@@ -2149,6 +2150,57 @@ struct ReaderLibraryTests {
             """, in: nil, contentWorld: .page)
         precondition(finishedInNotes as? Bool == false)
         print("EPUB chapter-relative resume, legacy positions and actual last linear page passed")
+    }
+
+    @MainActor
+    private static func checkViewportResume(in root: URL) async throws {
+        let opening = "A uniquely marked opening."
+        let passage = "<p>\(opening)</p><p>Second line<br/>continues here. </p>"
+        let filler = String(repeating: "<p>Several lines of ordinary prose to fill this chapter.</p>", count: 60)
+        func markup(_ before: String) -> String {
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body>"
+                + before + passage + filler + "</body></html>"
+        }
+        let original = try makeEPUB(in: root, name: "Original Viewport", chapterMarkup: markup(""))
+        let revised = try makeEPUB(in: root, name: "Revised Viewport", chapterMarkup: markup(filler))
+        var pairs = [(original, revised)]
+        if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
+            pairs.append((try kindleFixture(original, converter: converter), try kindleFixture(revised, converter: converter)))
+        }
+        for (source, target) in pairs {
+            let capture = OpenCapture()
+            let first = try await openPublicationFixture(source, revision: "original", handler: capture)
+            guard let saved = capture.location, let quote = saved.quote,
+                  quote.hasPrefix(opening + " Second line continues here.") else {
+                throw NSError(domain: "Viewport capture", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "Unexpected \(source.pathExtension) excerpt: \(capture.location?.quote ?? "missing")"])
+            }
+            let position = try JSONSerialization.jsonObject(with: JSONEncoder().encode(saved)) as! [String: Any]
+            let reopened = OpenCapture()
+            let second = try await openPublicationFixture(target, revision: "revised", handler: reopened, position: position,
+                                                          flow: "scrolled", width: 480, textSize: 160)
+            let visible = try await second.callAsyncJavaScript("""
+                const view = document.querySelector('foliate-view');
+                const doc = view.renderer.getContents()[0].doc;
+                const marked = Array.from(doc.querySelectorAll('p')).find(p => p.textContent === opening);
+                return !!marked && view.lastLocation.range.intersectsNode(marked);
+                """, arguments: ["opening": opening], in: nil, contentWorld: .page)
+            precondition(reopened.restored == true && visible as? Bool == true,
+                         "The revised \(target.pathExtension) viewport missed the saved paragraph")
+            withExtendedLifetime(first) {}
+        }
+        print("Reflowed viewport quotations restored the same paragraph after a chapter edit and font and width changes")
+    }
+
+    private static func kindleFixture(_ source: URL, converter: String) throws -> URL {
+        let kindle = source.deletingPathExtension().appendingPathExtension("azw3")
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: converter)
+        process.arguments = [source.path, kindle.path]
+        try process.run()
+        process.waitUntilExit()
+        precondition(process.terminationStatus == 0, "Could not generate the KF8 fixture")
+        return kindle
     }
 
     @MainActor
@@ -2318,13 +2370,7 @@ struct ReaderLibraryTests {
             let source = try makeEPUB(in: root, name: "Kindle Footnote History",
                                       chapterMarkup: chapter.replacingOccurrences(of: "%E8%84%9A%E6%B3%A8%E4%B8%80", with: "note-one"),
                                       notesMarkup: notes.replacingOccurrences(of: "脚注一", with: "note-one"))
-            let kindle = source.deletingPathExtension().appendingPathExtension("azw3")
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: converter)
-            process.arguments = [source.path, kindle.path]
-            try process.run()
-            process.waitUntilExit()
-            precondition(process.terminationStatus == 0, "Could not generate the KF8 footnote fixture")
+            let kindle = try kindleFixture(source, converter: converter)
             try await checkFootnoteNavigation(kindle)
         }
     }
@@ -2572,11 +2618,11 @@ struct ReaderLibraryTests {
     @MainActor
     private static func openPublicationFixture(_ file: URL, revision: String = "fixture",
                                                handler: (any WKScriptMessageHandler)? = nil, position: [String: Any] = [:],
-                                               flow: String = "paginated") async throws -> WKWebView {
+                                               flow: String = "paginated", width: CGFloat = 850, textSize: Int = 100) async throws -> WKWebView {
         let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize!
         let configuration = ReaderWebResources.configuration(file: file, size: Int64(size))!
         if let handler { configuration.userContentController.add(handler, name: "reader") }
-        let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 850, height: 640), configuration: configuration)
+        let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 640), configuration: configuration)
         browser.load(URLRequest(url: ReaderWebResources.page))
         for _ in 0..<80 {
             if (try? await browser.evaluateJavaScript("typeof window.reader?.openBook === 'function'")) as? Bool == true {
@@ -2584,9 +2630,9 @@ struct ReaderLibraryTests {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        _ = try await browser.callAsyncJavaScript("await window.reader.openBook({format, size, revision, position, appearance: {columns: 'single', flow}})",
+        _ = try await browser.callAsyncJavaScript("await window.reader.openBook({format, size, revision, position, appearance: {columns: 'single', flow, textSize}})",
                                                  arguments: ["size": size, "revision": revision, "format": file.pathExtension,
-                                                             "position": position, "flow": flow], in: nil, contentWorld: .page)
+                                                             "position": position, "flow": flow, "textSize": textSize], in: nil, contentWorld: .page)
         return browser
     }
 

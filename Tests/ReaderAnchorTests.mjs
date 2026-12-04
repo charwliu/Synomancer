@@ -1,5 +1,11 @@
 import assert from 'node:assert/strict'
-import { findQuoteOffsets, selectionExcerpt, validPagePoint } from '../Applications/Synomancer/Reader/ReaderRuntime.bundle/reader-anchors.js'
+import { excerptSlice, findQuoteOffsets, selectionExcerpt, validPagePoint } from '../Applications/Synomancer/Reader/ReaderRuntime.bundle/reader-anchors.js'
+
+const edge = 'a'.repeat(199) + '😀正文'
+assert.equal(excerptSlice(edge, 0, 200), 'a'.repeat(199))
+assert.equal(excerptSlice(edge, 200), '正文')
+assert.equal(excerptSlice(edge, 199, 201), '😀')
+assert.equal(excerptSlice(null, 0, 72), undefined)
 
 function matchedText(source, position) {
     const range = findQuoteOffsets(source, position)

@@ -2,6 +2,11 @@ import { chapterPassages, passageRange } from './reader-search-text.js'
 
 export const normalizedQuote = value => value.normalize('NFC').replace(/\s+/gu, ' ').trim()
 
+// Offsets come from DOM ranges and are UTF-16 units. Cropping must still produce
+// complete Unicode scalars for the native JSON bridge and the synchronized record.
+export const excerptSlice = (text, start, end) =>
+    text?.slice(start, end).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, '')
+
 export const validPagePoint = point => Number.isFinite(point?.x) && point.x >= 0 && point.x <= 1
     && Number.isFinite(point?.y) && point.y >= 0 && point.y <= 1
 
@@ -23,8 +28,8 @@ export function selectionExcerpt(raw) {
     if (text.length <= fullExcerptLimit && text.length !== legacyExcerptLimit) {
         return { quote: text }
     }
-    const quote = text.slice(0, fullExcerptLimit).replace(/[\uD800-\uDBFF]$/u, '')
-    const tail = text.slice(-96).replace(/^[\uDC00-\uDFFF]/u, '')
+    const quote = excerptSlice(text, 0, fullExcerptLimit)
+    const tail = excerptSlice(text, -96)
     return { quote, quoteExtent: { length: text.length, tail, checksum: checksum(text, 0, text.length) } }
 }
 

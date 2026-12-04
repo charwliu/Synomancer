@@ -5,7 +5,7 @@ import { Overlayer } from './overlayer.js'
 import { unzlibSync } from './vendor/fflate.js'
 import { configure, ZipReader } from './vendor/zip.js'
 import { chapterPassages, indexedPassageRange, rangeText, searchPassages } from './reader-search-text.js'
-import { chapterMappings, normalizedQuote, selectionExcerpt, findQuoteRange, validPagePoint } from './reader-anchors.js'
+import { chapterMappings, excerptSlice, normalizedQuote, selectionExcerpt, findQuoteRange, validPagePoint } from './reader-anchors.js'
 
 const RESOURCE_LIMIT = 48 * 1024 * 1024
 const BOOK_EXPANSION_LIMIT = 1536 * 1024 * 1024
@@ -272,7 +272,7 @@ function location(detail) {
         resource: String(book.sections[index].id),
         spineID: book.sections[index].spineID,
         chapterPath: chapters.bySection.get(index),
-        quote: range?.toString().slice(0, 200) || undefined,
+        quote: range ? excerptSlice(normalizedQuote(rangeText(range)), 0, 200) || undefined : undefined,
         progression: Number.isFinite(fraction) ? fraction : undefined,
         sectionProgression: detail.sectionProgression,
         reachedPublicationEnd: detail.reachedPublicationEnd,
@@ -286,8 +286,8 @@ function textSelection(document, index) {
     const range = selection.getRangeAt(0)
     const excerpt = selectionExcerpt(rangeText(range))
     if (!excerpt.quote) return undefined
-    const prefix = range.startContainer.nodeValue?.slice(Math.max(0, range.startOffset - 72), range.startOffset)
-    const suffix = range.endContainer.nodeValue?.slice(range.endOffset, range.endOffset + 72)
+    const prefix = excerptSlice(range.startContainer.nodeValue, Math.max(0, range.startOffset - 72), range.startOffset)
+    const suffix = excerptSlice(range.endContainer.nodeValue, range.endOffset, range.endOffset + 72)
     return {
         schemaVersion: 1,
         selectorVersion: 1,
