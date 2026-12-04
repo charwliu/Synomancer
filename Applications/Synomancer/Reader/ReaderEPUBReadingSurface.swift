@@ -34,6 +34,11 @@ struct ReaderEPUBReadingSurface: View {
     @State private var edgeDirection: Bool?
     @State private var edgeTask: Task<Void, Never>?
     @GestureState private var gestureActive = false
+    #if os(iOS)
+    @GestureState private var handleGestureActive = false
+    @State private var grabbedHandle: ReaderEPUBSpineSelection.Edge?
+    @State private var handleDragOffset = CGSize.zero
+    #endif
 
     var body: some View {
         GeometryReader { geometry in
@@ -53,7 +58,6 @@ struct ReaderEPUBReadingSurface: View {
             }
             .clipped()
         }
-        .coordinateSpace(name: Self.selectionSpace)
         .onPreferenceChange(PageFrames.self) { pageFrames = $0 }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
@@ -65,11 +69,21 @@ struct ReaderEPUBReadingSurface: View {
             if !active, trackingDrag {
                 Task { @MainActor in
                     await Task.yield()
-                    if !gestureActive, trackingDrag { finishDrag(cancelled: true) }
+                    if !gestureActive, trackingDrag, grabbedHandle == nil { finishDrag(cancelled: true) }
+                }
+            }
+        }
+        .overlay { selectionHandles }
+        .onChange(of: handleGestureActive) { _, active in
+            if !active, grabbedHandle != nil {
+                Task { @MainActor in
+                    await Task.yield()
+                    if !handleGestureActive, grabbedHandle != nil { releaseHandle(cancelled: true) }
                 }
             }
         }
         #endif
+        .coordinateSpace(name: Self.selectionSpace)
         .onDisappear { finishDrag(cancelled: true) }
         .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
         .sheet(item: $expandedFormula) { $0 }
@@ -125,11 +139,78 @@ struct ReaderEPUBReadingSurface: View {
                 if case .second(true, _) = value { active = true }
             }
             .onChanged { value in
-                if case .second(true, let drag?) = value {
+                if grabbedHandle == nil, case .second(true, let drag?) = value {
                     updateDrag(from: drag.startLocation, to: drag.location, beginsAtWord: true)
                 }
             }
-            .onEnded { _ in finishDrag() }
+            .onEnded { _ in if grabbedHandle == nil { finishDrag() } }
+    }
+
+    private var selectionHandles: some View {
+        GeometryReader { geometry in
+            let viewport = CGRect(origin: .zero, size: geometry.size)
+            ForEach(ReaderEPUBSpineSelection.Edge.allCases, id: \.self) { identity in
+                let edge = displayedEdge(for: identity)
+                let caret = visibleCaret(for: edge, in: viewport)
+                let active = grabbedHandle == identity
+                if caret != nil || active {
+                    ReaderEPUBSelectionHandle(caret: caret)
+                        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.selectionSpace))
+                            .updating($handleGestureActive) { _, active, _ in active = true }
+                            .onChanged { drag in moveHandle(identity, caret: caret, drag: drag) }
+                            .onEnded { _ in if grabbedHandle == identity { releaseHandle() } })
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(edge == .start ? Text("Selection Start") : Text("Selection End"))
+                        .accessibilityAdjustableAction { direction in
+                            guard let layout = session.layout else { return }
+                            switch direction {
+                            case .increment: session.adjustSelectionByCharacter(edge, forward: true, on: layout)
+                            case .decrement: session.adjustSelectionByCharacter(edge, forward: false, on: layout)
+                            @unknown default: break
+                            }
+                        }
+                        .accessibilityHidden(grabbedHandle != nil)
+                        .allowsHitTesting(active || grabbedHandle == nil)
+                        .position(caret?.knob ?? .zero)
+                }
+            }
+        }
+        .allowsHitTesting(acceptsArrows && session.supportsSpineSelection)
+    }
+
+    private func displayedEdge(for identity: ReaderEPUBSpineSelection.Edge) -> ReaderEPUBSpineSelection.Edge {
+        guard let grabbedHandle, let moving = session.movingSelectionEdge else { return identity }
+        return identity == grabbedHandle ? moving : moving.opposite
+    }
+
+    private func visibleCaret(for edge: ReaderEPUBSpineSelection.Edge, in viewport: CGRect) -> ReaderEPUBLayout.SelectionCaret? {
+        guard acceptsArrows, session.supportsSpineSelection, let layout = session.layout,
+              let point = session.selectionBounds?[edge], point.section == layout.chapter.spineIndex else { return nil }
+        let identity = ObjectIdentifier(layout)
+        for (key, rect) in pageFrames where key.layout == identity && rect.intersects(viewport) {
+            if let caret = layout.selectionCaret(at: point.offset, edge: edge, onPage: key.page)?.translated(by: rect.origin),
+               viewport.contains(caret.knob) { return caret }
+        }
+        return nil
+    }
+
+    private func moveHandle(_ identity: ReaderEPUBSpineSelection.Edge, caret: ReaderEPUBLayout.SelectionCaret?, drag: DragGesture.Value) {
+        if grabbedHandle == nil {
+            guard let layout = session.layout, let caret, !trackingDrag,
+                  session.beginSelectionAdjustment(identity, on: layout) else { return }
+            grabbedHandle = identity
+            trackingDrag = true
+            handleDragOffset = CGSize(width: caret.bar.midX - drag.startLocation.x, height: caret.bar.midY - drag.startLocation.y)
+        }
+        guard grabbedHandle == identity, hypot(drag.translation.width, drag.translation.height) >= 2 else { return }
+        let point = CGPoint(x: drag.location.x + handleDragOffset.width, y: drag.location.y + handleDragOffset.height)
+        updateFocus(at: point, edgePosition: drag.location)
+    }
+
+    private func releaseHandle(cancelled: Bool = false) {
+        grabbedHandle = nil
+        handleDragOffset = .zero
+        finishDrag(cancelled: cancelled)
     }
     #endif
 
@@ -151,12 +232,17 @@ struct ReaderEPUBReadingSurface: View {
             trackingDrag = session.draggingSpineSelection
         }
         guard trackingDrag else { return }
-        if let position = pagePoint(at: current, in: layout), let hit = layout.hit(at: position.point, onPage: position.index) {
+        updateFocus(at: current, edgePosition: current)
+    }
+
+    private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {
+        guard let layout = session.layout else { return }
+        if let position = pagePoint(at: position, in: layout), let hit = layout.hit(at: position.point, onPage: position.index) {
             session.extendSpineSelection(to: hit.logicalOffset, on: layout)
         }
         let horizontal = pageMode || layout.writingMode != .horizontal
         let reversed = horizontal && (pageMode ? session.progress?.rightToLeft == true : layout.writingMode == .verticalRightToLeft)
-        let coordinate = horizontal ? current.x : current.y
+        let coordinate = horizontal ? edgePosition.x : edgePosition.y
         let extent = horizontal ? surfaceSize.width : surfaceSize.height
         let advance: Bool? = coordinate < 24 ? reversed : coordinate > extent - 24 ? !reversed : nil
         trackEdge(advance)
@@ -391,6 +477,30 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
             }
             return event
         }
+    }
+}
+#endif
+
+#if os(iOS)
+private struct ReaderEPUBSelectionHandle: View {
+    let caret: ReaderEPUBLayout.SelectionCaret?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .overlay {
+                if let caret {
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(Color.accentColor)
+                        .frame(width: caret.bar.width, height: caret.bar.height)
+                        .offset(x: caret.bar.midX - caret.knob.x, y: caret.bar.midY - caret.knob.y)
+                        .allowsHitTesting(false)
+                    Circle().fill(Color.accentColor)
+                        .frame(width: 12, height: 12)
+                        .allowsHitTesting(false)
+                }
+            }
     }
 }
 #endif

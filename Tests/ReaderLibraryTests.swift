@@ -2264,6 +2264,7 @@ struct ReaderLibraryTests {
         let original = "Begin selected text at the old stone bridge.\n\n" + middle.text.string
             + "\n\nFinish selected text by the harbor."
         precondition(picked.content.start == start && picked.content.text == original)
+        precondition(picked.content.bounds?[.start] == start && picked.content.bounds?[.end] == end)
         precondition(picked.content.fragments.map(\.section) == [0, 2, 3])
         precondition(picked.content.range(in: 0) == lower..<first.text.length)
         precondition(picked.content.range(in: 2) == 0..<middle.text.length && picked.content.range(in: 3) == 0..<upper)
@@ -2402,6 +2403,15 @@ struct ReaderLibraryTests {
             preconditionFailure("Native reflow selection was not hittable")
         }
         precondition(range.contains(hit.logicalOffset) && chapter.text.logicalOffset(of: hit.source, affinity: hit.affinity) == hit.logicalOffset)
+        let leading = layout.selectionCaret(at: range.lowerBound, edge: .start, onPage: index)!
+        let trailing = layout.selectionCaret(at: range.upperBound, edge: .end, onPage: index)!
+        precondition(leading.knob.x < trailing.knob.x && leading.knob.y < leading.bar.minY && trailing.knob.y > trailing.bar.maxY)
+        let boundary = layout.logicalRange(onPage: 0)!.upperBound
+        precondition(layout.selectionCaret(at: boundary, edge: .end, onPage: 0) != nil)
+        precondition(layout.selectionCaret(at: boundary, edge: .start, onPage: 0) == nil)
+        precondition(layout.selectionCaret(at: boundary, edge: .start, onPage: 1) != nil)
+        let emoji = (chapter.text.string as NSString).range(of: "🙂").location
+        precondition(layout.selectionCaret(at: emoji + 1, edge: .start, onPage: layout.pageIndex(forLogicalOffset: emoji)!) == nil)
         var large = config.appearance
         large.textSize = 155
         let reflow = try ReaderEPUBLayout(package: book, chapter: chapter,
@@ -2414,6 +2424,10 @@ struct ReaderLibraryTests {
         let bidi = (chapter.text.string as NSString).range(of: "L10 كلام عربي L20")
         guard let bidiPage = layout.pageIndex(forLogicalOffset: bidi.location) else { preconditionFailure("Missing bidi text") }
         precondition(layout.selectionRects(for: bidi.location..<NSMaxRange(bidi), onPage: bidiPage).count >= 2)
+        let rtl = (chapter.text.string as NSString).range(of: "كلام عربي")
+        let rtlStart = layout.selectionCaret(at: rtl.location, edge: .start, onPage: bidiPage)!
+        let rtlEnd = layout.selectionCaret(at: NSMaxRange(rtl), edge: .end, onPage: bidiPage)!
+        precondition(rtlStart.knob.x > rtlEnd.knob.x)
 
         let columns = try ReaderEPUBLayout(package: book, chapter: chapter,
             configuration: .init(viewport: CGSize(width: 840, height: 370), appearance: ReaderWebAppearance(columns: .double)))
@@ -2432,6 +2446,10 @@ struct ReaderLibraryTests {
             preconditionFailure("Missing vertical hit")
         }
         precondition((word.location...NSMaxRange(word)).contains(verticalHit.logicalOffset))
+        let verticalStart = verticalLayout.selectionCaret(at: word.location, edge: .start, onPage: verticalPage)!
+        let verticalEnd = verticalLayout.selectionCaret(at: NSMaxRange(word), edge: .end, onPage: verticalPage)!
+        precondition(verticalStart.bar.width > verticalStart.bar.height && verticalStart.knob.x > verticalStart.bar.maxX)
+        precondition(verticalEnd.knob.x < verticalEnd.bar.minX && verticalStart.knob.y < verticalEnd.knob.y)
 
         let typography = try ReaderEPUBTypography(chapter: verticalChapter, stylesheets: ["body { writing-mode: vertical-rl; font-size: 22px; }"],
                                                   appearance: config.appearance)

@@ -22,11 +22,20 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let initial: Range<Int>
         var focus: ReaderEPUBSpineSelection.Point
         var finished = false
+        var previous: SavedSelection?
+        var stationaryEdge: ReaderEPUBSpineSelection.Point?
 
         var anchor: ReaderEPUBSpineSelection.Point {
+            if let stationaryEdge { return stationaryEdge }
             let lower = ReaderEPUBSpineSelection.Point(section: section, offset: initial.lowerBound)
             return focus < lower ? .init(section: section, offset: initial.upperBound) : lower
         }
+    }
+
+    private struct SavedSelection {
+        let location: ReaderLocation
+        let source: ReaderEPUBSpineSelection.Resolved?
+        let bounds: ReaderEPUBSpineSelection.Bounds
     }
 
     private struct VerifiedSpineMark {
@@ -132,6 +141,18 @@ final class ReaderEPUBSession: ReaderReflowSession {
     var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
     var supportsSpineSelection: Bool { package is ReaderEPUBPackage && !fixed }
     var draggingSpineSelection: Bool { selectionDrag != nil }
+    var selectionBounds: ReaderEPUBSpineSelection.Bounds? {
+        if let drag = selectionDrag { return .init(drag.anchor, drag.focus) }
+        if let selectedSpine { return selectedSpine.bounds }
+        guard selectedLocation != nil, let chapter, let selection else { return nil }
+        return .init(.init(section: chapter.spineIndex, offset: selection.lowerBound),
+                     .init(section: chapter.spineIndex, offset: selection.upperBound))
+    }
+
+    var movingSelectionEdge: ReaderEPUBSpineSelection.Edge? {
+        guard let drag = selectionDrag, drag.stationaryEdge != nil else { return nil }
+        return drag.focus < drag.anchor ? .start : .end
+    }
     private func updateHighlights() {
         highlights = chapter.map { highlights(in: $0) } ?? []
     }
@@ -769,6 +790,39 @@ final class ReaderEPUBSession: ReaderReflowSession {
         updateSelectionPreview()
     }
 
+    @discardableResult
+    func beginSelectionAdjustment(_ edge: ReaderEPUBSpineSelection.Edge, on page: ReaderEPUBLayout) -> Bool {
+        guard supportsSpineSelection, layout === page, selectionDrag == nil, let location = selectedLocation,
+              let bounds = selectionBounds, bounds[edge].section == page.chapter.spineIndex else { return false }
+        let previous = SavedSelection(location: location, source: selectedSpine, bounds: bounds)
+        let moving = bounds[edge]
+        cancelNavigation()
+        clearSelection()
+        selectionDrag = SelectionDrag(section: moving.section, initial: moving.offset..<moving.offset, focus: moving,
+                                      previous: previous, stationaryEdge: bounds[edge.opposite])
+        updateSelectionPreview()
+        return true
+    }
+
+    func adjustSelectionByCharacter(_ edge: ReaderEPUBSpineSelection.Edge, forward: Bool, on page: ReaderEPUBLayout) {
+        guard let point = selectionBounds?[edge], point.section == page.chapter.spineIndex else { return }
+        let source = page.chapter.text.string as NSString
+        var offset: Int
+        if forward {
+            guard point.offset < source.length else { return }
+            offset = NSMaxRange(source.rangeOfComposedCharacterSequence(at: point.offset))
+        } else {
+            guard point.offset > 0 else { return }
+            offset = source.rangeOfComposedCharacterSequence(at: point.offset - 1).location
+        }
+        if let formula = page.chapter.formulas.first(where: { $0.range.lowerBound < offset && offset < $0.range.upperBound }) {
+            offset = forward ? formula.range.upperBound : formula.range.lowerBound
+        }
+        guard beginSelectionAdjustment(edge, on: page) else { return }
+        extendSpineSelection(to: offset, on: page)
+        finishSpineSelection()
+    }
+
     func extendSpineSelection(to offset: Int, on page: ReaderEPUBLayout) {
         guard layout === page, selectionDrag?.finished == false, !selectionTurning else { return }
         selectionDrag?.focus = .init(section: page.chapter.spineIndex, offset: offset)
@@ -812,6 +866,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let drag = selectionDrag else { return }
         if selectionTurning { selectionDrag?.finished = true; return }
         if drag.anchor.section == drag.focus.section {
+            guard let selection, !selection.isEmpty else { cancelSpineSelection(); return }
             selectionDrag = nil
             if let layout { select(selection, on: layout) }
             return
@@ -824,22 +879,30 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                                   revision: revision, lease: readingLease)
                 guard let self, self.selectionDrag?.id == drag.id, !Task.isCancelled else { return }
                 self.selectionTask = nil
-                self.selectionDrag = nil
                 if let resolved {
+                    self.selectionDrag = nil
                     self.selectedLocation = resolved.location
                     self.selectedSpine = resolved.content
                     self.selection = self.chapter.flatMap { resolved.content.range(in: $0.spineIndex) }
-                } else { self.clearSelection() }
+                } else { self.cancelSpineSelection() }
             } catch {
                 guard let self, self.selectionDrag?.id == drag.id, !Task.isCancelled else { return }
-                self.clearSelection()
+                self.cancelSpineSelection()
                 self.positionError = error.localizedDescription
             }
         }
     }
 
     func cancelSpineSelection() {
-        if selectionDrag != nil { clearSelection() }
+        guard let drag = selectionDrag else { return }
+        clearSelection()
+        if let previous = drag.previous {
+            selectedLocation = previous.location
+            selectedSpine = previous.source
+            if let chapter {
+                selection = ReaderEPUBSpineSelection.visibleRange(from: previous.bounds.start, to: previous.bounds.end, in: chapter)
+            }
+        }
     }
 
     private func clearSelection() {

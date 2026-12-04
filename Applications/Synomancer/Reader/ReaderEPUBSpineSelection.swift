@@ -2,11 +2,31 @@ import CryptoKit
 import Foundation
 
 struct ReaderEPUBSpineSelection {
+    enum Edge: CaseIterable, Hashable, Sendable {
+        case start, end
+
+        var affinity: ReaderEPUBAffinity { self == .start ? .after : .before }
+        var opposite: Self { self == .start ? .end : .start }
+    }
+
     struct Point: Comparable, Sendable {
         let section: Int
         let offset: Int
 
         static func < (lhs: Self, rhs: Self) -> Bool { (lhs.section, lhs.offset) < (rhs.section, rhs.offset) }
+    }
+
+    struct Bounds: Equatable, Sendable {
+        let start: Point
+        let end: Point
+
+        init?(_ a: Point, _ b: Point) {
+            guard a != b else { return nil }
+            start = min(a, b)
+            end = max(a, b)
+        }
+
+        subscript(edge: Edge) -> Point { edge == .start ? start : end }
     }
 
     struct Resolved: Sendable {
@@ -20,6 +40,11 @@ struct ReaderEPUBSpineSelection {
         let start: Point
         let fragments: [Fragment]
         var text: String { fragments.map(\.text).joined(separator: "\n\n") }
+
+        var bounds: Bounds? {
+            guard let last = fragments.last else { return nil }
+            return Bounds(start, Point(section: last.section, offset: last.range.upperBound))
+        }
 
         func range(in section: Int) -> Range<Int>? { fragments.first { $0.section == section }?.range }
     }

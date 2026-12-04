@@ -86,6 +86,15 @@ final class ReaderEPUBLayout {
         let color: ReaderTextMark.Color
     }
 
+    struct SelectionCaret {
+        let bar: CGRect
+        let knob: CGPoint
+
+        func translated(by origin: CGPoint) -> Self {
+            Self(bar: bar.offsetBy(dx: origin.x, dy: origin.y), knob: CGPoint(x: knob.x + origin.x, y: knob.y + origin.y))
+        }
+    }
+
     struct EmbeddedFormula: Identifiable {
         enum Drawing {
             case math(ReaderEPUBMathLayout)
@@ -367,6 +376,40 @@ final class ReaderEPUBLayout {
         let rectangles = selectionRects(for: selection, in: pages[index].columns)
         if let fixed = pages[index].fixedDrawing { return rectangles.map { $0.applying(fixed.transform) } }
         return rectangles
+    }
+
+    func selectionCaret(at offset: Int, edge: ReaderEPUBSpineSelection.Edge, onPage index: Int) -> SelectionCaret? {
+        guard pages.indices.contains(index), pages[index].table == nil, pages[index].fixedDrawing == nil,
+              chapter.text.isScalarBoundary(offset) else { return nil }
+        let target = text.layoutOffset(forSource: offset, affinity: edge.affinity)
+        let character = edge == .start ? target : target - 1
+        for column in pages[index].columns {
+            for line in column.lines where line.layoutRange.contains(character) {
+                let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
+                let run = runs.first { candidate in
+                    let range = CTRunGetStringRange(candidate)
+                    return range.location <= character && character < range.location + range.length
+                }
+                let visual = run.flatMap { writingMode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: line.line) }
+                let inline = visual.map { Self.caret(on: line.line, at: target, inside: $0) }
+                    ?? CTLineGetOffsetForStringIndex(line.line, target, nil)
+                guard inline.isFinite else { return nil }
+                let visible = line.bounds.intersection(column.bounds)
+                guard !visible.isEmpty else { return nil }
+                if writingMode == .horizontal {
+                    let x = min(max(column.bounds.minX, line.baseline.x + inline), column.bounds.maxX)
+                    let y = edge == .start ? visible.minY - 3 : visible.maxY + 3
+                    return SelectionCaret(bar: CGRect(x: x - 1, y: visible.minY, width: 2, height: visible.height),
+                                          knob: CGPoint(x: x, y: y))
+                }
+                let y = min(max(column.bounds.minY, line.baseline.y + inline), column.bounds.maxY)
+                let right = (edge == .start) == (writingMode == .verticalRightToLeft)
+                let x = right ? visible.maxX + 3 : visible.minX - 3
+                return SelectionCaret(bar: CGRect(x: visible.minX, y: y - 1, width: visible.width, height: 2),
+                                      knob: CGPoint(x: x, y: y))
+            }
+        }
+        return nil
     }
 
     func tableSelectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
