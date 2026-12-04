@@ -1,3 +1,4 @@
+import CloudKit
 import CoreGraphics
 import CryptoKit
 import Darwin
@@ -1140,6 +1141,18 @@ actor ReaderLibrary {
 
     func cloudCheckpoint(_ account: String) throws -> Data? {
         try store().checkpoint(for: account)
+    }
+
+    // A missing or unreadable cursor requests a replay. Keep the queues and replace
+    // the stored cursor only when the next successful fetch or engine update commits.
+    func cloudCatalogCursor(_ key: String) throws -> CKServerChangeToken? {
+        guard let data = try cloudCheckpoint(key) else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: data)
+    }
+
+    func cloudEngineState(_ key: String) throws -> CKSyncEngine.State.Serialization? {
+        guard let data = try cloudCheckpoint(key) else { return nil }
+        return try? JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: data)
     }
 
     func advanceCloudCheckpoint(_ account: String, to data: Data) throws -> Bool {

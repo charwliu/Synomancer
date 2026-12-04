@@ -9,7 +9,7 @@ enum ReaderCloudRetry {
         let wait = advertised.isFinite && advertised > 0 ? max(minimum, advertised) : minimum
         switch cloud.code {
         case .networkUnavailable, .networkFailure, .serviceUnavailable, .requestRateLimited, .zoneBusy,
-             .accountTemporarilyUnavailable:
+             .accountTemporarilyUnavailable, .changeTokenExpired:
             return wait
         case .partialFailure:
             return cloud.partialErrorsByItemID?.values.compactMap { delay(for: $0, minimum: wait) }.max()

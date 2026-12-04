@@ -53,6 +53,8 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         }
         busy = true
         defer { busy = false }
+        // A background delegate callback may have failed between explicit sync passes.
+        if failedInDelegate != nil { try await discardFailedEngine() }
         do {
             let engine = try await connect()
             try await fetchCatalogChanges(using: engine)
@@ -80,6 +82,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             let hasOriginals = try await !library.pendingCloudOriginalUploads(limit: 1).isEmpty
             let hasCleanup = try await !library.pendingCloudAssetCleanup(limit: 1).isEmpty
             let nextLegacyAssetAttempt = try await library.nextLegacyCloudAssetAttempt()
+            try check(engine)
             return .init(complete: false, cleanupPending: hasCleanup, continueOriginalUploads: hasOriginals,
                          nextLegacyAssetAttempt: nextLegacyAssetAttempt)
         } catch {
@@ -87,21 +90,24 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 failedInDelegate = error
                 shouldResetCheckpoint = true
             }
-            if failedInDelegate != nil {
-                if let engine {
-                    self.engine = nil
-                    cancelCatalogPull()
-                    readyToSend = [:]
-                    await engine.cancelOperations()
-                }
-                if shouldResetCheckpoint {
-                    try await library.resetCloudCheckpoint(account, discardInbox: false)
-                    shouldResetCheckpoint = false
-                }
-                failedInDelegate = nil
-            }
-            throw error
+            let failure = failedInDelegate ?? error
+            if failedInDelegate != nil { try await discardFailedEngine() }
+            throw failure
         }
+    }
+
+    private func discardFailedEngine() async throws {
+        if let engine {
+            self.engine = nil
+            cancelCatalogPull()
+            readyToSend.removeAll()
+            await engine.cancelOperations()
+        }
+        if shouldResetCheckpoint {
+            try await library.resetCloudCheckpoint(account, discardInbox: false)
+            shouldResetCheckpoint = false
+        }
+        failedInDelegate = nil
     }
 
     private func sendChanges(_ batch: ReaderCloudChangeBatch, using engine: CKSyncEngine) async throws -> (any Error)? {
@@ -205,12 +211,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     private func pullCatalog(using engine: CKSyncEngine) async throws {
         let database = assets.container.privateCloudDatabase
-        var token: CKServerChangeToken?
-        if let saved = try await library.cloudCheckpoint(catalogCheckpoint) {
-            guard let checkpoint = try NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: saved)
-            else { throw ReaderFailure.invalidCloudData }
-            token = checkpoint
-        }
+        var token = try await library.cloudCatalogCursor(catalogCheckpoint)
         let fields = ["operationVersion", "tombstone", "body"]
         var more: Bool
         repeat {
@@ -353,8 +354,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             guard zone.capabilities.contains(.atomic) else { throw ReaderFailure.invalidCloudData }
         }
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        let checkpoint = try await library.cloudCheckpoint(account)
-        let serialization = try checkpoint.map { try JSONDecoder().decode(CKSyncEngine.State.Serialization.self, from: $0) }
+        let serialization = try await library.cloudEngineState(account)
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: serialization, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -472,8 +472,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 records.append(try Self.encode(change, fields: upload.systemFields))
                 if records.count >= 50 { break }
             } catch {
-                failedInDelegate = error
-                await notify(.report(error.localizedDescription))
+                await recordDelegateFailure(error, using: syncEngine)
                 return nil
             }
         }
@@ -532,15 +531,22 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                     }
                 }
             case .didFetchRecordZoneChanges(let result):
-                if let error = result.error {
-                    shouldResetCheckpoint = error.code == .changeTokenExpired
-                    throw error
-                }
+                if let error = result.error { throw error }
             default: break
             }
         } catch {
-            failedInDelegate = error
-            await notify(.report(error.localizedDescription))
+            await recordDelegateFailure(error, using: syncEngine)
+        }
+    }
+
+    private func recordDelegateFailure(_ error: any Error, using instance: CKSyncEngine) async {
+        guard !stopped, engine === instance, failedInDelegate == nil, !Task.isCancelled else { return }
+        failedInDelegate = error
+        shouldResetCheckpoint = (error as? CKError)?.code == .changeTokenExpired
+        let retryWhileIdle = !busy && ReaderCloudRetry.delay(for: error, minimum: 0) != nil
+        await notify(.report(error.localizedDescription))
+        if retryWhileIdle, !stopped, engine === instance {
+            await notify(.catalogRetryNeeded(error))
         }
     }
 

@@ -737,6 +737,7 @@ struct ReaderLibraryTests {
             CKPartialErrorsByItemIDKey: ["original": throttled, "revision": network, "other": quota]
         ])
         let permanent = CKError(.partialFailure, userInfo: [CKPartialErrorsByItemIDKey: ["original": quota]])
+        precondition(ReaderCloudRetry.delay(for: CKError(.changeTokenExpired), minimum: 2) == 2)
         precondition(ReaderCloudRetry.delay(for: network, minimum: 8) == 8)
         precondition(ReaderCloudRetry.delay(for: throttled, minimum: 60) == 135)
         precondition(ReaderCloudRetry.delay(for: partial, minimum: 2) == 135)
@@ -1524,6 +1525,13 @@ struct ReaderLibraryTests {
         let engineState = try await reopened.cloudCheckpoint(engine)
         let catalogState = try await reopened.cloudCheckpoint(catalog)
         precondition(last.collections == [renamed] && engineState == Data([3]) && catalogState == Data([4]))
+
+        let pending = try await reopened.addCollection(name: "Pending during cursor recovery")
+        let undecodableEngine = try await reopened.cloudEngineState(engine)
+        let undecodableCursor = try await reopened.cloudCatalogCursor(catalog)
+        let outbox = try await reopened.pendingCloudChanges()
+        precondition(undecodableEngine == nil && undecodableCursor == nil)
+        precondition(outbox.contains { $0.kind == .collection && $0.id == pending.id })
     }
 
     private static func catalogCrashPage(collectionID: String, version: String) throws -> [ReaderRemoteRecord] {

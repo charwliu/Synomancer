@@ -187,7 +187,7 @@ flowchart LR
 ### 传输与离线队列
 
 1. **本地提交与上传确认。** 两端用同一 iCloud 容器的私有数据库，每台设备在该数据库上运行一个 `CKSyncEngine`。写入一本书的变更、收藏操作和笔记时，同一 SQLite 事务同时保存待同步操作。收到服务端逐记录成功回执后，在同一事务保存返回的系统字段和变更标签，仅确认该次发送的操作版本。发送后又发生的操作仍保留在队列中。若服务器成功而本地尚未来得及确认，重启后按操作 ID、远端记录和变更标签对账。遇到 `serverRecordChanged` 时根据第 6 节的合并规则处理，再用服务端当前记录重试。
-2. **接收与检查点。** `CKSyncEngine` 通知阅读器有待接收的变更。同步 actor 用书库记录区的服务器游标逐页读取增量，再将记录与删除事件写入收件日志。应用这一页、推进游标和清理已消费日志在同一 SQLite 事务完成。引擎的 `stateUpdate` 独立保存，重新初始化引擎时从已保存的状态恢复。重启后的重复投递按记录 ID 与版本幂等应用。书库游标失效时重新拉取远端快照，再与待发送的本机改动合并。同步回调按账户与会话隔离，账户切换后丢弃旧会话的迟到回调。 [CKSyncEngine](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5) · [书库增量读取](https://developer.apple.com/documentation/cloudkit/ckdatabase/recordzonechanges(inzonewith:since:desiredkeys:resultslimit:))
+2. **接收与检查点。** `CKSyncEngine` 通知阅读器有待接收的变更。同步 actor 用书库记录区的服务器游标逐页读取增量，再将记录与删除事件写入收件日志。应用这一页、推进游标和清理已消费日志在同一 SQLite 事务完成。引擎的 `stateUpdate` 独立保存，重新初始化引擎时从已保存的状态恢复。重启后的重复投递按记录 ID 与版本幂等应用。书库游标失效时重新拉取远端快照，再与待发送的本机改动合并。本地游标或引擎检查点无法解码时，分别从无游标状态重读或重新创建引擎，保留收件日志与待上传操作。引擎空闲时报告可重试错误也会触发退避重试，过期的引擎状态在重建前清理。同步回调按账户与会话隔离，账户切换后丢弃旧会话的迟到回调。 [CKSyncEngine](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5) · [书库增量读取](https://developer.apple.com/documentation/cloudkit/ckdatabase/recordzonechanges(inzonewith:since:desiredkeys:resultslimit:))
 3. **文件传输。** 文件区保存不可变的 `CKAsset`，例行同步只抓取书库记录区。资产引用由文件区、记录键、指纹及大小组成。上传前在书库记录区登记待上传清单。所有分块确认后，在书库记录区用书目当前的服务端变更标签条件提交可下载修订与其书目引用。代次已关闭或变更标签失效时，重新检查当前书目再决定是否提交。相同书目代次内按文件指纹复用资产。下载指定版本时校验大小和 SHA-256，再从临时区原子安装。大文件上限与分块大小由双端原型确定，中断、配额不足或校验失败时保留原件、传输记录和重试入口。 [CloudKit 抓取范围](https://developer.apple.com/documentation/cloudkit/cksyncengine-5sie5/fetchchangesoptions/scope-swift.enum?changes=la_7&language=objc) · [CKAsset](https://developer.apple.com/documentation/cloudkit/ckasset?language=obj_6)
 4. **调度与本机空间。** 有网时优先同步书目、收藏、续读和笔记，资产未就绪时按状态显示，正在读旧版本的设备可继续阅读。系统唤醒同步引擎时，在回调返回前处理书库增量。暂时性网络和服务错误按递增间隔重试，并遵守服务端给出的等待时间。批量操作中的记录级限流也会触发退避。旧版文件迁移把下次可重试时间写入本机队列，应用重启后仍按该时间恢复。应用进入后台前落盘，重启后恢复任务。用户可释放已确认上传且没有待传改动的离线文件并保留云端条目。「设置 → 书库」和书库工具栏的 iCloud 面板都可开启同步、查看待同步记录和待传输文件的数量、查看错误并手动同步。书库记录和本机待传文件都处理完成后，才更新最近一次成功同步时间；时间保存在当前账户的书库中，重启后继续显示。仅在其他设备待上传的原件对应条目可见，这些原件不计入本机的待传输数量。
 
@@ -235,6 +235,8 @@ flowchart LR
 macOS 和 iPadOS 共用 CloudKit 容器 `iCloud.com.synomancer.notebook`。本地同步分区按容器、环境和用户标识区分，切换容器后会从新容器取回书库。旧容器的云端书目和文件需要单独迁移。本地开发签名使用 `READER_CLOUD_ENVIRONMENT=Development` 和 `READER_APS_ENVIRONMENT=development`，包括使用 Apple Development 签名的 Release 构建。使用分发配置归档时，将两项分别设为 `Production` 与 `production`，并在两端使用关联到该容器的配置文件。开发环境先通过同账户往返测试，再部署 `ReaderCatalogItemV1`、`ReaderCatalogGenerationV1`、`ReaderDerivedEPUBV1`、`ReaderAssetGateV1`、`ReaderAssetRegistrationV1`、`ReaderFileManifestV1` 与 `ReaderFileChunkV1` 到生产环境。关闭标记和重导后的新代次写入 `ReaderCatalogGenerationV1`，旧客户端只处理原有记录类型。 [CloudKit 容器配置](https://developer.apple.com/documentation/cloudkit/enabling-cloudkit-in-your-app) · [生产 schema 部署](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
 
 新容器的 Development 环境已在同一 iCloud 账户下验证过 PDF 书库记录的往返。iPad 真机用 Release 阅读器导入一页 PDF，Mac 在临时书库中使用阅读器同步与下载代码取回书目和原件，SHA-256 与导入文件一致。Mac 修改书名后，iPad 冷启动同步取得同一指纹对应的新标题，本地记录与云端基线一致，待上传队列中没有该书的变更。随后 Mac 将样书移到「最近删除」，iPad 再次启动后收到相同状态。
+
+同一开发容器也已验证阅读器运行期间的收藏同步。Mac 创建的空收藏在 iPad 原进程中出现。将「设置」切到前台后，Mac 删除该收藏。开始观察约 83 秒后，iPad 本地书库已移除收藏并保存云端删除回执。前后阅读器进程标识相同。此时间是一次实测值。
 
 ## 7. 实施顺序与发布验收
 
