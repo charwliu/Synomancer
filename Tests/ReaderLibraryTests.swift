@@ -2149,6 +2149,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBCombinedText(in: root)
         try checkNativeEPUBFloatingImages(in: root)
         try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBDelayedImageDimensions(in: root)
@@ -3627,6 +3628,99 @@ struct ReaderLibraryTests {
         precondition(CGRect(origin: pan, size: portrait).contains(marker))
         precondition(single.graphicalLink(at: marker, onPage: 0) == .book(.init(path: "left.xhtml", fragment: "caption")))
         print("Fixed EPUB spreads preserved cover, authored sides, gutter, links, text and the right page across zoom and single-page restore")
+    }
+
+    private static func checkNativeEPUBCombinedText(in root: URL) throws {
+        for mode in ["vertical-rl", "vertical-lr", "horizontal-tb"] {
+            let css = """
+                body { writing-mode: \(mode); font-size: 30px; }
+                .combine { text-combine-upright: all; }
+                .digits { text-combine-upright: digits; }
+                .off { text-combine-upright: none; }
+                """
+            let prose = String(repeating: "重排之后仍然保留原文和原来的锚点。", count: 20)
+            let url = try makeEPUB(in: root, name: "EPUB combined text \(mode)", chapterMarkup: """
+                <html><head><style>\(css)</style></head><body>
+                  <p>甲<a class="combine" id="pair" href="#target">12</a>乙</p>
+                  <p class="digits">第23回，2026年第8日，<span class="off">77</span>、１２。</p>
+                  <p style="text-combine-upright:digits 4">1842 年与 12345。</p>
+                  <p style="text-combine-upright:digits 4">12<b>34</b></p>
+                  <p>甲<span style="-epub-text-combine:horizontal">AB</span>乙</p>
+                  <p>甲<span class="combine">x<em>yz</em></span>乙</p>
+                  <p id="target">\(prose)</p>
+                  <p>丙<span class="combine" id="late">56</span>丁</p>
+                </body></html>
+                """)
+            let book = try ReaderEPUBPackage(file: url)
+            let chapter = try book.chapter(at: 0)
+            let appearance = ReaderWebAppearance(columns: .single)
+            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: .init(sources: [css], chapter: chapter), appearance: appearance)
+            let source = chapter.text.string as NSString
+            let collected = typography.combinedText.map { source.substring(with: NSRange($0.source)) }
+            let vertical = mode != "horizontal-tb"
+            precondition(collected == (vertical ? ["12", "23", "8", "1842", "AB", "56"] : []), "\(mode): \(collected)")
+            let viewport = CGSize(width: 360, height: 360)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+            guard vertical else { continue }
+            let pair = chapter.element(withFragment: "pair")!.range
+            let selector = chapter.selector(for: pair)!
+            let page = layout.pageIndex(forSelector: selector)!
+            let cell = layout.selectionRects(for: pair, onPage: page)[0]
+            precondition(abs(cell.height - 30) < 0.1 && abs(cell.width - 30) < 0.1, "Combined digits should occupy one 30-point cell")
+            let middle = pair.lowerBound + 1
+            let left = layout.selectionRects(for: pair.lowerBound..<middle, onPage: page)[0]
+            let right = layout.selectionRects(for: middle..<pair.upperBound, onPage: page)[0]
+            precondition(left.width > 0 && right.width > 0 && abs(left.maxX - right.minX) < 0.1)
+            precondition(abs(left.midY - right.midY) < 0.1 && left.width + right.width <= cell.width + 0.1)
+            let caret = layout.selectionCaret(at: middle, edge: .start, onPage: page)!
+            precondition(caret.bar.height > caret.bar.width && abs(caret.bar.midX - left.maxX) < 0.1)
+            let hit = layout.hit(at: CGPoint(x: caret.bar.midX, y: cell.midY), onPage: page)!
+            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "target"))
+            precondition(hit.logicalOffset == middle && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
+            let edge = layout.hit(at: CGPoint(x: cell.maxX - 0.25, y: cell.midY), onPage: page)!
+            precondition(edge.logicalOffset == pair.upperBound && chapter.link(at: edge.logicalOffset, affinity: edge.affinity) == target)
+
+            let scale = 2
+            let bitmap = CGContext(data: nil, width: Int(viewport.width) * scale, height: Int(viewport.height) * scale,
+                bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.scaleBy(x: CGFloat(scale), y: -CGFloat(scale))
+            bitmap.translateBy(x: 0, y: -viewport.height)
+            layout.draw(page: page, in: bitmap)
+            func ink(in rect: CGRect) -> (rows: Set<Int>, columns: Set<Int>) {
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                let area = rect.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))).integral
+                var result: (rows: Set<Int>, columns: Set<Int>) = ([], [])
+                for y in Int(area.minY)..<Int(area.maxY) {
+                    for x in Int(area.minX)..<Int(area.maxX) where pixels[y * bitmap.bytesPerRow + x * 4] < 110 {
+                        result.rows.insert(y)
+                        result.columns.insert(x)
+                    }
+                }
+                return result
+            }
+            precondition(ink(in: left.insetBy(dx: 1, dy: 3)).rows.intersection(ink(in: right.insetBy(dx: 1, dy: 3)).rows).count > 3,
+                         "Both glyphs must draw side by side on the same horizontal rows")
+            let previous = layout.selectionRects(for: (pair.lowerBound - 1)..<pair.lowerBound, onPage: page)[0]
+            let digits = ink(in: cell.insetBy(dx: 0, dy: 3)).columns
+            let ideograph = ink(in: previous.insetBy(dx: 0, dy: 1)).columns
+            let digitCenter = (digits.min()! + digits.max()!) / 2
+            let ideographCenter = (ideograph.min()! + ideograph.max()!) / 2
+            precondition(abs(digitCenter - ideographCenter) < 6 * scale, "The combined glyphs should align with the column center")
+
+            var larger = appearance
+            larger.textSize = 150
+            let resized = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 275, height: 230), appearance: larger))
+            let late = chapter.element(withFragment: "late")!.range
+            let lateSelector = chapter.selector(for: late)!
+            let relocated = resized.pageIndex(forSelector: lateSelector)!
+            precondition(relocated > page && chapter.logicalRange(for: lateSelector) == late)
+            let resizedCell = resized.selectionRects(for: late, onPage: relocated)[0]
+            precondition(abs(resizedCell.height - 45) < 0.1 && abs(resizedCell.width - 45) < 0.1)
+            precondition(resized.pages.indices.map { resized.visibleText(onPage: $0) }.joined() == chapter.text.string)
+        }
+        print("Native EPUB horizontal-in-vertical composition preserved CSS groups, individual digits, bitmap geometry, links and resized anchors")
     }
 
     private static func checkVerticalDescenderDrawing(in root: URL) throws {

@@ -30,6 +30,19 @@ struct ReaderEPUBText: Sendable {
     private let spans: [Span]
     private let byPath: [[Int]: [Int]]
 
+    func plainTextRuns() -> [(path: [Int], range: Range<Int>)] {
+        var runs: [(path: [Int], range: Range<Int>)] = []
+        for span in spans where !span.atomic {
+            guard let path = span.sources.first?.path, span.sources.allSatisfy({ $0.path == path }) else { continue }
+            if let last = runs.indices.last, runs[last].path == path, runs[last].range.upperBound == span.logical.lowerBound {
+                runs[last].range = runs[last].range.lowerBound..<span.logical.upperBound
+            } else {
+                runs.append((path, span.logical))
+            }
+        }
+        return runs
+    }
+
     fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], spans: [Span]) {
         self.string = string
         self.length = length

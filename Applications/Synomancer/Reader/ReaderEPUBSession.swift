@@ -709,7 +709,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             address?.pointsToText = true
             publish(reading: false)
         }
-        if let link = chapter.elements.last(where: { $0.link != nil && $0.range.contains(hit.logicalOffset) })?.link {
+        if let link = chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
             follow(link)
             return
         }

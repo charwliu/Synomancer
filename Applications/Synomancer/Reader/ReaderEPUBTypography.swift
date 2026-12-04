@@ -16,6 +16,19 @@ enum ReaderEPUBWritingMode: Equatable {
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
 
+    private enum Combination: Equatable {
+        case all, digits(Int)
+
+        init?(_ value: String) {
+            let words = value.lowercased().split(whereSeparator: \.isWhitespace)
+            if words == ["all"] || words == ["horizontal"] { self = .all }
+            else if words == ["digits"] { self = .digits(2) }
+            else if words.count == 2, words[0] == "digits", let count = Int(words[1]), (2...4).contains(count) {
+                self = .digits(count)
+            } else { return nil }
+        }
+    }
+
     private struct Style: Equatable {
         var size: CGFloat = 18
         var fontFamilies: [String] = []
@@ -29,6 +42,7 @@ struct ReaderEPUBTypography {
         var alignment: CTTextAlignment = .natural
         var direction: CTWritingDirection = .natural
         var mode = ReaderEPUBWritingMode.horizontal
+        var combination: Combination?
         var language: String?
         var color: String?
     }
@@ -48,9 +62,21 @@ struct ReaderEPUBTypography {
         var reservedAscent: CGFloat { baseAscent + readingSize * 1.2 }
     }
 
+    struct CombinedText {
+        let source: Range<Int>
+        let line: CTLine
+        let em: CGFloat
+        let origin: CGPoint
+        let scale: CGSize
+
+        // Core Text places upright glyphs around the vertical column's baseline.
+        var descent: CGFloat { em / 2 }
+    }
+
     let attributed: NSAttributedString
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
+    let combinedText: [CombinedText]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
@@ -60,15 +86,21 @@ struct ReaderEPUBTypography {
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
         var styles: [[Int]: Style] = [:]
+        var combinationScopes: [[Int]: [Int]] = [:]
         var elements: [StyledElement] = []
         for element in chapter.elements {
             try Task.checkCancellation()
-            let inherited = styles[Array(element.path.dropLast())] ?? initialStyle
+            let parent = Array(element.path.dropLast())
+            let inherited = styles[parent] ?? initialStyle
             var style = Self.defaultStyle(for: element, inherited: inherited)
             let declarations = stylesheet.declarations(for: element)
             Self.apply(declarations, to: &style, inherited: inherited, baseSize: baseSize)
             if chapter.fixedMarkup, let color = declarations["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
             styles[element.path] = style
+            if style.combination != nil {
+                combinationScopes[element.path] = style.combination == inherited.combination
+                    ? combinationScopes[parent] ?? element.path : element.path
+            }
             elements.append(.init(element: element, style: style))
         }
         let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
@@ -116,6 +148,9 @@ struct ReaderEPUBTypography {
             }
         }
         if writingMode != .horizontal { Self.orientVerticalRuns(in: output) }
+        combinedText = if writingMode != .horizontal, !chapter.fixedMarkup, !combinationScopes.isEmpty {
+            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes)
+        } else { [] }
         attributed = NSAttributedString(attributedString: output)
         self.rubyGroups = rubyGroups
     }
@@ -208,6 +243,72 @@ struct ReaderEPUBTypography {
     private struct LatinGlyph: Hashable {
         let font: ObjectIdentifier
         let scalar: UInt16
+    }
+
+    private static func combineText(in attributed: NSAttributedString, source: ReaderEPUBText,
+                                    styles: [[Int]: Style], scopes: [[Int]: [Int]]) throws -> [CombinedText] {
+        let text = source.string as NSString
+        let runs = source.plainTextRuns()
+        let owners = runs.map { Array($0.path.dropLast()) }
+        func isDigit(_ offset: Int) -> Bool { (0x30...0x39).contains(text.character(at: offset)) }
+        var groups: [CombinedText] = []
+        for index in runs.indices {
+            try Task.checkCancellation()
+            let owner = owners[index]
+            guard let rule = styles[owner]?.combination, let scope = scopes[owner] else { continue }
+            let range = runs[index].range
+            let joinedBefore = index > 0 && runs[index - 1].range.upperBound == range.lowerBound && scopes[owners[index - 1]] == scope
+            let joinedAfter = index + 1 < runs.count && runs[index + 1].range.lowerBound == range.upperBound && scopes[owners[index + 1]] == scope
+            switch rule {
+            case .all:
+                // A horizontal composition cannot cross an inline box or paragraph boundary.
+                guard !joinedBefore, !joinedAfter else { continue }
+                var start = range.lowerBound
+                for end in range.lowerBound...range.upperBound where end == range.upperBound || text.character(at: end) == 0x0a {
+                    var lower = start
+                    var upper = end
+                    let blanks: Set<UInt16> = [0x09, 0x0c, 0x0d, 0x20]
+                    while lower < upper, blanks.contains(text.character(at: lower)) { lower += 1 }
+                    while upper > lower, blanks.contains(text.character(at: upper - 1)) { upper -= 1 }
+                    if let item = combinedLine(in: attributed, range: lower..<upper) { groups.append(item) }
+                    start = end + 1
+                }
+            case .digits(let limit):
+                var offset = range.lowerBound
+                while offset < range.upperBound {
+                    let start = offset
+                    let digit = isDigit(offset)
+                    repeat { offset += 1 } while offset < range.upperBound && isDigit(offset) == digit
+                    guard digit, offset - start <= limit,
+                          !(start == range.lowerBound && joinedBefore && isDigit(start - 1)),
+                          !(offset == range.upperBound && joinedAfter && isDigit(offset)) else { continue }
+                    if let item = combinedLine(in: attributed, range: start..<offset) { groups.append(item) }
+                }
+            }
+        }
+        return groups
+    }
+
+    private static func combinedLine(in attributed: NSAttributedString, range: Range<Int>) -> CombinedText? {
+        guard !range.isEmpty else { return nil }
+        let text = NSMutableAttributedString(attributedString: attributed.attributedSubstring(from: NSRange(range)))
+        let font = text.attribute(.init(kCTFontAttributeName as String), at: 0, effectiveRange: nil) as! CTFont
+        let em = CTFontGetSize(font)
+        let full = NSRange(location: 0, length: text.length)
+        for key in [kCTKernAttributeName, kCTParagraphStyleAttributeName, kCTUnderlineStyleAttributeName,
+                    kCTUnderlineColorAttributeName, kCTForegroundColorFromContextAttributeName] {
+            text.removeAttribute(.init(key as String), range: full)
+        }
+        text.addAttribute(.init(kCTVerticalFormsAttributeName as String), value: false, range: full)
+        let line = CTLineCreateWithAttributedString(text)
+        let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        guard advance.isFinite, advance > 0, !ink.isEmpty, !ink.isInfinite else { return nil }
+        let left = min(0, ink.minX)
+        let right = max(advance, ink.maxX)
+        let scale = CGSize(width: min(1, em / (right - left)), height: min(1, em / ink.height))
+        let origin = CGPoint(x: -(left + right) * scale.width / 2, y: ink.midY * scale.height)
+        return .init(source: range, line: line, em: em, origin: origin, scale: scale)
     }
 
     private static func orientVerticalRuns(in text: NSMutableAttributedString) {
@@ -339,6 +440,10 @@ struct ReaderEPUBTypography {
         case "vertical-lr", "tb-lr": style.mode = .verticalLeftToRight
         case "horizontal-tb", "lr-tb": style.mode = .horizontal
         default: break
+        }
+        if let combine = declarations["text-combine-upright"] ?? declarations["-epub-text-combine"] ?? declarations["-webkit-text-combine"] {
+            if ["none", "initial"].contains(combine.lowercased()) { style.combination = nil }
+            else if let value = Combination(combine) { style.combination = value }
         }
     }
 

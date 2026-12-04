@@ -152,6 +152,14 @@ final class ReaderEPUBLayout {
         let scale: CGFloat
     }
 
+    private struct CombinedPlacement {
+        let item: ReaderEPUBLayoutText.CombinedMark
+        let rect: CGRect
+
+        var baseline: CGPoint { CGPoint(x: rect.midX + item.group.origin.x, y: rect.midY + item.group.origin.y) }
+        func x(at offset: CGFloat) -> CGFloat { baseline.x + offset * item.group.scale.width }
+    }
+
     let chapter: ReaderEPUBChapter
     let configuration: Configuration
     let writingMode: ReaderEPUBWritingMode
@@ -387,6 +395,20 @@ final class ReaderEPUBLayout {
     }
 
     private func textHit(at point: CGPoint, on line: Line) -> Hit? {
+        if let placement = combinedPlacements(on: line).first(where: { $0.rect.contains(point) }) {
+            let group = placement.item.group
+            let x = (point.x - placement.baseline.x) / group.scale.width
+            let index = CTLineGetStringIndexForPosition(group.line, CGPoint(x: x, y: 0))
+            if index != kCFNotFound {
+                let local = min(max(0, index), group.source.count)
+                let affinity: ReaderEPUBAffinity = local == group.source.count ? .before
+                    : Self.caretAffinity(on: group.line, at: local, to: x)
+                let offset = scalarBoundary(group.source.lowerBound + local, affinity: affinity)
+                if let source = chapter.text.sourcePoint(at: offset, affinity: affinity) {
+                    return Hit(logicalOffset: offset, source: source, affinity: affinity)
+                }
+            }
+        }
         let coordinate = inlineCoordinate(point, on: line)
         guard let offset = layoutHit(at: coordinate, on: line), text.alternative(at: offset) == nil else { return nil }
         guard line.isFloatingCaption || !text.isConcealedCaption(at: offset) else { return nil }
@@ -500,6 +522,19 @@ final class ReaderEPUBLayout {
         for column in pages[index].columns {
             for line in column.lines where line.layoutRange.contains(character) {
                 if !line.isFloatingCaption, text.isConcealedCaption(at: character) { continue }
+                if let placement = combinedPlacements(on: line).first(where: {
+                    let source = $0.item.group.source
+                    return source.lowerBound < offset && offset < source.upperBound
+                }) {
+                    let group = placement.item.group
+                    let local = offset - group.source.lowerBound
+                    let inline = CTLineGetOffsetForStringIndex(group.line, local, nil)
+                    let rect = placement.rect.intersection(column.bounds)
+                    guard !rect.isEmpty, inline.isFinite else { return nil }
+                    let x = min(max(placement.x(at: inline), rect.minX), rect.maxX)
+                    let knob = CGPoint(x: x, y: edge == .start ? rect.minY - 3 : rect.maxY + 3)
+                    return SelectionCaret(bar: CGRect(x: x - 1, y: rect.minY, width: 2, height: rect.height), knob: knob)
+                }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 let run = runs.first { candidate in
                     let range = CTRunGetStringRange(candidate)
@@ -543,12 +578,16 @@ final class ReaderEPUBLayout {
             for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
                 let formulas = formulaPlacements(on: line).filter { selection.overlaps($0.item.formula.range) }
                 rectangles += formulas.map { $0.rect.intersection(column.bounds) }.filter { !$0.isEmpty }
+                let combinations = combinedPlacements(on: line).filter { selection.overlaps($0.item.group.source) }
+                rectangles += combinations.flatMap { combinedSelection(selection, in: $0) }
+                    .map { $0.intersection(column.bounds) }.filter { !$0.isEmpty }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 for run in runs {
                     let range = CTRunGetStringRange(run)
                     if !line.isFloatingCaption, text.isConcealedCaption(at: range.location) { continue }
                     if text.alternative(at: range.location) != nil ||
-                        formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
+                        formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) ||
+                        combinations.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
                     let lower = max(range.location, start)
                     let upper = min(range.location + range.length, end)
                     guard lower < upper else { continue }
@@ -644,6 +683,7 @@ final class ReaderEPUBLayout {
         defer { context.restoreGState() }
         context.clip(to: column.bounds)
         for line in column.lines {
+            for placement in combinedPlacements(on: line) { drawCombinedText(placement, in: context) }
             for note in rubyPlacements(on: line) { drawRuby(note, in: context) }
             for placement in formulaPlacements(on: line) {
                 context.saveGState()
@@ -785,6 +825,46 @@ final class ReaderEPUBLayout {
             let bounds = CGRect(x: baseline.x - descent * scale, y: baseline.y, width: (ascent + descent) * scale, height: width * scale)
             return RubyPlacement(group: group, baseline: baseline, bounds: bounds, scale: scale)
         }
+    }
+
+    private func combinedPlacements(on line: Line) -> [CombinedPlacement] {
+        text.combinations(in: line.layoutRange).compactMap { item in
+            let a = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset, nil)
+            let b = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset + 1, nil)
+            guard a.isFinite, b.isFinite else { return nil }
+            let rect = CGRect(x: line.baseline.x - item.group.descent, y: line.baseline.y + min(a, b),
+                              width: item.group.em, height: item.group.em)
+            return CombinedPlacement(item: item, rect: rect)
+        }
+    }
+
+    private func combinedSelection(_ selection: Range<Int>, in placement: CombinedPlacement) -> [CGRect] {
+        let group = placement.item.group
+        let overlap = group.source.clamped(to: selection)
+        if overlap == group.source { return [placement.rect] }
+        let lower = overlap.lowerBound - group.source.lowerBound
+        let upper = overlap.upperBound - group.source.lowerBound
+        return (CTLineGetGlyphRuns(group.line) as! [CTRun]).compactMap { run in
+            let range = CTRunGetStringRange(run)
+            let start = max(lower, range.location)
+            let end = min(upper, range.location + range.length)
+            guard start < end, let visual = Self.runBounds(run) else { return nil }
+            let a = placement.x(at: Self.caret(on: group.line, at: start, inside: visual))
+            let b = placement.x(at: Self.caret(on: group.line, at: end, inside: visual))
+            return CGRect(x: min(a, b), y: placement.rect.minY, width: abs(b - a), height: placement.rect.height)
+                .intersection(placement.rect)
+        }
+    }
+
+    private func drawCombinedText(_ placement: CombinedPlacement, in context: CGContext) {
+        let group = placement.item.group
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: placement.baseline.x, y: placement.baseline.y)
+        context.scaleBy(x: group.scale.width, y: -group.scale.height)
+        context.textMatrix = .identity
+        context.textPosition = .zero
+        CTLineDraw(group.line, context)
     }
 
     private func drawRuby(_ note: RubyPlacement, in context: CGContext) {
@@ -1423,6 +1503,11 @@ private struct ReaderEPUBLayoutText {
         let layoutOffset: Int
     }
 
+    struct CombinedMark {
+        let group: ReaderEPUBTypography.CombinedText
+        let layoutOffset: Int
+    }
+
     struct ImageAlternative {
         let layoutRange: Range<Int>
         let link: ReaderEPUBChapter.Link?
@@ -1432,6 +1517,7 @@ private struct ReaderEPUBLayoutText {
     private enum Insertion {
         case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
+        case combined(ReaderEPUBTypography.CombinedText)
         case spanningImage(SpanningAttachment)
         case imageAlternative(String, inline: Bool, link: ReaderEPUBChapter.Link?)
     }
@@ -1441,6 +1527,7 @@ private struct ReaderEPUBLayoutText {
         let value: Insertion
 
         var sourceRange: Range<Int> {
+            if case .combined(let group) = value { return group.source }
             if case .formula(let item) = value { return item.formula.range }
             return sourceOffset..<sourceOffset
         }
@@ -1461,6 +1548,7 @@ private struct ReaderEPUBLayoutText {
     private let imageAlternatives: [ImageAlternative]
     var hasImageAlternatives: Bool { !imageAlternatives.isEmpty }
     private let rubyMarks: [RubyMark]
+    private let combinedMarks: [CombinedMark]
     private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
     private let offsets: [OffsetEdit]
 
@@ -1584,6 +1672,7 @@ private struct ReaderEPUBLayoutText {
             let item = Self.formula(formula, in: attributed, mode: mode, limit: maxAttachmentSize, package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
+        edits += typography.combinedText.map { Edit(sourceOffset: $0.source.lowerBound, value: .combined($0)) }
         let ordered = edits.enumerated().sorted { ($0.element.sourceOffset, $0.offset) < ($1.element.sourceOffset, $1.offset) }.map(\.element)
         let output = NSMutableAttributedString()
         var attachments: [Attachment] = []
@@ -1591,6 +1680,7 @@ private struct ReaderEPUBLayoutText {
         var spanningImages: [SpanningAttachment] = []
         var imageAlternatives: [ImageAlternative] = []
         var rubyMarks: [RubyMark] = []
+        var combinedMarks: [CombinedMark] = []
         var formulaMarks: [ReaderEPUBLayout.EmbeddedFormula] = []
         var offsets: [OffsetEdit] = []
         var offset = 0
@@ -1630,6 +1720,12 @@ private struct ReaderEPUBLayoutText {
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
                 output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: mode))
+            case .combined(let group):
+                combinedMarks.append(.init(group: group, layoutOffset: start))
+                var style = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
+                style[.init(kCTUnderlineColorAttributeName as String)] = style[.init(kCTForegroundColorAttributeName as String)]
+                output.append(Self.marker(ascent: group.em - group.descent, descent: group.descent, advance: group.em,
+                                          mode: mode, attributes: style))
             case .formula(var item):
                 item.layoutOffset = output.length
                 formulaMarks.append(item)
@@ -1664,6 +1760,7 @@ private struct ReaderEPUBLayoutText {
         self.spanningImages = spanningImages
         self.imageAlternatives = imageAlternatives
         self.rubyMarks = rubyMarks
+        self.combinedMarks = combinedMarks
         self.formulaMarks = formulaMarks
         self.offsets = offsets
         self.attributed = NSAttributedString(attributedString: output)
@@ -1810,6 +1907,12 @@ private struct ReaderEPUBLayoutText {
         let lower = ReaderEPUBLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.lowerBound }
         let upper = ReaderEPUBLayout.lowerBound(rubyMarks.count) { rubyMarks[$0].layoutOffset >= range.upperBound }
         return rubyMarks[lower..<upper]
+    }
+
+    func combinations(in range: Range<Int>) -> ArraySlice<CombinedMark> {
+        let lower = ReaderEPUBLayout.lowerBound(combinedMarks.count) { combinedMarks[$0].layoutOffset >= range.lowerBound }
+        let upper = ReaderEPUBLayout.lowerBound(combinedMarks.count) { combinedMarks[$0].layoutOffset >= range.upperBound }
+        return combinedMarks[lower..<upper]
     }
 
     func formulas(in range: Range<Int>) -> ArraySlice<ReaderEPUBLayout.EmbeddedFormula> {

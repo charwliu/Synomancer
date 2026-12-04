@@ -80,6 +80,11 @@ struct ReaderEPUBChapter: Sendable {
         fragments[fragment].map { elements[$0] }
     }
 
+    func link(at offset: Int, affinity: ReaderEPUBAffinity) -> Link? {
+        let character = affinity == .before ? offset - 1 : offset
+        return elements.last { $0.link != nil && $0.range.contains(character) }?.link
+    }
+
     func expandingFormulas(in range: Range<Int>) -> Range<Int> {
         if range.isEmpty {
             let offset = formulas.first { $0.range.contains(range.lowerBound) }?.range.lowerBound ?? range.lowerBound
