@@ -8,6 +8,7 @@ struct ReaderMarkdownDocument {
         let exact: Bool
         let style: InlinePresentationIntent
         let link: URL?
+        let formula: ReaderMarkdownMath.Formula?
     }
 
     struct Block {
@@ -21,13 +22,14 @@ struct ReaderMarkdownDocument {
     let source: String
     let text: String
     let blocks: [Block]
+    let hasRenderedMath: Bool
 
     init(_ source: String) {
         self.source = source
-        let parsed = (try? AttributedString(markdown: source,
-            options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
-            ?? AttributedString(source)
-        var builder = Builder(source: source)
+        let original = Self.parse(source)
+        let math = Self.math(in: source, parsed: original)
+        let parsed = math.map { Self.parse($0.projected) } ?? original
+        var builder = Builder(source: source, math: math)
         for run in parsed.runs {
             builder.append(String(parsed[run.range].characters), presentation: run.presentationIntent,
                            style: run.inlinePresentationIntent ?? [], link: run.link, position: run.markdownSourcePosition)
@@ -35,6 +37,42 @@ struct ReaderMarkdownDocument {
         builder.finishBlock()
         text = builder.text
         blocks = builder.blocks
+        hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
+    }
+
+    private static func parse(_ source: String) -> AttributedString {
+        (try? AttributedString(markdown: source,
+            options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
+            ?? AttributedString(source)
+    }
+
+    private static func math(in source: String, parsed: AttributedString) -> ReaderMarkdownMath? {
+        guard source.contains("$") || source.contains(#"\("#) || source.contains(#"\["#) else { return nil }
+        let coordinates = SourceCoordinates(source)
+        var visible: [Range<Int>] = []
+        var code: [Range<Int>] = []
+        for run in parsed.runs {
+            guard let position = run.markdownSourcePosition, let range = coordinates.range(for: position) else { continue }
+            let isCodeBlock = run.presentationIntent?.components.contains {
+                if case .codeBlock = $0.kind { return true }
+                return false
+            } ?? false
+            if isCodeBlock || run.inlinePresentationIntent?.contains(.code) == true { code.append(range) }
+            else { visible.append(range) }
+        }
+        func union(_ ranges: [Range<Int>]) -> [Range<Int>] {
+            var result: [Range<Int>] = []
+            for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+                if let last = result.last, last.upperBound >= range.lowerBound {
+                    result[result.count - 1] = last.lowerBound..<max(last.upperBound, range.upperBound)
+                } else {
+                    result.append(range)
+                }
+            }
+            return result
+        }
+        let math = ReaderMarkdownMath(source, visible: union(visible), code: union(code))
+        return math.formulas.isEmpty ? nil : math
     }
 
     func validRange(_ range: NSRange) -> Range<Int>? {
@@ -59,7 +97,8 @@ struct ReaderMarkdownDocument {
             if case .codeBlock = block.kind {
                 value = (text as NSString).substring(with: NSRange(part)).trimmingCharacters(in: .newlines)
             } else {
-                value = ReaderTranslationText.text(text, paragraphs: [part])
+                let prose = readableText(in: part, blocks: CollectionOfOne(block))
+                value = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
             }
             return value.isEmpty ? nil : value
         }.joined(separator: "\n")
@@ -75,13 +114,36 @@ struct ReaderMarkdownDocument {
                 let upper = min(block.range.upperBound, limit)
                 guard lower < upper else { continue }
                 let range = lower..<upper
-                let spoken = ReaderTranslationText.text(text, paragraphs: [range])
+                let prose = readableText(in: range, blocks: CollectionOfOne(block))
+                let spoken = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
                 guard !spoken.isEmpty else { continue }
                 return .init(text: spoken, language: nil, start: .init(section: 0, offset: lower),
                              end: .init(section: 0, offset: upper))
             }
             return nil
         }
+    }
+
+    func copyWithFormulas(in range: NSRange) -> String? {
+        guard let selection = validRange(range),
+              blocks.contains(where: { $0.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) } }) else { return nil }
+        return readableText(in: selection, blocks: blocks)
+    }
+
+    private func readableText(in range: Range<Int>, blocks: some Sequence<Block>) -> String {
+        let string = text as NSString
+        var output = ""
+        var offset = range.lowerBound
+        for block in blocks where block.range.overlaps(range) {
+            for run in block.runs where run.range.overlaps(range) {
+                guard let expression = run.formula?.expression else { continue }
+                output += string.substring(with: NSRange(offset..<run.range.lowerBound))
+                output += expression.linearText
+                offset = run.range.upperBound
+            }
+        }
+        output += string.substring(with: NSRange(offset..<range.upperBound))
+        return output
     }
 
     func sourceRanges(in range: NSRange) -> [Range<Int>]? {
@@ -108,6 +170,7 @@ struct ReaderMarkdownDocument {
     private struct Builder {
         let source: NSString
         let coordinates: SourceCoordinates
+        let math: ReaderMarkdownMath?
         var text = ""
         var blocks: [Block] = []
         private var offset = 0
@@ -118,9 +181,10 @@ struct ReaderMarkdownDocument {
         private var quoted = false
         private var runs: [Run] = []
 
-        init(source: String) {
+        init(source: String, math: ReaderMarkdownMath?) {
             self.source = source as NSString
-            self.coordinates = SourceCoordinates(source)
+            self.math = math
+            self.coordinates = SourceCoordinates(math?.projected ?? source)
         }
 
         mutating func append(_ raw: String, presentation: PresentationIntent?, style: InlinePresentationIntent,
@@ -153,15 +217,46 @@ struct ReaderMarkdownDocument {
             // can then reconnect Chinese across a Markdown soft break as well.
             let value = style.contains(.softBreak) ? "\n" : raw
             guard !value.isEmpty else { return }
+            let projected = position.flatMap { coordinates.range(for: $0) }
+            if let math, value.contains(math.marker) {
+                let string = value as NSString
+                let exactProjection = projected.map {
+                    (math.projected as NSString).substring(with: NSRange($0)).utf8.elementsEqual(value.utf8)
+                } ?? false
+                func sourceForPiece(_ part: Range<Int>) -> Range<Int>? {
+                    guard let projected, exactProjection else { return nil }
+                    return math.sourceRange(for: (projected.lowerBound + part.lowerBound)..<(projected.lowerBound + part.upperBound))
+                }
+                var cursor = 0
+                while cursor < string.length {
+                    let opening = string.range(of: math.marker, range: NSRange(cursor..<string.length))
+                    guard opening.location != NSNotFound else { break }
+                    let close = string.range(of: math.marker, range: NSRange(NSMaxRange(opening)..<string.length))
+                    guard close.location != NSNotFound,
+                          let index = Int(string.substring(with: NSRange(NSMaxRange(opening)..<close.location))),
+                          math.formulas.indices.contains(index) else { break }
+                    let part = cursor..<opening.location
+                    appendRun(string.substring(with: NSRange(part)), style: style, link: link, sourceRange: sourceForPiece(part))
+                    let formula = math.formulas[index]
+                    appendRun(formula.expression == nil ? formula.source : "\u{FFFC}",
+                              style: style, link: link, sourceRange: formula.range, formula: formula)
+                    cursor = NSMaxRange(close)
+                }
+                let rest = cursor..<string.length
+                appendRun(string.substring(with: NSRange(rest)), style: style, link: link, sourceRange: sourceForPiece(rest))
+                return
+            }
+            let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
+            appendRun(value, style: style, link: link, sourceRange: sourceRange)
+        }
+
+        private mutating func appendRun(_ value: String, style: InlinePresentationIntent, link: URL?,
+                                        sourceRange: Range<Int>?, formula: ReaderMarkdownMath.Formula? = nil) {
+            guard !value.isEmpty else { return }
             let start = offset
             appendText(value)
-            var sourceRange: Range<Int>?
-            var exact = false
-            if let position, let range = coordinates.range(for: position) {
-                sourceRange = range
-                exact = source.substring(with: NSRange(range)).utf8.elementsEqual(value.utf8)
-            }
-            runs.append(Run(range: start..<offset, sourceRange: sourceRange, exact: exact, style: style, link: link))
+            let exact = sourceRange.map { source.substring(with: NSRange($0)).utf8.elementsEqual(value.utf8) } ?? false
+            runs.append(Run(range: start..<offset, sourceRange: sourceRange, exact: exact, style: style, link: link, formula: formula))
         }
 
         mutating func finishBlock() {
@@ -206,7 +301,7 @@ struct ReaderMarkdownDocument {
             // Foundation's parser reports one-based UTF-8 columns, with an
             // inclusive end. Match them against the original line terminators.
             guard position.startLine > 0, position.endLine >= position.startLine, position.endLine <= lines.count,
-                  position.startColumn > 0, position.endColumn > 0 else { return nil }
+                  position.startColumn > 0, position.endColumn >= 0 else { return nil }
             let firstLine = lines[position.startLine - 1]
             let lastLine = lines[position.endLine - 1]
             guard position.startColumn < utf16.count - firstLine, position.endColumn < utf16.count - lastLine else { return nil }

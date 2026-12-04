@@ -1,3 +1,4 @@
+import CoreText
 import SwiftUI
 import Translation
 #if os(macOS)
@@ -16,6 +17,7 @@ struct ReaderMarkdownPreview: View {
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
+    @Environment(\.colorScheme) private var colorScheme
     @State private var document = ReaderMarkdownDocument("")
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var viewport = ReaderMarkdownViewport()
@@ -31,10 +33,13 @@ struct ReaderMarkdownPreview: View {
                 readingMenu
             }
             .buttonStyle(.borderless)
-            ReaderMarkdownTextView(document: document, bodySize: bodySize, viewport: viewport,
-                                   selectionChanged: { selection = $0 }) { [displayedSource = document.source] command in
-                guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
-                perform(command)
+            GeometryReader { size in
+                ReaderMarkdownTextView(document: document, bodySize: bodySize, width: size.size.width,
+                                       colorScheme: colorScheme, viewport: viewport,
+                                       selectionChanged: { selection = $0 }) { [displayedSource = document.source] command in
+                    guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
+                    perform(command)
+                }
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
@@ -113,6 +118,8 @@ private final class ReaderMarkdownViewport {
 private struct ReaderMarkdownTextView {
     let document: ReaderMarkdownDocument
     let bodySize: CGFloat
+    let width: CGFloat
+    let colorScheme: ColorScheme
     let viewport: ReaderMarkdownViewport
     let selectionChanged: (NSRange) -> Void
     let perform: (ReaderMarkdownCommand) -> Void
@@ -161,9 +168,48 @@ private struct ReaderMarkdownTextView {
                 if let link = run.link, ReaderExternalLink.isWebURL(link) {
                     result.addAttribute(.link, value: link, range: range)
                 }
+                if let formula = run.formula, let expression = formula.expression {
+                    let native = font(size: size, weight: strong, code: false, italic: false)
+                    result.addAttribute(.attachment, value: mathAttachment(expression, font: native, display: formula.display), range: range)
+                    if formula.display {
+                        let display = paragraph.mutableCopy() as! NSMutableParagraphStyle
+                        display.alignment = .center
+                        result.addAttribute(.paragraphStyle, value: display, range: range)
+                    }
+                }
             }
         }
         return result
+    }
+
+    private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, display: Bool) -> NSTextAttachment {
+        let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
+        let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
+        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor, display: display)
+        let height = layout.ascent + layout.descent
+        let scale = min(1, max(1, width - 38) / layout.width, 480 / height)
+        let size = CGSize(width: ceil(layout.width * scale), height: ceil(height * scale))
+        let baseline = CGPoint(x: 0, y: size.height - layout.descent * scale)
+        let attachment = NSTextAttachment()
+        attachment.bounds = CGRect(x: 0, y: -layout.descent * scale, width: size.width, height: size.height)
+        #if os(macOS)
+        attachment.image = NSImage(size: size, flipped: true) { _ in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            layout.draw(in: context, baseline: baseline, scale: scale)
+            return true
+        }
+        #else
+        attachment.image = UIGraphicsImageRenderer(size: size).image { context in
+            layout.draw(in: context.cgContext, baseline: baseline, scale: scale)
+        }
+        #endif
+        return attachment
+    }
+
+    private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
+        guard let previous else { return true }
+        return bodySize != previous.bodySize || (document.hasRenderedMath
+            && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
     private func font(size: CGFloat, weight: PreviewFont.Weight, code: Bool, italic: Bool) -> PreviewFont {
@@ -184,7 +230,6 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var settings: ReaderMarkdownTextView?
         var source: Data?
-        var size: CGFloat?
 
         func textViewDidChangeSelection(_ notification: Notification) {
             if let view = notification.object as? NSTextView { settings?.selectionChanged(view.selectedRange()) }
@@ -193,6 +238,13 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 
     final class TextView: NSTextView {
         var perform: ((ReaderMarkdownCommand) -> Void)?
+        var copyFormula: ((NSRange) -> String?)?
+
+        override func copy(_ sender: Any?) {
+            guard let text = copyFormula?(selectedRange()) else { super.copy(sender); return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }
 
         override func menu(for event: NSEvent) -> NSMenu? {
             let position = convert(event.locationInWindow, from: nil)
@@ -257,8 +309,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         guard let view = scroll.documentView as? TextView else { return }
         let coordinator = context.coordinator
+        let needsRerender = needsRerender(from: coordinator.settings)
         coordinator.settings = self
         view.perform = perform
+        view.copyFormula = document.copyWithFormulas(in:)
         viewport.firstVisible = { [weak view] in
             guard let view else { return nil }
             let rect = view.visibleRect
@@ -266,9 +320,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || coordinator.size != bodySize else { return }
+        guard !sameSource || needsRerender else { return }
         coordinator.source = source
-        coordinator.size = bodySize
         let selection = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
         view.delegate = nil
         view.textStorage?.setAttributedString(renderedText())
@@ -281,7 +334,6 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var settings: ReaderMarkdownTextView?
         var source: Data?
-        var size: CGFloat?
 
         func textViewDidChangeSelection(_ textView: UITextView) { settings?.selectionChanged(textView.selectedRange) }
 
@@ -315,10 +367,19 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
     }
 
+    final class TextView: UITextView {
+        var copyFormula: ((NSRange) -> String?)?
+
+        override func copy(_ sender: Any?) {
+            guard let text = copyFormula?(selectedRange) else { super.copy(sender); return }
+            UIPasteboard.general.string = text
+        }
+    }
+
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     func makeUIView(context: Context) -> UITextView {
-        let view = UITextView()
+        let view = TextView()
         view.isEditable = false
         view.isSelectable = true
         view.backgroundColor = .clear
@@ -328,7 +389,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
+        let needsRerender = needsRerender(from: coordinator.settings)
         coordinator.settings = self
+        (view as? TextView)?.copyFormula = document.copyWithFormulas(in:)
         viewport.firstVisible = { [weak view] in
             guard let view else { return nil }
             let point = CGPoint(x: view.contentOffset.x + view.textContainerInset.left,
@@ -338,9 +401,8 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || coordinator.size != bodySize else { return }
+        guard !sameSource || needsRerender else { return }
         coordinator.source = source
-        coordinator.size = bodySize
         let selection = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
         view.delegate = nil
         view.attributedText = renderedText()

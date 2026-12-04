@@ -2658,7 +2658,74 @@ struct ReaderLibraryTests {
         let first = try await continuation.load(continuation.position)!
         let next = try await continuation.load(first.end)!
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
+        try await checkMarkdownMath()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    @MainActor
+    private static func checkMarkdownMath() async throws {
+        let markdown = [
+            #"样本记作 **$\bar{x}$**，指数为 \(e^{i\pi}\)。"#,
+            #"价格从 $5 涨到 $10，转义 \$20。行内代码 `$c$` 保留字面。"#,
+            #"未知命令 $\unknown{x}$。"#,
+            #"\["#,
+            #"\begin{bmatrix}1&\frac{1}{2}\\\sqrt[3]{x}&4\end{bmatrix}"#,
+            #"\]"#,
+            "",
+            "中文**尾部**",
+            "",
+            "    $z$",
+            "",
+            "~~~tex",
+            #"\(x\)"#,
+            "~~~",
+            "",
+            #"[$a$](https://example.org/$hidden$) 与 [网址](https://example.org/$omit$)。"#,
+            "",
+            "$$",
+            #"\sum_{i=1}^{n} x_i + \int_0^1 t\,dt"#,
+            "$$",
+            "",
+            #"Unclosed \(x continues in ordinary text."#
+        ].joined(separator: "\r\n")
+        let document = ReaderMarkdownDocument(markdown)
+        let formulaRuns = document.blocks.flatMap(\.runs).filter { $0.formula != nil }
+        let rendered = formulaRuns.filter { $0.formula?.expression != nil }
+        precondition(rendered.map { $0.formula!.expression!.linearText } == [
+            "overline(x)", "e^(iπ)", "[[[1, (1)/(2)]; [root(3, x), 4]]]", "a", "∑_(i=1)^(n)x_(i)+∫_(0)^(1)t dt"
+        ], "\(rendered.map { $0.formula!.expression!.linearText })")
+        precondition(rendered.filter { $0.formula!.display }.count == 2)
+        precondition(formulaRuns.contains { $0.formula?.source == #"$\unknown{x}$"# && $0.formula?.expression == nil })
+        precondition(ReaderLaTeXMath.expression(#"\frac{x}"#, display: false) == nil)
+        precondition(ReaderLaTeXMath.expression(String(repeating: "{", count: 80) + "x" + String(repeating: "}", count: 80),
+                                                display: false) == nil)
+        precondition(document.source.utf8.elementsEqual(markdown.utf8))
+        precondition(document.text.contains(#"$5 涨到 $10，转义 $20"#) && document.text.contains("$c$") && document.text.contains("$z$")
+                     && document.text.contains(#"\(x\)"#) && document.text.contains(#"Unclosed \(x continues"#)
+                     && !document.text.contains("$omit$"))
+        let first = rendered.first!
+        let firstSource = document.sourceRanges(in: NSRange(first.range)).flatMap { $0.first }!
+        precondition((markdown as NSString).substring(with: NSRange(firstSource)) == #"$\bar{x}$"#)
+        precondition(document.translation(in: NSRange(first.range)) == "overline(x)")
+        precondition(document.copyWithFormulas(in: NSRange(first.range)) == "overline(x)")
+        let speech = document.narration(from: first.range.lowerBound, to: first.range.upperBound)
+        let spoken = try await speech.load(speech.position)
+        precondition(spoken?.text == "overline(x)" && spoken?.end.offset == first.range.upperBound)
+        let tail = (document.text as NSString).range(of: "尾部")
+        precondition(document.sourceRanges(in: tail)?.map {
+            (markdown as NSString).substring(with: NSRange($0))
+        } == ["尾部"])
+
+        let matrix = rendered.first { $0.formula!.display }!.formula!.expression!
+        let font = CTFontCreateWithName("Times" as CFString, 22, nil)
+        let layout = ReaderEPUBMathLayout(matrix, font: font, color: CGColor(gray: 0, alpha: 1), display: true)
+        let size = CGSize(width: 180, height: 120)
+        let bitmap = FormulaBitmap.make(size: size)
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(origin: .zero, size: size))
+        layout.draw(in: bitmap, baseline: CGPoint(x: 20, y: 65))
+        precondition(layout.ascent + layout.descent > 44 && FormulaBitmap.hasInk(buffer: bitmap))
+        print("Markdown LaTeX formulas preserved the original source, selection text, fallback and native geometry")
     }
 
     private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {

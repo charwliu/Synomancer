@@ -16,6 +16,8 @@ indirect enum ReaderEPUBMathExpression: Sendable {
     case group([Self])
     case fraction(Self, Self, rule: CGFloat)
     case radical(Self, index: Self?)
+    case overline(Self)
+    case fenced(Self, open: String, close: String)
     case script(Self, sub: Self?, sup: Self?)
     case limits(Self, below: Self?, above: Self?)
     case matrix([[Self]])
@@ -33,6 +35,8 @@ indirect enum ReaderEPUBMathExpression: Sendable {
         case let .fraction(numerator, denominator, _): return "(\(numerator.linearText))/(\(denominator.linearText))"
         case let .radical(content, index):
             return index.map { "root(\($0.linearText), \(content.linearText))" } ?? "sqrt(\(content.linearText))"
+        case .overline(let content): return "overline(\(content.linearText))"
+        case let .fenced(content, open, close): return open + content.linearText + close
         case let .script(base, sub, sup), let .limits(base, sub, sup):
             return base.linearText + (sub.map { "_(\($0.linearText))" } ?? "") + (sup.map { "^(\($0.linearText))" } ?? "")
         case .matrix(let rows):
@@ -137,6 +141,7 @@ struct ReaderEPUBMathLayout {
         case rule(CGRect)
         case stroke([CGPoint], CGFloat)
         case group([Drawing], CGPoint)
+        case transform([Drawing], CGAffineTransform)
     }
 
     private struct Box {
@@ -201,6 +206,11 @@ struct ReaderEPUBMathLayout {
             context.translateBy(x: offset.x, y: offset.y)
             for child in items { draw(child, in: context) }
             context.restoreGState()
+        case let .transform(items, transform):
+            context.saveGState()
+            context.concatenate(transform)
+            for child in items { draw(child, in: context) }
+            context.restoreGState()
         }
     }
 
@@ -219,6 +229,15 @@ struct ReaderEPUBMathLayout {
                 return fraction(layout(num, em: size), layout(den, em: size), em: em, rule: rule)
             case let .radical(content, degree):
                 return radical(layout(content, em: em), degree: degree.map { layout($0, em: smaller * 0.82) }, em: em)
+            case .overline(let content):
+                let body = layout(content, em: em, display: display)
+                let thickness = max(0.7, em * 0.055)
+                let ascent = body.ascent + em * 0.12 + thickness
+                let rule = CGRect(x: 0, y: -ascent, width: body.width, height: thickness)
+                return Box(width: body.width, ascent: ascent, descent: body.descent, drawing: body.drawing + [.rule(rule)])
+            case let .fenced(content, open, close):
+                let body = layout(content, em: em, display: display)
+                return group([fence(open, around: body, em: em), body, fence(close, around: body, em: em)])
             case let .script(content, sub, sup):
                 return scripts(layout(content, em: em), lower: sub.map { layout($0, em: smaller) },
                                upper: sup.map { layout($0, em: smaller) }, em: em, centered: false)
@@ -258,6 +277,16 @@ struct ReaderEPUBMathLayout {
                 return part
             }
             return Box(width: x, ascent: boxes.map(\.ascent).max() ?? 0, descent: boxes.map(\.descent).max() ?? 0, drawing: drawing)
+        }
+
+        private func fence(_ character: String, around body: Box, em: CGFloat) -> Box {
+            let base = token(character, style: .text, em: em)
+            guard !character.isEmpty, base.height > 0, body.height > base.height else { return base }
+            let scale = (body.height + em * 0.1) / base.height
+            let shift = (body.descent - body.ascent - (base.descent - base.ascent) * scale) / 2
+            let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: scale, tx: 0, ty: shift)
+            return Box(width: base.width, ascent: base.ascent * scale - shift, descent: base.descent * scale + shift,
+                       drawing: [.transform(base.drawing, transform)])
         }
 
         private func fraction(_ num: Box, _ den: Box, em: CGFloat, rule: CGFloat) -> Box {
