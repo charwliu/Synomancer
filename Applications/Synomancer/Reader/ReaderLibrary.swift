@@ -1339,6 +1339,9 @@ actor ReaderLibrary {
         return try database.transaction {
             guard var book = try database.read(.book, id: bookID, as: ReaderBook.self),
                   book.removedAt == nil, book.generation.number == expectedGeneration else { return nil }
+            if book.format == .mobi, let fingerprint = location.publicationRevision, fingerprint != book.id {
+                return nil
+            }
             if book.format == .azw3, let fingerprint = location.publicationRevision {
                 let editionID = readingEditionID ?? book.epubRevisionID ?? book.id
                 if editionID != book.id {
@@ -1708,27 +1711,33 @@ actor ReaderLibrary {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let header = try file.read(upToCount: 1024) ?? Data()
-        if header.range(of: Data("%PDF-".utf8)) != nil { return .pdf }
+        if header.starts(with: "%PDF-".utf8) { return .pdf }
         if header.starts(with: [0x50, 0x4b, 0x03, 0x04]) {
             guard header.count >= 58, header[8] == 0, header[9] == 0, header[26] == 8, header[27] == 0,
                   header[28] == 0, header[29] == 0, header[30..<58] == Data("mimetypeapplication/epub+zip".utf8)
             else { throw ReaderFailure.invalidFormat }
             return .epub
         }
-        if header.count >= 82, header[60..<68] == Data("BOOKMOBI".utf8) {
+        if header.count >= 68, header[60..<68] == Data("BOOKMOBI".utf8) {
+            guard header.count >= 86 else { throw ReaderFailure.damagedKindleBook }
+            let count = (Int(header[76]) << 8) | Int(header[77])
+            let endOfTable = UInt64(78 + count * 8)
             let offset = header[78..<82].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
-            guard size >= 40, offset >= 86, offset <= UInt64(size - 40) else {
-                throw ReaderFailure.invalidFormat
+            guard count > 1, size >= 40, offset >= endOfTable, offset <= UInt64(size - 40) else {
+                throw ReaderFailure.damagedKindleBook
             }
             try file.seek(toOffset: offset)
             let mobi = try file.read(upToCount: 40) ?? Data()
-            guard mobi.count == 40, mobi[16..<20] == Data("MOBI".utf8) else { throw ReaderFailure.invalidFormat }
+            guard mobi.count == 40, mobi[16..<20] == Data("MOBI".utf8) else { throw ReaderFailure.damagedKindleBook }
             guard mobi[12] == 0 && mobi[13] == 0 else { throw ReaderFailure.protectedBook }
-            guard mobi[36..<40].reduce(UInt32(0), { ($0 << 8) | UInt32($1) }) == 8 else {
-                throw ReaderFailure.invalidFormat
+            let version = mobi[36..<40].reduce(UInt32(0), { ($0 << 8) | UInt32($1) })
+            switch version {
+            case 1...7: return .mobi
+            case 8: return .azw3
+            default: throw ReaderFailure.unsupportedKindleVersion
             }
-            return .azw3
         }
+        if header.range(of: Data("%PDF-".utf8)) != nil { return .pdf }
         throw ReaderFailure.invalidFormat
     }
 }

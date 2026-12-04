@@ -73,6 +73,10 @@ final class ReaderPublicationValidation: NSObject, WKNavigationDelegate, WKScrip
                                                     language: fields["language"], encodedCover: fields["cover"]))
                 case "protected": return .failure(ReaderFailure.protectedBook)
                 case "oversized": return .failure(ReaderFailure.publicationResourceLimit)
+                case "damagedKindle": return .failure(ReaderFailure.damagedKindleBook)
+                case "kindleVersion": return .failure(ReaderFailure.unsupportedKindleVersion)
+                case "kindleEncoding": return .failure(ReaderFailure.unsupportedKindleEncoding)
+                case "kindleCompression": return .failure(ReaderFailure.unsupportedKindleCompression)
                 default: return .failure(ReaderFailure.invalidFormat)
                 }
             })

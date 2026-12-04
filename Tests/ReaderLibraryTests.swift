@@ -2084,12 +2084,16 @@ struct ReaderLibraryTests {
         header[129] = 8
         try header.write(to: forged)
 
-        for invalid in [prefix, missingSection, forged] {
+        for invalid in [prefix, missingSection] {
             do {
                 _ = try await library.importBook(from: invalid)
                 preconditionFailure("A damaged publication reached the library: \(invalid.lastPathComponent)")
             } catch ReaderFailure.invalidFormat {}
         }
+        do {
+            _ = try await library.importBook(from: forged)
+            preconditionFailure("A truncated KF8 book reached the library")
+        } catch ReaderFailure.damagedKindleBook {}
         do {
             _ = try await library.importBook(from: protected)
             preconditionFailure("A protected EPUB reached the library")
@@ -2112,6 +2116,7 @@ struct ReaderLibraryTests {
         try await checkFootnoteHistory(in: root)
         try await checkRubySearch(in: root)
         try await checkLongSelection(in: root)
+        try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
             let kindle = try await library.importBook(from: URL(fileURLWithPath: fixture))
             precondition(kindle.format == .azw3)
@@ -2123,6 +2128,202 @@ struct ReaderLibraryTests {
                 print("KF8 publication import passed")
             }
         }
+    }
+
+    @MainActor
+    private static func checkMOBIPublications(in root: URL) async throws {
+        let folder = root.appending(path: "Mobipocket")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: folder.appending(path: "Library"))
+        let legacy = folder.appending(path: "Legacy.MOBI")
+        func write(_ value: Int, at start: Int, width: Int, in bytes: inout Data) {
+            for offset in 0..<width {
+                bytes[start + offset] = UInt8(truncatingIfNeeded: value >> (8 * (width - offset - 1)))
+            }
+        }
+        let opening = "<html><body><p>Café.</p><p><a filepos=\"0000000000\">Next topic</a></p><mbp:pagebreak/>"
+        let target = "<p>The destination follows the accented text.</p></body></html>"
+        let encodedOpening = opening.data(using: .windowsCP1252)!
+        let address = String(format: "%010d", encodedOpening.count)
+        let content = (opening.replacingOccurrences(of: "0000000000", with: address) + target)
+            .data(using: .windowsCP1252)!
+        let firstOffset = 96
+        let title = Data("Legacy Edition".utf8)
+        let headerLength = 232
+        let titleOffset = 16 + headerLength
+        var fixture = Data(repeating: 0, count: firstOffset + titleOffset)
+        fixture.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+        write(2, at: 76, width: 2, in: &fixture)
+        write(firstOffset, at: 78, width: 4, in: &fixture)
+        write(fixture.count + title.count, at: 86, width: 4, in: &fixture)
+        write(1, at: firstOffset, width: 2, in: &fixture)
+        write(content.count, at: firstOffset + 4, width: 4, in: &fixture)
+        write(1, at: firstOffset + 8, width: 2, in: &fixture)
+        write(4096, at: firstOffset + 10, width: 2, in: &fixture)
+        fixture.replaceSubrange(firstOffset + 16..<firstOffset + 20, with: "MOBI".utf8)
+        for (offset, value) in [
+            (20, headerLength), (24, 2), (28, 1252), (32, 1), (36, 6), (84, titleOffset),
+            (88, title.count), (108, Int(UInt32.max)), (244, Int(UInt32.max)),
+        ] {
+            write(value, at: firstOffset + offset, width: 4, in: &fixture)
+        }
+        fixture.append(title)
+        fixture.append(content)
+        try fixture.write(to: legacy)
+        let book = try await library.importBook(from: legacy)
+        precondition(book.format == .mobi && book.title == "Legacy Edition")
+        let original = try await library.file(for: book)
+        let browser = try await openPublicationFixture(original, revision: book.id)
+        let link = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            if (view.book.toc?.length) return 'unexpected outline';
+            const first = view.renderer.getContents()[0]?.doc;
+            if (!first?.body.textContent.includes('Café.')) return 'wrong code page';
+            const reference = first.querySelector('a[filepos]');
+            if (!reference) return 'no filepos hyperlink';
+            return await window.reader.navigate('location', reference.getAttribute('href'));
+            """, arguments: [:], in: nil, contentWorld: .page)
+        let destination = try await browser.evaluateJavaScript("""
+            document.querySelector('foliate-view').renderer.getContents()[0]?.doc.body.textContent
+            """)
+        precondition(destination as? String == "The destination follows the accented text.",
+                     "MOBI6 filepos link did not resolve by byte offset: \(String(describing: link))")
+        let targetPosition = try await browser.callAsyncJavaScript("""
+            const view = document.querySelector('foliate-view');
+            const index = view.renderer.getContents()[0].index;
+            return await window.reader.goToAnchor({selector: view.lastLocation.cfi, resource: String(view.book.sections[index].id),
+                spineID: view.book.sections[index].spineID, publicationRevision: revision}, false);
+            """, arguments: ["revision": book.id], in: nil, contentWorld: .page)
+        guard let positionFields = targetPosition as? [String: Any] else {
+            preconditionFailure("MOBI did not return an anchor at the link destination")
+        }
+        let data = try JSONSerialization.data(withJSONObject: positionFields)
+        let location = try JSONDecoder().decode(ReaderLocation.self, from: data)
+        precondition(location.spineID?.hasPrefix("mobi6:1:") == true && location.publicationRevision == book.id)
+
+        _ = try await library.savePosition(location, for: book.id, reachedEnd: false)
+        let bookmark = ReaderBookmark(bookID: book.id, location: location, title: "Legacy link target")
+        try await library.addBookmark(bookmark)
+        let peer = ReaderLibrary(root: folder.appending(path: "Peer"))
+        let changes = try await library.pendingCloudChanges()
+        try await peer.stageCloudChanges(changes.map { .init(change: $0, systemFields: Data([1])) })
+        _ = try await peer.advanceCloudCheckpoint("mobi", to: Data([1]))
+        let catalog = try await peer.snapshot()
+        precondition(catalog.localBooks.isEmpty && catalog.bookmarks == [bookmark] && catalog.books.first?.location == location)
+        let installed = try await peer.installCloudFile(legacy, for: book)
+        let copy = try Data(contentsOf: installed)
+        precondition(copy == fixture)
+        let reopened = try await openPublicationFixture(installed, revision: book.id, position: positionFields, textSize: 150)
+        let resumed = try await reopened.evaluateJavaScript("""
+            document.querySelector('foliate-view').renderer.getContents()[0]?.doc.body.textContent
+            """)
+        precondition(resumed as? String == destination as? String)
+
+        for (name, offset, value) in [("Unsupported Encoding", 28, 42), ("Unsupported Compression", 0, 9),
+                                      ("Unsupported Version", 36, 9), ("Protected Legacy", 12, 2)] {
+            var damaged = fixture
+            write(value, at: firstOffset + offset, width: offset < 16 ? 2 : 4, in: &damaged)
+            let file = folder.appending(path: "\(name).mobi")
+            try damaged.write(to: file)
+            do {
+                _ = try await library.importBook(from: file)
+                preconditionFailure("An unsupported Kindle file reached the library")
+            } catch ReaderFailure.unsupportedKindleEncoding where offset == 28 {
+            } catch ReaderFailure.unsupportedKindleCompression where offset == 0 {
+            } catch ReaderFailure.unsupportedKindleVersion where offset == 36 {
+            } catch ReaderFailure.protectedBook where offset == 12 {}
+        }
+        let remaining = try await library.snapshot()
+        precondition(remaining.books.map(\.id) == [book.id])
+        let files = try FileManager.default.contentsOfDirectory(atPath: original.deletingLastPathComponent().path)
+        precondition(files == ["\(book.id).mobi"])
+        print("MOBI6 code page, byte-offset links, cloud replica and reflowed bookmark passed")
+
+        if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
+            try await checkConvertedMOBI(in: folder, converter: converter)
+        }
+    }
+
+    @MainActor
+    private static func checkConvertedMOBI(in folder: URL, converter: String) async throws {
+        let sample = try makeEPUB(in: folder, name: "Kindle Conversion", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>样章</title></head>
+            <body><h1>样章</h1><p>中文与 English 排版样本。</p><img src="cover.png" alt="Sample illustration"/></body></html>
+            """)
+        let library = ReaderLibrary(root: folder.appending(path: "Converted"))
+        var validIDs = Set<String>()
+        for variant in ["old", "both", "new"] {
+            let file = folder.appending(path: "\(variant).mobi")
+            let conversion = Process()
+            conversion.executableURL = URL(fileURLWithPath: converter)
+            conversion.arguments = [sample.path, file.path, "--mobi-file-type", variant]
+            conversion.standardOutput = FileHandle.nullDevice
+            try conversion.run()
+            conversion.waitUntilExit()
+            precondition(conversion.terminationStatus == 0, "Could not generate \(variant) MOBI")
+            let book = try await library.importBook(from: file)
+            precondition(book.format == (variant == "new" ? .azw3 : .mobi))
+            precondition(book.coverPreview.map(ReaderPublicationMetadata.isDisplayableCover) == true)
+            validIDs.insert(book.id)
+            let managed = try await library.file(for: book)
+            let browser = try await openPublicationFixture(managed, revision: book.id)
+            let check = try await browser.callAsyncJavaScript("""
+                const view = document.querySelector('foliate-view');
+                const mobi = view.book.mobi;
+                if (mobi.headers.mobi.version !== version) return 'wrong body branch';
+                const matches = [];
+                for (const [index, section] of view.book.sections.entries()) {
+                    const document = await section.createDocument?.();
+                    if (document?.body.textContent.includes('中文与 English 排版样本。')) matches.push(index);
+                }
+                if (matches.length !== 1) return 'body missing or repeated';
+                await view.renderer.goTo({ index: matches[0], anchor: 0 });
+                const visible = view.renderer.getContents().find(c => c.index === matches[0])?.doc
+                return visible?.querySelector('img')?.src.startsWith('blob:') ? 'ok' : 'illustration missing';
+                """, arguments: ["version": variant == "old" ? 6 : 8], in: nil, contentWorld: .page)
+            precondition(check as? String == "ok", "MOBI \(variant): \(String(describing: check))")
+            if variant == "new" {
+                let alias = folder.appending(path: "Same Bytes.azw3")
+                try FileManager.default.copyItem(at: file, to: alias)
+                let duplicate = try await library.importBook(from: alias)
+                precondition(duplicate.id == book.id && duplicate.format == .azw3)
+            }
+            if variant == "both" {
+                let bytes = try Data(contentsOf: file)
+                func word(_ offset: Int) -> Int {
+                    bytes[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+                }
+                let first = word(78)
+                let endOfHeader = first + 16 + word(first + 20)
+                var field = endOfHeader + 12
+                let endOfRecord = word(86)
+                while field + 12 <= endOfRecord, word(field) != 121 {
+                    let length = word(field + 4)
+                    precondition(length >= 8)
+                    field += length
+                }
+                precondition(field + 12 <= endOfRecord && word(field) == 121)
+                let second = word(78 + word(field + 8) * 8)
+                for (name, offset, value) in [
+                    ("Missing Second Header", field + 8, UInt8(127)),
+                    ("Protected Second Body", second + 13, UInt8(2)),
+                    ("Protected First Body", first + 13, UInt8(2)),
+                ] {
+                    var modified = bytes
+                    modified[offset] = value
+                    let broken = folder.appending(path: "\(name).mobi")
+                    try modified.write(to: broken)
+                    do {
+                        _ = try await library.importBook(from: broken)
+                        preconditionFailure("A damaged or protected mixed book reached the library")
+                    } catch ReaderFailure.protectedBook where value == 2 {
+                    } catch ReaderFailure.damagedKindleBook where value == 127 {}
+                }
+            }
+        }
+        let final = try await library.snapshot()
+        precondition(Set(final.books.map(\.id)) == validIDs && final.localBooks.count == 3)
+        print("Calibre MOBI6, mixed KF8, illustrations, extension deduplication and protection checks passed")
     }
 
     @MainActor

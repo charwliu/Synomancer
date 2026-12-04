@@ -4,13 +4,14 @@ import ImageIO
 import UniformTypeIdentifiers
 
 enum ReaderFormat: String, Codable, CaseIterable, Sendable {
-    case pdf, epub, azw3
+    case pdf, epub, azw3, mobi
 
     var contentType: UTType {
         switch self {
         case .pdf: .pdf
         case .epub: .epub
         case .azw3: UTType(importedAs: "xyz.vixal.kindle-azw3", conformingTo: .data)
+        case .mobi: UTType(importedAs: "xyz.vixal.mobipocket", conformingTo: .data)
         }
     }
 }
@@ -530,6 +531,10 @@ struct ReaderCloudProgress: Equatable, Sendable {
 
 enum ReaderFailure: LocalizedError {
     case invalidFormat
+    case damagedKindleBook
+    case unsupportedKindleVersion
+    case unsupportedKindleEncoding
+    case unsupportedKindleCompression
     case protectedBook
     case oversizedBook
     case insufficientStorage
@@ -575,7 +580,15 @@ enum ReaderFailure: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .invalidFormat:
-            String(localized: "This file is not a supported PDF, EPUB, or KF8 book.")
+            String(localized: "This file is not a supported PDF, EPUB, AZW3, or MOBI book.")
+        case .damagedKindleBook:
+            String(localized: "This Kindle book contains incomplete or invalid records.")
+        case .unsupportedKindleVersion:
+            String(localized: "This Kindle book uses an unsupported format version.")
+        case .unsupportedKindleEncoding:
+            String(localized: "This Kindle book uses an unsupported text encoding.")
+        case .unsupportedKindleCompression:
+            String(localized: "This Kindle book uses an unsupported compression method.")
         case .protectedBook:
             String(localized: "This book is protected by DRM. Choose a DRM-free copy.")
         case .oversizedBook:

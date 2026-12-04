@@ -1,6 +1,6 @@
 import './view.js'
 import { EPUB } from './epub.js'
-import { MOBI } from './mobi.js'
+import { KindlePublicationError, MOBI } from './mobi.js'
 import { Overlayer } from './overlayer.js'
 import { unzlibSync } from './vendor/fflate.js'
 import { configure, ZipReader } from './vendor/zip.js'
@@ -215,7 +215,10 @@ async function validatePublication(format, size) {
         } finally { first.unload?.() }
         return { status: 'valid', ...await publicationPreview(publication, true) }
     } catch (error) {
-        return { status: error instanceof PublicationFailure ? error.status : 'invalid' }
+        if (error instanceof PublicationFailure || error instanceof KindlePublicationError) {
+            return { status: error.status }
+        }
+        return { status: format === 'epub' ? 'invalid' : 'damagedKindle' }
     }
 }
 

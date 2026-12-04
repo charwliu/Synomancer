@@ -112,6 +112,19 @@ const MOBI_ENCODING = {
     65001: 'utf-8',
 }
 
+const RESOURCE_LIMIT = 48 * 1024 * 1024
+const TEXT_RECORD_LIMIT = 4 * 1024 * 1024
+
+export class KindlePublicationError extends Error {
+    constructor(status, message) {
+        super(message)
+        this.status = status
+    }
+}
+
+const damaged = () => new KindlePublicationError('damagedKindle', 'This Kindle book contains incomplete or invalid records.')
+const oversized = () => new KindlePublicationError('oversized', 'This Kindle book exceeds the reader resource limits.')
+
 const EXTH_RECORD_TYPE = {
     100: ['creator', 'string', true],
     101: ['publisher'],
@@ -191,6 +204,9 @@ const getStruct = (def, buffer) => Object.fromEntries(Array.from(Object.entries(
     .map(([key, [start, len, type]]) => [key,
         (type === 'string' ? getString : getUint)(buffer.slice(start, start + len))]))
 
+const getHeaderFields = (definition, buffer) => getStruct(Object.fromEntries(
+    Object.entries(definition).filter(([, [start, size]]) => start + size <= buffer.byteLength)), buffer)
+
 const getDecoder = x => new TextDecoder(MOBI_ENCODING[x])
 
 const getVarLen = (byteArray, i = 0) => {
@@ -200,6 +216,7 @@ const getVarLen = (byteArray, i = 0) => {
         length++
         if (byte & 0b1000_0000) break
     }
+    if (!length) throw damaged()
     return { value, length }
 }
 
@@ -227,20 +244,24 @@ const countUnsetEnd = x => {
 }
 
 const decompressPalmDOC = array => {
-    let output = []
+    const output = []
     for (let i = 0; i < array.length; i++) {
         const byte = array[i]
         if (byte === 0) output.push(0) // uncompressed literal, just copy it
-        else if (byte <= 8) // copy next 1-8 bytes
+        else if (byte <= 8) { // copy next 1-8 bytes
+            if (i + byte >= array.length) throw damaged()
             for (const x of array.subarray(i + 1, (i += byte) + 1))
                 output.push(x)
+        }
         else if (byte <= 0b0111_1111) output.push(byte) // uncompressed literal
         else if (byte <= 0b1011_1111) {
             // 1st and 2nd bits are 10, meaning this is a length-distance pair
             // read next byte and combine it with current byte
-            const bytes = (byte << 8) | array[i++ + 1]
+            if (i + 1 >= array.length) throw damaged()
+            const bytes = (byte << 8) | array[++i]
             // the 3rd to 13th bits encode distance
             const distance = (bytes & 0b0011_1111_1111_1111) >>> 3
+            if (!distance || distance > output.length) throw damaged()
             // the last 3 bits, plus 3, is the length to copy
             const length = (bytes & 0b111) + 3
             for (let j = 0; j < length; j++)
@@ -248,6 +269,7 @@ const decompressPalmDOC = array => {
         }
         // compressed from space plus char
         else output.push(32, byte ^ 0b1000_0000)
+        if (output.length > TEXT_RECORD_LIMIT) throw oversized()
     }
     return Uint8Array.from(output)
 }
@@ -279,18 +301,25 @@ const huffcdic = async (mobi, loadRecord) => {
             getUint(huffRecord.slice(offset + 4, offset + 8))]))
 
     const dictionary = []
+    let dictionaryBytes = 0
     for (let i = 1; i < mobi.numHuffcdic; i++) {
         const record = await loadRecord(mobi.huffcdic + i)
         const cdic = getStruct(CDIC_HEADER, record)
         if (cdic.magic !== 'CDIC') throw new Error('Invalid CDIC record')
         // `numEntries` is the total number of dictionary data across CDIC records
         // so `n` here is the number of entries in *this* record
-        const n = Math.min(1 << cdic.codeLength, cdic.numEntries - dictionary.length)
+        if (cdic.codeLength > 24 || cdic.length < 16 || cdic.length > record.byteLength) throw damaged()
+        const n = Math.min(2 ** cdic.codeLength, cdic.numEntries - dictionary.length)
         const buffer = record.slice(cdic.length)
+        if (n < 0 || n * 2 > buffer.byteLength) throw damaged()
         for (let i = 0; i < n; i++) {
             const offset = getUint(buffer.slice(i * 2, i * 2 + 2))
+            if (offset + 2 > buffer.byteLength) throw damaged()
             const x = getUint(buffer.slice(offset, offset + 2))
             const length = x & 0x7fff
+            if (offset + 2 + length > buffer.byteLength) throw damaged()
+            dictionaryBytes += length
+            if (dictionaryBytes > RESOURCE_LIMIT) throw oversized()
             const decompressed = x & 0x8000
             const value = new Uint8Array(
                 buffer.slice(offset + 2, offset + 2 + length))
@@ -298,28 +327,46 @@ const huffcdic = async (mobi, loadRecord) => {
         }
     }
 
+    const expanding = new Set()
     const decompress = byteArray => {
-        let output = new Uint8Array()
+        const chunks = []
+        let length = 0
         const bitLength = byteArray.byteLength * 8
         for (let i = 0; i < bitLength;) {
             const bits = Number(read32Bits(byteArray, i))
             let [found, codeLength, value] = table1[bits >>> 24]
+            if (!codeLength) throw damaged()
             if (!found) {
-                while (bits >>> (32 - codeLength) < table2[codeLength][0])
+                while (bits >>> (32 - codeLength) < table2[codeLength][0]) {
+                    if (codeLength === 32) throw damaged()
                     codeLength += 1
+                }
                 value = table2[codeLength][1]
             }
             if ((i += codeLength) > bitLength) break
 
             const code = value - (bits >>> (32 - codeLength))
+            if (!dictionary[code]) throw damaged()
             let [result, decompressed] = dictionary[code]
             if (!decompressed) {
-                // the result is itself compressed
-                result = decompress(result)
-                // cache the result for next time
+                if (expanding.has(code) || expanding.size >= 64) throw damaged()
+                expanding.add(code)
+                const compressedSize = result.length
+                try { result = decompress(result) }
+                finally { expanding.delete(code) }
+                dictionaryBytes += result.length - compressedSize
+                if (dictionaryBytes > RESOURCE_LIMIT) throw oversized()
                 dictionary[code] = [result, true]
             }
-            output = concatTypedArray(output, result)
+            length += result.length
+            if (length > TEXT_RECORD_LIMIT) throw oversized()
+            if (result.length) chunks.push(result)
+        }
+        const output = new Uint8Array(length)
+        let offset = 0
+        for (const chunk of chunks) {
+            output.set(chunk, offset)
+            offset += chunk.length
         }
         return output
     }
@@ -436,14 +483,18 @@ const getNCX = async (indxIndex, loadRecord) => {
 }
 
 const getEXTH = (buf, encoding) => {
-    const { magic, count } = getStruct(EXTH_HEADER, buf)
-    if (magic !== 'EXTH') throw new Error('Invalid EXTH header')
+    if (buf.byteLength < 12) throw damaged()
+    const { magic, count, length: size } = getStruct(EXTH_HEADER, buf)
+    if (magic !== 'EXTH' || size < 12 || size > buf.byteLength || count > (size - 12) / 8) throw damaged()
     const decoder = getDecoder(encoding)
     const results = {}
     let offset = 12
     for (let i = 0; i < count; i++) {
+        if (offset + 8 > size) throw damaged()
         const type = getUint(buf.slice(offset, offset + 4))
         const length = getUint(buf.slice(offset + 4, offset + 8))
+        if (length < 8 || offset + length > size) throw damaged()
+        if (type === 121 && (length !== 12 || results.boundary != null)) throw damaged()
         if (type in EXTH_RECORD_TYPE) {
             const [name, typ, many] = EXTH_RECORD_TYPE[type]
             const data = buf.slice(offset + 8, offset + length)
@@ -489,22 +540,28 @@ class PDB {
     pdb
     async open(file) {
         this.#file = file
+        if (file.size < 78 || !await isMOBI(file)) throw damaged()
         const pdb = getStruct(PDB_HEADER, await file.slice(0, 78).arrayBuffer())
+        const tableEnd = 78 + pdb.numRecords * 8
+        if (pdb.numRecords < 2 || tableEnd > file.size) throw damaged()
         this.pdb = pdb
-        const buffer = await file.slice(78, 78 + pdb.numRecords * 8).arrayBuffer()
+        const buffer = new DataView(await file.slice(78, tableEnd).arrayBuffer())
         // get start and end offsets for each record
-        this.#offsets = Array.from({ length: pdb.numRecords },
-            (_, i) => getUint(buffer.slice(i * 8, i * 8 + 4)))
-            .map((x, i, a) => [x, a[i + 1]])
+        const offsets = Array.from({ length: pdb.numRecords }, (_, i) => buffer.getUint32(i * 8))
+        if (offsets.some((offset, i) => offset < (offsets[i - 1] ?? tableEnd) || offset > file.size)) throw damaged()
+        this.#offsets = offsets.map((start, i) => [start, offsets[i + 1] ?? file.size])
     }
     loadRecord(index) {
         const offsets = this.#offsets[index]
-        if (!offsets) throw new RangeError('Record index out of bounds')
+        if (!offsets) throw damaged()
+        if (offsets[1] - offsets[0] > RESOURCE_LIMIT) throw oversized()
         return this.#file.slice(...offsets).arrayBuffer()
     }
     async loadMagic(index) {
-        const start = this.#offsets[index][0]
-        return getString(await this.#file.slice(start, start + 4).arrayBuffer())
+        const offsets = this.#offsets[index]
+        if (!offsets) throw damaged()
+        const [start, end] = offsets
+        return getString(await this.#file.slice(start, Math.min(end, start + 4)).arrayBuffer())
     }
 }
 
@@ -521,38 +578,54 @@ export class MOBI extends PDB {
     }
     async open(file) {
         await super.open(file)
-        // TODO: if (this.pdb.type === 'TEXt')
         this.headers = this.#getHeaders(await super.loadRecord(0))
         this.#resourceStart = this.headers.mobi.resourceStart
-        let isKF8 = this.headers.mobi.version >= 8
-        if (!isKF8) {
+        if (!this.headers.kf8) {
             const boundary = this.headers.exth?.boundary
-            if (boundary < 0xffffffff) try {
-                // it's a "combo" MOBI/KF8 file; try to open the KF8 part
-                this.headers = this.#getHeaders(await super.loadRecord(boundary))
+            if (boundary != null && boundary !== 0xffffffff) {
+                if (boundary <= this.headers.palmdoc.numTextRecords) throw damaged()
+                const headers = this.#getHeaders(await super.loadRecord(boundary))
+                if (!headers.kf8) throw damaged()
+                this.headers = headers
                 this.#start = boundary
-                isKF8 = true
-            } catch (e) {
-                console.warn(e)
-                console.warn('Failed to open KF8; falling back to MOBI')
             }
         }
+        const count = this.headers.palmdoc.numTextRecords
+        if (!count || this.#start + count >= this.pdb.numRecords) throw damaged()
         await this.#setup()
-        return isKF8 ? new KF8(this).init() : new MOBI6(this).init()
+        return this.headers.kf8 ? new KF8(this).init() : new MOBI6(this).init()
     }
     #getHeaders(buf) {
+        if (buf.byteLength < 40 || getString(buf.slice(16, 20)) !== 'MOBI') throw damaged()
         const palmdoc = getStruct(PALMDOC_HEADER, buf)
-        const mobi = getStruct(MOBI_HEADER, buf)
-        if (mobi.magic !== 'MOBI') throw new Error('Missing MOBI header')
+        if (palmdoc.encryption) {
+            throw new KindlePublicationError('protected', 'This book is protected by DRM. Choose a DRM-free copy.')
+        }
+        if (!palmdoc.numTextRecords) throw damaged()
+        const length = getUint(buf.slice(20, 24))
+        if (length < 24 || length + 16 > buf.byteLength) throw damaged()
+        const header = buf.slice(0, length + 16)
+        const mobi = getHeaderFields(MOBI_HEADER, header)
+        if (mobi.version < 1 || mobi.version > 8) {
+            throw new KindlePublicationError('kindleVersion', 'This Kindle book uses an unsupported format version.')
+        }
+        if (!MOBI_ENCODING[mobi.encoding]) {
+            throw new KindlePublicationError('kindleEncoding', 'This Kindle book uses an unsupported text encoding.')
+        }
+        if (![1, 2, 17480].includes(palmdoc.compression)) {
+            throw new KindlePublicationError('kindleCompression', 'This Kindle book uses an unsupported compression method.')
+        }
 
-        const { titleOffset, titleLength, localeLanguage, localeRegion } = mobi
+        const { titleOffset = 0, titleLength = 0, localeLanguage, localeRegion } = mobi
+        if (titleOffset + titleLength > buf.byteLength) throw damaged()
         mobi.title = buf.slice(titleOffset, titleOffset + titleLength)
         const lang = MOBI_LANG[localeLanguage]
         mobi.language = lang?.[localeRegion >> 2] ?? lang?.[0]
 
         const exth = mobi.exthFlag & 0b100_0000
             ? getEXTH(buf.slice(mobi.length + 16), mobi.encoding) : null
-        const kf8 = mobi.version >= 8 ? getStruct(KF8_HEADER, buf) : null
+        if (mobi.version === 8 && header.byteLength < 256) throw damaged()
+        const kf8 = mobi.version === 8 ? getHeaderFields(KF8_HEADER, header) : null
         return { palmdoc, mobi, exth, kf8 }
     }
     async #setup() {
@@ -566,9 +639,7 @@ export class MOBI extends PDB {
         const { compression } = palmdoc
         this.#decompress = compression === 1 ? f => f
             : compression === 2 ? decompressPalmDOC
-            : compression === 17480 ? await huffcdic(mobi, this.loadRecord.bind(this))
-            : null
-        if (!this.#decompress) throw new Error('Unknown compression type')
+            : await huffcdic(mobi, this.loadRecord.bind(this))
 
         // set up function for removing trailing bytes
         const { trailingFlags } = mobi
@@ -577,10 +648,12 @@ export class MOBI extends PDB {
         this.#removeTrailingEntries = array => {
             for (let i = 0; i < numTrailingEntries; i++) {
                 const length = getVarLenFromEnd(array)
+                if (!length || length > array.length) throw damaged()
                 array = array.subarray(0, -length)
             }
             if (multibyte) {
                 const length = (array[array.length - 1] & 0b11) + 1
+                if (length > array.length) throw damaged()
                 array = array.subarray(0, -length)
             }
             return array
@@ -595,6 +668,9 @@ export class MOBI extends PDB {
     loadRecord(index) {
         return super.loadRecord(this.#start + index)
     }
+    get recordCount() {
+        return this.pdb.numRecords - this.#start
+    }
     loadMagic(index) {
         return super.loadMagic(this.#start + index)
     }
@@ -603,6 +679,10 @@ export class MOBI extends PDB {
             .then(buf => new Uint8Array(buf))
             .then(this.#removeTrailingEntries)
             .then(this.#decompress)
+            .then(bytes => {
+                if (bytes.length > TEXT_RECORD_LIMIT) throw oversized()
+                return bytes
+            })
     }
     async loadResource(index) {
         const buf = await super.loadRecord(this.#resourceStart + index)
@@ -681,11 +761,14 @@ class MOBI6 {
     }
     async init() {
         const recordBuffers = []
+        let totalLength = 0
         for (let i = 0; i < this.mobi.headers.palmdoc.numTextRecords; i++) {
             const buf = await this.mobi.loadText(i)
+            totalLength += buf.byteLength
+            if (totalLength > RESOURCE_LIMIT) throw oversized()
             recordBuffers.push(buf)
         }
-        const totalLength = recordBuffers.reduce((sum, buf) => sum + buf.byteLength, 0)
+        if (!totalLength) throw damaged()
         // load all text records in an array
         const array = new Uint8Array(totalLength)
         recordBuffers.reduce((offset, buf) => {
@@ -714,6 +797,7 @@ class MOBI6 {
 
         this.sections = this.#sections.map((section, index) => ({
             id: index,
+            spineID: `mobi6:1:${section.start}`,
             load: () => this.loadSection(section),
             createDocument: () => this.createDocument(section),
             size: section.end - section.start,
@@ -831,12 +915,19 @@ class MOBI6 {
             .map(obj => ({ ...obj, offset: obj.number - section.start }))
         let arr = raw
         if (fileposList.length) {
-            arr = raw.subarray(0, fileposList[0].offset)
-            fileposList.forEach(({ filepos, offset }, i) => {
-                const next = fileposList[i + 1]
-                const a = this.mobi.encode(`<a id="filepos${filepos}"></a>`)
-                arr = concatTypedArray3(arr, a, raw.subarray(offset, next?.offset))
-            })
+            const anchors = fileposList.map(({ filepos }) => this.mobi.encode(`<a id="filepos${filepos}"></a>`))
+            const length = anchors.reduce((sum, anchor) => sum + anchor.length, raw.length)
+            if (length > RESOURCE_LIMIT) throw oversized()
+            arr = new Uint8Array(length)
+            let start = 0, outputOffset = 0
+            for (const [index, { offset }] of fileposList.entries()) {
+                arr.set(raw.subarray(start, offset), outputOffset)
+                outputOffset += offset - start
+                arr.set(anchors[index], outputOffset)
+                outputOffset += anchors[index].length
+                start = offset
+            }
+            arr.set(raw.subarray(start), outputOffset)
         }
         const str = this.mobi.decode(arr).replaceAll(mbpPagebreakRegex, '')
         this.#textCache.set(section, str)
@@ -1063,7 +1154,7 @@ class KF8 {
     async getResourcesByMagic(keys) {
         const results = {}
         const start = this.mobi.headers.kf8.resourceStart
-        const end = this.mobi.pdb.numRecords
+        const end = this.mobi.recordCount
         for (let i = start; i < end; i++) {
             try {
                 const magic = await this.mobi.loadMagic(i)

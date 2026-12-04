@@ -31,6 +31,7 @@
 				<string>com.adobe.pdf</string>
 				<string>org.idpf.epub-container</string>
 				<string>xyz.vixal.kindle-azw3</string>
+				<string>xyz.vixal.mobipocket</string>
 			</array>
 		</dict>
 		<dict>
@@ -50,6 +51,21 @@
 	</array>
 	<key>UTImportedTypeDeclarations</key>
 	<array>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>xyz.vixal.mobipocket</string>
+			<key>UTTypeDescription</key>
+			<string>Mobipocket Book</string>
+			<key>UTTypeConformsTo</key>
+			<array><string>public.data</string></array>
+			<key>UTTypeTagSpecification</key>
+			<dict>
+				<key>public.filename-extension</key>
+				<array><string>mobi</string></array>
+				<key>public.mime-type</key>
+				<array><string>application/x-mobipocket-ebook</string></array>
+			</dict>
+		</dict>
 		<dict>
 			<key>UTTypeIdentifier</key>
 			<string>xyz.vixal.kindle-azw3</string>
