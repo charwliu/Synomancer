@@ -1,6 +1,7 @@
 #if os(iOS)
 import CoreImage
 import CoreImage.CIFilterBuiltins
+import SwiftUI
 import UIKit
 import WebKit
 
@@ -96,6 +97,67 @@ final class ReaderWebPageCurl: UIImageView {
         guard let output = filter.outputImage,
               let frame = Self.context.createCGImage(output, from: source.extent) else { finish(); return }
         image = UIImage(cgImage: frame)
+    }
+}
+
+/// A viewport-sized transition keeps the two pages of a fixed-layout spread in one curl.
+struct ReaderEPUBFixedPageCurl: UIViewRepresentable {
+    struct Scene {
+        let sections: [Int]
+        let viewport: CGSize
+        let paper: UIColor
+        let draw: (CGContext) -> Void
+
+        func snapshot() -> UIImage {
+            let scale = min(1, 600 / viewport.width)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let size = CGSize(width: viewport.width * scale, height: viewport.height * scale)
+            return UIGraphicsImageRenderer(size: size, format: format).image { rendering in
+                let context = rendering.cgContext
+                context.scaleBy(x: scale, y: scale)
+                context.setFillColor(UIColor.systemBackground.cgColor)
+                context.fill(CGRect(origin: .zero, size: viewport))
+                draw(context)
+            }
+        }
+    }
+
+    let scene: Scene?
+    let turnRight: Bool?
+
+    func makeUIView(context: Context) -> Surface {
+        let surface = Surface(frame: .zero)
+        surface.isUserInteractionEnabled = false
+        surface.isOpaque = false
+        return surface
+    }
+
+    func updateUIView(_ surface: Surface, context: Context) {
+        surface.configure(scene, turnRight: turnRight)
+    }
+
+    final class Surface: UIView {
+        private var scene: Scene?
+        private weak var curl: ReaderWebPageCurl?
+
+        func configure(_ next: Scene?, turnRight: Bool?) {
+            let previous = scene
+            scene = next
+            guard let previous, let next, previous.viewport == next.viewport,
+                  abs(bounds.width - next.viewport.width) < 1, abs(bounds.height - next.viewport.height) < 1,
+                  window != nil, !UIAccessibility.isReduceMotionEnabled else {
+                curl?.finish()
+                return
+            }
+            guard previous.sections != next.sections else { return }
+            curl?.finish()
+            guard let turnRight else { return }
+            let overlay = ReaderWebPageCurl(image: previous.snapshot(), covering: self)
+            curl = overlay
+            overlay?.reveal(next.snapshot(), sweep: turnRight ? .left : .right, paper: next.paper)
+        }
     }
 }
 #endif

@@ -381,33 +381,57 @@ struct ReaderEPUBReadingSurface: View {
         }
     }
 
+    private struct FixedPagePlacement {
+        let layout: ReaderEPUBLayout
+        let index: Int
+        let center: CGPoint
+
+        var section: Int { layout.chapter.spineIndex }
+    }
+
     private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
         let spread = session.fixedSpread
         let canvas = spread?.geometry.canvas ?? layout.pages[session.pageIndex].size
+        let placements: [FixedPagePlacement]
+        if let spread {
+            placements = spread.geometry.slots.compactMap { slot in
+                spread.layouts[slot.section].map {
+                    FixedPagePlacement(layout: $0, index: 0, center: CGPoint(x: slot.rect.midX, y: slot.rect.midY))
+                }
+            }
+        } else {
+            placements = [.init(layout: layout, index: session.pageIndex, center: CGPoint(x: canvas.width / 2, y: canvas.height / 2))]
+        }
         let axes: Axis.Set = canvas.width > viewport.width + 0.5 ? [.horizontal, .vertical] : .vertical
         return ScrollView(axes) {
             ZStack(alignment: .topLeading) {
                 Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
                     .onTapGesture { session.tapBlank() }
-                if let spread {
-                    ForEach(spread.geometry.slots, id: \.section) { slot in
-                        if let pageLayout = spread.layouts[slot.section] {
-                            page(pageLayout, index: 0).position(x: slot.rect.midX, y: slot.rect.midY)
-                        }
+                if spread != nil {
+                    ForEach(placements, id: \.section) { placement in
+                        page(placement.layout, index: placement.index).position(placement.center)
                     }
-                    if let seam = spread.geometry.seam {
-                        Color.clear.contentShape(Rectangle())
-                            .frame(width: 1 / max(1, displayScale), height: canvas.height)
-                            .position(x: seam, y: canvas.height / 2)
-                            .onTapGesture { session.tapBlank() }
-                            .accessibilityHidden(true)
-                    }
-                } else {
-                    page(layout, index: session.pageIndex).position(x: canvas.width / 2, y: canvas.height / 2)
+                } else if let placement = placements.first {
+                    page(placement.layout, index: placement.index).position(placement.center)
+                }
+                if let seam = spread?.geometry.seam {
+                    Color.clear.contentShape(Rectangle())
+                        .frame(width: 1 / max(1, displayScale), height: canvas.height)
+                        .position(x: seam, y: canvas.height / 2)
+                        .onTapGesture { session.tapBlank() }
+                        .accessibilityHidden(true)
                 }
             }
             .frame(width: canvas.width, height: canvas.height)
         }
+        #if os(iOS)
+        .overlay {
+            ReaderEPUBFixedPageCurl(scene: fixedCurlScene(placements, canvas: canvas, viewport: viewport),
+                                   turnRight: session.pageTurnRight)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        #endif
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
             if let offset = session.fixedPanOffset() { pan.scrollTo(point: offset) }
@@ -427,6 +451,34 @@ struct ReaderEPUBReadingSurface: View {
             session.magnifyFixedPage(by: value.magnification, at: target, in: fixedVisible)
         })
     }
+
+    #if os(iOS)
+    private func fixedCurlScene(_ placements: [FixedPagePlacement], canvas: CGSize, viewport: CGSize)
+        -> ReaderEPUBFixedPageCurl.Scene? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, viewport.width > 0, viewport.height > 0,
+              canvas.width <= viewport.width + 0.5, canvas.height <= viewport.height + 0.5,
+              let layout = session.layout else { return nil }
+        let paper = UIColor(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
+        let padding = max(0, (viewport.width - canvas.width) / 2)
+        let pages = placements.map { placement in
+            let isCurrent = placement.layout === layout
+            let highlights = isCurrent ? session.highlights : session.highlights(in: placement.layout.chapter)
+            return (placement, isCurrent ? session.selection : nil, highlights, isCurrent ? session.rubySearchMatch : nil)
+        }
+        return .init(sections: placements.map(\.section), viewport: viewport, paper: paper) { context in
+            context.setFillColor(paper.cgColor)
+            context.fill(CGRect(origin: CGPoint(x: padding, y: 0), size: canvas))
+            for (placement, selection, highlights, rubyMatch) in pages {
+                let size = placement.layout.pages[placement.index].size
+                context.saveGState()
+                context.translateBy(x: padding + placement.center.x - size.width / 2, y: placement.center.y - size.height / 2)
+                placement.layout.draw(page: placement.index, in: context, selection: selection,
+                                      highlights: highlights, rubyMatch: rubyMatch)
+                context.restoreGState()
+            }
+        }
+    }
+    #endif
 
     private var fixedFitsHorizontally: Bool {
         if let spread = session.fixedSpread {
