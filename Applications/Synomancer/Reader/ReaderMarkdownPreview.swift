@@ -31,6 +31,8 @@ struct ReaderMarkdownPreview: View {
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var previewNoteLink: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
     var embeds: ReaderNoteEmbedEnvironment? = nil
+    var aiCitationRevision: ReaderNoteRevision? = nil
+    var openAICitation: ((ReaderAINoteInlineCitations.Link, String) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
@@ -55,21 +57,17 @@ struct ReaderMarkdownPreview: View {
     @State private var proseProjectionTask: Task<Void, Never>?
 
     var body: some View {
-        let noteLinks = openNoteLink == nil ? [] : ReaderNoteWikiLink.matches(in: document)
+        let noteLinks = openNoteLink == nil ? [] : document.previewWikiLinks()
         let displayedSource = document.source
-        let followNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = openNoteLink.map { action in
-            { action($0, displayedSource) }
-        }
-        let makeNoteLinkPreview: ((ReaderNoteWikiLink.Match) -> ReaderNoteLinkPreviewPresentation?)? = previewNoteLink.map { action in
-            { action($0, displayedSource) }
-        }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
                     .disabled(document.validRange(selection) == nil)
                 readingMenu
-                if let followNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
-                    Button("Open Linked Note", systemImage: "link") { followNoteLink(link) }
+                if let openAICitation, let citation = document.aiCitation(at: selection.location) {
+                    Button("Open Citation", systemImage: "link") { openAICitation(citation, displayedSource) }
+                } else if let openNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
+                    Button("Open Linked Note", systemImage: "link") { openNoteLink(link, displayedSource) }
                 }
                 if let editBlock {
                     Button("Edit Block Source", systemImage: "chevron.left.forwardslash.chevron.right") {
@@ -88,7 +86,8 @@ struct ReaderMarkdownPreview: View {
                     perform(command)
                 }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
                                        focusedSource: sourceFocus, noteImages: noteImages,
-                                       noteLinks: noteLinks, openNoteLink: followNoteLink, makeNoteLinkPreview: makeNoteLinkPreview,
+                                       noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
+                                       openAICitation: openAICitation,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
                     guard let block = document.editableBlock(at: offset), let editBlock else { return false }
                     editBlock(block, document.source)
@@ -114,6 +113,7 @@ struct ReaderMarkdownPreview: View {
             showingTranslation = false
             translationText = ""
         }
+        .onChange(of: aiCitationRevision?.id) { _, _ in refreshProseProjection() }
         .onDisappear { proseProjectionTask?.cancel() }
         .task(id: mermaidRequest) { [request = mermaidRequest] in await renderMermaid(request) }
         .task(id: codeSnippets) { [snippets = codeSnippets] in
@@ -132,6 +132,7 @@ struct ReaderMarkdownPreview: View {
         ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil,
                                inlineEmbeds: embeds != nil,
                                renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys))
+            .projectingAICitations(from: aiCitationRevision)
     }
 
     private var mermaidRequest: MermaidRequest {
@@ -150,7 +151,7 @@ struct ReaderMarkdownPreview: View {
             let hadImages = !mermaidImages.isEmpty
             mermaidImages = [:]
             failedMermaid = []
-            if hadImages { refreshMermaidProjection() }
+            if hadImages { refreshProseProjection() }
         }
         mermaidImages = mermaidImages.filter { sources.contains($0.key) }
         failedMermaid.formIntersection(sources)
@@ -167,10 +168,10 @@ struct ReaderMarkdownPreview: View {
         failedMermaid.formUnion(failures)
         guard !images.isEmpty else { return }
         mermaidImages.merge(images) { _, new in new }
-        refreshMermaidProjection()
+        refreshProseProjection()
     }
 
-    private func refreshMermaidProjection() {
+    private func refreshProseProjection() {
         let editedCaret = document.revealedSource.flatMap { _ in proseEditing?.selection.wrappedValue.first?.location }
         let projection = parseNote(document.source)
         document = editedCaret.map { projection.revealingProse(at: $0) } ?? projection
@@ -416,8 +417,9 @@ private struct ReaderMarkdownTextView {
     var focusedSource: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var noteLinks: [ReaderNoteWikiLink.Match] = []
-    var openNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = nil
-    var makeNoteLinkPreview: ((ReaderNoteWikiLink.Match) -> ReaderNoteLinkPreviewPresentation?)? = nil
+    var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
+    var makeNoteLinkPreview: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
+    var openAICitation: ((ReaderAINoteInlineCitations.Link, String) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
@@ -497,9 +499,20 @@ private struct ReaderMarkdownTextView {
         return true
     }
 
+    private mutating func updateProjection(_ projection: ReaderMarkdownDocument) {
+        document = projection
+        noteLinks = openNoteLink == nil ? [] : projection.previewWikiLinks()
+    }
+
+    private func tapCitation(at offset: Int, url: URL? = nil) -> Bool {
+        guard let citation = document.aiCitation(at: offset, url: url), let openAICitation else { return false }
+        openAICitation(citation, document.source)
+        return true
+    }
+
     private func tapNoteLink(at offset: Int) -> Bool {
         guard let target = noteLink(at: offset), let openNoteLink else { return false }
-        openNoteLink(target)
+        openNoteLink(target, document.source)
         return true
     }
 
@@ -611,7 +624,8 @@ private struct ReaderMarkdownTextView {
                 if run.style.contains(.strikethrough) {
                     result.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
                 }
-                if let link = run.link, ReaderExternalLink.isWebURL(link) {
+                if let link = run.link,
+                   ReaderExternalLink.isWebURL(link) || (openAICitation != nil && document.aiCitation(for: run) != nil) {
                     result.addAttribute(.link, value: link, range: range)
                 }
                 if let image = run.noteImage {
@@ -721,6 +735,8 @@ private struct ReaderMarkdownTextView {
         guard let previous else { return true }
         return focus != previous.focus || focusedSource != previous.focusedSource
             || document.revealedSource != previous.document.revealedSource
+            || !document.hasSameAICitations(as: previous.document)
+            || (openAICitation == nil) != (previous.openAICitation == nil)
             || noteLinks != previous.noteLinks
             || (toggleTask == nil) != (previous.toggleTask == nil)
             || noteImages != previous.noteImages || bodySize != previous.bodySize
@@ -788,7 +804,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             proposed = nil
             let selection: NSRange
             if let (projection, caret) = result {
-                settings.document = projection
+                settings.updateProjection(projection)
                 selection = NSRange(location: caret, length: 0)
                 source = Data(projection.source.utf8)
                 self.settings = settings
@@ -828,7 +844,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-            guard let url = link as? URL, url.scheme == ReaderMarkdownTextView.taskTag else { return false }
+            guard let url = link as? URL else { return false }
+            if url.scheme == ReaderAINoteInlineCitations.scheme {
+                if let settings, !textView.hasMarkedText(), textView.string.utf8.elementsEqual(settings.document.text.utf8) {
+                    _ = settings.tapCitation(at: charIndex, url: url)
+                }
+                return true
+            }
+            guard url.scheme == ReaderMarkdownTextView.taskTag else { return false }
             if let settings, let task = settings.task(at: charIndex) {
                 settings.toggleTask?(task, settings.document.source)
             }
@@ -902,7 +925,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             }
             hover.preview = { [weak self] hit in
                 guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return nil }
-                return settings.makeNoteLinkPreview?(hit.match)
+                return settings.makeNoteLinkPreview?(hit.match, settings.document.source)
             }
             noteLinkHover = hover
             hover.observeWindow(window)
@@ -1057,10 +1080,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.copyFormula = document.copyWithFormulas(in:)
         view.chineseWord = document.chineseWord(at:)
         view.editBlockAt = editBlockAt
-        if noteLinks.isEmpty {
+        if noteLinks.isEmpty && openAICitation == nil {
             view.tapNoteLinkAt = nil
         } else {
-            view.tapNoteLinkAt = { [weak coordinator] offset in coordinator?.settings?.tapNoteLink(at: offset) ?? false }
+            view.tapNoteLinkAt = { [weak view, weak coordinator] offset in
+                guard let view, let settings = coordinator?.settings,
+                      !view.hasMarkedText(), view.string.utf8.elementsEqual(settings.document.text.utf8) else { return false }
+                return settings.tapCitation(at: offset) || settings.tapNoteLink(at: offset)
+            }
         }
         if prose != nil {
             view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }
@@ -1166,7 +1193,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             proposed = nil
             let selection: NSRange
             if let (projection, caret) = result {
-                settings.document = projection
+                settings.updateProjection(projection)
                 selection = NSRange(location: caret, length: 0)
                 source = Data(projection.source.utf8)
                 self.settings = settings
@@ -1205,15 +1232,32 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
+            if case .link(let url) = textItem.content, url.scheme == ReaderAINoteInlineCitations.scheme {
+                return citationAction(for: textItem, url: url, in: textView)
+            }
             guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return defaultAction }
             return taskAction(at: textItem.range.location)
         }
 
         func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem,
                       defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+            if case .link(let url) = textItem.content, url.scheme == ReaderAINoteInlineCitations.scheme {
+                guard let action = citationAction(for: textItem, url: url, in: textView) else { return nil }
+                return .init(preview: nil, menu: UIMenu(children: [action]))
+            }
             guard case .tag(ReaderMarkdownTextView.taskTag) = textItem.content else { return .init(menu: defaultMenu) }
             guard let action = taskAction(at: textItem.range.location) else { return nil }
             return .init(preview: nil, menu: UIMenu(children: [action]))
+        }
+
+        private func citationAction(for item: UITextItem, url: URL, in view: UITextView) -> UIAction? {
+            let offset = item.range.location
+            guard settings?.document.aiCitation(at: offset, url: url) != nil else { return nil }
+            return UIAction(title: String(localized: "Open Citation"), image: UIImage(systemName: "link")) { [weak self, weak view] _ in
+                guard let view, let settings = self?.settings, view.markedTextRange == nil,
+                      view.text.utf8.elementsEqual(settings.document.text.utf8) else { return }
+                _ = settings.tapCitation(at: offset, url: url)
+            }
         }
 
         private func taskAction(at offset: Int) -> UIAction? {
@@ -1309,11 +1353,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 touch.linkAt = { [weak self] point in self?.noteLinkHit(at: point) }
                 touch.preview = { [weak self] hit in
                     guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return nil }
-                    return settings.makeNoteLinkPreview?(hit.match)
+                    return settings.makeNoteLinkPreview?(hit.match, settings.document.source)
                 }
                 touch.open = { [weak self] hit in
                     guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return }
-                    settings.openNoteLink?(hit.match)
+                    settings.openNoteLink?(hit.match, settings.document.source)
                 }
                 touch.install(on: self, tap: tap)
                 noteLinkTouch = touch
@@ -1345,6 +1389,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         @objc private func editTappedBlock(_ tap: UITapGestureRecognizer) {
             let point = tap.location(in: self)
+            if isEditable, let settings = coordinator?.settings, markedTextRange == nil,
+               text.utf8.elementsEqual(settings.document.text.utf8), let character = characterRange(at: point),
+               selectionRects(for: character).contains(where: { $0.rect.contains(point) }),
+               settings.tapCitation(at: offset(from: beginningOfDocument, to: character.start)) { return }
             let local = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
             guard let offset = ReaderMarkdownTextView.character(at: local, in: text as NSString, layout: layoutManager,
                                                                 container: textContainer) else { return }
@@ -1433,7 +1481,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             if noteLinks.isEmpty {
                 view.tapNoteLinkAt = nil
             } else {
-                view.tapNoteLinkAt = { [weak coordinator] offset in coordinator?.settings?.tapNoteLink(at: offset) ?? false }
+                view.tapNoteLinkAt = { [weak view, weak coordinator] offset in
+                    guard let view, let settings = coordinator?.settings, view.markedTextRange == nil,
+                          view.text.utf8.elementsEqual(settings.document.text.utf8) else { return false }
+                    return settings.tapNoteLink(at: offset)
+                }
             }
             if prose != nil {
                 view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }

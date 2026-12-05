@@ -6291,7 +6291,83 @@ struct ReaderLibraryTests {
         let first = draft.block(operation: UUID(), noteBytes: 0..<body.count)
         let second = draft.block(operation: UUID(), noteBytes: body.count..<(body.count * 2))
         precondition(ReaderAINoteAnswerBlock.preserving([first, second], from: duplicate, in: body).isEmpty)
+        try checkInlineAINoteCitations()
         print("Reader AI note provenance preserved exact UTF-8 occurrences, independent references and unambiguous moved answers")
+    }
+
+    private static func checkInlineAINoteCitations() throws {
+        let fingerprint = String(repeating: "b", count: 64)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let scope = ReaderAIConversationSource.book(.init(bookID: fingerprint, number: 0), revision: nil)
+        let noteID = UUID()
+        let title = "Inline citations"
+        func target(page: Int, label: String? = nil) -> ReaderAICitationTarget {
+            let text = "Same excerpt"
+            return .init(label: label ?? "Page \(page + 1)",
+                         anchor: .pdf(fingerprint: fingerprint, pages: [
+                            .init(pageID: pages[page], ranges: [0..<text.utf16.count]),
+                         ]), text: text)
+        }
+        func append(_ markdown: String, to existing: ReaderNoteRevision?, page: Int) throws -> ReaderNoteRevision {
+            let citation = target(page: page)
+            let answer = ReaderAIAnswer(formalMarkdown: markdown, question: "Where?")!
+            let review = ReaderAICitationReview(document: answer.document,
+                                               passage: .init(text: "Same excerpt", citation: citation))
+            let prefix = existing.map { $0.source + Data("\r\n\r\n".utf8) } ?? Data("Link to [[S99]]\r\n\r\n".utf8)
+            let source = prefix + Data(markdown.utf8)
+            let block = ReaderAINoteDraft(answer: answer, source: scope, review: review)
+                .block(operation: UUID(), noteBytes: prefix.count..<source.count)
+            return try ReaderNoteRevision(noteID: noteID, parents: existing.map { [$0] } ?? [],
+                                          title: title, source: source, aiAnswer: block)
+        }
+        let first = try append("🧾 第一段 **[[S1]]** and [[S1]]. Unknown [[S99]].", to: nil, page: 0)
+        let second = try append("第二段 café [[S1]].", to: first, page: 1)
+        func links(in document: ReaderMarkdownDocument) -> [ReaderAINoteInlineCitations.Link] {
+            document.blocks.flatMap { $0.runs.compactMap(document.aiCitation(for:)) }
+        }
+        let projection = ReaderMarkdownDocument(second.markdown).projectingAICitations(from: second)
+        precondition(projection.source.utf8.elementsEqual(second.source))
+        precondition(projection.text.contains("🧾 第一段 [1] and [1]. Unknown [[S99]]."))
+        precondition(projection.text.contains("第二段 café [1]."))
+        let citations = links(in: projection)
+        precondition(citations.map(\.citation.target) == [target(page: 0), target(page: 0), target(page: 1)])
+        precondition(citations[0].source == citations[1].source && citations[1].source != citations[2].source)
+        precondition(Set(citations.map(\.id)).count == 3)
+        precondition(projection.previewWikiLinks().map(\.target.name) == ["S99"])
+        let ranges = projection.blocks.flatMap(\.runs).filter { projection.aiCitation(for: $0) != nil }
+        for (run, link) in zip(ranges, citations) {
+            precondition((projection.text as NSString).substring(with: NSRange(run.range)) == "[1]")
+            precondition(projection.aiCitation(at: run.range.lowerBound, url: link.url) == link)
+            let raw = run.sourceRange!
+            precondition((projection.source as NSString).substring(with: NSRange(raw)) == "[[S1]]")
+            precondition(projection.sourceSelectionForModeSwitch(NSRange(run.range)) == NSRange(raw))
+        }
+        precondition(projection.aiCitation(at: ranges[0].range.lowerBound, url: citations[2].url) == nil)
+        let forged = "[forged](\(citations[0].url.absoluteString))\r\n\r\n" + second.markdown
+        let shifted = ReaderMarkdownDocument(forged).projectingAICitations(from: second)
+        precondition(links(in: shifted) == citations && shifted.aiCitation(at: 0) == nil)
+        let revealed = projection.revealingProse(at: ranges[0].sourceRange!.lowerBound)
+        precondition(revealed.text.contains("**[[S1]]**") && links(in: revealed) == [citations[2]])
+        precondition(revealed.previewWikiLinks().map(\.target.name) == ["S99"])
+        let edited = second.markdown.replacingOccurrences(of: "第一段", with: "已编辑")
+        precondition(links(in: ReaderMarkdownDocument(edited).projectingAICitations(from: second)) == [citations[2]])
+
+        var encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(second)) as! [String: Any]
+        var answers = encoded["aiAnswerBlocks"] as! [[String: Any]]
+        answers[0]["answerDigest"] = Data(repeating: 0, count: 32).base64EncodedString()
+        encoded["aiAnswerBlocks"] = answers
+        let invalid = try JSONDecoder().decode(ReaderNoteRevision.self, from: JSONSerialization.data(withJSONObject: encoded))
+        let rejected = ReaderMarkdownDocument(invalid.markdown).projectingAICitations(from: invalid)
+        precondition(links(in: rejected) == [citations[2]] && rejected.previewWikiLinks().map(\.target.name) == ["S99"])
+
+        let replacement = ReaderSourceCitation(source: scope, target: target(page: 2, label: "Current Page 3"))
+        let binding = ReaderAINoteSourceBinding(key: citations[2].source, replacement: replacement)
+        let updated = try ReaderNoteRevision(noteID: noteID, parents: [second], title: title, source: second.source,
+                                             bindingAISource: binding)
+        let rebound = ReaderMarkdownDocument(updated.markdown).projectingAICitations(from: updated)
+        precondition(rebound.text == projection.text && rebound.source.utf8.elementsEqual(second.source))
+        precondition(links(in: rebound).map(\.citation) == [citations[0].citation, citations[1].citation, replacement])
+        print("Live Preview rendered independent source links, guarded unknown markers and kept Markdown byte-for-byte")
     }
 
     private static func checkAIAnswerCitations() {

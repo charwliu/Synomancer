@@ -117,6 +117,77 @@ struct ReaderAINoteSourceBinding: Codable, Equatable, Sendable {
     }
 }
 
+/// Maps the saved byte ranges to the rendered markers in the same note snapshot.
+struct ReaderAINoteInlineCitations: Equatable {
+    static let scheme = "synomancer-note-citation"
+
+    struct Link: Equatable, Identifiable, Sendable {
+        let id: UUID
+        let source: ReaderAINoteSourceBinding.Key
+        let citation: ReaderSourceCitation
+
+        var url: URL { URL(string: "\(ReaderAINoteInlineCitations.scheme):\(id.uuidString)")! }
+        var label: String { "[\(source.number)]" }
+    }
+
+    struct Marker: Equatable {
+        let link: Link
+        let display: Range<Int>
+        let source: Range<Int>
+    }
+
+    let markers: [Marker]
+    private let targets: [URL: Marker]
+    private let answerRanges: [Range<Int>]
+
+    init(document: ReaderMarkdownDocument, revision: ReaderNoteRevision, answers: [ReaderAINoteAnswerBlock]) {
+        let bytes = Data(document.source.utf8)
+        let blocks = ReaderAINoteAnswerBlock.preserving(answers, from: revision.source, in: bytes)
+        answerRanges = blocks.map(\.noteBytes)
+        let verified = bytes == revision.source ? blocks.filter { $0.validates(in: bytes) } : blocks
+        let references = Dictionary(verified.flatMap { block in
+            block.references.map { reference in
+                let start = block.noteBytes.lowerBound
+                return ((start + reference.answerBytes.lowerBound)..<(start + reference.answerBytes.upperBound),
+                        (block.operation, reference))
+            }
+        }, uniquingKeysWith: { first, _ in first })
+        guard !references.isEmpty else {
+            markers = []
+            targets = [:]
+            return
+        }
+        markers = document.blocks.flatMap { block -> [Marker] in
+            ReaderAICitationReview.proseMarkers(in: block, document: document).compactMap { marker -> Marker? in
+                guard let raw = document.sourceRanges(in: marker.range), raw.count == 1,
+                      let source = Range(NSRange(raw[0]), in: document.source) else { return nil }
+                let utf8 = document.source.utf8
+                let lower = utf8.distance(from: utf8.startIndex, to: source.lowerBound)
+                let upper = utf8.distance(from: utf8.startIndex, to: source.upperBound)
+                guard let (operation, reference) = references[lower..<upper] else { return nil }
+                let key = ReaderAINoteSourceBinding.Key(operation: operation, number: reference.number)
+                guard let citation = revision.aiCitation(key), citation.source.isValid,
+                      citation.target.isValid, citation.target.belongs(to: citation.source),
+                      citation.target.digest == reference.target.digest, let display = Range(marker.range) else { return nil }
+                return Marker(link: Link(id: reference.id, source: key, citation: citation), display: display, source: raw[0])
+            }
+        }
+        targets = Dictionary(markers.map { ($0.link.url, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    func target(in run: ReaderMarkdownDocument.Run) -> Link? {
+        guard let url = run.link, let marker = targets[url], run.sourceRange == marker.source else { return nil }
+        return marker.link
+    }
+
+    func isAnswerMarker(_ link: ReaderNoteWikiLink.Match, in document: ReaderMarkdownDocument) -> Bool {
+        guard !answerRanges.isEmpty, let range = Range(link.source, in: document.source),
+              ReaderAICitationReview.isCitationMarker(String(document.source[range])),
+              let bytes = link.sourceBytes(in: document.source) else { return false }
+        return answerRanges.contains { $0.lowerBound <= bytes.lowerBound && bytes.upperBound <= $0.upperBound }
+    }
+}
+
 struct ReaderCitedBookEdition: Equatable, Sendable {
     enum Content: Equatable, Sendable {
         case original

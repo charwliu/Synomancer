@@ -71,6 +71,7 @@ struct ReaderMarkdownDocument {
     let blocks: [Block]
     let hasRenderedMath: Bool
     let revealedSource: NSRange?
+    private let aiCitations: ReaderAINoteInlineCitations?
 
     init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
          renderedMermaid: Set<Data>? = nil) {
@@ -101,14 +102,90 @@ struct ReaderMarkdownDocument {
         blocks = projection.1
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
         revealedSource = nil
+        aiCitations = nil
     }
 
-    private init(source: String, text: String, blocks: [Block], revealedSource: NSRange?) {
+    private init(source: String, text: String, blocks: [Block], revealedSource: NSRange?,
+                 aiCitations: ReaderAINoteInlineCitations? = nil) {
         self.source = source
         self.text = text
         self.blocks = blocks
         self.revealedSource = revealedSource
+        self.aiCitations = aiCitations
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
+    }
+
+    func projectingAICitations(from revision: ReaderNoteRevision?) -> Self {
+        guard let revision, let answers = revision.aiAnswerBlocks, !answers.isEmpty else { return self }
+        let citations = ReaderAINoteInlineCitations(document: self, revision: revision, answers: answers)
+        guard !citations.markers.isEmpty else {
+            return Self(source: source, text: text, blocks: blocks, revealedSource: revealedSource, aiCitations: citations)
+        }
+        var markers = citations.markers[...]
+        let original = text as NSString
+        var projected = ""
+        var copied = 0
+        var shift = 0
+        func copyText(upTo end: Int) {
+            projected += original.substring(with: NSRange(copied..<end))
+            copied = end
+        }
+        let newBlocks = blocks.map { block -> Block in
+            guard let first = markers.first, first.display.lowerBound < block.range.upperBound else {
+                return block.shiftingDisplay(by: shift)
+            }
+            let start = block.range.lowerBound + shift
+            let displayStart = block.displayRange.lowerBound + shift
+            let task = block.task.map {
+                TaskMarker(stateRange: $0.stateRange, displayOffset: $0.displayOffset + shift, state: $0.state)
+            }
+            let runs = block.runs.flatMap { run -> [Run] in
+                var parts: [Run] = []
+                var lower = run.range.lowerBound
+                func appendText(upTo end: Int) {
+                    guard lower < end else { return }
+                    parts.append(run.slice(lower..<end, shiftingDisplayBy: shift))
+                }
+                while let marker = markers.first, run.range.contains(marker.display.lowerBound) {
+                    appendText(upTo: marker.display.lowerBound)
+                    copyText(upTo: marker.display.lowerBound)
+                    let label = marker.link.label
+                    projected += label
+                    let labelStart = marker.display.lowerBound + shift
+                    let labelRange = labelStart..<(labelStart + label.utf16.count)
+                    parts.append(.init(range: labelRange, sourceRange: marker.source, exact: false,
+                                       style: run.style, link: marker.link.url, formula: nil, noteImage: nil))
+                    lower = marker.display.upperBound
+                    copied = lower
+                    shift += labelRange.count - marker.display.count
+                    markers.removeFirst()
+                }
+                appendText(upTo: run.range.upperBound)
+                return parts
+            }
+            return .init(range: start..<(block.range.upperBound + shift),
+                         displayRange: displayStart..<(block.displayRange.upperBound + shift),
+                         kind: block.kind, quoted: block.quoted, task: task, runs: runs,
+                         table: block.table, mermaid: block.mermaid, code: block.code, embed: block.embed)
+        }
+        copyText(upTo: original.length)
+        return Self(source: source, text: projected, blocks: newBlocks, revealedSource: revealedSource,
+                    aiCitations: citations)
+    }
+
+    func aiCitation(for run: Run) -> ReaderAINoteInlineCitations.Link? { aiCitations?.target(in: run) }
+
+    func aiCitation(at offset: Int, url: URL? = nil) -> ReaderAINoteInlineCitations.Link? {
+        guard let block = blocks.first(where: { $0.range.contains(offset) }),
+              let run = block.runs.first(where: { $0.range.contains(offset) }),
+              let target = aiCitation(for: run), url == nil || target.url == url else { return nil }
+        return target
+    }
+
+    func hasSameAICitations(as other: Self) -> Bool { aiCitations == other.aiCitations }
+
+    func previewWikiLinks() -> [ReaderNoteWikiLink.Match] {
+        ReaderNoteWikiLink.matches(in: self).filter { aiCitations?.isAnswerMarker($0, in: self) != true }
     }
 
     private static func projectEmbeds(_ embeds: [ReaderNoteEmbed], in document: Self) -> (String, [Block]) {
@@ -794,7 +871,7 @@ extension ReaderMarkdownDocument {
             rendered += display.substring(with: NSRange(block.displayRange))
             offset += block.displayRange.count
         }
-        return Self(source: source, text: rendered, blocks: projected, revealedSource: revealed)
+        return Self(source: source, text: rendered, blocks: projected, revealedSource: revealed, aiCitations: aiCitations)
     }
 
     func sourceSelection(for display: NSRange) -> NSRange? {
@@ -955,6 +1032,19 @@ extension ReaderMarkdownDocument {
         let tail = max(start, NSMaxRange(source) - 1)
         text.getLineStart(nil, end: nil, contentsEnd: &last, for: NSRange(location: tail, length: 0))
         return NSRange(first..<last)
+    }
+}
+
+private extension ReaderMarkdownDocument.Run {
+    func slice(_ display: Range<Int>, shiftingDisplayBy shift: Int) -> Self {
+        let source = sourceRange.map { source in
+            guard exact else { return source }
+            let start = source.lowerBound + display.lowerBound - range.lowerBound
+            return start..<(start + display.count)
+        }
+        let range = (display.lowerBound + shift)..<(display.upperBound + shift)
+        return .init(range: range, sourceRange: source, exact: exact, style: style, link: link,
+                     formula: formula, noteImage: noteImage)
     }
 }
 

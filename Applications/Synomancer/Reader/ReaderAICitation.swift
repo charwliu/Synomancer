@@ -206,6 +206,11 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
 
     static func marker(for number: Int) -> String { "[[S\(number)]]" }
 
+    static func isCitationMarker(_ text: String) -> Bool {
+        let range = NSRange(location: 0, length: text.utf16.count)
+        return references.firstMatch(in: text, range: range)?.range == range
+    }
+
     static func proseMarkers(in block: ReaderMarkdownDocument.Block, document: ReaderMarkdownDocument) -> [NSTextCheckingResult] {
         switch block.kind {
         case .header, .codeBlock: return []

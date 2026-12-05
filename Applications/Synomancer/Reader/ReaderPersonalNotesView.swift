@@ -1234,6 +1234,7 @@ private struct ReaderNoteEditor: View {
     @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationError: String?
+    @State private var openingCitation: ReaderSourceCitation?
     @State private var searchingSource: SourceSearchRequest?
     @State private var sourceSearch: ReaderNoteSourceSearch?
     @State private var sourceSearchError: String?
@@ -1766,8 +1767,11 @@ private struct ReaderNoteEditor: View {
     }
 
     private func openAnswerCitation(_ citation: ReaderSourceCitation) {
+        guard openingCitation == nil, let openSourceCitation else { return }
+        openingCitation = citation
         Task {
-            do { try await openSourceCitation?(citation) }
+            defer { openingCitation = nil }
+            do { try await openSourceCitation(citation) }
             catch { citationError = error.localizedDescription }
         }
     }
@@ -2036,6 +2040,11 @@ private struct ReaderNoteEditor: View {
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
                                      sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
                                      openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
+                                     aiCitationRevision: editing.base, openAICitation: { link, source in
+            guard editing.markdown.utf8.elementsEqual(source.utf8),
+                  editing.base.aiCitation(link.source) == link.citation else { return }
+            openAnswerCitation(link.citation)
+        },
                                      toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text
