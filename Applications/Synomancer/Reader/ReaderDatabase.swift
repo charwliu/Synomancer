@@ -476,9 +476,10 @@ final class ReaderDatabase {
         }
     }
 
-    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color) throws {
-        var fields = ["color": color.rawValue]
-        fields["note"] = note
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) throws {
+        var fields: [String: String] = [:]
+        if let note { fields["note"] = note }
+        if let color { fields["color"] = color.rawValue }
         try updateTextMarkFields(id, fields)
     }
 
@@ -493,6 +494,7 @@ final class ReaderDatabase {
         else { return }
         for (key, value) in updated { fields[key] = value }
         let value = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+        guard !ReaderCloudMerge.equivalent(previous, value) else { return }
         try writePayload(value, kind: .textMark, id: id)
         try recordChange(.textMark, id: id)
     }
@@ -1319,8 +1321,11 @@ final class ReaderDatabase {
                             || (kind == .pdfMark && supersedesPDFAnnotationVersion(change.version, local.version)) {
                     try recordChange(kind, id: id, after: change.version)
                 }
+                // A replay can produce the same copy ID after a user has removed that copy.
                 if let conflict = merged.conflict,
-                   try recordPayload(table: "reader_records", kind: conflict.kind, id: conflict.id) == nil {
+                   try recordPayload(table: "reader_records", kind: conflict.kind, id: conflict.id) == nil,
+                   try pendingVersion(kind: conflict.kind, id: conflict.id) == nil,
+                   try cloudVersion(kind: conflict.kind, id: conflict.id) == nil {
                     try writePayload(conflict.payload, kind: conflict.kind, id: conflict.id)
                     try recordChange(conflict.kind, id: conflict.id)
                 }

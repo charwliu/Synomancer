@@ -207,6 +207,7 @@ struct ReaderLibraryTests {
         }
         try checkSyncJournal(temporary.appending(path: "sync.sqlite"))
         try checkCloudMerge(temporary.appending(path: "merge.sqlite"), book: one, other: two, collection: collection)
+        try await checkEbookMarkConflicts(temporary.appending(path: "Ebook Annotation Conflicts"))
         try checkReadingPositionCompatibility(temporary.appending(path: "position-locator.sqlite"), id: one.id)
         try checkTextAnchorCompatibility(temporary.appending(path: "locator.sqlite"), book: one)
         try await checkCloudDownload(temporary.appending(path: "PeerLibrary"), source: first,
@@ -5603,7 +5604,7 @@ struct ReaderLibraryTests {
         _ = try await receiver.applyCloudCatalogPage([.init(change: create, systemFields: Data([1]))], account: "spine", checkpoint: Data([1]))
         let received = try await receiver.textMarks(for: imported.id)
         precondition(received == [mark])
-        try await receiver.updateTextMark(mark.id, note: "Edited on the receiving device", color: .blue)
+        try await receiver.updateTextMark(mark.id, in: imported.generation, note: "Edited on the receiving device", color: .blue)
         let edit = try await receiver.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
         _ = try await receiver.prepareCloudUpload(for: edit)
         try await receiver.acknowledgeCloudChange(edit, systemFields: Data([2]))
@@ -10732,6 +10733,111 @@ struct ReaderLibraryTests {
         precondition(members.isEmpty)
         let membershipChanges = try reopened.pendingChanges(limit: 20).filter { $0.kind == .membership }
         precondition(membershipChanges.count == 1 && membershipChanges.first?.payload == nil)
+    }
+
+    private static func checkEbookMarkConflicts(_ root: URL) async throws {
+        let file = try makeEPUB(in: root, name: "Concurrent Highlights")
+        let mac = ReaderLibrary(root: root.appending(path: "Mac"))
+        let ipad = ReaderLibrary(root: root.appending(path: "iPad"))
+        let book = try await mac.importBook(from: file)
+        let anchor = ReaderLocation(selector: "epubcfi(/6/2!/4/2:4)", resource: "chapter.xhtml",
+                                    publicationRevision: book.id, quote: "Concurrent highlight")
+        let mark = ReaderTextMark(bookID: book.id, location: anchor, color: .yellow, note: "Original note")
+        try await mac.saveTextMark(mark)
+
+        func acceptOnServer(_ change: ReaderPendingChange, from library: ReaderLibrary, tag: UInt8) async throws
+            -> ReaderRemoteRecord {
+            let systemFields = Data([tag])
+            let upload = try await library.prepareCloudUpload(for: change)
+            precondition(upload != nil)
+            try await library.acknowledgeCloudChange(change, systemFields: systemFields)
+            return ReaderRemoteRecord(change: change, systemFields: systemFields)
+        }
+
+        func pendingMark(_ library: ReaderLibrary, id: String) async throws -> ReaderPendingChange {
+            let pending = try await library.pendingCloudChanges()
+            guard let change = pending.first(where: { $0.kind == .textMark && $0.id == id }) else {
+                preconditionFailure("Missing text mark change")
+            }
+            return change
+        }
+
+        var initial: [ReaderRemoteRecord] = []
+        for change in try await mac.pendingCloudChanges() {
+            initial.append(try await acceptOnServer(change, from: mac, tag: 1))
+        }
+        _ = try await ipad.applyCloudCatalogPage(initial, account: "marks", checkpoint: Data([1]))
+
+        try await ipad.updateTextMark(mark.id, in: book.generation, note: "New text from iPad")
+        let renamed = try await acceptOnServer(pendingMark(ipad, id: mark.id), from: ipad, tag: 2)
+        _ = try await mac.applyCloudCatalogPage([renamed], account: "marks", checkpoint: Data([2]))
+        try await mac.updateTextMark(mark.id, in: book.generation, color: .pink)
+        let colorOnly = try await mac.textMarks(for: book.generation)
+        precondition(colorOnly.count == 1 && colorOnly[0].note == "New text from iPad" && colorOnly[0].color == .pink)
+        let colored = try await acceptOnServer(pendingMark(mac, id: mark.id), from: mac, tag: 3)
+        _ = try await ipad.applyCloudCatalogPage([colored], account: "marks", checkpoint: Data([3]))
+        try await ipad.updateTextMark(mark.id, in: book.generation, note: "New text from iPad")
+        let unchanged = try await ipad.pendingCloudChanges()
+        precondition(unchanged.isEmpty)
+
+        try await mac.updateTextMark(mark.id, in: book.generation, note: "Mac offline edit")
+        try await ipad.updateTextMark(mark.id, in: book.generation, note: "iPad offline edit")
+        let macChange = try await pendingMark(mac, id: mark.id)
+        let ipadChange = try await pendingMark(ipad, id: mark.id)
+        let macRecord = ReaderRemoteRecord(change: macChange, systemFields: Data([4]))
+        let ipadRecord = ReaderRemoteRecord(change: ipadChange, systemFields: Data([5]))
+        _ = try await mac.applyCloudCatalogPage([ipadRecord], account: "marks", checkpoint: Data([4]))
+        try await ipad.resolveCloudConflict(macRecord)
+        _ = try await mac.applyCloudCatalogPage([ipadRecord], account: "marks", checkpoint: Data([5]))
+        let macNotes = try await mac.textMarks(for: book.generation).sorted { $0.id < $1.id }
+        let ipadNotes = try await ipad.textMarks(for: book.generation).sorted { $0.id < $1.id }
+        precondition(macNotes == ipadNotes && macNotes.count == 2)
+        precondition(Set(macNotes.map(\.note)) == ["Mac offline edit", "iPad offline edit"])
+        precondition(macNotes.allSatisfy { $0.location == anchor && $0.color == .pink })
+
+        try checkDeletedEbookConflictReplay(root, book: book, mark: mark, acknowledged: false)
+        try checkDeletedEbookConflictReplay(root, book: book, mark: mark, acknowledged: true)
+        print("Field-specific ebook edits preserved synced text and color; both offline notes converged without reviving a deleted copy")
+    }
+
+    private static func checkDeletedEbookConflictReplay(_ root: URL, book: ReaderBook, mark: ReaderTextMark,
+                                                       acknowledged: Bool) throws {
+        let url = root.appending(path: acknowledged ? "Confirmed Deletion.sqlite" : "Offline Deletion.sqlite")
+        let database = try ReaderDatabase(url: url)
+        let baseline = try [
+            remote(book, kind: .book, id: book.id, version: "book"),
+            remote(mark, kind: .textMark, id: mark.id, version: "initial"),
+        ]
+        try database.stageRemote(baseline)
+        _ = try database.advanceCloudCheckpoint(account: "marks", checkpoint: Data([1]))
+        try database.transaction {
+            try database.updateTextMark(mark.id, note: "Local edition", color: nil)
+        }
+        // Both incoming operations sort below the pending UUID, so the same local edit
+        // remains on the original ID through the intervening remote version.
+        var remoteMark = mark
+        remoteMark.note = "First remote edit"
+        let first = try remote(remoteMark, kind: .textMark, id: mark.id, version: "!")
+        try database.resolveServerConflict(first)
+        let conflicted = try database.read(.textMark, as: ReaderTextMark.self)
+        guard let copy = conflicted.first(where: { $0.id != mark.id && $0.note == remoteMark.note }) else {
+            preconditionFailure("Missing the original conflict copy")
+        }
+        try database.transaction { try database.remove(.textMark, id: copy.id) }
+        let deletion = try database.pendingChanges(limit: 10).first { $0.id == copy.id }!
+        precondition(deletion.payload == nil)
+        if acknowledged {
+            _ = try database.prepareCloudUpload(for: deletion)
+            try database.acknowledge(deletion, systemFields: Data([2]))
+        }
+
+        remoteMark.note = "Next remote edit"
+        try database.resolveServerConflict(remote(remoteMark, kind: .textMark, id: mark.id, version: "#"))
+        try database.resolveServerConflict(first)
+        let remaining = try database.read(.textMark, as: ReaderTextMark.self)
+        precondition(Set(remaining.map(\.note)) == ["Local edition", "Next remote edit"])
+        let pendingCopy = try database.pendingChanges(limit: 10).first { $0.id == copy.id }
+        precondition(pendingCopy == (acknowledged ? nil : deletion))
     }
 
     private static func checkManualReadingStatusSync(root: URL, source: URL) async throws {

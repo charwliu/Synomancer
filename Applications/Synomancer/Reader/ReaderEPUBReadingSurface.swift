@@ -370,7 +370,7 @@ struct ReaderEPUBReadingSurface: View {
             ForEach(ReaderTextMark.Color.allCases) { color in
                 Button {
                     if let mark {
-                        if color != mark.color { session.changeHighlightColor(color, id: mark.id) }
+                        if color != mark.color { session.updateTextMark(mark.id, note: nil, color: color) }
                         hideSelectionActions()
                     } else { highlightSelection(color) }
                 } label: {

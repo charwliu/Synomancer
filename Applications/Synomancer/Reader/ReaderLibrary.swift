@@ -2028,10 +2028,16 @@ actor ReaderLibrary {
         }
     }
 
-    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color) throws {
+    func updateTextMark(_ id: String, in scope: ReaderBookGeneration, note: String? = nil,
+                        color: ReaderTextMark.Color? = nil) throws {
         if let note, note.utf8.count > 32 * 1024 { throw ReaderFailure.invalidCloudData }
         let database = try store()
         try database.transaction {
+            guard try canDownload(scope) else { throw ReaderFailure.missingBook }
+            guard let mark = try database.read(.textMark, id: id, as: ReaderTextMark.self) else { return }
+            guard mark.bookID == scope.bookID, (mark.libraryGeneration ?? 0) == scope.number else {
+                throw ReaderFailure.missingBook
+            }
             try database.updateTextMark(id, note: note, color: color)
         }
     }

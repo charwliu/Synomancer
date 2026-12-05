@@ -78,7 +78,8 @@ protocol ReaderReflowSession: AnyObject {
     func openSearchHit(_ hit: ReaderSearchHit)
     func reloadMarks() async
     func addTextMark(color: ReaderTextMark.Color)
-    func saveTextMark(_ mark: ReaderTextMark, existing: Bool)
+    func saveTextMark(_ mark: ReaderTextMark)
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?)
     func removeTextMark(_ mark: ReaderTextMark)
     func relocateTextMark(_ mark: ReaderTextMark)
     func selectionText(_ selector: String) async -> String?

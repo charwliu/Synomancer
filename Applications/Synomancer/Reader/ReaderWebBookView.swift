@@ -428,9 +428,13 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             TextField("Note", text: $noteText)
             Button("Cancel", role: .cancel) {}
             Button("Save") {
-                if var mark = noteTarget {
-                    mark.note = String(noteText.prefix(4_000))
-                    session.saveTextMark(mark, existing: editingExistingNote)
+                guard var mark = noteTarget else { return }
+                let note = String(noteText.prefix(4_000))
+                if editingExistingNote {
+                    if noteText != mark.note { session.updateTextMark(mark.id, note: note, color: nil) }
+                } else {
+                    mark.note = note
+                    session.saveTextMark(mark)
                 }
             }
         }
@@ -638,9 +642,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                         Menu("Highlight Color") {
                             ForEach(ReaderTextMark.Color.allCases) { color in
                                 Button(color.name) {
-                                    var changed = mark
-                                    changed.color = color
-                                    session.saveTextMark(changed, existing: true)
+                                    session.updateTextMark(mark.id, note: nil, color: color)
                                 }
                             }
                         }
@@ -1246,20 +1248,19 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
 
     func addTextMark(color: ReaderTextMark.Color) {
         guard let book, let selectedLocation else { return }
-        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color), existing: false)
+        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color))
     }
 
-    func saveTextMark(_ mark: ReaderTextMark, existing: Bool) {
+    func saveTextMark(_ mark: ReaderTextMark) {
         guard let book, book.id == mark.bookID else { return }
         var scoped = mark
         scoped.libraryGeneration = book.libraryGeneration
-        updateTextMarks {
-            if existing {
-                try await self.library.updateTextMark(mark.id, note: mark.note, color: mark.color)
-            } else {
-                try await self.library.saveTextMark(scoped)
-            }
-        }
+        updateTextMarks { try await self.library.saveTextMark(scoped) }
+    }
+
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) {
+        guard let scope = book?.generation else { return }
+        updateTextMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color) }
     }
 
     func removeTextMark(_ mark: ReaderTextMark) {

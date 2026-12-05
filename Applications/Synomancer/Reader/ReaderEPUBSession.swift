@@ -1775,24 +1775,22 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func addTextMark(color: ReaderTextMark.Color) {
         guard let book, let selectedLocation else { return }
-        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color), existing: false)
+        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color))
     }
 
-    func saveTextMark(_ mark: ReaderTextMark, existing: Bool) {
+    func saveTextMark(_ mark: ReaderTextMark) {
         guard let book, book.id == mark.bookID else { return }
         var scoped = mark
         scoped.libraryGeneration = book.libraryGeneration
-        updateMarks {
-            if existing { try await self.library.updateTextMark(mark.id, note: mark.note, color: mark.color) }
-            else { try await self.library.saveTextMark(scoped) }
-        }
+        updateMarks { try await self.library.saveTextMark(scoped) }
+    }
+
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) {
+        guard let scope = book?.generation else { return }
+        updateMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color) }
     }
 
     #if os(macOS)
-    func changeHighlightColor(_ color: ReaderTextMark.Color, id: String) {
-        updateMarks { try await self.library.updateTextMark(id, note: nil, color: color) }
-    }
-
     private func highlightSelection(_ mark: ReaderTextMark) async throws -> (ReaderEPUBChapter, ReaderEPUBSpineSelection.Resolved)? {
         let session = sessionID
         guard let book, mark.bookID == book.id, let section = section(for: mark.location) else { return nil }
