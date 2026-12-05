@@ -213,6 +213,7 @@ struct ReaderEPUBReadingSurface: View {
         let continuous = crop != nil
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
         page.selection = session.selectionRange(in: layout)
+        page.highlights = session.displayedHighlights(in: layout)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
             page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } }
@@ -220,9 +221,8 @@ struct ReaderEPUBReadingSurface: View {
         }
         if layout === session.layout {
             page.rubyMatch = session.rubySearchMatch
-            page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
-        } else { page.highlights = session.highlights(in: layout.chapter) }
+        }
         page.onTextHit = { hit, point in
             if continuous { session.interactWithContinuousPage(layout, index: index) }
             session.tap(hit, on: layout, point: point)
@@ -294,7 +294,7 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func reportReadingViewport() {
-        guard acceptsArrows, magnification == nil, !userScrolling, let layout = session.layout else { return }
+        guard acceptsArrows || session.readOnly, magnification == nil, !userScrolling, let layout = session.layout else { return }
         let address = pageAddress(in: layout, index: session.pageIndex)
         guard let frame = pageFrames[address] else { return }
         var visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
@@ -988,7 +988,7 @@ struct ReaderEPUBReadingSurface: View {
                 ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
             return Sheet(placement: page, origin: origin, selection: isCurrent ? session.selection : nil,
-                         highlights: isCurrent ? session.highlights : session.highlights(in: page.layout.chapter),
+                         highlights: session.displayedHighlights(in: page.layout),
                          rubyMatch: isCurrent ? session.rubySearchMatch : nil)
         }
         #if os(iOS)

@@ -398,7 +398,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             }
             let offset = character.lowerBound
             let selected = page.selection?.contains(offset) == true
-            let ids = page.highlights.filter { $0.range.contains(offset) }.map(\.markID)
+            let ids = page.highlights.filter { $0.range.contains(offset) }.compactMap(\.markID)
             if selected || !ids.isEmpty {
                 if page.onShowContextActions?(selected, ids, event.locationInWindow, nil) == true { return nil }
             } else if let word = page.dictionaryWord(at: point, character: character),

@@ -8,12 +8,40 @@ import Foundation
 import ImageIO
 import PDFKit
 import SQLite3
+import SwiftUI
 import Synchronization
 import WebKit
 
 #if READER_LIBRARY_TESTS
 enum ReaderCloudSession {
     static let catalogZone = CKRecordZone.ID(zoneName: "SyntheticReaderCatalog")
+}
+
+@MainActor
+final class ReaderCloudController {
+    static let shared = ReaderCloudController()
+    func requestSync() {}
+}
+
+// The session tests control the viewport reports directly.
+struct ReaderEPUBReadingSurface: View {
+    let session: ReaderEPUBSession
+    let acceptsArrows: Bool
+    let pageMode: Bool
+
+    var body: some View { EmptyView() }
+}
+
+@MainActor
+final class SpeechSynthesizer {
+    static let shared = SpeechSynthesizer()
+
+    func read(_ stream: SpeechReadingStream, for owner: UUID,
+              onEmpty: @escaping () -> Void, onInterrupted: @escaping () -> Void) throws {
+        preconditionFailure("The native navigation tests do not start speech")
+    }
+
+    func stopReading(for owner: UUID) {}
 }
 #endif
 
@@ -6964,6 +6992,7 @@ struct ReaderLibraryTests {
         _ = try await receiver.importBook(from: file)
         var anchor = picked.location
         anchor.publicationRevision = imported.id
+        try await checkNativeEPUBCitation(in: file, library: publisher, book: imported, anchor: anchor, text: original)
         let mark = ReaderTextMark(bookID: imported.id, location: anchor, color: .yellow, note: "Original")
         try await publisher.saveTextMark(mark)
         let create = try await publisher.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
@@ -6987,6 +7016,71 @@ struct ReaderLibraryTests {
         let remaining = try await receiver.textMarks(for: imported.id)
         precondition(remaining.isEmpty)
         print("Native EPUB cross-spine anchors, full excerpt validation, single-record edits and deletion passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBCitation(in file: URL, library: ReaderLibrary, book: ReaderBook,
+                                                anchor: ReaderLocation, text: String) async throws {
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        var navigationWrites = 0
+        var locationEvents = 0
+        session.setViewport(.init(width: 600, height: 650))
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(), location: { _, _, reading in
+            locationEvents += 1
+            if reading { navigationWrites += 1 }
+        }, restored: nil, external: { _ in })
+        defer { session.stop() }
+        guard let initial = session.layout else { throw ReaderFailure.storage("The EPUB test viewport did not open.") }
+        let before = session.presentation
+        let initialEvents = locationEvents
+        let target = ReaderAICitationTarget(label: "Cross-chapter citation", anchor: .reflow(anchor), text: text)
+        let opening = Task { await session.openAICitation(target) }
+        for _ in 0..<200 where session.presentation == before {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let current = session.presentation
+        precondition(current != before && locationEvents == initialEvents)
+        let layout = session.layout!
+        let page = layout.pages[session.pageIndex]
+        let pageBounds = CGRect(origin: .zero, size: page.size)
+        session.showReadingViewport(pageBounds, for: before)
+        session.showReadingViewport(.zero, for: current)
+        precondition(!session.canGoBack && session.displayedHighlights(in: layout).isEmpty)
+
+        session.showReadingViewport(pageBounds, for: current)
+        for _ in 0..<200 where locationEvents == initialEvents {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        if locationEvents == initialEvents { opening.cancel() }
+        let opened = await opening.value
+        let visible = session.displayedHighlights(in: layout)
+        precondition(opened && session.canGoBack && locationEvents == initialEvents + 1 && navigationWrites == 0)
+        precondition(visible.count == 1 && visible.first?.markID == nil)
+        precondition(!session.hasCompletedSelection && session.selectedLocation == nil)
+        precondition(visible.first?.range.lowerBound == session.readingOffset)
+
+        let preview = try await session.previewPageTurn(right: true)
+        precondition(preview?.layout.chapter.spineIndex == 2)
+        precondition(session.commitPageTurn(preview!))
+        let next = session.displayedHighlights(in: session.layout!)
+        precondition(next.count == 1 && next.first?.range == 0..<session.layout!.chapter.text.length)
+        precondition(navigationWrites == 1 && session.displayedHighlights(in: initial).count == 1)
+
+        let previous = session.presentation
+        let canceledEvents = locationEvents
+        let canceled = Task { await session.openAICitation(target) }
+        for _ in 0..<200 where session.presentation == previous {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(session.presentation != previous)
+        let abandoned = session.presentation
+        session.deactivate()
+        session.showReadingViewport(pageBounds, for: abandoned)
+        let canceledResult = await canceled.value
+        precondition(!canceledResult && locationEvents == canceledEvents)
+        precondition(session.displayedHighlights(in: session.layout!).isEmpty)
+        print("Native EPUB citation waited for the current viewport, preserved cross-chapter highlighting through a page turn, and ignored a canceled report")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {

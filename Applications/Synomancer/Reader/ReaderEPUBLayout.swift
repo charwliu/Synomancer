@@ -96,7 +96,7 @@ final class ReaderEPUBLayout {
     }
 
     struct Highlight {
-        let markID: String
+        let markID: String?
         let range: Range<Int>
         let color: ReaderTextMark.Color
     }

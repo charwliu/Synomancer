@@ -136,10 +136,15 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
     var body: some View {
         session.readingSurface(acceptsArrows: verified, pageMode: true)
             .opacity(verified ? 1 : 0)
+            .allowsHitTesting(verified)
             .accessibilityHidden(!verified)
             .overlay {
                 if let error = session.error {
                     ContentUnavailableView("Could Not Open Citation", systemImage: "book.closed", description: Text(error))
+                } else if verified {
+                    ReaderPageEdgeControls(rightToLeft: session.progress?.rightToLeft ?? false,
+                                           canGoToPrevious: session.canGoToPreviousPage, canGoToNext: session.canGoToNextPage,
+                                           turnRight: session.turnFromEdge)
                 } else if validationFailed {
                     ContentUnavailableView("Could Not Open Citation", systemImage: "book.closed",
                                            description: Text(ReaderAINoteCitationError.passageUnavailable.localizedDescription))
@@ -148,6 +153,7 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
                 }
             }
             .task {
+                session.acceptsPageArrows = false
                 guard let location = presentation.reference.target.reflowLocation else { return }
                 let source = presentation.edition
                 let derived: ReaderDerivedEPUB?
