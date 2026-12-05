@@ -118,6 +118,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private let readingLease: ReaderReadingLease?
     let readOnly: Bool
     private var package: (any ReaderReflowPublication)?
+    @ObservationIgnored private var chapterLoader: ReaderEPUBChapterLoader?
     private var book: ReaderBook?
     private var revision = ""
     private var chapter: ReaderEPUBChapter?
@@ -272,6 +273,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             try Task.checkCancellation()
             guard id == sessionID else { return }
             self.package = package
+            let loader = ReaderEPUBChapterLoader { [readingLease] index in
+                try await Self.readChapter(index, package, lease: readingLease)
+            }
+            chapterLoader = loader
             continuousSpine = .init(linear: package.spine.indices.filter { package.spine[$0].isLinear })
             for index in package.spine.indices {
                 let item = package.spine[index]
@@ -282,9 +287,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
             installNavigation(navigation)
             let position = initialPosition ?? book.location
             let index = openingSection(position, package: package)
-            let chapter = try await Self.readChapter(index, package, lease: readingLease)
+            let chapter = try await loader.chapter(at: index)
             if let partner = spreadPlan(for: chapter)?.sections.first(where: { $0 != index }) {
-                let loaded = try? await Self.readChapter(partner, package, lease: readingLease)
+                let loaded = try? await loader.chapter(at: partner)
                 try Task.checkCancellation()
                 guard id == sessionID else { return }
                 companionChapter = loaded
@@ -334,7 +339,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 if !readOnly { Task { await reloadMarks() } }
             }
             publish(reading: false, notifyingLocation: pendingJumpOrigin == nil)
-            if spread == nil { loadCompanionIfNeeded(plan, for: address.section, package: package) }
+            if spread == nil { loadCompanionIfNeeded(plan, for: address.section) }
         } catch {
             cancelPositionRestoration()
             self.error = error.localizedDescription
@@ -352,6 +357,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func stop() {
         stopReading()
         cancelNavigation()
+        chapterLoader?.close()
+        chapterLoader = nil
         textIndex.stop()
         sessionID = UUID()
         companionTask?.cancel()
@@ -432,12 +439,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return (try ReaderEPUBLayout(package: package, chapter: chapter, configuration: settings, imageDimensions: imageDimensions), nil)
     }
 
-    private func loadCompanionIfNeeded(_ plan: ReaderEPUBSpread?, for section: Int, package: any ReaderReflowPublication) {
-        guard let partner = plan?.sections.first(where: { $0 != section }), retainedChapter(for: partner) == nil else { return }
+    private func loadCompanionIfNeeded(_ plan: ReaderEPUBSpread?, for section: Int) {
+        guard let loader = chapterLoader, let partner = plan?.sections.first(where: { $0 != section }),
+              retainedChapter(for: partner) == nil else { return }
         companionTask?.cancel()
         let id = sessionID
-        companionTask = Task { [weak self, readingLease] in
-            guard let chapter = try? await Self.readChapter(partner, package, lease: readingLease), !Task.isCancelled,
+        companionTask = Task { [weak self] in
+            guard let chapter = try? await loader.chapter(at: partner), !Task.isCancelled,
                   let self, id == self.sessionID, self.address?.section == section else { return }
             self.companionChapter = chapter
             self.rebuild()
@@ -488,7 +496,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func updateContinuousLayouts(_ current: ReaderEPUBLayout) {
-        guard appearance.flow == .scrolled, let package, let continuousSpine,
+        guard appearance.flow == .scrolled, let package, let loader = chapterLoader, let continuousSpine,
               !current.chapter.isFixedPage || continuousWritingMode != nil else {
             clearContinuousLayouts()
             return
@@ -512,7 +520,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let id = sessionID
         for index in wanted where continuousCache[index] == nil && continuousLoads[index] == nil {
             continuousLoads[index] = Task { [weak self, readingLease] in
-                let chapter = try? await Self.readChapter(index, package, lease: readingLease)
+                let chapter = try? await loader.chapter(at: index)
                 let images = chapter.map(ReaderEPUBLayout.reflowImages(in:)) ?? []
                 let dimensions = (try? await Self.readImageDimensions(images, in: package, lease: readingLease)) ?? [:]
                 guard !Task.isCancelled, let self, id == sessionID, continuousConfiguration == configuration,
@@ -636,8 +644,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             companionChapter = preview.spread?.layouts.first(where: { $0.key != section })?.value.chapter
             zoomFocus = nil
             install(preview.layout, spread: preview.spread, at: Address(section: section, offset: preview.offset))
-            if preview.spread == nil, let package {
-                loadCompanionIfNeeded(spreadPlan(for: preview.layout.chapter), for: section, package: package)
+            if preview.spread == nil {
+                loadCompanionIfNeeded(spreadPlan(for: preview.layout.chapter), for: section)
             }
             publish(reading: true)
         }
@@ -741,7 +749,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if preservingSelection, chapter.isFixedPage { throw CancellationError() }
         let desired = spreadPlan(for: chapter)
         if let partner = desired?.sections.first(where: { $0 != chapter.spineIndex }), retainedChapter(for: partner) == nil {
-            let loaded = try? await Self.readChapter(partner, package, lease: readingLease)
+            let loaded = try? await self.chapter(for: partner)
             try Task.checkCancellation()
             guard navigationID == token, restoration == nil || restoration == restorationID else { throw CancellationError() }
             companionChapter = loaded
@@ -774,7 +782,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         zoomFocus = nil
         install(next, spread: spread, at: resolved, turnRight: right)
         if case .search(.ruby(let match))? = text { rubySearchMatch = match }
-        if spread == nil { loadCompanionIfNeeded(currentPlan, for: resolved.section, package: package) }
+        if spread == nil { loadCompanionIfNeeded(currentPlan, for: resolved.section) }
         publish(reading: reading, notifyingLocation: restoration == nil)
         return resolved
     }
@@ -1078,8 +1086,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func chapter(for index: Int) async throws -> ReaderEPUBChapter {
         if let chapter = retainedChapter(for: index) { return chapter }
-        guard let package else { throw CancellationError() }
-        return try await Self.readChapter(index, package, lease: readingLease)
+        guard let chapterLoader else { throw CancellationError() }
+        return try await chapterLoader.chapter(at: index)
     }
 
     private func retainedChapter(for index: Int) -> ReaderEPUBChapter? {
@@ -1716,10 +1724,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func startNarration(from start: SpeechReadingStream.Position, to end: SpeechReadingStream.Position?,
                                 in chapter: ReaderEPUBChapter) {
-        guard let package else { return }
+        guard let package, let chapterLoader else { return }
         speechError = nil
-        let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter) { [readingLease] index in
-            try await Self.readChapter(index, package, lease: readingLease)
+        let source = ReaderEPUBSpeech(start: start, end: end, publication: package, currentChapter: chapter) { index in
+            try await chapterLoader.chapter(at: index)
         }
         do {
             try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onEmpty: { [weak self] in

@@ -5865,6 +5865,7 @@ struct ReaderLibraryTests {
         let publication = try ReaderEPUBPackage(file: url)
         let first = try publication.chapter(at: 0)
         let second = try publication.chapter(at: 1)
+        try await checkSharedChapterReads(second)
         let offset = (first.text.string as NSString).range(of: "二").location
         let start = SpeechReadingStream.Position(section: 0, offset: offset)
         let end = SpeechReadingStream.Position(section: 1, offset: 3)
@@ -5936,6 +5937,126 @@ struct ReaderLibraryTests {
         precondition(fromHit?.text == "岸。")
         try await checkNarrationViewport(file: url, root: root)
         print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
+    }
+
+    @MainActor
+    private static func checkSharedChapterReads(_ chapter: ReaderEPUBChapter) async throws {
+        typealias ChapterResult = Result<ReaderEPUBChapter, any Error>
+        enum ReadError: Error { case unavailable }
+
+        @MainActor final class Source {
+            var next = 0
+            var requested: [Int: CheckedContinuation<ReaderEPUBChapter, any Error>] = [:]
+            var cancelled: [Int: Bool] = [:]
+
+            func read(_ section: Int) async throws -> ReaderEPUBChapter {
+                let id = next
+                next += 1
+                defer { cancelled[id] = Task.isCancelled }
+                return try await withCheckedThrowingContinuation { requested[id] = $0 }
+            }
+
+            func deliver(_ result: ChapterResult, to id: Int) {
+                requested.removeValue(forKey: id)!.resume(with: result)
+            }
+        }
+
+        let section = chapter.spineIndex
+        let source = Source()
+        var replies: [Int: ChapterResult] = [:]
+        func request(_ loader: ReaderEPUBChapterLoader, _ id: Int) -> Task<Void, Never> {
+            Task { @MainActor in
+                do { replies[id] = .success(try await loader.chapter(at: section)) }
+                catch { replies[id] = .failure(error) }
+            }
+        }
+        func awaitEvent(_ description: String, _ ready: () -> Bool) async throws {
+            for _ in 0..<300 {
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            preconditionFailure("Timed out waiting for " + description)
+        }
+        func assertCancelled(_ id: Int) {
+            guard case .failure(is CancellationError)? = replies[id] else {
+                preconditionFailure("Request \(id) was not cancelled")
+            }
+        }
+
+        let shared = ReaderEPUBChapterLoader(read: source.read)
+        let first = request(shared, 0)
+        _ = request(shared, 1)
+        try await awaitEvent("both waiters on the same chapter") {
+            shared.pendingRead(in: section)?.waiters == 2 && source.requested[0] != nil
+        }
+        first.cancel()
+        first.cancel()
+        try await awaitEvent("the cancelled waiter") { replies[0] != nil }
+        assertCancelled(0)
+        precondition(shared.pendingRead(in: section)?.waiters == 1 && source.next == 1)
+        source.deliver(.success(chapter), to: 0)
+        try await awaitEvent("the surviving waiter") { replies[1] != nil }
+        let cached = try await shared.chapter(at: section)
+        let survivor = try replies[1]!.get()
+        precondition(survivor.text.string == chapter.text.string && cached.spineIndex == section)
+        precondition(source.next == 1 && source.cancelled[0] == false && shared.finishedReads == 1)
+        shared.close()
+        do {
+            _ = try await shared.chapter(at: section)
+            preconditionFailure("A cached chapter survived closing its revision")
+        } catch is CancellationError {}
+
+        let oldResults: [ChapterResult] = [.success(chapter), .failure(ReadError.unavailable), .failure(CancellationError())]
+        let deliveryOrders = oldResults.flatMap { [($0, true), ($0, false)] }
+        for (round, delivery) in deliveryOrders.enumerated() {
+            let (result, oldFirst) = delivery
+            let loader = ReaderEPUBChapterLoader(read: source.read)
+            let oldRead = source.next, oldWaiter = 2 + 2 * round
+            let abandoned = request(loader, oldWaiter)
+            try await awaitEvent("the old chapter load") { source.requested[oldRead] != nil }
+            let oldID = loader.pendingRead(in: section)!.id
+            abandoned.cancel()
+            try await awaitEvent("cancelling the last old waiter") { replies[oldWaiter] != nil }
+            assertCancelled(oldWaiter)
+            precondition(loader.pendingRead(in: section) == nil)
+
+            _ = request(loader, oldWaiter + 1)
+            try await awaitEvent("a fresh read for the same chapter") { source.requested[oldRead + 1] != nil }
+            let newID = loader.pendingRead(in: section)!.id
+            precondition(newID != oldID)
+            if oldFirst {
+                source.deliver(result, to: oldRead)
+                try await awaitEvent("the stale completion reaching the loader") { loader.finishedReads == 1 }
+                precondition(loader.pendingRead(in: section)?.id == newID)
+                precondition(loader.pendingRead(in: section)?.waiters == 1 && replies[oldWaiter + 1] == nil)
+            }
+
+            source.deliver(.success(chapter), to: oldRead + 1)
+            try await awaitEvent("the replacement chapter delivered without another read") { replies[oldWaiter + 1] != nil }
+            let replacement = try replies[oldWaiter + 1]!.get()
+            if !oldFirst {
+                source.deliver(result, to: oldRead)
+                try await awaitEvent("the stale completion after publication") { loader.finishedReads == 2 }
+            }
+            let cached = try await loader.chapter(at: section)
+            precondition(replacement.text.string == chapter.text.string && source.next == oldRead + 2)
+            precondition(cached.text.string == chapter.text.string && loader.pendingRead(in: section) == nil)
+            precondition(source.cancelled[oldRead] == true && source.cancelled[oldRead + 1] == false && loader.finishedReads == 2)
+            loader.close()
+        }
+
+        let closing = ReaderEPUBChapterLoader(read: source.read)
+        let closingRead = source.next
+        let closingWaiter = 2 + 2 * deliveryOrders.count
+        _ = request(closing, closingWaiter)
+        try await awaitEvent("a pending read for a closing revision") { source.requested[closingRead] != nil }
+        closing.close()
+        try await awaitEvent("closing the revision cancels its waiter") { replies[closingWaiter] != nil }
+        assertCancelled(closingWaiter)
+        source.deliver(.success(chapter), to: closingRead)
+        try await awaitEvent("the closed revision receives a late result") { closing.finishedReads == 1 }
+        precondition(closing.pendingRead(in: section) == nil && source.cancelled[closingRead] == true)
+        print("Native chapter loading shared one read, preserved the surviving waiter, and ignored old success, failure and cancellation after replacement")
     }
 
     @MainActor

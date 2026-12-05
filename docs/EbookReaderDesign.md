@@ -158,6 +158,8 @@ PDF 按活动视口内的可见页及裁剪区域确定朗读起点。跨页或�
 
 系统取消暂停中的语音段，或点「继续」时确认该语音段已无效，会结束原会话并提示从正文重新开始。笔记在后台被中断时，回到原笔记才显示该提示。已经继续的语音段收到迟到的暂停通知时，保持当前播放状态。
 
+原生 EPUB、MOBI 和 AZW3 在一次打开的书籍修订内，共用页面导航、临近章节预载和朗读的章节解析。每个调用方可独立退出，最后一个调用方退出后才取消仍在进行的解析。随后再次请求同一章时，已完成的章节可直接复用，已取消的解析由新请求重新启动。章节完成结果在同一执行器上缓存并交给当前等待者，迟到的旧结果不改变新请求。关闭书籍或换版时清空该次打开的读取状态。
+
 ## 3. 应用结构与渲染
 
 在现有 SwiftUI 应用中增加 macOS 与 iPadOS 的书库和阅读入口。两端共享导入验证、文件仓库、位置模型、索引、PDF 编辑事务和同步协议。渲染视图分别通过 `NSViewRepresentable` 与 `UIViewRepresentable` 接入 SwiftUI，文件选择、分享、笔迹采集和窗口命令留在各平台。阅读数据和全文索引使用独立的 SQLite 事务型存储。现有聊天及补全使用 SwiftData。现有 target 已包含 iPad，实施时补上阅读入口、云端签名配置和双平台构建验证。 [应用场景](../Applications/Synomancer/SynomancerApp.swift) · [Mac 菜单](../Applications/Synomancer/UI/macOS/Menus.swift) · [Xcode 配置](../Synomancer.xcodeproj/project.pbxproj) · [现有数据服务](../Applications/Synomancer/Services/DataService/SwiftDataService.swift)
