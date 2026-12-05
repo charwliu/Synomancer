@@ -569,8 +569,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard ready, let next = continuousLayouts.first(where: { $0.chapter.spineIndex == page.section }),
               next.pages.indices.contains(page.page) else { return }
         let start = next.logicalRange(onPage: page.page)?.lowerBound ?? 0
-        let offset = visibleOffset ?? start
         let crossing = page.section != address?.section || page.page != pageIndex
+        // During a lazy layout pass, the visible page can briefly have no measured line.
+        let offset = visibleOffset ?? (crossing ? start : address?.offset ?? start)
         guard crossing || offset != address?.offset || reachedScrollEnd != continuousAtEnd else { return }
         let advance = page.section == address?.section ? page.page > pageIndex : page.section > (address?.section ?? -1)
         let selecting = selectionDrag != nil

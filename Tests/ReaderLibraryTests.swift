@@ -1887,6 +1887,32 @@ struct ReaderLibraryTests {
         let afterOverlap = try await ReaderLibrary(root: root).snapshot().books
         precondition(afterOverlap.first(where: { $0.id == first.id })?.location?.pageIndex == 2)
 
+        let publication = try makeEPUB(in: root, name: "Reading checkpoints",
+                                       chapterMarkup: "<html><body><p>First visible line</p><p>Latest visible line</p></body></html>")
+        let package = try ReaderEPUBPackage(file: publication)
+        let chapter = try package.chapter(at: 0)
+        let ebook = try await library.importBook(from: publication)
+        let latestOffset = (chapter.text.string as NSString).range(of: "Latest visible line").location
+        precondition(latestOffset != NSNotFound)
+        guard let firstLine = ReaderEPUBAnchor.location(in: chapter, range: 0..<0, revision: ebook.id,
+                                                        spineID: package.spine[0].resource.id, sectionCount: package.spine.count),
+              let latestLine = ReaderEPUBAnchor.location(in: chapter, range: latestOffset..<latestOffset, revision: ebook.id,
+                                                         spineID: package.spine[0].resource.id, sectionCount: package.spine.count) else {
+            preconditionFailure("Expected source anchors for both ebook lines")
+        }
+        precondition(firstLine.resource == latestLine.resource && firstLine.selector != latestLine.selector)
+        var ebookWrites: [ReaderLocation] = []
+        for line in [firstLine, latestLine] {
+            writer.schedule(bookID: ebook.id, location: line) {
+                _ = try? await library.savePosition(line, for: ebook.id, reachedEnd: false)
+                ebookWrites.append(line)
+            }
+        }
+        await writer.flush(bookID: ebook.id)
+        let reopenedBook = try await ReaderLibrary(root: root).snapshot().books.first { $0.id == ebook.id }
+        precondition(ebookWrites == [latestLine] && reopenedBook?.location == latestLine)
+        print("Reading position flush preserved the latest line in the same ebook chapter")
+
         // Reaching the end remains a distinct action when the visible anchor stays the same.
         let lastPage = ReaderLocation(pageIndex: 4)
         navigate(first, to: 4)

@@ -24,11 +24,10 @@ struct ReaderEPUBReadingSurface: View {
     let pageMode: Bool
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: ReaderEPUBContinuousPageID.self)
-    @State private var atContinuousScrollEnd = false
-    @State private var lastRecordedContinuousPage: ReaderEPUBContinuousPageID?
     @State private var continuousRestore: ContinuousRestore?
     @State private var continuousGeometry: ContinuousGeometry?
     @State private var adjustingContinuousRestore: Task<Void, Never>?
@@ -475,9 +474,10 @@ struct ReaderEPUBReadingSurface: View {
                                       atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 1)
         } action: { old, value in
             continuousGeometry = value
-            atContinuousScrollEnd = value.atEnd
+            let wasScrolling = userScrolling
             // A Mac wheel or scrollbar can move the viewport without a trackpad scroll phase.
-            if scroll.isPositionedByUser, old.offset != value.offset, continuousScrollPhase == .idle {
+            if canRecordContinuousScroll, scroll.isPositionedByUser,
+               old.offset != value.offset, continuousScrollPhase == .idle {
                 beginContinuousScroll()
                 scrollSettling?.cancel()
                 scrollSettling = Task { @MainActor in
@@ -488,13 +488,13 @@ struct ReaderEPUBReadingSurface: View {
             } else {
                 adjustContinuousRestoreWhenSettled()
             }
+            if userScrolling, !wasScrolling || old.atEnd != value.atEnd { recordContinuousScroll() }
         }
         .onChange(of: session.presentation, initial: true) { _, _ in
             scrollSettling?.cancel()
             adjustingContinuousRestore?.cancel()
             continuousRestore = nil
             userScrolling = false
-            lastRecordedContinuousPage = nil
             session.setContinuousScrollActive(false)
             guard let current = session.layout else { return }
             let page = ReaderEPUBContinuousPageID(section: current.chapter.spineIndex, page: session.pageIndex)
@@ -503,6 +503,7 @@ struct ReaderEPUBReadingSurface: View {
                 continuousRestore = ContinuousRestore(presentation: session.presentation, page: page, leadingOffset: leading)
             }
             scroll.scrollTo(id: page, anchor: edge)
+            adjustContinuousRestoreWhenSettled()
         }
         .onChange(of: mountedSections) { _, _ in
             guard let restore = continuousRestore, restore.presentation == session.presentation else { return }
@@ -519,14 +520,19 @@ struct ReaderEPUBReadingSurface: View {
             }
             if phase == .idle { finishContinuousScroll() }
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { suspendContinuousScroll() }
+        }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            suspendContinuousScroll()
+        }
+        #endif
         .onDisappear {
-            scrollSettling?.cancel()
-            continuousScrollPhase = .idle
+            suspendContinuousScroll()
             adjustingContinuousRestore?.cancel()
             continuousGeometry = nil
             continuousRestore = nil
-            userScrolling = false
-            session.setContinuousScrollActive(false)
         }
     }
 
@@ -560,8 +566,17 @@ struct ReaderEPUBReadingSurface: View {
         else { scroll.scrollTo(x: offset) }
     }
 
+    private var canRecordContinuousScroll: Bool {
+        guard acceptsArrows, scenePhase == .active else { return false }
+        #if os(macOS)
+        return NSApp.isActive
+        #else
+        return true
+        #endif
+    }
+
     private func beginContinuousScroll() {
-        guard !userScrolling else { return }
+        guard canRecordContinuousScroll, !userScrolling else { return }
         adjustingContinuousRestore?.cancel()
         continuousRestore = nil
         userScrolling = true
@@ -571,7 +586,14 @@ struct ReaderEPUBReadingSurface: View {
     private func finishContinuousScroll() {
         guard userScrolling else { return }
         userScrolling = false
-        recordContinuousScroll(settled: true)
+        recordContinuousScroll()
+        session.setContinuousScrollActive(false)
+    }
+
+    private func suspendContinuousScroll() {
+        scrollSettling?.cancel()
+        continuousScrollPhase = .idle
+        userScrolling = false
         session.setContinuousScrollActive(false)
     }
 
@@ -579,35 +601,30 @@ struct ReaderEPUBReadingSurface: View {
         page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode))
     }
 
-    private func recordContinuousScroll(settled: Bool = false) {
-        guard acceptsArrows, let mode = session.continuousWritingMode else { return }
+    private func recordContinuousScroll() {
+        guard canRecordContinuousScroll, let mode = session.continuousWritingMode else { return }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
-        let visible = pageFrames.compactMap { key, rect -> (id: ReaderEPUBContinuousPageID, offset: Int?, extent: CGFloat)? in
+        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect, extent: CGFloat)? in
             guard let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
             let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
-            let local = exposure.offsetBy(dx: -rect.minX, dy: -rect.minY)
-            return (id: .init(section: layout.chapter.spineIndex, page: key.page),
-                    offset: layout.firstVisibleOffset(onPage: key.page, in: local),
-                    extent: mode == .horizontal ? exposure.height : exposure.width)
+            let page = ContinuousPage(layout: layout, id: .init(section: layout.chapter.spineIndex, page: key.page))
+            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY),
+                    mode == .horizontal ? exposure.height : exposure.width)
         }
 
-        let anchor: (id: ReaderEPUBContinuousPageID, offset: Int?)?
-        if atContinuousScrollEnd, let last = session.continuousLastPage, let final = visible.first(where: { $0.id == last }) {
-            anchor = (final.id, final.offset)
-        } else {
-            let primary = visible.max {
-                if $0.extent != $1.extent { return $0.extent < $1.extent }
-                return ($0.id.section, $0.id.page) > ($1.id.section, $1.id.page)
-            }
-            anchor = primary.map { ($0.id, $0.offset) }
-                ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self).map { ($0, nil) }
+        let atEnd = continuousGeometry?.atEnd == true
+        let primary = (atEnd ? visible.first { $0.page.id == session.continuousLastPage } : nil) ?? visible.max {
+            if $0.extent != $1.extent { return $0.extent < $1.extent }
+            let left = $0.page.id
+            let right = $1.page.id
+            return (left.section, left.page) > (right.section, right.page)
         }
-        guard let anchor, settled || lastRecordedContinuousPage != anchor.id else { return }
-        lastRecordedContinuousPage = anchor.id
-        session.pageScrolled(to: anchor.id, visibleOffset: anchor.offset, reachedScrollEnd: atContinuousScrollEnd)
+        guard let id = primary?.page.id ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self) else { return }
+        let offset = primary.flatMap { $0.page.layout.firstVisibleOffset(onPage: id.page, in: $0.local) }
+        session.pageScrolled(to: id, visibleOffset: offset, reachedScrollEnd: atEnd)
     }
 
     private struct PagePlacement {

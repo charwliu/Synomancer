@@ -4,6 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
+#elseif os(macOS)
+import AppKit
 #endif
 
 private struct ReaderCollectionDrag: Codable, Transferable {
@@ -262,6 +264,11 @@ struct ReaderLibraryView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { saveReadingPositionsBeforeSuspension() }
         }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+            saveReadingPositionsBeforeSuspension()
+        }
+        #endif
         .onDisappear { Task { await positionWriter.flush() } }
         .environment(\.readerPDFRevisionWrites, revisionWrites)
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
