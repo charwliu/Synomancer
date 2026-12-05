@@ -22,7 +22,8 @@ struct ReaderEPUBPageView: View {
     var onWordPressEnd: ((Bool) -> Void)?
     #if os(macOS)
     var onArrowKey: ((Bool) -> Void)?
-    var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint) -> Bool)?
+    var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
+                                _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
@@ -156,14 +157,31 @@ struct ReaderEPUBPageView: View {
     }
 
     #if os(macOS)
-    fileprivate func dictionaryWord(at point: CGPoint) -> (range: Range<Int>, text: String, rect: CGRect)? {
-        guard onDictionaryLookup != nil, formula(at: point) == nil, let word = word(at: point), !word.isEmpty else { return nil }
+    fileprivate struct DictionaryWord {
+        let range: Range<Int>
+        let text: String
+        let rect: CGRect
+        let presentation: ReaderEPUBLayout.DictionaryPresentation?
+    }
+
+    fileprivate func dictionaryWord(at point: CGPoint, character: Range<Int>? = nil) -> DictionaryWord? {
+        guard onDictionaryLookup != nil, let character = character ?? sourceCharacter(at: point),
+              formula(at: point) == nil, let word = word(at: point, character: character), !word.isEmpty else { return nil }
         let origin = table == nil ? viewportCrop?.origin ?? .zero : .zero
         let rects = table == nil ? layout.selectionRects(for: word, onPage: index)
             : layout.tableSelectionRects(for: word, onPage: index)
         guard let rect = rects.first(where: { $0.contains(uncroppedPoint(point)) }) ?? rects.first else { return nil }
         let text = (layout.chapter.text.string as NSString).substring(with: NSRange(word))
-        return (word, text, rect.offsetBy(dx: -origin.x, dy: -origin.y))
+        let presentation = layout.dictionaryPresentation(for: word, word: text, onPage: index,
+                                                         at: uncroppedPoint(point), inTableFragment: table != nil)
+        let localPresentation = presentation.map {
+            ReaderEPUBLayout.DictionaryPresentation(
+                string: $0.string,
+                baseline: CGPoint(x: $0.baseline.x - origin.x, y: $0.baseline.y - origin.y)
+            )
+        }
+        return DictionaryWord(range: word, text: text, rect: rect.offsetBy(dx: -origin.x, dy: -origin.y),
+                              presentation: localPresentation)
     }
     #endif
 
@@ -305,32 +323,59 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             lookupTask = nil
         }
 
-        private func showLookup(_ word: (range: Range<Int>, text: String, rect: CGRect), consumingPress: Bool) {
-            let rect = word.rect.intersection(bounds)
-            guard !rect.isNull, !rect.isEmpty, let page else { return }
+        private func showLookup(_ word: ReaderEPUBPageView.DictionaryWord, consumingPress: Bool) {
+            guard let page, word.rect.intersects(bounds) else { return }
             cancelLookup()
             if consumingPress {
                 lookupConsumedPress = true
                 page.onDictionaryLookup?()
             }
             page.onSelection?(word.range, nil)
-            // Keep AppKit's source indicator below the selected line. The page supplies the actual text highlight.
-            let query = NSAttributedString(string: word.text, attributes: [
-                .font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear
-            ])
+            showWordDefinition(word)
+        }
+
+        private func showWordDefinition(_ word: ReaderEPUBPageView.DictionaryWord) {
+            let rect = word.rect.intersection(bounds)
+            guard !rect.isNull, !rect.isEmpty else { return }
+            let query: NSAttributedString
+            let baseline: CGPoint
+            if let presentation = word.presentation, bounds.contains(presentation.baseline) {
+                query = presentation.string
+                baseline = presentation.baseline
+            } else {
+                // AppKit lays out its indicator horizontally. Keep the anchor inside a
+                // selected fragment when the rendered word spans lines or runs vertically.
+                query = NSAttributedString(string: word.text, attributes: [
+                    .font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear
+                ])
+                baseline = CGPoint(x: rect.midX, y: rect.midY)
+            }
             showDefinition(for: query, range: NSRange(location: 0, length: query.length),
                            options: [.presentationType: NSView.DefinitionPresentationType.overlay.rawValue]) { _ in
-                CGPoint(x: rect.midX, y: rect.maxY + 3)
+                baseline
             }
         }
 
         override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
-            guard let page, let offset = page.sourceCharacter(at: point)?.lowerBound else { return super.menu(for: event) }
+            guard let page else { return super.menu(for: event) }
+            guard let character = page.sourceCharacter(at: point) else {
+                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil)
+                return super.menu(for: event)
+            }
+            let offset = character.lowerBound
             let selected = page.selection?.contains(offset) == true
             let ids = page.highlights.filter { $0.range.contains(offset) }.map(\.markID)
-            if (selected || !ids.isEmpty), page.onShowContextActions?(selected, ids, event.locationInWindow) == true {
-                return nil
+            if selected || !ids.isEmpty {
+                if page.onShowContextActions?(selected, ids, event.locationInWindow, nil) == true { return nil }
+            } else if let word = page.dictionaryWord(at: point, character: character),
+                      let select = page.onSelection, let showActions = page.onShowContextActions {
+                select(word.range, nil)
+                if showActions(true, [], event.locationInWindow, { [weak self] in self?.showWordDefinition(word) }) {
+                    return nil
+                }
+            } else {
+                _ = page.onShowContextActions?(false, [], event.locationInWindow, nil)
             }
             let menu = NSMenu()
             if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }

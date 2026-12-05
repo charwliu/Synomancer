@@ -1,6 +1,9 @@
 import CoreText
 import ImageIO
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 
 /// All public geometry is in points from the top left of the page.
 final class ReaderEPUBLayout {
@@ -681,6 +684,77 @@ final class ReaderEPUBLayout {
             return selectionRects(for: selection, in: [column]).map { (rect: $0, transform: transform, clip: clip) }
         }
     }
+
+    #if os(macOS)
+    struct DictionaryPresentation {
+        let string: NSAttributedString
+        let baseline: CGPoint
+    }
+
+    func dictionaryPresentation(for selection: Range<Int>, word: String, onPage index: Int,
+                                at point: CGPoint, inTableFragment: Bool) -> DictionaryPresentation? {
+        guard pages.indices.contains(index) else { return nil }
+        let page = pages[index]
+        let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
+        let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
+        guard start < end, end <= text.attributed.length,
+              (text.attributed.string as NSString).substring(with: NSRange(start..<end)) == word else { return nil }
+
+        let columns: [Column]
+        if inTableFragment, let table = page.table {
+            columns = table.fragment.cells.filter { $0.rect.contains(point) && selection.overlaps($0.source.range) }
+                .map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
+        } else {
+            columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
+        }
+        let pageTransform = page.fixedDrawing?.transform ?? .identity
+        for column in columns {
+            let transform = column.transform.concatenating(pageTransform)
+            guard transform.a > 0, transform.d > 0, abs(transform.a - transform.d) < 0.001,
+                  abs(transform.b) < 0.001, abs(transform.c) < 0.001 else { continue }
+            let local = point.applying(transform.inverted())
+            guard column.bounds.contains(local),
+                  column.clipInPage?.contains(point.applying(pageTransform.inverted())) != false,
+                  let line = column.lines.first(where: {
+                      $0.mode == .horizontal && $0.layoutRange.lowerBound <= start && end <= $0.layoutRange.upperBound
+                          && $0.bounds.insetBy(dx: -1, dy: -1).contains(local)
+                  }) else { continue }
+
+            let leading = CTLineGetOffsetForStringIndex(line.line, start, nil)
+            let trailing = CTLineGetOffsetForStringIndex(line.line, end, nil)
+            guard leading.isFinite, trailing.isFinite, leading != trailing else { continue }
+            let query = NSMutableAttributedString(string: word)
+            var styled = 0
+            for run in CTLineGetGlyphRuns(line.line) as! [CTRun] {
+                let source = CTRunGetStringRange(run)
+                let a = max(start, source.location)
+                let b = min(end, source.location + source.length)
+                guard a < b else { continue }
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                guard let font = attributes[kCTFontAttributeName] as AnyObject?,
+                      CFGetTypeID(font) == CTFontGetTypeID() else { continue }
+                let textFont = font as! CTFont
+                let size = CTFontGetSize(textFont) * transform.a
+                let scaled = CTFontCreateCopyWithAttributes(textFont, size, nil, nil)
+                var style: [NSAttributedString.Key: Any] = [.font: scaled]
+                if let color = attributes[kCTForegroundColorAttributeName] as AnyObject?,
+                   CFGetTypeID(color) == CGColor.typeID {
+                    style[.foregroundColor] = NSColor(cgColor: color as! CGColor)
+                }
+                if let kern = attributes[kCTKernAttributeName] as? NSNumber {
+                    style[.kern] = CGFloat(kern.doubleValue) * transform.a
+                }
+                if let ligatures = attributes[kCTLigatureAttributeName] { style[.ligature] = ligatures }
+                query.addAttributes(style, range: NSRange(location: a - start, length: b - a))
+                styled += b - a
+            }
+            guard styled == query.length else { continue }
+            let baseline = CGPoint(x: line.baseline.x + min(leading, trailing), y: line.baseline.y).applying(transform)
+            return DictionaryPresentation(string: query, baseline: baseline)
+        }
+        return nil
+    }
+    #endif
 
     func selectionCaret(at offset: Int, edge: ReaderEPUBSpineSelection.Edge, onPage index: Int) -> SelectionCaret? {
         guard pages.indices.contains(index), pages[index].table == nil, pages[index].fixedDrawing == nil,

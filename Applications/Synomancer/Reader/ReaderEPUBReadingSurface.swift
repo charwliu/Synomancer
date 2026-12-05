@@ -54,6 +54,8 @@ struct ReaderEPUBReadingSurface: View {
     @Environment(\.readerEditEPUBHighlightNote) private var editHighlightNote
     @State private var lookupConsumedPress = false
     @State private var selectionActionsPoint: CGPoint?
+    @State private var contextLookup: (() -> Void)?
+    @State private var lookupAfterDismissal: (() -> Void)?
     @State private var showsSelectionActions = false
     @State private var contextAnchor = ReaderEPUBMouseSelection.ContextAnchor()
     @State private var highlightActionIDs: [String] = []
@@ -296,10 +298,20 @@ struct ReaderEPUBReadingSurface: View {
                 .frame(width: 2, height: 2)
                 .allowsHitTesting(false)
                 .popover(isPresented: $showsSelectionActions, arrowEdge: .bottom) {
-                    if highlightActionIDs.count > 1 && activeHighlightID == nil {
-                        highlightActionsChooser
-                    } else {
-                        selectionActions(for: session.marks.first { $0.id == activeHighlightID })
+                    Group {
+                        if highlightActionIDs.count > 1 && activeHighlightID == nil {
+                            highlightActionsChooser
+                        } else {
+                            selectionActions(for: session.marks.first { $0.id == activeHighlightID })
+                        }
+                    }
+                    .onDisappear {
+                        guard let lookupAfterDismissal else { return }
+                        self.lookupAfterDismissal = nil
+                        Task { @MainActor in
+                            await Task.yield()
+                            lookupAfterDismissal()
+                        }
                     }
                 }
                 .position(x: min(max(1, point.x), max(1, surfaceSize.width - 1)),
@@ -347,6 +359,17 @@ struct ReaderEPUBReadingSurface: View {
                 .help(Text(color.name))
             }
             Divider().frame(height: 18)
+            if let contextLookup {
+                Button("Look Up", systemImage: "book") {
+                    guard let selection = session.selectedLocation else { return }
+                    lookupAfterDismissal = {
+                        guard session.acceptsPageArrows, session.selectedLocation == selection else { return }
+                        contextLookup()
+                    }
+                    hideSelectionActions()
+                }
+                .help("Look Up")
+            }
             Button("Copy Selection", systemImage: "document.on.document") {
                 if let mark { useHighlightText(mark, translating: false) }
                 else { copySelection() }
@@ -391,12 +414,17 @@ struct ReaderEPUBReadingSurface: View {
         .accessibilityIdentifier("ReaderEbookSelectionActions")
     }
 
-    private func presentContextActions(isSelected: Bool, highlightIDs: [String], windowPoint: CGPoint) -> Bool {
+    private func presentContextActions(isSelected: Bool, highlightIDs: [String], windowPoint: CGPoint,
+                                       lookup: (() -> Void)?) -> Bool {
         guard let point = contextAnchor.viewportPoint(windowPoint) else { return false }
         let hasSelection = isSelected && session.hasCompletedSelection
         let matches = hasSelection ? [] : session.marks.filter { highlightIDs.contains($0.id) }.map(\.id)
-        guard hasSelection || !matches.isEmpty else { return false }
         if !hasSelection { session.dismissSelection() }
+        guard hasSelection || !matches.isEmpty else {
+            hideSelectionActions()
+            return false
+        }
+        contextLookup = hasSelection ? lookup : nil
         highlightActionIDs = matches
         activeHighlightID = matches.count == 1 ? matches.first : nil
         selectionActionsPoint = point
@@ -430,6 +458,7 @@ struct ReaderEPUBReadingSurface: View {
     private func hideSelectionActions() {
         showsSelectionActions = false
         selectionActionsPoint = nil
+        contextLookup = nil
         highlightActionIDs = []
         activeHighlightID = nil
     }
