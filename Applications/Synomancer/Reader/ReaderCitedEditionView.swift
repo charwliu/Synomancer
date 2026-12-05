@@ -3,10 +3,12 @@ import SwiftUI
 
 struct ReaderCitedEditionPresentation: Identifiable {
     let id = UUID()
-    let edition: ReaderCitedBookEdition
+    let prepared: ReaderPreparedBookCitation
     let reference: ReaderSourceCitation
     let library: ReaderLibrary
     let account: UUID
+
+    var edition: ReaderCitedBookEdition { prepared.edition }
 }
 
 struct ReaderCitedEditionView: View {
@@ -88,27 +90,12 @@ struct ReaderCitedEditionView: View {
             let edition = presentation.edition
             let library = presentation.library
             guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
-            let lease = try await library.acquireReadingLease(for: edition.book.generation)
-            let file: URL
-            do {
-                switch edition.content {
-                case .original:
-                    file = try await cloud.file(for: edition.book, library: library, account: presentation.account)
-                case .pdf(let revision):
-                    file = try await cloud.file(for: revision, library: library, account: presentation.account)
-                case .epub(let revision):
-                    file = try await cloud.file(for: revision, library: library, account: presentation.account)
-                }
-            } catch {
-                try Task.checkCancellation()
-                guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
-                throw ReaderAINoteCitationError.fileUnavailable
-            }
-            try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
+            let file = presentation.prepared.file
+            let lease = presentation.prepared.lease
             let resolved = try await library.citedBookEdition(for: presentation.reference)
             try Task.checkCancellation()
             guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
-            guard resolved.content == edition.content, resolved.file == edition.file else {
+            guard resolved.matchesVersion(of: edition) else {
                 throw ReaderAINoteCitationError.editionUnavailable
             }
             if edition.book.format == .pdf {

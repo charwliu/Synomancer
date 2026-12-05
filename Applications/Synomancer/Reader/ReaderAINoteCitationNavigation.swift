@@ -5,6 +5,10 @@ struct ReaderAINoteCitationRequest: Identifiable, Equatable {
     let reference: ReaderSourceCitation
     let finish: @MainActor (Bool) -> Void
 
+    func matches(_ scope: ReaderBookGeneration, revision: String?) -> Bool {
+        reference.source == .book(scope, revision: revision?.lowercased())
+    }
+
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 

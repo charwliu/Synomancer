@@ -235,6 +235,10 @@ struct ReaderLibraryView: View {
                snapshotRevision == cloud.libraryRevision {
                 noteDrafts.captureOpenNote()
             }
+            if previous != newValue.selection, let scope = noteCitationRequest?.reference.source.bookScope,
+               previous == .book(scope.bookID) {
+                noteCitationRequest = nil
+            }
             guard previous != .library, previous != newValue.selection else {
                 tabState = newValue
                 return
@@ -1062,6 +1066,17 @@ struct ReaderLibraryView: View {
         readingTabs.open(book)
     }
 
+    private func revalidateActiveCitation(in books: [ReaderBook]) {
+        guard let request = noteCitationRequest, let scope = request.reference.source.bookScope,
+              selection == .book(scope.bookID) else { return }
+        guard let book = books.first(where: { $0.id == scope.bookID && $0.removedAt == nil }) else {
+            request.finish(false)
+            return
+        }
+        let revision = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
+        if !request.matches(book.generation, revision: revision) { request.finish(false) }
+    }
+
     private func openSourceCitation(_ reference: ReaderSourceCitation) async throws {
         guard reference.target.belongs(to: reference.source) else { throw ReaderAINoteCitationError.passageUnavailable }
         if case .note = reference.source {
@@ -1071,19 +1086,31 @@ struct ReaderLibraryView: View {
         guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderAINoteCitationError.sourceUnavailable
         }
-        let edition = try await snapshotLibrary.citedBookEdition(for: reference)
+        let prepared = try await snapshotLibrary.prepareCitedBookEdition(for: reference) { [cloud] request in
+            try await cloud.download(request, library: snapshotLibrary, account: account)
+        }
+        try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard selection == .library, filter == .notes else { throw CancellationError() }
+        let edition = prepared.edition
+        let presentation = ReaderCitedEditionPresentation(prepared: prepared, reference: reference,
+                                                          library: snapshotLibrary, account: account)
         let legacyCitation = if case .web = reference.target.anchor { true } else { false }
         if !edition.isCurrent || legacyCitation {
-            citedEdition = .init(edition: edition, reference: reference, library: snapshotLibrary, account: account)
+            citedEdition = presentation
             return
         }
         let id = UUID()
+        let wasOpen = readingTabs.books.contains { $0.id == edition.book.id }
         let resolved = ReaderSourceCitation(source: edition.source, target: reference.target)
         noteCitationRequest = ReaderAINoteCitationRequest(id: id, reference: resolved) { opened in
             guard noteCitationRequest?.id == id, account == cloud.libraryRevision else { return }
             noteCitationRequest = nil
-            if !opened { error = ReaderAINoteCitationError.passageUnavailable.localizedDescription }
+            if !opened, selection == .book(edition.book.id) {
+                readingTabs.select(.library)
+                if !wasOpen { readingTabs.close(edition.book.id) }
+                citedEdition = presentation
+            }
         }
         readingTabs.open(edition.book)
     }
@@ -1163,6 +1190,7 @@ struct ReaderLibraryView: View {
         guard snapshotRequest == request, revision == cloud.libraryRevision, !Task.isCancelled else { return }
         snapshot = latest
         snapshotLibrary = library
+        revalidateActiveCitation(in: latest.books)
         readingTabs.reconcile(with: latest.books)
         snapshotRevision = revision
         do { try await library.drainClosedFileCleanup() }

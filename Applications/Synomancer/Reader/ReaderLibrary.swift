@@ -830,6 +830,34 @@ actor ReaderLibrary {
         return edition
     }
 
+    func prepareCitedBookEdition(for reference: ReaderSourceCitation,
+                                 download: @Sendable (OfflineFile) async throws -> Void) async throws -> ReaderPreparedBookCitation {
+        let partition = partitionRevision
+        let expected = try citedBookEdition(for: reference)
+        let lease = try acquireReadingLease(for: expected.book.generation)
+        let file: URL
+        do {
+            try await ensureOfflineFile(citationFileRequest(expected), download: download)
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+            file = try self.file(forCitation: expected)
+        } catch {
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+            switch error {
+            case ReaderFailure.cloudAccountChanged: throw error
+            case ReaderFailure.invalidCloudData: throw ReaderAINoteCitationError.invalidFile
+            default: throw ReaderAINoteCitationError.fileUnavailable
+            }
+        }
+        try await Self.verifyCitedBookFile(file, identity: expected.file)
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        let resolved = try citedBookEdition(for: reference)
+        guard expected.matchesVersion(of: resolved) else { throw ReaderAINoteCitationError.editionUnavailable }
+        return ReaderPreparedBookCitation(edition: resolved, file: file, lease: lease)
+    }
+
     @concurrent
     static func verifyCitedBookFile(_ url: URL, identity: ReaderFileIdentity) async throws {
         let (fingerprint, size) = try hashBookFile(url)

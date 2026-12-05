@@ -4104,12 +4104,81 @@ struct ReaderLibraryTests {
             _ = try await library.citedBookEdition(for: wrong)
             preconditionFailure("A deleted page was mapped onto a newer PDF revision")
         } catch ReaderAINoteCitationError.passageUnavailable {}
+        try await checkCitedPDFDownload(book: book, old: oldRevision, current: latest, reference: reference.citation,
+                                        originalFile: oldFile, archivedFile: managed, otherFile: latestFile, in: root)
         try await library.setRemoved(true, for: book.id)
         do {
             _ = try await library.citedBookEdition(for: reference)
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    @MainActor
+    private static func checkCitedPDFDownload(book: ReaderBook, old: ReaderPDFRevision, current: ReaderPDFRevision,
+                                             reference: ReaderSourceCitation, originalFile: URL, archivedFile: URL,
+                                             otherFile: URL, in root: URL) async throws {
+        let peer = ReaderLibrary(root: root.appending(path: "Cloud-only Cited PDF"))
+        var selected = book
+        selected.pdfRevisionID = old.id
+        let initial = try [
+            remote(selected, kind: .book, id: book.id, version: "selected-old"),
+            remote(old, kind: .pdfRevision, id: old.id, version: "old-edition"),
+            remote(current, kind: .pdfRevision, id: current.id, version: "new-edition"),
+        ]
+        _ = try await peer.applyCloudCatalogPage(initial, account: "citation-download", checkpoint: Data([1]))
+
+        do {
+            _ = try await peer.prepareCitedBookEdition(for: reference) { request in
+                guard case .pdf(let revision) = request, revision == old else {
+                    preconditionFailure("The offline citation requested a different edition")
+                }
+                throw ReaderFailure.cloudFileNotReady
+            }
+            preconditionFailure("An offline citation was allowed to open without the exact file")
+        } catch ReaderAINoteCitationError.fileUnavailable {}
+
+        var changed = book
+        changed.pdfRevisionID = current.id
+        let update = try remote(changed, kind: .book, id: book.id, version: "selected-new")
+        let downloaded = try await peer.prepareCitedBookEdition(for: reference) { request in
+            guard case .pdf(let revision) = request, revision == old else {
+                preconditionFailure("Retry did not download the cited historical revision")
+            }
+            _ = try await peer.installCloudRevision(archivedFile, for: revision)
+            _ = try await peer.applyCloudCatalogPage([update], account: "citation-download", checkpoint: Data([2]))
+        }
+        defer { withExtendedLifetime(downloaded.lease) {} }
+        precondition(downloaded.edition.content == .pdf(old) && !downloaded.edition.isCurrent)
+        precondition(downloaded.edition.book.pdfRevisionID == current.id)
+        let actualArchive = try Data(contentsOf: downloaded.file)
+        let expectedArchive = try Data(contentsOf: archivedFile)
+        precondition(actualArchive == expectedArchive)
+        do {
+            try await peer.removeDownloadedFile(downloaded.edition.book)
+            preconditionFailure("The file was released before citation navigation finished")
+        } catch ReaderFailure.bookOpenForReading {}
+
+        let document = PDFDocument(url: originalFile)!
+        let pages = ReaderPDFAnchor.originalPages(count: document.pageCount)
+        let target = ReaderAIPDFCitation.currentPage(in: document, index: 1, fingerprint: book.id, pageIDs: pages)!.passage.citation!
+        let original = ReaderSourceCitation(source: .book(book.generation, revision: nil), target: target)
+        do {
+            _ = try await peer.prepareCitedBookEdition(for: original) { request in
+                guard case .original(let book) = request else { preconditionFailure("Original resolved to a revision") }
+                _ = try await peer.installCloudFile(otherFile, for: book)
+            }
+            preconditionFailure("A different PDF was accepted for an original-file citation")
+        } catch ReaderAINoteCitationError.invalidFile {}
+        let downloadedOriginal = try await peer.prepareCitedBookEdition(for: original) { request in
+            guard case .original(let book) = request else { preconditionFailure("Original resolved to a revision") }
+            _ = try await peer.installCloudFile(originalFile, for: book)
+        }
+        precondition(downloadedOriginal.edition.content == .original && !downloadedOriginal.edition.isCurrent)
+        let actualOriginal = try Data(contentsOf: downloadedOriginal.file)
+        let expectedOriginal = try Data(contentsOf: originalFile)
+        precondition(actualOriginal == expectedOriginal)
+        print("Cloud-only citations retried the exact file, verified bytes, and kept the pinned edition after a concurrent change")
     }
 
     private static func checkNoteEmbeds(in root: URL) async throws {

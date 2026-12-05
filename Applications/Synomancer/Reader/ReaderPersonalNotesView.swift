@@ -1231,6 +1231,21 @@ private struct ReaderNoteEditor: View {
         let source: String
     }
 
+    private enum CitationOpening {
+        case source(ReaderSourceCitation)
+        case excerpt(UUID, revision: ReaderNoteRevision, original: Bool)
+    }
+
+    private struct CitationFailure {
+        let message: String
+        var retry: CitationOpening? = nil
+    }
+
+    private struct CitationTask {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
     @State private var sourceSelection: [NSRange] = []
@@ -1271,8 +1286,8 @@ private struct ReaderNoteEditor: View {
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
-    @State private var citationError: String?
-    @State private var openingCitation: ReaderSourceCitation?
+    @State private var citationFailure: CitationFailure?
+    @State private var openingCitation: CitationTask?
     @State private var searchingSource: SourceSearchRequest?
     @State private var sourceSearch: ReaderNoteSourceSearch?
     @State private var sourceSearchError: String?
@@ -1338,7 +1353,11 @@ private struct ReaderNoteEditor: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             HStack {
-                if let failure = editing.failure {
+                if openingCitation != nil {
+                    ProgressView("Opening Cited Version").controlSize(.small)
+                    Button("Cancel", action: cancelCitationOpening)
+                        .accessibilityIdentifier("CancelCitationOpening")
+                } else if let failure = editing.failure {
                     Text(failure).foregroundStyle(.red)
                     Button("Retry") { editing.flush() }
                 } else {
@@ -1442,11 +1461,14 @@ private struct ReaderNoteEditor: View {
             Button("Cancel", role: .cancel) {}
         }
         .alert("Could Not Open Citation", isPresented: Binding(
-            get: { citationError != nil }, set: { if !$0 { citationError = nil } }
+            get: { citationFailure != nil }, set: { if !$0 { citationFailure = nil } }
         )) {
+            if let retry = citationFailure?.retry {
+                Button("Try Again") { beginCitationOpening(retry) }
+            }
             Button("OK", role: .cancel) {}
         } message: {
-            Text(citationError ?? "")
+            Text(citationFailure?.message ?? "")
         }
         .task(id: searchingSource) {
             if let searchingSource { await findSourceInCurrentEdition(searchingSource) }
@@ -1525,6 +1547,7 @@ private struct ReaderNoteEditor: View {
         }
         .onDisappear {
             drafts.unregisterViewportCapture(owner: viewportOwner)
+            cancelCitationOpening()
             SpeechSynthesizer.shared.stopReading(for: speechID)
             editing.flush()
         }
@@ -1591,7 +1614,7 @@ private struct ReaderNoteEditor: View {
                         try await openNotePassage(target)
                         return true
                     } catch {
-                        if !Task.isCancelled { citationError = error.localizedDescription }
+                        if !Task.isCancelled { citationFailure = .init(message: error.localizedDescription) }
                         return false
                     }
                 },
@@ -1758,13 +1781,7 @@ private struct ReaderNoteEditor: View {
     }
 
     private func openExcerpt(_ id: UUID, original: Bool = false) {
-        let revision = editing.base
-        Task {
-            do {
-                let citation = try await editing.library.excerptCitation(id, in: revision, original: original)
-                try await openSourceCitation?(citation)
-            } catch { citationError = error.localizedDescription }
-        }
+        beginCitationOpening(.excerpt(id, revision: editing.base, original: original))
     }
 
     private func findSourceInCurrentEdition(_ request: SourceSearchRequest) async {
@@ -1835,13 +1852,41 @@ private struct ReaderNoteEditor: View {
     }
 
     private func openAnswerCitation(_ citation: ReaderSourceCitation) {
+        beginCitationOpening(.source(citation))
+    }
+
+    private func beginCitationOpening(_ request: CitationOpening) {
         guard openingCitation == nil, let openSourceCitation else { return }
-        openingCitation = citation
-        Task {
-            defer { openingCitation = nil }
-            do { try await openSourceCitation(citation) }
-            catch { citationError = error.localizedDescription }
+        let id = UUID()
+        let task = Task {
+            defer { if openingCitation?.id == id { openingCitation = nil } }
+            do {
+                let citation: ReaderSourceCitation
+                switch request {
+                case .source(let reference): citation = reference
+                case .excerpt(let excerpt, let revision, let original):
+                    citation = try await editing.library.excerptCitation(excerpt, in: revision, original: original)
+                }
+                try Task.checkCancellation()
+                try await openSourceCitation(citation)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, openingCitation?.id == id else { return }
+                let retry: CitationOpening? = switch error {
+                case ReaderAINoteCitationError.fileUnavailable, ReaderAINoteCitationError.editionUnavailable,
+                     ReaderAINoteCitationError.noteUnavailable: request
+                default: nil
+                }
+                citationFailure = .init(message: error.localizedDescription, retry: retry)
+            }
         }
+        openingCitation = CitationTask(id: id, task: task)
+    }
+
+    private func cancelCitationOpening() {
+        openingCitation?.task.cancel()
+        openingCitation = nil
     }
 
     private func uniqueSources(in block: ReaderAINoteAnswerBlock) -> [ReaderAINoteReference] {
@@ -2087,12 +2132,8 @@ private struct ReaderNoteEditor: View {
         }
         let embeds = networkLibrary.map { library in
             ReaderNoteEmbedEnvironment(library: library, revision: editing.base, refresh: noteLinksRevision,
-                                       openNote: openEmbeddedNote, openPDF: { reference in
-                Task {
-                    do { try await openSourceCitation?(reference) }
-                    catch { citationError = error.localizedDescription }
-                }
-            }, confirm: { target, embed, origin, source in
+                                       openNote: openEmbeddedNote, openPDF: openAnswerCitation,
+                                       confirm: { target, embed, origin, source in
                 guard let occurrence = embed.match.sourceBytes(in: source) else { throw ReaderNoteError.versionsChanged }
                 if origin.noteID == editing.base.noteID {
                     try await editing.confirmEmbed(target, occurrence: occurrence, in: source)

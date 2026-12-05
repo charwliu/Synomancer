@@ -367,6 +367,11 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         .task(id: ReaderAINoteCitationLoad(request: noteCitationRequest?.id, ready: isTabActive && session.ready)) {
             guard isTabActive, session.ready, let request = noteCitationRequest,
                   handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
+            guard request.matches(book.generation, revision: edition?.id) else {
+                handledNoteCitation = request.id
+                request.finish(false)
+                return
+            }
             let opened = await session.openAICitation(request.reference.target)
             guard !Task.isCancelled else { return }
             handledNoteCitation = request.id

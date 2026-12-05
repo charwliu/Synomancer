@@ -215,6 +215,18 @@ struct ReaderCitedBookEdition: Equatable, Sendable {
     var source: ReaderAIConversationSource {
         .book(book.generation, revision: revisionID?.lowercased())
     }
+
+    func matchesVersion(of other: Self) -> Bool {
+        guard source == other.source, book.format == other.book.format, file == other.file else { return false }
+        if case .pdf(let lhs) = content, case .pdf(let rhs) = other.content { return lhs.pages == rhs.pages }
+        return true
+    }
+}
+
+struct ReaderPreparedBookCitation: Sendable {
+    let edition: ReaderCitedBookEdition
+    let file: URL
+    let lease: ReaderReadingLease
 }
 
 enum ReaderAINoteCitationError: LocalizedError {

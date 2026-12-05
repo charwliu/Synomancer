@@ -314,7 +314,8 @@ struct ReaderPDFView: View {
             guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
                   handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
             handledNoteCitation = request.id
-            if !openPDFCitation(request.reference.target, finished: request.finish) { request.finish(false) }
+            if !request.matches(book.generation, revision: revision?.id)
+                || !openPDFCitation(request.reference.target, finished: request.finish) { request.finish(false) }
         }
         .onChange(of: recognitionProfile) { _, _ in
             ocrTask?.cancel()
