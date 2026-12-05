@@ -4168,6 +4168,7 @@ struct ReaderLibraryTests {
         try await checkChapterResume(in: root)
         try await checkViewportResume(in: root)
         try await checkVerticalPublicationLayout(in: root)
+        try checkContinuousChapterFrames(in: root)
         try await checkFootnoteHistory(in: root)
         try await checkWebExcerptCitation(in: root, fixedLayout: false)
         try await checkWebExcerptCitation(in: root, fixedLayout: true)
@@ -8124,6 +8125,37 @@ struct ReaderLibraryTests {
         try await restored.drainClosedFileCleanup()
         precondition(!FileManager.default.fileExists(atPath: restoredURL.path))
         print("AZW3 derived EPUB validation, edition-bound navigation, backup and deletion passed")
+    }
+
+    private static func checkContinuousChapterFrames(in root: URL) throws {
+        let spine = ReaderEPUBContinuousSpine(linear: [0, 1, 3, 4, 5, 7])
+        precondition(spine.window(around: 0) == [0, 1, 3])
+        precondition(spine.window(around: 7) == [4, 5, 7])
+        let window = spine.window(around: 3)
+        precondition(window == [0, 1, 3, 4, 5])
+        precondition(spine.contiguous(in: window, around: 3, available: [0, 3, 5]) == [3])
+        precondition(spine.contiguous(in: window, around: 3, available: [0, 1, 3, 4, 5]) == window)
+        precondition(spine.window(around: 2) == [0, 1, 2, 3, 4])
+
+        let viewport = CGSize(width: 500, height: 620)
+        for (rule, mode) in [("", ReaderEPUBWritingMode.horizontal), ("writing-mode: vertical-rl", .verticalRightToLeft),
+                             ("writing-mode: vertical-lr", .verticalLeftToRight)] {
+            let file = try makeEPUB(in: root, name: "Continuous Tails \(mode)",
+                                    chapterMarkup: "<html><body style='\(rule)'><p>始於初章。</p><p>相接於下一章。</p></body></html>")
+            let package = try ReaderEPUBPackage(file: file)
+            let chapter = try package.chapter(at: 0)
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                                              configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled)))
+            precondition(layout.writingMode == mode && layout.pages.count == 1)
+            let compact = layout.continuousFrame(onPage: 0, mode: mode)
+            switch mode {
+            case .horizontal: precondition(compact.height < viewport.height && compact.width == viewport.width)
+            case .verticalRightToLeft: precondition(compact.minX > 0 && compact.maxX == viewport.width)
+            case .verticalLeftToRight: precondition(compact.minX == 0 && compact.width < viewport.width)
+            }
+            precondition(layout.firstVisibleOffset(onPage: 0, in: compact) == 0)
+        }
+        print("Continuous EPUB kept ordered neighboring chapters and trimmed unused horizontal and vertical page ends")
     }
 
     @MainActor

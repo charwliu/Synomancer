@@ -360,6 +360,51 @@ final class ReaderEPUBLayout {
         return start..<end
     }
 
+    func continuousFrame(onPage index: Int, mode: ReaderEPUBWritingMode) -> CGRect {
+        let page = pages[index]
+        let sheet = CGRect(origin: .zero, size: page.size)
+        guard index == pages.count - 1, page.fixedDrawing == nil, page.image == nil else { return sheet }
+        var content = page.table?.frame ?? .null
+        for column in page.columns {
+            for line in column.lines {
+                let frame = line.bounds.applying(column.transform)
+                content = content.union(frame.intersection(column.clipInPage ?? sheet))
+            }
+        }
+        for image in page.floatingImages { content = content.union(image.rect) }
+        for image in page.spanningImages { content = content.union(image.rect) }
+        let margin = configuration.margin
+        switch mode {
+        case .horizontal:
+            let end = content.isNull ? margin : content.maxY + margin
+            return CGRect(x: 0, y: 0, width: sheet.width, height: max(1, min(sheet.height, end)))
+        case .verticalLeftToRight:
+            let end = content.isNull ? margin : content.maxX + margin
+            return CGRect(x: 0, y: 0, width: max(1, min(sheet.width, end)), height: sheet.height)
+        case .verticalRightToLeft:
+            let start = content.isNull ? sheet.width - margin : content.minX - margin
+            let x = max(0, min(sheet.width - 1, start))
+            return CGRect(x: x, y: 0, width: sheet.width - x, height: sheet.height)
+        }
+    }
+
+    func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
+        guard pages.indices.contains(index), !rect.isEmpty else { return nil }
+        let page = pages[index]
+        let fixed = page.fixedDrawing?.transform ?? .identity
+        for column in page.columns {
+            let transform = column.transform.concatenating(fixed)
+            let clip = column.clipInPage?.applying(fixed) ?? column.bounds.applying(transform)
+            let visible = rect.intersection(clip)
+            for line in column.lines {
+                if !line.bounds.applying(transform).intersection(visible).isEmpty {
+                    return text.sourceOffset(forLayout: line.layoutRange.lowerBound)
+                }
+            }
+        }
+        return nil
+    }
+
     func hit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]

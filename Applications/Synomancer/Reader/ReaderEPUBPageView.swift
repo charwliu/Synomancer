@@ -4,6 +4,7 @@ import SwiftUI
 struct ReaderEPUBPageView: View {
     let layout: ReaderEPUBLayout
     let index: Int
+    var viewportCrop: CGRect?
     var selection: Range<Int>?
     var rubyMatch: ReaderEPUBChapter.RubySearchMatch?
     var highlights: [ReaderEPUBLayout.Highlight] = []
@@ -30,15 +31,17 @@ struct ReaderEPUBPageView: View {
 
     var body: some View {
         if layout.pages.indices.contains(index) {
-            let size = layout.pages[index].size
+            let size = viewportCrop?.size ?? layout.pages[index].size
             if let table {
                 ZStack(alignment: .topLeading) {
                     Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
                         .onTapGesture { onBlankHit?() }
                     tableContent(table)
-                        .position(x: table.frame.midX, y: table.frame.midY)
+                        .position(x: table.frame.midX - (viewportCrop?.minX ?? 0),
+                                  y: table.frame.midY - (viewportCrop?.minY ?? 0))
                 }
                 .frame(width: size.width, height: size.height)
+                .clipped()
             } else {
                 platformPage(size: size)
             }
@@ -95,8 +98,14 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func draw(in context: CGContext) {
-        if table != nil { layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch) }
-        else { layout.draw(page: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch) }
+        if table != nil {
+            layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
+        } else {
+            context.saveGState()
+            if let viewportCrop { context.translateBy(x: -viewportCrop.minX, y: -viewportCrop.minY) }
+            layout.draw(page: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
+            context.restoreGState()
+        }
     }
 
     fileprivate func hit(_ point: CGPoint) {
@@ -104,25 +113,31 @@ struct ReaderEPUBPageView: View {
             onOpenFormula?(formula)
             return
         }
-        let pagePoint = layout.imagePoint(at: point, onPage: index)
+        let original = uncroppedPoint(point)
+        let pagePoint = layout.imagePoint(at: original, onPage: index)
         if let hit = textHit(point) { onTextHit?(hit, pagePoint) }
-        else if let link = layout.graphicalLink(at: point, onPage: index) { onGraphicalLink?(link, pagePoint) }
+        else if let link = layout.graphicalLink(at: original, onPage: index) { onGraphicalLink?(link, pagePoint) }
         else if let pagePoint { onImageHit?(pagePoint) }
         else { onBlankHit?() }
     }
 
+    fileprivate func uncroppedPoint(_ point: CGPoint) -> CGPoint {
+        guard table == nil, let viewportCrop else { return point }
+        return CGPoint(x: point.x + viewportCrop.minX, y: point.y + viewportCrop.minY)
+    }
+
     fileprivate func textHit(_ point: CGPoint) -> ReaderEPUBLayout.Hit? {
-        table == nil ? layout.hit(at: point, onPage: index) : layout.tableHit(at: point, onPage: index)
+        table == nil ? layout.hit(at: uncroppedPoint(point), onPage: index) : layout.tableHit(at: point, onPage: index)
     }
 
     private func formula(at point: CGPoint) -> ReaderEPUBLayout.EmbeddedFormula? {
-        table == nil ? layout.formula(at: point, onPage: index) : layout.tableFormula(at: point, onPage: index)
+        table == nil ? layout.formula(at: uncroppedPoint(point), onPage: index) : layout.tableFormula(at: point, onPage: index)
     }
 
     func word(at point: CGPoint) -> Range<Int>? { word(at: point, character: sourceCharacter(at: point)) }
 
     func sourceCharacter(at point: CGPoint) -> Range<Int>? {
-        layout.sourceCharacter(at: point, onPage: index, inTableFragment: table != nil)
+        layout.sourceCharacter(at: uncroppedPoint(point), onPage: index, inTableFragment: table != nil)
     }
 
     func word(at point: CGPoint, character: Range<Int>?) -> Range<Int>? {
@@ -301,7 +316,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             let point = gesture.location(in: self)
             if let onWordPress = page.onWordPress {
                 switch gesture.state {
-                case .began: onWordPress(point)
+                case .began: onWordPress(page.uncroppedPoint(point))
                 case .ended: page.onWordPressEnd?(false)
                 case .cancelled: page.onWordPressEnd?(true)
                 default: break

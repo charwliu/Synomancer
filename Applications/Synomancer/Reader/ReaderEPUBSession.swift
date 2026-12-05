@@ -58,6 +58,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private(set) var layout: ReaderEPUBLayout?
     private(set) var fixedSpread: ReaderEPUBFixedSpread?
     private(set) var pageIndex = 0
+    private(set) var continuousLayouts: [ReaderEPUBLayout] = []
+    private(set) var continuousWritingMode: ReaderEPUBWritingMode?
+    var continuousLastPage: ReaderEPUBContinuousPageID? {
+        guard let last = continuousLayouts.last, last.chapter.spineIndex == continuousSpine?.linear.last,
+              let page = last.pages.indices.last else { return nil }
+        return .init(section: last.chapter.spineIndex, page: page)
+    }
+    private var continuousAtEnd = false
+    @ObservationIgnored private var continuousScrollActive = false
+    @ObservationIgnored private var continuousSpine: ReaderEPUBContinuousSpine?
+    @ObservationIgnored private var continuousConfiguration: ReaderEPUBLayout.Configuration?
+    @ObservationIgnored private var continuousCache: [Int: ReaderEPUBLayout] = [:]
+    @ObservationIgnored private var continuousLoads: [Int: Task<Void, Never>] = [:]
     private(set) var fixed = false
     private(set) var ready = false
     private(set) var marks: [ReaderTextMark] = []
@@ -202,6 +215,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             try Task.checkCancellation()
             guard id == sessionID else { return }
             self.package = package
+            continuousSpine = .init(linear: package.spine.indices.filter { package.spine[$0].isLinear })
             for index in package.spine.indices {
                 let item = package.spine[index]
                 spineByID[item.resource.id, default: []].append(index)
@@ -282,6 +296,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         imageProbe?.task.cancel()
         imageProbe = nil
         companionChapter = nil
+        clearContinuousLayouts()
+        continuousSpine = nil
         fixedSpread = nil
         fixedMagnification = 1
         zoomFocus = nil
@@ -306,7 +322,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func spreadPlan(for chapter: ReaderEPUBChapter) -> ReaderEPUBSpread? {
-        guard chapter.isFixedPage, viewport.width > 0, viewport.height > 0, let epub = package as? ReaderEPUBPackage else { return nil }
+        guard chapter.isFixedPage, viewport.width > 0, viewport.height > 0,
+              appearance.flow != .scrolled || continuousWritingMode == nil,
+              let epub = package as? ReaderEPUBPackage else { return nil }
         return epub.fixedSpreads(viewport: viewport, columns: appearance.columns)[chapter.spineIndex]
     }
 
@@ -325,6 +343,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                let layout = spread.layouts[chapter.spineIndex] { return (layout, spread) }
         }
         if let layout, layout.chapter.spineIndex == chapter.spineIndex, layout.configuration == settings { return (layout, nil) }
+        if let retained = continuousCache[chapter.spineIndex], retained.configuration == settings { return (retained, nil) }
         let imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]
         if let layout, layout.chapter.spineIndex == chapter.spineIndex {
             imageDimensions = layout.imageDimensions
@@ -357,8 +376,82 @@ final class ReaderEPUBSession: ReaderReflowSession {
         fixed = layout.chapter.isFixedPage
         pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
         presentation = UUID()
+        continuousAtEnd = false
         error = nil
+        updateContinuousLayouts(layout)
         probeImages(in: layout)
+    }
+
+    private func clearContinuousLayouts() {
+        for task in continuousLoads.values { task.cancel() }
+        continuousLoads.removeAll()
+        continuousCache.removeAll()
+        continuousLayouts = []
+        continuousConfiguration = nil
+        continuousWritingMode = nil
+        continuousAtEnd = false
+        continuousScrollActive = false
+    }
+
+    func setContinuousScrollActive(_ active: Bool) {
+        guard continuousScrollActive != active else { return }
+        continuousScrollActive = active
+        if !active, let layout { updateContinuousLayouts(layout) }
+    }
+
+    private func updateContinuousLayouts(_ current: ReaderEPUBLayout) {
+        guard appearance.flow == .scrolled, let package, let continuousSpine,
+              !current.chapter.isFixedPage || continuousWritingMode != nil else {
+            clearContinuousLayouts()
+            return
+        }
+        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance)
+        if continuousConfiguration != configuration {
+            let writingMode = continuousWritingMode ?? current.writingMode
+            clearContinuousLayouts()
+            continuousConfiguration = configuration
+            continuousWritingMode = writingMode
+        }
+        let section = current.chapter.spineIndex
+        let wanted = continuousSpine.window(around: section)
+        let mounted = continuousLayouts.map { $0.chapter.spineIndex }
+        continuousCache = continuousCache.filter { wanted.contains($0.key) || mounted.contains($0.key) }
+        continuousCache[section] = current
+        for index in continuousLoads.keys.filter({ !wanted.contains($0) }) {
+            continuousLoads.removeValue(forKey: index)?.cancel()
+        }
+        publishContinuousLayouts(around: section, wanted: wanted, spine: continuousSpine)
+        let id = sessionID
+        for index in wanted where continuousCache[index] == nil && continuousLoads[index] == nil {
+            continuousLoads[index] = Task { [weak self, readingLease] in
+                let chapter = try? await Self.readChapter(index, package, lease: readingLease)
+                let images = chapter.map(ReaderEPUBLayout.reflowImages(in:)) ?? []
+                let dimensions = (try? await Self.readImageDimensions(images, in: package, lease: readingLease)) ?? [:]
+                guard !Task.isCancelled, let self, id == sessionID, continuousConfiguration == configuration,
+                      let current = address?.section else { return }
+                continuousLoads.removeValue(forKey: index)
+                let wanted = continuousSpine.window(around: current)
+                guard wanted.contains(index), let chapter, continuousCache[index] == nil,
+                      let prepared = try? ReaderEPUBLayout(package: package, chapter: chapter,
+                                                           configuration: configuration, imageDimensions: dimensions)
+                else { return }
+                continuousCache[index] = prepared
+                publishContinuousLayouts(around: current, wanted: wanted, spine: continuousSpine)
+            }
+        }
+    }
+
+    private func publishContinuousLayouts(around section: Int, wanted: [Int], spine: ReaderEPUBContinuousSpine) {
+        var visible = spine.contiguous(in: wanted, around: section, available: Set(continuousCache.keys))
+        if continuousScrollActive, let tail = continuousLayouts.last?.chapter.spineIndex {
+            // Keeping the mounted prefix stable preserves the native content offset during a gesture.
+            visible = continuousLayouts.map { $0.chapter.spineIndex } + visible.filter { $0 > tail }
+        }
+        let layouts = visible.compactMap { continuousCache[$0] }
+        if !layouts.elementsEqual(continuousLayouts, by: { $0 === $1 }) { continuousLayouts = layouts }
+        if !continuousScrollActive {
+            continuousCache = continuousCache.filter { wanted.contains($0.key) }
+        }
     }
 
     private func probeImages(in layout: ReaderEPUBLayout) {
@@ -465,16 +558,39 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return true
     }
 
-    func pageScrolled(to index: Int) {
-        guard ready, index != pageIndex, layout?.pages.indices.contains(index) == true else { return }
-        if selectionDrag != nil {
-            let advance = index > pageIndex
-            setPage(index, reading: false, programmatic: false, preservingSelection: true)
-            includePageBoundary(advance: advance)
-            return
-        }
+    func interactWithContinuousPage(_ page: ReaderEPUBLayout, index: Int) {
+        guard layout !== page, !selectionTurning, continuousLayouts.contains(where: { $0 === page }) else { return }
+        pageScrolled(to: .init(section: page.chapter.spineIndex, page: index), visibleOffset: nil,
+                     reachedScrollEnd: false, savesReadingPosition: false)
+    }
+
+    func pageScrolled(to page: ReaderEPUBContinuousPageID, visibleOffset: Int?, reachedScrollEnd: Bool,
+                      savesReadingPosition: Bool = true) {
+        guard ready, let next = continuousLayouts.first(where: { $0.chapter.spineIndex == page.section }),
+              next.pages.indices.contains(page.page) else { return }
+        let start = next.logicalRange(onPage: page.page)?.lowerBound ?? 0
+        let offset = visibleOffset ?? start
+        let crossing = page.section != address?.section || page.page != pageIndex
+        guard crossing || offset != address?.offset || reachedScrollEnd != continuousAtEnd else { return }
+        let advance = page.section == address?.section ? page.page > pageIndex : page.section > (address?.section ?? -1)
+        let selecting = selectionDrag != nil
         cancelNavigation()
-        setPage(index, reading: true, programmatic: false)
+        if !selecting { clearSelection() }
+        pageTurnRight = nil
+        fixedSpread = nil
+        layout = next
+        pageIndex = page.page
+        chapter = next.chapter
+        address = Address(section: page.section, offset: offset)
+        fixed = next.chapter.isFixedPage
+        continuousAtEnd = reachedScrollEnd
+        if crossing {
+            updateHighlights()
+            updateContinuousLayouts(next)
+            probeImages(in: next)
+            if selecting { includePageBoundary(advance: advance) }
+        }
+        publish(reading: savesReadingPosition && !selecting)
     }
 
     private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true, preservingSelection: Bool = false) {
@@ -483,7 +599,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         pageIndex = index
         let offset = layout.logicalRange(onPage: index)?.lowerBound ?? 0
         address = Address(section: layout.chapter.spineIndex, offset: offset)
-        if programmatic { presentation = UUID() }
+        if programmatic {
+            continuousAtEnd = false
+            presentation = UUID()
+        }
         publish(reading: reading)
     }
 
@@ -626,7 +745,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func retainedChapter(for index: Int) -> ReaderEPUBChapter? {
         if let chapter, chapter.spineIndex == index { return chapter }
         if let companionChapter, companionChapter.spineIndex == index { return companionChapter }
-        return fixedSpread?.layouts[index]?.chapter
+        return fixedSpread?.layouts[index]?.chapter ?? continuousCache[index]?.chapter
     }
 
     private func section(for position: ReaderLocation) -> Int? {
@@ -708,6 +827,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let lastVisible = fixedSpread?.plan.sections.last ?? address.section
         let atEnd = lastVisible == package.spine.lastIndex(where: \.isLinear) && pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
+            && (continuousWritingMode == nil || continuousAtEnd)
         var location: ReaderLocation?
         if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
             let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)

@@ -26,7 +26,11 @@ struct ReaderEPUBReadingSurface: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
-    @State private var scroll = ScrollPosition(idType: Int.self)
+    @State private var scroll = ScrollPosition(idType: ReaderEPUBContinuousPageID.self)
+    @State private var atContinuousScrollEnd = false
+    @State private var lastRecordedContinuousPage: ReaderEPUBContinuousPageID?
+    @State private var continuousScrollPhase: ScrollPhase = .idle
+    @State private var scrollSettling: Task<Void, Never>?
     @State private var pan = ScrollPosition()
     @State private var fixedVisible = CGRect.zero
     @State private var userScrolling = false
@@ -49,7 +53,7 @@ struct ReaderEPUBReadingSurface: View {
         GeometryReader { geometry in
             Group {
                 if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
-                    if session.fixed {
+                    if session.fixed && (pageMode || session.continuousWritingMode == nil) {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
                         page(layout, index: session.pageIndex)
@@ -80,7 +84,10 @@ struct ReaderEPUBReadingSurface: View {
                 #endif
             }
         }
-        .onPreferenceChange(PageFrames.self) { pageFrames = $0 }
+        .onPreferenceChange(PageFrames.self) { frames in
+            pageFrames = frames
+            if userScrolling { recordContinuousScroll() }
+        }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
             session.setViewport(size)
@@ -146,14 +153,16 @@ struct ReaderEPUBReadingSurface: View {
         }
         .background {
             ReaderTrackpadPageInput(enabled: acceptsArrows && transitionScene(viewport: surfaceSize) == nil
+                                    && session.continuousWritingMode == nil
                                     && (session.fixed ? fixedFitsHorizontally : pageMode),
                                     canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
         }
         #endif
     }
 
-    private func page(_ layout: ReaderEPUBLayout, index: Int) -> some View {
-        var page = ReaderEPUBPageView(layout: layout, index: index)
+    private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil) -> some View {
+        let continuous = crop != nil
+        var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
         if layout === session.layout {
             page.selection = session.selection
             if acceptsArrows, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
@@ -165,9 +174,18 @@ struct ReaderEPUBReadingSurface: View {
             page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
         } else { page.highlights = session.highlights(in: layout.chapter) }
-        page.onTextHit = { session.tap($0, on: layout, point: $1) }
-        page.onGraphicalLink = { session.tapLink($0, on: layout, point: $1) }
-        page.onImageHit = { session.tapImage(at: $0, on: layout) }
+        page.onTextHit = { hit, point in
+            if continuous { session.interactWithContinuousPage(layout, index: index) }
+            session.tap(hit, on: layout, point: point)
+        }
+        page.onGraphicalLink = { link, point in
+            if continuous { session.interactWithContinuousPage(layout, index: index) }
+            session.tapLink(link, on: layout, point: point)
+        }
+        page.onImageHit = { point in
+            if continuous { session.interactWithContinuousPage(layout, index: index) }
+            session.tapImage(at: point, on: layout)
+        }
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
         #if os(iOS)
@@ -182,22 +200,30 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         page.onSelection = { range, pressedOffset in
             guard acceptsArrows, !session.draggingSpineSelection else { return }
+            if continuous, range != nil { session.interactWithContinuousPage(layout, index: index) }
             if let pressedOffset, session.retainSelectionForContext(at: pressedOffset, on: layout) { return }
             session.select(range, on: layout, pressedOffset: pressedOffset)
         }
         if acceptsArrows, !session.draggingSpineSelection {
-            page.onReadFromHere = { session.readAloudFromContext(at: $0, on: layout) }
+            page.onReadFromHere = { offset in
+                if continuous { session.interactWithContinuousPage(layout, index: index) }
+                session.readAloudFromContext(at: offset, on: layout)
+            }
         }
-        if acceptsArrows, session.fixed ? fixedFitsHorizontally : pageMode,
+        if acceptsArrows, !continuous, session.fixed ? fixedFitsHorizontally : pageMode,
            layout.pages[index].table?.needsHorizontalScroll != true {
             page.onSwipe = { session.turnWithArrow($0) }
         }
         if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
         return page.background {
-            if layout.pages[index].table == nil, !layout.chapter.isFixedPage {
+            if continuous || (layout.pages[index].table == nil && !layout.chapter.isFixedPage) {
                 GeometryReader { geometry in
+                    // Selection and progress use coordinates in the original layout page.
+                    let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
+                    let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
                     Color.clear.preference(key: PageFrames.self, value: [
-                        PageAddress(layout: ObjectIdentifier(layout), page: index): geometry.frame(in: .named(Self.selectionSpace))
+                        PageAddress(layout: ObjectIdentifier(layout), page: index):
+                            CGRect(origin: uncropped, size: layout.pages[index].size)
                     ])
                 }
             }
@@ -301,14 +327,25 @@ struct ReaderEPUBReadingSurface: View {
         return (key.page, CGPoint(x: position.x - frame.minX, y: position.y - frame.minY))
     }
 
+    private func selectionPage(at position: CGPoint) -> (layout: ReaderEPUBLayout, index: Int, point: CGPoint)? {
+        let layouts = session.continuousWritingMode == nil ? [session.layout].compactMap { $0 } : session.continuousLayouts
+        for layout in layouts where !layout.chapter.isFixedPage {
+            if let hit = pagePoint(at: position, in: layout), layout.pages[hit.index].table == nil,
+               session.continuousWritingMode.map({ layout.continuousFrame(onPage: hit.index, mode: $0).contains(hit.point) }) ?? true {
+                return (layout, hit.index, hit.point)
+            }
+        }
+        return nil
+    }
+
     private func updateDrag(from origin: CGPoint, to current: CGPoint, beginsAtWord: Bool) {
-        guard let layout = session.layout else { return }
         if !trackingDrag {
-            guard let start = pagePoint(at: origin, in: layout) else { return }
+            guard let start = selectionPage(at: origin) else { return }
             if beginsAtWord {
-                beginWordSelection(at: start.point, index: start.index, in: layout)
-            } else if let hit = layout.hit(at: start.point, onPage: start.index) {
-                session.beginSpineSelection(hit.logicalOffset..<hit.logicalOffset, on: layout)
+                beginWordSelection(at: start.point, index: start.index, in: start.layout)
+            } else if let hit = start.layout.hit(at: start.point, onPage: start.index) {
+                session.interactWithContinuousPage(start.layout, index: start.index)
+                session.beginSpineSelection(hit.logicalOffset..<hit.logicalOffset, on: start.layout)
                 trackingDrag = session.draggingSpineSelection
             }
         }
@@ -317,7 +354,9 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func beginWordSelection(at point: CGPoint, index: Int, in layout: ReaderEPUBLayout) {
-        guard acceptsArrows, !trackingDrag, session.layout === layout else { return }
+        guard acceptsArrows, !trackingDrag else { return }
+        session.interactWithContinuousPage(layout, index: index)
+        guard session.layout === layout else { return }
         let page = ReaderEPUBPageView(layout: layout, index: index)
         let character = page.sourceCharacter(at: point)
         let pressedOffset = character?.lowerBound
@@ -329,11 +368,14 @@ struct ReaderEPUBReadingSurface: View {
 
     private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {
         guard let layout = session.layout else { return }
-        if let position = pagePoint(at: position, in: layout), let hit = layout.hit(at: position.point, onPage: position.index) {
-            session.extendSpineSelection(to: hit.logicalOffset, on: layout)
+        if let position = selectionPage(at: position),
+           let hit = position.layout.hit(at: position.point, onPage: position.index) {
+            session.interactWithContinuousPage(position.layout, index: position.index)
+            session.extendSpineSelection(to: hit.logicalOffset, on: position.layout)
         }
-        let horizontal = pageMode || layout.writingMode != .horizontal
-        let reversed = horizontal && (pageMode ? session.progress?.rightToLeft == true : layout.writingMode == .verticalRightToLeft)
+        let mode = session.continuousWritingMode ?? layout.writingMode
+        let horizontal = pageMode || mode != .horizontal
+        let reversed = horizontal && (pageMode ? session.progress?.rightToLeft == true : mode == .verticalRightToLeft)
         let coordinate = horizontal ? edgePosition.x : edgePosition.y
         let extent = horizontal ? surfaceSize.width : surfaceSize.height
         let advance: Bool? = coordinate < 24 ? reversed : coordinate > extent - 24 ? !reversed : nil
@@ -370,34 +412,134 @@ struct ReaderEPUBReadingSurface: View {
         return layout.pages[session.pageIndex].table?.needsHorizontalScroll == true
     }
 
+    private struct ContinuousPage: Identifiable {
+        let layout: ReaderEPUBLayout
+        let id: ReaderEPUBContinuousPageID
+    }
+
+    private struct ContinuousGeometry: Equatable {
+        let offset: CGFloat
+        let atEnd: Bool
+    }
+
     private func continuous(_ layout: ReaderEPUBLayout) -> some View {
-        let horizontal = layout.writingMode != .horizontal
+        let mode = session.continuousWritingMode ?? layout.writingMode
+        let horizontal = mode != .horizontal
+        let rightToLeft = mode == .verticalRightToLeft
+        let chapters = session.continuousLayouts.isEmpty ? [layout] : session.continuousLayouts
+        let pages = chapters.flatMap { chapter in
+            chapter.pages.indices.map { index in
+                ContinuousPage(layout: chapter, id: .init(section: chapter.chapter.spineIndex, page: index))
+            }
+        }
+        let edge: UnitPoint = horizontal ? .leading : .top
         return ScrollView(horizontal ? .horizontal : .vertical) {
             if horizontal {
                 LazyHStack(spacing: 0) {
-                    ForEach(layout.pages.indices, id: \.self) { page(layout, index: $0).environment(\.layoutDirection, .leftToRight) }
+                    ForEach(pages) { item in
+                        continuousPage(item, mode: mode).environment(\.layoutDirection, .leftToRight)
+                    }
                 }
                 .scrollTargetLayout()
             } else {
                 LazyVStack(spacing: 0) {
-                    ForEach(layout.pages.indices, id: \.self) { page(layout, index: $0) }
+                    ForEach(pages) { item in continuousPage(item, mode: mode) }
                 }
                 .scrollTargetLayout()
             }
         }
-        .environment(\.layoutDirection, horizontal && layout.writingMode == .verticalRightToLeft ? .rightToLeft : .leftToRight)
-        .scrollPosition($scroll, anchor: horizontal ? .leading : .top)
-        .onChange(of: session.presentation, initial: true) { _, _ in
-            userScrolling = false
-            scroll.scrollTo(id: session.pageIndex, anchor: horizontal ? .leading : .top)
-        }
-        .onScrollPhaseChange { _, phase in
-            if phase == .interacting { userScrolling = true }
-            if phase == .idle, userScrolling {
-                userScrolling = false
-                if acceptsArrows, let index = scroll.viewID(type: Int.self) { session.pageScrolled(to: index) }
+        .environment(\.layoutDirection, rightToLeft ? .rightToLeft : .leftToRight)
+        .scrollPosition($scroll, anchor: edge)
+        .onScrollGeometryChange(for: ContinuousGeometry.self) { geometry in
+            if horizontal {
+                let atEnd = rightToLeft ? geometry.visibleRect.minX <= 1 : geometry.visibleRect.maxX >= geometry.contentSize.width - 1
+                return ContinuousGeometry(offset: geometry.contentOffset.x, atEnd: atEnd)
+            }
+            return ContinuousGeometry(offset: geometry.contentOffset.y, atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 1)
+        } action: { old, value in
+            atContinuousScrollEnd = value.atEnd
+            // A Mac wheel or scrollbar can move the viewport without a trackpad scroll phase.
+            if scroll.isPositionedByUser, old.offset != value.offset, continuousScrollPhase == .idle {
+                beginContinuousScroll()
+                scrollSettling?.cancel()
+                scrollSettling = Task { @MainActor in
+                    do { try await Task.sleep(for: .milliseconds(160)) }
+                    catch { return }
+                    finishContinuousScroll()
+                }
             }
         }
+        .onChange(of: session.presentation, initial: true) { _, _ in
+            scrollSettling?.cancel()
+            userScrolling = false
+            lastRecordedContinuousPage = nil
+            session.setContinuousScrollActive(false)
+            guard let current = session.layout else { return }
+            scroll.scrollTo(id: ReaderEPUBContinuousPageID(section: current.chapter.spineIndex, page: session.pageIndex),
+                            anchor: edge)
+        }
+        .onScrollPhaseChange { _, phase in
+            continuousScrollPhase = phase
+            if phase == .interacting || phase == .decelerating {
+                scrollSettling?.cancel()
+                beginContinuousScroll()
+            }
+            if phase == .idle { finishContinuousScroll() }
+        }
+        .onDisappear {
+            scrollSettling?.cancel()
+            continuousScrollPhase = .idle
+            userScrolling = false
+            session.setContinuousScrollActive(false)
+        }
+    }
+
+    private func beginContinuousScroll() {
+        guard !userScrolling else { return }
+        userScrolling = true
+        session.setContinuousScrollActive(true)
+    }
+
+    private func finishContinuousScroll() {
+        guard userScrolling else { return }
+        userScrolling = false
+        recordContinuousScroll(settled: true)
+        session.setContinuousScrollActive(false)
+    }
+
+    private func continuousPage(_ item: ContinuousPage, mode: ReaderEPUBWritingMode) -> some View {
+        page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode))
+    }
+
+    private func recordContinuousScroll(settled: Bool = false) {
+        guard acceptsArrows, let mode = session.continuousWritingMode else { return }
+        let viewport = CGRect(origin: .zero, size: surfaceSize)
+        let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
+        let visible = pageFrames.compactMap { key, rect -> (id: ReaderEPUBContinuousPageID, offset: Int?, extent: CGFloat)? in
+            guard let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
+            let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
+            let exposure = frame.intersection(viewport)
+            guard exposure.width > 1, exposure.height > 1 else { return nil }
+            let local = exposure.offsetBy(dx: -rect.minX, dy: -rect.minY)
+            return (id: .init(section: layout.chapter.spineIndex, page: key.page),
+                    offset: layout.firstVisibleOffset(onPage: key.page, in: local),
+                    extent: mode == .horizontal ? exposure.height : exposure.width)
+        }
+
+        let anchor: (id: ReaderEPUBContinuousPageID, offset: Int?)?
+        if atContinuousScrollEnd, let last = session.continuousLastPage, let final = visible.first(where: { $0.id == last }) {
+            anchor = (final.id, final.offset)
+        } else {
+            let primary = visible.max {
+                if $0.extent != $1.extent { return $0.extent < $1.extent }
+                return ($0.id.section, $0.id.page) > ($1.id.section, $1.id.page)
+            }
+            anchor = primary.map { ($0.id, $0.offset) }
+                ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self).map { ($0, nil) }
+        }
+        guard let anchor, settled || lastRecordedContinuousPage != anchor.id else { return }
+        lastRecordedContinuousPage = anchor.id
+        session.pageScrolled(to: anchor.id, visibleOffset: anchor.offset, reachedScrollEnd: atContinuousScrollEnd)
     }
 
     private struct PagePlacement {
@@ -433,7 +575,7 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         guard acceptsArrows, let layout = session.layout,
               viewport.width > 0, viewport.height > 0, layout.pages.indices.contains(session.pageIndex),
-              session.fixed || pageMode else { return nil }
+              pageMode || (session.fixed && session.continuousWritingMode == nil) else { return nil }
         if let table = layout.pages[session.pageIndex].table, table.needsHorizontalScroll { return nil }
         return transitionScene(layout, spread: session.fixedSpread, index: session.pageIndex, viewport: viewport,
                                identity: session.presentation, requireWholePage: true)

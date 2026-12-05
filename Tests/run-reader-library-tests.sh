@@ -29,7 +29,7 @@ sources=(
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources ReaderWordSelection
-    ReaderPageCurlMesh ReaderPageTurnScene
+    ReaderEPUBContinuousSpine ReaderPageCurlMesh ReaderPageTurnScene
 )
 reader_files=()
 for source in "${sources[@]}"; do
