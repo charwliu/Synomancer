@@ -1947,7 +1947,14 @@
 
     },
     "Instant" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "直接切页"
+          }
+        }
+      }
     },
     "Instruction" : {
 
@@ -2662,7 +2669,14 @@
       }
     },
     "Page Curl" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "卷页"
+          }
+        }
+      }
     },
     "Page Display" : {
 
@@ -2705,7 +2719,14 @@
 
     },
     "Page Turn Effect" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "翻页效果"
+          }
+        }
+      }
     },
     "Page Turning" : {
 
@@ -3735,6 +3756,16 @@
     },
     "Single Page" : {
 
+    },
+    "Slide" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "滑动切页"
+          }
+        }
+      }
     },
     "Some annotations are waiting to sync" : {
       "localizations" : {

@@ -1,6 +1,8 @@
 import CoreGraphics
 
+#if !READER_LIBRARY_TESTS
 @main
+#endif
 struct ReaderPageCurlMeshTests {
     static func main() {
         precondition(MemoryLayout<ReaderPageCurlMesh.Vertex>.stride == 32)
@@ -71,6 +73,6 @@ struct ReaderPageCurlMeshTests {
             precondition(thresholds.action(distance: between, width: width, movingRight: true, released: false) == .complete)
             precondition(thresholds.action(distance: between, width: width, movingRight: false, released: false) == .follow)
         }
-        print("Validated \(frames) submitted meshes with maximum anchor error \(maximumError) pt")
+        print("Page turns: \(frames) projected meshes, maximum anchor error \(maximumError) pt, and independent Mac thresholds passed")
     }
 }

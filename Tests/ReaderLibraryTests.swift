@@ -117,6 +117,7 @@ struct ReaderLibraryTests {
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
         checkCloudRetryDelay()
+        ReaderPageCurlMeshTests.main()
         try await checkClosedBookGeneration(root: temporary.appending(path: "Generations"), first: first, second: second)
         try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))

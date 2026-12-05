@@ -29,6 +29,7 @@ sources=(
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources ReaderWordSelection
+    ReaderPageCurlMesh ReaderPageTurnScene
 )
 reader_files=()
 for source in "${sources[@]}"; do
@@ -36,7 +37,8 @@ for source in "${sources[@]}"; do
 done
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
-    Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Applications/Synomancer/Services/AssistantMessageContent.swift \
+    Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
+    Applications/Synomancer/Services/AssistantMessageContent.swift \
     Applications/Synomancer/Services/SpeechReadingStream.swift \
     "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
 
