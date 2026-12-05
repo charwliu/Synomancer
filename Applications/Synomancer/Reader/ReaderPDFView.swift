@@ -39,6 +39,7 @@ struct ReaderPDFView: View {
     @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
     #if os(macOS)
     @State private var positionBadgeSize = CGSize.zero
+    @State private var pageArrowsVisible = false
     @State private var viewportWidth: CGFloat = 0
     @State private var hoveringPositionEdge = false
     #endif
@@ -436,6 +437,9 @@ struct ReaderPDFView: View {
                                 #endif
                                 turnWithArrow(right)
                             }
+                            #if os(macOS)
+                            .environment(\.readerPageArrowsVisibilityChanged) { pageArrowsVisible = $0 }
+                            #endif
                         }
                     }
                     .overlay(alignment: .trailing) {
@@ -663,7 +667,8 @@ struct ReaderPDFView: View {
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false, toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls,
-                                     positionBadgeSize: positionBadgeSize, positionRailInset: positionRailInset,
+                                     pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
+                                     positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
                                      turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
@@ -2674,6 +2679,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
+    let pageArrowsVisible: Bool
     let positionBadgeSize: CGSize
     let positionRailInset: CGFloat
     let showsPositionRail: Bool
@@ -2688,6 +2694,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var toggleControls: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
         private var showsPageEdgeControls = false
+        private var pageArrowsVisible = false
         private var positionBadgeSize = CGSize.zero
         private var positionRailInset: CGFloat = 0
         private var showsPositionRail = false
@@ -2699,7 +2706,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool, positionBadgeSize: CGSize,
+                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
+                    pageArrowsVisible: Bool, positionBadgeSize: CGSize,
                     positionRailInset: CGFloat, showsPositionRail: Bool, turnWithArrow: ((Bool) -> Void)?) {
             self.view = view
             self.pane = pane
@@ -2707,6 +2715,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.toggleControls = toggleControls
             self.turnWithArrow = turnWithArrow
             self.showsPageEdgeControls = showsPageEdgeControls
+            self.pageArrowsVisible = pageArrowsVisible
             self.positionBadgeSize = positionBadgeSize
             self.positionRailInset = positionRailInset
             self.showsPositionRail = showsPositionRail
@@ -2741,7 +2750,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   let window = view.window, event.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
             let point = view.convert(event.locationInWindow, from: nil)
             guard view.bounds.contains(point),
-                  !showsPageEdgeControls || !ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset),
+                  !isPageArrow(at: point, in: view),
                   !isPositionControl(at: point, in: view),
                   let parent = view.superview, let hit = view.hitTest(parent.convert(event.locationInWindow, from: nil)),
                   !(hit is NSTextView), !(hit is NSControl), !(hit is NSScroller) else { return nil }
@@ -2816,9 +2825,14 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             }
         }
 
+        private func isPageArrow(at point: CGPoint, in view: PDFView) -> Bool {
+            showsPageEdgeControls && pageArrowsVisible
+                && ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset)
+        }
+
         private func canToggleReadingControls(at point: CGPoint, in view: PDFView) -> Bool {
             // The window monitor also sees clicks on the SwiftUI buttons over this PDFView.
-            if showsPageEdgeControls && ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset) { return false }
+            if isPageArrow(at: point, in: view) { return false }
             return !isPositionControl(at: point, in: view) && view.canToggleReadingControls(at: point)
         }
 
@@ -2912,8 +2926,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
-                                   positionBadgeSize: positionBadgeSize, positionRailInset: positionRailInset,
-                                   showsPositionRail: showsPositionRail,
+                                   pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
+                                   positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
                                    turnWithArrow: turnWithArrow)
     }
 

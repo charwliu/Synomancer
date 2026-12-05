@@ -19,6 +19,13 @@ extension EnvironmentValues {
     @Entry var readerControls: ReaderControls? = nil
 }
 
+#if os(macOS)
+extension EnvironmentValues {
+    @Entry var readerPageArrowInk: Color? = nil
+    @Entry var readerPageArrowsVisibilityChanged: (Bool) -> Void = { _ in }
+}
+#endif
+
 struct ReaderPageEdgeControls: View {
     private static let edgePadding: CGFloat = 4
     private static let buttonSize: CGFloat = 44
@@ -28,6 +35,21 @@ struct ReaderPageEdgeControls: View {
     var canGoToNext = true
     var trailingInset: CGFloat = 0
     let turnRight: (Bool) -> Void
+
+    #if os(macOS)
+    private enum Side: Hashable { case left, right }
+    @Environment(\.readerPageArrowInk) private var arrowInk
+    @Environment(\.readerPageArrowsVisibilityChanged) private var visibilityChanged
+    @Environment(\.appearsActive) private var windowAppearsActive
+    @FocusState private var buttonFocus: Side?
+    @State private var pointerAtEdge = false
+    @State private var revealDuringDelay = false
+    @State private var hoveredButton: Side?
+
+    private var arrowsVisible: Bool {
+        windowAppearsActive && (pointerAtEdge || revealDuringDelay || buttonFocus != nil)
+    }
+    #endif
 
     var body: some View {
         HStack {
@@ -39,12 +61,59 @@ struct ReaderPageEdgeControls: View {
         .padding(.trailing, trailingInset)
         .frame(maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
+        #if os(macOS)
+        .background {
+            ReaderPageEdgePointerTracking(update: updatePointer)
+                .accessibilityHidden(true)
+        }
+        .task(id: pointerAtEdge) {
+            if pointerAtEdge {
+                revealDuringDelay = true
+            } else if revealDuringDelay {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                revealDuringDelay = false
+            }
+        }
+        .onChange(of: arrowsVisible, initial: true) { _, visible in visibilityChanged(visible) }
+        .onChange(of: windowAppearsActive) { _, active in
+            if !active {
+                pointerAtEdge = false
+                revealDuringDelay = false
+                hoveredButton = nil
+            }
+        }
+        #endif
     }
 
     private func arrow(onRight: Bool) -> some View {
         let advances = onRight != rightToLeft
         let enabled = advances ? canGoToNext : canGoToPrevious
         let title = advances ? LocalizedStringResource("Next Page") : LocalizedStringResource("Previous Page")
+        #if os(macOS)
+        let side: Side = onRight ? .right : .left
+        let highlighted = (hoveredButton ?? buttonFocus) == side
+        let ink = arrowInk ?? Color.primary
+        return Button {
+            turnRight(onRight)
+        } label: {
+            Image(systemName: onRight ? "chevron.right" : "chevron.left")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(ink)
+                .frame(width: 30, height: 42)
+                .background(highlighted ? ink.opacity(0.10) : .clear, in: .capsule)
+                .frame(width: Self.buttonSize, height: Self.buttonSize)
+                .contentShape(Circle())
+                .opacity(arrowsVisible ? (enabled ? 1 : 0.35) : 0)
+        }
+        .buttonStyle(.plain)
+        .focusable(enabled)
+        .focused($buttonFocus, equals: side)
+        .focusEffectDisabled()
+        .disabled(!enabled)
+        .allowsHitTesting(arrowsVisible && enabled)
+        .help(Text(title))
+        .accessibilityLabel(Text(title))
+        #else
         return Button {
             turnRight(onRight)
         } label: {
@@ -61,18 +130,106 @@ struct ReaderPageEdgeControls: View {
         .disabled(!enabled)
         .help(Text(title))
         .accessibilityLabel(Text(title))
+        #endif
     }
 
     #if os(macOS)
-    static func contains(_ point: CGPoint, in bounds: CGRect, trailingInset: CGFloat = 0) -> Bool {
+    private func updatePointer(_ point: CGPoint?, in bounds: CGRect) {
+        let pageBounds = CGRect(x: bounds.minX, y: bounds.minY,
+                                width: max(0, bounds.width - trailingInset), height: bounds.height)
+        guard let point, pageBounds.contains(point) else {
+            pointerAtEdge = false
+            hoveredButton = nil
+            return
+        }
+        let edgeWidth = min(76, pageBounds.width / 3)
+        pointerAtEdge = point.x <= pageBounds.minX + edgeWidth || point.x >= pageBounds.maxX - edgeWidth
+        hoveredButton = Self.button(at: point, in: bounds, trailingInset: trailingInset)
+    }
+
+    private static func button(at point: CGPoint, in bounds: CGRect, trailingInset: CGFloat) -> Side? {
         let radius = buttonSize / 2
         let inset = edgePadding + radius
-        let horizontalDistance = min(abs(point.x - bounds.minX - inset),
-                                     abs(point.x - bounds.maxX + inset + trailingInset))
-        return hypot(horizontalDistance, point.y - bounds.midY) <= radius
+        let verticalDistance = point.y - bounds.midY
+        if hypot(point.x - bounds.minX - inset, verticalDistance) <= radius { return .left }
+        if hypot(point.x - bounds.maxX + inset + trailingInset, verticalDistance) <= radius { return .right }
+        return nil
+    }
+
+    static func contains(_ point: CGPoint, in bounds: CGRect, trailingInset: CGFloat = 0) -> Bool {
+        button(at: point, in: bounds, trailingInset: trailingInset) != nil
     }
     #endif
 }
+
+#if os(macOS)
+private struct ReaderPageEdgePointerTracking: NSViewRepresentable {
+    let update: (CGPoint?, CGRect) -> Void
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.update = update
+    }
+
+    static func dismantleNSView(_ view: Surface, coordinator: ()) { view.stop() }
+
+    final class Surface: NSView {
+        var update: ((CGPoint?, CGRect) -> Void)?
+        private var timer: Timer?
+        private var previousPoint: CGPoint?
+        private var previousBounds: CGRect?
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            stop()
+            guard let window else { return }
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(windowFocusChanged(_:)), name: name, object: window)
+            }
+            trackWhileFocused()
+        }
+
+        @objc private func windowFocusChanged(_ notification: Notification) { trackWhileFocused() }
+
+        private func trackWhileFocused() {
+            timer?.invalidate()
+            timer = nil
+            guard window?.isKeyWindow == true else {
+                previousPoint = nil
+                previousBounds = nil
+                update?(nil, bounds)
+                return
+            }
+            let timer = Timer(timeInterval: 1 / 30, target: self, selector: #selector(pollPointer(_:)),
+                              userInfo: nil, repeats: true)
+            RunLoop.main.add(timer, forMode: .common)
+            self.timer = timer
+        }
+
+        @objc private func pollPointer(_ timer: Timer) {
+            guard let window, let update else { return }
+            let location = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+            let point = visibleRect.contains(location) ? location : nil
+            guard point != previousPoint || bounds != previousBounds else { return }
+            previousPoint = point
+            previousBounds = bounds
+            update(point, bounds)
+        }
+
+        func stop() {
+            timer?.invalidate()
+            timer = nil
+            NotificationCenter.default.removeObserver(self)
+            previousPoint = nil
+            previousBounds = nil
+        }
+    }
+}
+#endif
 
 struct ReaderPageArrowKeys: ViewModifier {
     let enabled: Bool

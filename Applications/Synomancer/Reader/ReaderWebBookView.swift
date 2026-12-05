@@ -173,6 +173,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 ReaderPageEdgeControls(rightToLeft: session.progress?.rightToLeft ?? false,
                                        canGoToPrevious: session.canGoToPreviousPage, canGoToNext: session.canGoToNextPage,
                                        turnRight: session.turnFromEdge)
+                    #if os(macOS)
+                    .environment(\.readerPageArrowInk, paperColors.ink)
+                    #endif
             }
         }
         #if !os(macOS)
