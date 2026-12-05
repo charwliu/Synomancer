@@ -34,6 +34,7 @@ struct ReaderMarkdownDocument {
         let runs: [Run]
         var table: ReaderMarkdownTable? = nil
         var mermaid: Mermaid? = nil
+        var code: ReaderMarkdownCode? = nil
     }
 
     struct Mermaid {
@@ -354,7 +355,10 @@ struct ReaderMarkdownDocument {
             let part = block.range.clamped(to: selection)
             let value: String
             if case .codeBlock = block.kind {
-                value = readableText(in: part, blocks: CollectionOfOne(block)).trimmingCharacters(in: .newlines)
+                value = readableText(in: part, blocks: CollectionOfOne(block))
+                    .replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .trimmingCharacters(in: .newlines)
             } else {
                 let prose = readableText(in: part, blocks: CollectionOfOne(block))
                 value = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
@@ -387,6 +391,7 @@ struct ReaderMarkdownDocument {
         guard let selection = validRange(range),
               blocks.contains(where: { block in
                   block.range.overlaps(selection) && (block.table != nil
+                      || block.code != nil
                       || block.mermaid?.rendered == true
                       || block.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) })
               }) else { return nil }
@@ -477,6 +482,7 @@ struct ReaderMarkdownDocument {
         private var quoted = false
         private var task: TaskMarker?
         private var runs: [Run] = []
+        private var code: ReaderMarkdownCode?
 
         init(source: String, math: ReaderMarkdownMath?) {
             self.source = source as NSString
@@ -525,6 +531,13 @@ struct ReaderMarkdownDocument {
             // Preserve a break inside its paragraph. The translation joiner
             // can then reconnect Chinese across a Markdown soft break as well.
             guard !value.isEmpty else { return }
+            let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
+            if case .codeBlock(let language) = intent.kind, let sourceRange {
+                let body = ReaderMarkdownCode(parsedBody: value, languageHint: language, source: source, range: sourceRange)
+                code = body
+                appendRun(body.text, style: style, link: link, sourceRange: sourceRange)
+                return
+            }
             if let math, value.contains(math.marker) {
                 let string = value as NSString
                 let exactProjection = projected.map {
@@ -553,7 +566,6 @@ struct ReaderMarkdownDocument {
                 appendRun(string.substring(with: NSRange(rest)), style: style, link: link, sourceRange: sourceForPiece(rest))
                 return
             }
-            let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
             appendRun(value, style: style, link: link, sourceRange: sourceRange, noteImage: noteImage)
         }
 
@@ -585,8 +597,9 @@ struct ReaderMarkdownDocument {
         mutating func finishBlock() {
             guard let current else { return }
             blocks.append(Block(range: contentsStart..<offset, displayRange: displayStart..<offset,
-                                kind: current.kind, quoted: quoted, task: task, runs: runs))
+                                kind: current.kind, quoted: quoted, task: task, runs: runs, code: code))
             runs.removeAll(keepingCapacity: true)
+            code = nil
             task = nil
             self.current = nil
         }
@@ -808,6 +821,6 @@ private extension ReaderMarkdownDocument.Block {
                      runs: runs.map {
             .init(range: shift($0.range), sourceRange: $0.sourceRange, exact: $0.exact, style: $0.style,
                   link: $0.link, formula: $0.formula, noteImage: $0.noteImage)
-        }, table: table, mermaid: mermaid)
+        }, table: table, mermaid: mermaid, code: code)
     }
 }

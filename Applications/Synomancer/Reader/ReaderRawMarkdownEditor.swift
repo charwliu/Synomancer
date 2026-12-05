@@ -2,9 +2,11 @@ import SwiftUI
 #if os(macOS)
 import AppKit
 private typealias MarkdownSyntaxColor = NSColor
+private typealias MarkdownNativeTextView = NSTextView
 #else
 import UIKit
 private typealias MarkdownSyntaxColor = UIColor
+private typealias MarkdownNativeTextView = UITextView
 #endif
 
 /// A plain-text editor for authoring Markdown without automatic punctuation or spacing.
@@ -17,45 +19,82 @@ struct ReaderRawMarkdownEditor {
     var editable = true
     var visible = true
     var accessibilityName: String? = nil
+    var highlightsMarkdown = false
 
-    private func highlight(_ layout: NSLayoutManager?, text: String) {
-        guard selection != nil, let layout else { return }
-        let whole = NSRange(location: 0, length: text.utf16.count)
-        #if os(macOS)
-        layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: whole)
-        #else
-        guard let storage = layout.textStorage else { return }
-        storage.beginEditing()
-        defer { storage.endEditing() }
-        storage.addAttribute(.foregroundColor, value: UIColor.label, range: whole)
-        #endif
-        for span in ReaderMarkdownSyntax.spans(in: text) where span.range.length > 0 {
-            let color: MarkdownSyntaxColor
-            switch span.kind {
-            case .heading: color = .systemBlue
-            case .marker:
-                #if os(macOS)
-                color = .secondaryLabelColor
-                #else
-                color = .secondaryLabel
-                #endif
-            case .emphasis: color = .systemPurple
-            case .code: color = .systemTeal
-            case .link: color = .systemIndigo
-            case .formula: color = .systemOrange
-            }
-            #if os(macOS)
-            layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: span.range)
-            #else
-            storage.addAttribute(.foregroundColor, value: color, range: span.range)
-            #endif
-        }
-    }
+    private var usesHighlighting: Bool { selection != nil || highlightsMarkdown }
 
     private func validSelection(in text: String, fallback: [NSRange]) -> [NSRange] {
         let ranges = selection?.wrappedValue ?? fallback
         let valid = ranges.filter { Range($0, in: text) != nil }
         return valid.isEmpty ? [NSRange(location: text.utf16.count, length: 0)] : valid
+    }
+
+    @MainActor
+    fileprivate final class Highlighting {
+        private var pending: Task<Void, Never>?
+
+        func update(_ editor: MarkdownNativeTextView, text: String, enabled: Bool) {
+            pending?.cancel()
+            let layout: NSLayoutManager? = editor.layoutManager
+            guard enabled, let layout else { return }
+            let styles = ReaderMarkdownSyntax.spans(in: text).compactMap { span in
+                Self.markdownColor(span.kind).map { (span.range, $0) }
+            }
+            Self.apply(styles, layout: layout, resetLength: text.utf16.count)
+            pending = Task { [weak editor, weak layout] in
+                let colors = await ReaderCodeHighlighter.shared.colors(inMarkdown: text)
+                guard !Task.isCancelled, let editor, let layout,
+                      layout.textStorage?.string.utf8.elementsEqual(text.utf8) == true else { return }
+                #if os(macOS)
+                guard !editor.hasMarkedText() else { return }
+                let base = MarkdownSyntaxColor.labelColor
+                #else
+                guard editor.markedTextRange == nil else { return }
+                let base = MarkdownSyntaxColor.label
+                let selection = editor.selectedRange
+                #endif
+                let code = colors.codeRanges.map { (NSRange($0), base) }
+                let tokens = colors.tokens.map { (NSRange($0.range), $0.kind.foreground) }
+                Self.apply(code + tokens, layout: layout)
+                #if !os(macOS)
+                if editor.selectedRange != selection { editor.selectedRange = selection }
+                #endif
+            }
+        }
+
+        private static func markdownColor(_ kind: ReaderMarkdownSyntax.Kind) -> MarkdownSyntaxColor? {
+            switch kind {
+            case .heading: .systemBlue
+            case .marker: ReaderCodeToken.Kind.comment.foreground
+            case .emphasis: .systemPurple
+            case .code: .systemTeal
+            case .fencedCode: nil
+            case .link: .systemIndigo
+            case .formula: .systemOrange
+            }
+        }
+
+        private static func apply(_ styles: [(NSRange, MarkdownSyntaxColor)], layout: NSLayoutManager,
+                                  resetLength: Int? = nil) {
+            #if os(macOS)
+            if let resetLength {
+                layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(0..<resetLength))
+            }
+            for (range, color) in styles where range.length > 0 {
+                layout.addTemporaryAttribute(.foregroundColor, value: color, forCharacterRange: range)
+            }
+            #else
+            guard let storage = layout.textStorage else { return }
+            storage.beginEditing()
+            defer { storage.endEditing() }
+            if let resetLength {
+                storage.addAttribute(.foregroundColor, value: UIColor.label, range: NSRange(0..<resetLength))
+            }
+            for (range, color) in styles where range.length > 0 {
+                storage.addAttribute(.foregroundColor, value: color, range: range)
+            }
+            #endif
+        }
     }
 }
 
@@ -66,6 +105,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         var parent: ReaderRawMarkdownEditor
         var applyingUpdate = false
         var displayedSource: String
+        fileprivate let highlighting = Highlighting()
 
         init(_ parent: ReaderRawMarkdownEditor) {
             self.parent = parent
@@ -84,13 +124,13 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
                 applyingUpdate = true
                 editor.string = parent.text
                 displayedSource = parent.text
-                parent.highlight(editor.layoutManager, text: displayedSource)
+                highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
                 applyingUpdate = false
                 return
             }
             displayedSource = editor.string
             parent.text = displayedSource
-            parent.highlight(editor.layoutManager, text: displayedSource)
+            highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
             if let selection = parent.selection { selection.wrappedValue = editor.selectedRanges.map(\.rangeValue) }
         }
 
@@ -155,7 +195,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         editor.setAccessibilityIdentifier(identifier)
         editor.setAccessibilityLabel(accessibilityName)
         editor.string = text
-        highlight(editor.layoutManager, text: text)
+        context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         editor.selectedRanges = validSelection(in: text, fallback: [editor.selectedRange()]).map(NSValue.init(range:))
         editor.delegate = context.coordinator
         return scroll
@@ -181,7 +221,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         if !editor.string.utf8.elementsEqual(text.utf8) {
             editor.string = text
             coordinator.displayedSource = text
-            highlight(editor.layoutManager, text: text)
+            context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         }
         if editor.selectedRanges != ranges { editor.selectedRanges = ranges }
     }
@@ -193,6 +233,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         var parent: ReaderRawMarkdownEditor
         var applyingUpdate = false
         var displayedSource: String
+        fileprivate let highlighting = Highlighting()
 
         init(_ parent: ReaderRawMarkdownEditor) {
             self.parent = parent
@@ -208,7 +249,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
                 applyingUpdate = true
                 editor.text = parent.text
                 displayedSource = parent.text
-                parent.highlight(editor.layoutManager, text: displayedSource)
+                highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
                 applyingUpdate = false
                 return
             }
@@ -216,7 +257,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
             parent.text = displayedSource
             applyingUpdate = true
             let range = editor.selectedRange
-            parent.highlight(editor.layoutManager, text: displayedSource)
+            highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
             if editor.selectedRange != range { editor.selectedRange = range }
             applyingUpdate = false
             textViewDidChangeSelection(editor)
@@ -274,7 +315,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         editor.accessibilityIdentifier = visible ? identifier : nil
         editor.accessibilityLabel = visible ? accessibilityName : nil
         editor.text = text
-        highlight(editor.layoutManager, text: text)
+        context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         editor.selectedRange = validSelection(in: text, fallback: [editor.selectedRange])[0]
         editor.delegate = context.coordinator
         return editor
@@ -305,7 +346,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         if !editor.text.utf8.elementsEqual(text.utf8) {
             editor.text = text
             coordinator.displayedSource = text
-            highlight(editor.layoutManager, text: text)
+            context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         }
         if editor.selectedRange != range { editor.selectedRange = range }
     }

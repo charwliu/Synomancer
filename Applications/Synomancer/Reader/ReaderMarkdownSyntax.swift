@@ -1,7 +1,7 @@
 import Foundation
 
 enum ReaderMarkdownSyntax {
-    enum Kind { case heading, marker, emphasis, code, link, formula }
+    enum Kind { case heading, marker, emphasis, code, fencedCode, link, formula }
 
     struct Span {
         let range: NSRange
@@ -37,7 +37,7 @@ enum ReaderMarkdownSyntax {
                 let closing = fence(in: line).map {
                     $0.canClose && $0.marker.first == current.marker.first && $0.marker.count >= current.marker.count
                 } ?? false
-                highlighted.append(Span(range: range, kind: closing ? .marker : .code))
+                highlighted.append(Span(range: range, kind: closing ? .marker : .fencedCode))
                 code.append(offset..<lineEnd)
                 if closing { openFence = nil }
                 continue

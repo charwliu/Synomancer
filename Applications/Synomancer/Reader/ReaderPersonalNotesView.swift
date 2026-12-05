@@ -994,7 +994,7 @@ private struct ReaderNoteEditor: View {
             let current = editing.markdown.utf8.elementsEqual(draft.source.utf8)
             VStack(alignment: .leading, spacing: 12) {
                 Text("Edit Block Source").font(.headline)
-                ReaderRawMarkdownEditor(text: $blockDraft, identifier: "MarkdownBlockSource")
+                ReaderRawMarkdownEditor(text: $blockDraft, identifier: "MarkdownBlockSource", highlightsMarkdown: true)
                 if !current {
                     Text("The note changed while this block was open.").foregroundStyle(.secondary)
                 }

@@ -9,6 +9,7 @@ app="$build_dir/ReaderLibraryTests.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 /usr/bin/ditto "$reader_dir/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
 /usr/bin/ditto "$reader_dir/ReaderChineseLexicon.bundle" "$app/Resources/ReaderChineseLexicon.bundle"
+/usr/bin/ditto "$reader_dir/ReaderCodeSyntax.bundle" "$app/Resources/ReaderCodeSyntax.bundle"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -23,7 +24,7 @@ sources=(
     ReaderEbookPosition ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
     ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
-    ReaderLaTeXMath ReaderMarkdownMath ReaderMarkupScanner
+    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderMarkupScanner
     ReaderMOBI6Markup ReaderMOBI6Publication
     ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting

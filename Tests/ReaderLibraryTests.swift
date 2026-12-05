@@ -5011,7 +5011,7 @@ struct ReaderLibraryTests {
         precondition(document.translation(in: NSRange(chinese)) == "乘坐火车，又看见火车进站。\n明天继续")
         let english = visible.range(of: "Re-read").location..<NSMaxRange(visible.range(of: "Read it again."))
         precondition(document.translation(in: NSRange(english)) == "Re-read the book.\nRead it again.")
-        let code = visible.range(of: "let x = 1\nprint(x)")
+        let code = visible.range(of: "let x = 1\r\nprint(x)")
         precondition(code.location != NSNotFound && document.translation(in: code) == "let x = 1\nprint(x)")
         let codeAndNext = NSRange(code.location..<NSMaxRange(visible.range(of: "After code.")))
         precondition(document.translation(in: codeAndNext) == "let x = 1\nprint(x)\nAfter code.")
@@ -5041,6 +5041,7 @@ struct ReaderLibraryTests {
         checkMarkdownProseEditing()
         checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
+        await checkMarkdownFencedCodeSyntax()
         checkMarkdownTasks()
         checkMarkdownFormatting()
         try checkAIAnswerSource()
@@ -5069,9 +5070,53 @@ struct ReaderLibraryTests {
         precondition(tokens(.marker).contains("- [ ]") && tokens(.marker).filter { $0 == "|" }.count == 3)
         precondition(tokens(.link) == ["[link](https://example.com)"])
         precondition(tokens(.formula) == ["$E=mc^2$", #"\(x^2\)"#])
-        precondition(tokens(.code) == ["`$literal$`", #"  let price = "$x$""#, "flowchart TD", "A --> B"])
+        precondition(tokens(.code) == ["`$literal$`"])
+        precondition(tokens(.fencedCode) == [#"  let price = "$x$""#, "flowchart TD", "A --> B"])
         precondition(spans.allSatisfy { Range($0.range, in: source) != nil } && Data(source.utf8) == bytes)
         print("Markdown source highlighting preserved UTF-8, CRLF, and code and math boundaries")
+    }
+
+    private static func checkMarkdownFencedCodeSyntax() async {
+        let swift = "\tlet title = \"中文🙂 <>&\"\r\n  let gain = 71\r\n"
+        let python = "# explanation\r\ndef add(a):\r\n    return a + 71\r\n"
+        let unknown = "  let unknown = 91\r\n"
+        let unfinished = "let tail = 8"
+        let note = "前文。\r\n\r\n```SwIfT linenos\r\n" + swift + "```\r\n\r\n> ~~~py\r\n"
+            + "> # explanation\r\n> def add(a):\r\n>     return a + 71\r\n> ~~~\r\n\r\n"
+            + "```qa-unregistered\r\n" + unknown + "```\r\n\r\n```swift\r\n" + unfinished
+        let document = ReaderMarkdownDocument(note)
+        let blocks = document.blocks.filter { $0.code != nil }
+        precondition(blocks.compactMap(\.code?.text) == [swift, python, unknown, unfinished])
+        precondition(blocks[0].code?.language == "swift" && blocks[1].code?.language == "py")
+        for (block, code) in zip(blocks, [swift, python, unknown, unfinished]) {
+            precondition(document.copyWithFormulas(in: NSRange(block.range))?.utf8.elementsEqual(code.utf8) == true)
+        }
+
+        let snippets = blocks.compactMap(\.code?.snippet)
+        let highlighter = ReaderCodeHighlighter.shared
+        let previewColors = await highlighter.colors(for: snippets)
+        let swiftTokenText = previewColors[snippets[0], default: []].map { (swift as NSString).substring(with: NSRange($0.range)) }
+        precondition(swiftTokenText == ["let", "\"中文🙂 <>&\"", "let", "71"], "\(swiftTokenText)")
+        precondition(previewColors[snippets[2]]?.isEmpty == true)
+        let rawColors = await highlighter.colors(inMarkdown: note)
+        let raw = note as NSString
+        let colored = rawColors.tokens.map { (raw.substring(with: NSRange($0.range)), $0.kind) }
+        precondition(colored.contains { $0 == ("# explanation", .comment) })
+        precondition(colored.contains { $0 == ("def", .keyword) } && colored.contains { $0 == ("return", .keyword) })
+        precondition(colored.filter { $0 == ("71", .number) }.count == 2)
+        precondition(!colored.contains { $0.0.contains("unknown") || $0.0 == "91" || $0.0.contains("~~~") })
+        precondition(rawColors.codeRanges.contains { raw.substring(with: NSRange($0)) == "    return a + 71" })
+        precondition(document.source.utf8.elementsEqual(note.utf8))
+
+        let extra = [
+            ReaderCodeSnippet(language: "rust", source: Data("fn run() { let token = 11; }".utf8)),
+            ReaderCodeSnippet(language: "typescript", source: Data("const x: number = 12".utf8)),
+            ReaderCodeSnippet(language: "cpp", source: Data("int x = 13;".utf8)),
+            ReaderCodeSnippet(language: "json", source: Data(#"{"count": 14}"#.utf8)),
+        ]
+        let extraColors = await highlighter.colors(for: extra)
+        precondition(extra.allSatisfy { extraColors[$0]?.contains { $0.kind == .number } == true })
+        print("Offline fenced code colors use language grammars and preserve Unicode, indentation, CRLF, and unfinished code")
     }
 
     private static func checkMarkdownProseEditing() {
@@ -5209,7 +5254,7 @@ struct ReaderLibraryTests {
         let rendered = document.blocks.first { $0.mermaid?.rendered == true }!
         let range = NSRange(rendered.range)
         precondition(document.source.utf8.elementsEqual(source.utf8))
-        precondition(document.text.contains("前文 🙂\n\u{FFFC}") && document.text.contains("A[\n"))
+        precondition(document.text.contains("前文 🙂\n\u{FFFC}") && document.text.contains("A[\r\n"))
         precondition(document.editableBlock(at: range.location)?.text(in: source) == flow)
         precondition(document.visibleRange(overlapping: requests[0].edit.sourceRange) == range)
         precondition(document.copyWithFormulas(in: range)?.contains("A[港口] -->|送达| B") == true)

@@ -45,6 +45,7 @@ struct ReaderMarkdownPreview: View {
     @State private var mermaidImages: [Data: CGImage] = [:]
     @State private var failedMermaid: Set<Data> = []
     @State private var mermaidDark: Bool?
+    @State private var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -77,7 +78,7 @@ struct ReaderMarkdownPreview: View {
                                                  editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse)
                 }, tableFramesChanged: { frames in
                     if tableFrames != frames { tableFrames = frames }
-                }, mermaidImages: mermaidImages)
+                }, mermaidImages: mermaidImages, codeColors: codeColors)
                 .overlay(alignment: .topLeading) { inlineTables(in: size.size) }
                 .clipped()
             }
@@ -90,6 +91,11 @@ struct ReaderMarkdownPreview: View {
             translationText = ""
         }
         .task(id: mermaidRequest) { [request = mermaidRequest] in await renderMermaid(request) }
+        .task(id: codeSnippets) { [snippets = codeSnippets] in
+            let colors = await ReaderCodeHighlighter.shared.colors(for: snippets)
+            guard !Task.isCancelled, snippets == codeSnippets else { return }
+            codeColors = colors
+        }
         .translationPresentation(isPresented: $showingTranslation, text: translationText, attachmentAnchor: .point(.top))
         .onChange(of: showingTranslation) { _, visible in if !visible { translationText = "" } }
         .alert("Read Aloud", isPresented: Binding(get: { speechError != nil }, set: { if !$0 { speechError = nil } })) {
@@ -104,6 +110,10 @@ struct ReaderMarkdownPreview: View {
 
     private var mermaidRequest: MermaidRequest {
         MermaidRequest(sources: document.blocks.compactMap(\.mermaid?.source), dark: colorScheme == .dark)
+    }
+
+    private var codeSnippets: [ReaderCodeSnippet] {
+        document.blocks.compactMap(\.code?.snippet)
     }
 
     private func renderMermaid(_ request: MermaidRequest) async {
@@ -364,6 +374,7 @@ private struct ReaderMarkdownTextView {
     var prose: Prose? = nil
     var tableFramesChanged: (([Int: CGRect]) -> Void)? = nil
     var mermaidImages: [Data: CGImage] = [:]
+    var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
 
     private var hasTables: Bool { document.blocks.contains { $0.table != nil } }
 
@@ -526,7 +537,26 @@ private struct ReaderMarkdownTextView {
         if let focus {
             result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: focus)
         }
+        colorCode(in: result)
         return result
+    }
+
+    private func colorCode(in storage: NSMutableAttributedString) {
+        #if os(macOS)
+        let base = PreviewColor.labelColor
+        #else
+        let base = PreviewColor.label
+        #endif
+        storage.beginEditing()
+        defer { storage.endEditing() }
+        for block in document.blocks {
+            guard let snippet = block.code?.snippet else { continue }
+            storage.addAttribute(.foregroundColor, value: base, range: NSRange(block.range))
+            for token in codeColors[snippet] ?? [] {
+                let range = NSRange(location: block.range.lowerBound + token.range.lowerBound, length: token.range.count)
+                storage.addAttribute(.foregroundColor, value: token.kind.foreground, range: range)
+            }
+        }
     }
 
     private func noteImageAttachment(_ reference: ReaderNoteAttachmentReference) -> NSTextAttachment {
@@ -612,6 +642,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var settings: ReaderMarkdownTextView?
         var source: Data?
+        var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         var sizingContainer: NSTextContainer?
         private var proposed: InputChange?
         private var tableLayoutPending = false
@@ -877,8 +908,15 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || needsRerender || view.string != document.text else { return }
+        if sameSource, !needsRerender, view.string == document.text {
+            if coordinator.codeColors != codeColors, let storage = view.textStorage {
+                colorCode(in: storage)
+                coordinator.codeColors = codeColors
+            }
+            return
+        }
         coordinator.source = source
+        coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
         let selection = restoredSelection(fallback: fallback)
         view.delegate = nil
@@ -900,6 +938,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     final class Coordinator: NSObject, UITextViewDelegate {
         var settings: ReaderMarkdownTextView?
         var source: Data?
+        var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         private var proposed: InputChange?
         private var tableLayoutPending = false
 
@@ -1175,8 +1214,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || needsRerender || view.text != document.text else { return }
+        if sameSource, !needsRerender, view.text == document.text {
+            if coordinator.codeColors != codeColors {
+                colorCode(in: view.textStorage)
+                coordinator.codeColors = codeColors
+            }
+            return
+        }
         coordinator.source = source
+        coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
         let selection = restoredSelection(fallback: fallback)
         view.delegate = nil

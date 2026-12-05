@@ -1,2 +1,5 @@
 # Preserve the official Mermaid distribution byte for byte.
 Applications/Synomancer/Reader/ReaderMermaid.bundle/mermaid.tiny.js whitespace=-blank-at-eol
+
+# Preserve the bundled Highlight.js grammar strings.
+Applications/Synomancer/Reader/ReaderCodeSyntax.bundle/highlight.js whitespace=-blank-at-eol
