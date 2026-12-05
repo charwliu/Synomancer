@@ -557,6 +557,22 @@
     "Cancel Operation" : {
 
     },
+    "Cancel Page Export" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消导出页面"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消匯出頁面"
+          }
+        }
+      }
+    },
     "Cancel PDF Merge" : {
       "localizations" : {
         "zh-Hans" : {

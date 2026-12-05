@@ -104,6 +104,7 @@ struct ReaderPDFView: View {
     @State private var readingRetryMessage: String?
     @State private var exporting = false
     @State private var exportDocument: ReaderPDFExport?
+    @State private var preparingPageExport: Task<Void, Never>?
     @State private var preparingPrint: Task<Void, Never>?
     @State private var presentingPrint = false
     @State private var exportingNotes = false
@@ -170,6 +171,12 @@ struct ReaderPDFView: View {
         pendingEdit == nil && !locked && protection == nil
             && document?.allowsDocumentAssembly == true
     }
+
+    private var canExportPages: Bool {
+        canManagePages && !revisionIsBusy && !writingMarks && canStartPDFExport
+    }
+
+    private var canStartPDFExport: Bool { !exporting && !exportingSplit && preparingPageExport == nil }
 
     private var canAnnotate: Bool {
         !locked && protection == nil && document?.allowsCommenting == true
@@ -255,14 +262,18 @@ struct ReaderPDFView: View {
         .confirmationDialog("Discard Pending PDF Edit?", isPresented: $confirmingDiscardEdit, presenting: pendingEdit) { edit in
             Button("Discard Pending PDF Edit", role: .destructive) { discardPendingEdit(edit) }
         }
-        .fileExporter(isPresented: $exporting, document: exportDocument, contentType: .pdf,
+        .fileExporter(isPresented: $exporting, document: exportDocument, contentTypes: [.pdf],
                       defaultFilename: book.title) { result in
             exportDocument = nil
             if case .failure(let error) = result { operationError = error.localizedDescription }
+        } onCancellation: {
+            exportDocument = nil
         }
-        .fileExporter(isPresented: $exportingSplit, documents: splitExports, contentType: .pdf) { result in
+        .fileExporter(isPresented: $exportingSplit, documents: splitExports, contentTypes: [.pdf]) { result in
             splitExports.removeAll()
             if case .failure(let error) = result { operationError = error.localizedDescription }
+        } onCancellation: {
+            splitExports.removeAll()
         }
         .fileExporter(isPresented: $exportingNotes, document: notesExport, contentType: ReaderMarkdownNotes.contentType,
                       defaultFilename: String(localized: "\(book.title) Notes.md")) { result in
@@ -357,6 +368,7 @@ struct ReaderPDFView: View {
                 pdfView.clearOCRSelection()
                 recognizedWordWork?.task.cancel()
                 preparingPrint?.cancel()
+                preparingPageExport?.cancel()
                 showingPageJump = false
                 showingTranslation = false
                 #if os(macOS)
@@ -437,6 +449,7 @@ struct ReaderPDFView: View {
         .onDisappear {
             recognizedWordWork?.task.cancel()
             recognizedWordWork = nil
+            preparingPageExport?.cancel()
             pdfView.clearOCRSelection()
             pdfView.cancelReadingRestore(notify: false)
             pendingJump = nil
@@ -1108,9 +1121,10 @@ struct ReaderPDFView: View {
         case .pages:
             if let document {
                 ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,
-                                   canEdit: canManagePages, isSaving: revisionIsBusy, selection: $selectedPageIDs,
+                                   canEdit: canManagePages, canExport: canExportPages,
+                                   isSaving: revisionIsBusy, selection: $selectedPageIDs,
                                    open: { id in go(toID: id); didNavigate() },
-                                   change: { performEdit($0) }, extract: extractPages)
+                                   change: { performEdit($0) }, extract: { preparePageExport(.extract($0)) })
                     .id(revision?.id)
             }
         case .search: searchPanel(didNavigate: didNavigate)
@@ -1230,11 +1244,14 @@ struct ReaderPDFView: View {
     private var editingMenu: some View {
         Menu("Page Editing", systemImage: "doc.on.doc") {
             Button("Page Thumbnails", systemImage: "rectangle.grid.2x2") { sidebarSection = .pages }
+            if preparingPageExport != nil {
+                Button("Cancel Page Export", systemImage: "xmark") { preparingPageExport?.cancel() }
+            }
             if canManagePages {
                 #if os(macOS)
                 Button("Insert Pages from PDF") { importingPDF = true }.disabled(revisionIsBusy)
                 Button("Split Before Current Page") { splitAtCurrentPage() }
-                    .disabled(revisionIsBusy || pageIndex == 0)
+                    .disabled(!canExportPages || pageIndex == 0)
                 #endif
                 Button("Undo PDF Edit") { selectHistory(undo: true) }
                     .keyboardShortcut("z", modifiers: .command)
@@ -1279,12 +1296,12 @@ struct ReaderPDFView: View {
                 Button("Print…", systemImage: "printer", action: printPDF).disabled(!canPrint)
             }
             Divider()
-            Button("Export Original PDF") { exportOriginal() }
+            Button("Export Original PDF") { exportOriginal() }.disabled(!canStartPDFExport)
             if let protection {
                 Text(String(localized: protection.message))
             } else {
-                Button("Export PDF Copy") { prepareExport() }
-                Button("Export Flattened Copy") { prepareExport(flattened: true) }
+                Button("Export PDF Copy") { prepareExport() }.disabled(!canStartPDFExport)
+                Button("Export Flattened Copy") { prepareExport(flattened: true) }.disabled(!canStartPDFExport)
             }
             Button("Export Notes as Markdown") { exportNotes() }.disabled(marks.isEmpty)
         }
@@ -2591,8 +2608,8 @@ struct ReaderPDFView: View {
 
     private func prepareExport(flattened: Bool = false) {
         Task {
-            guard let document, protection == nil, !writingMarks,
-                  await loadMarks(), self.document === document, !writingMarks else { return }
+            guard let document, protection == nil, !writingMarks, canStartPDFExport,
+                  await loadMarks(), self.document === document, !writingMarks, canStartPDFExport else { return }
             let options: [PDFDocumentWriteOption: Any] = flattened ? [.burnInAnnotationsOption: true] : [:]
             guard let representation = committedPDFData(document, options: options) else {
                 operationError = String(localized: "Could not prepare a valid PDF copy.")
@@ -2647,6 +2664,7 @@ struct ReaderPDFView: View {
     }
 
     private func exportOriginal() {
+        guard canStartPDFExport else { return }
         do {
             exportDocument = ReaderPDFExport(data: try Data(contentsOf: file, options: .mappedIfSafe))
             exporting = true
@@ -2915,42 +2933,45 @@ struct ReaderPDFView: View {
         ReaderCloudController.shared.requestSync()
     }
 
-    private func extractPages(_ ids: Set<String>) {
-        Task {
-            guard let document, !writingMarks, await loadMarks(), self.document === document,
-                  !writingMarks, let source = committedPDFData(document) else { return }
-            do {
-                exportDocument = try exportPageSubset(ids, source: source)
-                exporting = true
-            } catch { operationError = error.localizedDescription }
-        }
-    }
-
     private func splitAtCurrentPage() {
-        Task {
-            guard let document, !writingMarks, await loadMarks(), self.document === document,
-                  !writingMarks, pageIndex > 0, pageIndex < pageIDs.count,
-                  let source = committedPDFData(document) else { return }
-            do {
-                splitExports = [
-                    try exportPageSubset(Set(pageIDs[..<pageIndex]), source: source, filename: "Pages 1-\(pageIndex).pdf"),
-                    try exportPageSubset(Set(pageIDs[pageIndex...]), source: source,
-                                         filename: "Pages \(pageIndex + 1)-\(pageIDs.count).pdf"),
-                ]
-                exportingSplit = true
-            } catch { operationError = error.localizedDescription }
-        }
+        guard let document, pdfView.document === document, let page = pdfView.currentPage else { return }
+        let index = document.index(for: page)
+        guard index > 0, pageIDs.indices.contains(index) else { return }
+        preparePageExport(.split(before: pageIDs[index]))
     }
 
-    private func exportPageSubset(_ ids: Set<String>, source: Data, filename: String? = nil) throws -> ReaderPDFExport {
-        guard canManagePages,
-              let copy = PDFDocument(data: source) else { throw ReaderFailure.unsupportedPDFEdit }
-        let selected = try ReaderPDFEditing.apply(.retain(ids), document: copy, pageIDs: pageIDs)
-        let representation = try ReaderPDFExportData.representation(of: copy)
-        let output = ReaderPDFExportData.normalized(representation)
-        guard PDFDocument(data: output)?.pageCount == selected.count
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        return ReaderPDFExport(data: output, filename: filename)
+    private func preparePageExport(_ request: ReaderPDFEditing.PageExport) {
+        guard canExportPages, let document else { return }
+        let sourcePages = pageIDs
+        preparingPageExport = Task {
+            defer { preparingPageExport = nil }
+            do {
+                guard await loadMarks(), self.document === document, self.pageIDs == sourcePages,
+                      canManagePages, !revisionIsBusy, !writingMarks else { return }
+                try Task.checkCancellation()
+                guard let source = committedPDFData(document) else { throw ReaderFailure.unsupportedPDFEdit }
+                let result = try await ReaderPDFEditing.exportPages(request, source: source, pageIDs: sourcePages)
+                try Task.checkCancellation()
+                guard self.document === document, self.pageIDs == sourcePages, !revisionIsBusy else {
+                    throw ReaderFailure.pdfRevisionChanged
+                }
+                switch result {
+                case .extracted(let data):
+                    exportDocument = ReaderPDFExport(data: data)
+                    exporting = true
+                case .split(let index, let earlier, let later):
+                    splitExports = [
+                        ReaderPDFExport(data: earlier, filename: "Pages 1-\(index).pdf"),
+                        ReaderPDFExport(data: later, filename: "Pages \(index + 1)-\(sourcePages.count).pdf"),
+                    ]
+                    exportingSplit = true
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                operationError = error.localizedDescription
+            }
+        }
     }
 }
 

@@ -18,6 +18,7 @@ struct ReaderPDFPagesView: View {
     let pageIDs: [String]
     let currentID: String?
     let canEdit: Bool
+    let canExport: Bool
     let isSaving: Bool
     @Binding var selection: Set<String>
     var open: (String) -> Void
@@ -49,7 +50,7 @@ struct ReaderPDFPagesView: View {
                             }
                         }
                         Button("Export Selected Pages", systemImage: "square.and.arrow.up") { extract(selection) }
-                            .disabled(selection.isEmpty)
+                            .disabled(selection.isEmpty || !canExport)
                         Button("Delete Selected Pages", systemImage: "trash", role: .destructive) {
                             change(.delete(selection))
                         }

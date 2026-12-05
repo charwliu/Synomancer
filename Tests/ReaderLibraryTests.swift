@@ -9889,6 +9889,16 @@ struct ReaderLibraryTests {
         try makeLinkedPDF().write(to: source)
         guard let extract = PDFDocument(url: source) else { preconditionFailure("Could not open linked fixture") }
         let originalIDs = ReaderPDFAnchor.originalPages(count: 3)
+        let group = PDFOutline()
+        group.label = "Heading without a target"
+        let child = PDFOutline()
+        child.label = "Link to third page"
+        child.destination = PDFDestination(page: extract.page(at: 2)!, at: CGPoint(x: 24, y: 52))
+        group.insertChild(child, at: 0)
+        if let outline = extract.outlineRoot { outline.insertChild(group, at: outline.numberOfChildren) }
+        let note = PDFAnnotation(bounds: CGRect(x: 85, y: 60, width: 20, height: 20), forType: .text, withProperties: nil)
+        note.contents = "Kept with the opening page"
+        extract.page(at: 0)?.addAnnotation(note)
         let moved = try ReaderPDFEditing.apply(.move([originalIDs[2]], .earlier), document: extract, pageIDs: originalIDs)
         let movedData = try ReaderPDFExportData.representation(of: extract)
         guard let reordered = PDFDocument(data: movedData) else {
@@ -9898,10 +9908,8 @@ struct ReaderLibraryTests {
         precondition(labels(reordered) == ["iv", "附A", "v"])
         let movedTarget = reordered.page(at: 0)?.annotations.first { $0.bounds.minY == 20 }?.destination?.page
         precondition(movedTarget?.bounds(for: .mediaBox).width == 220)
-        let selected = try ReaderPDFEditing.apply(.retain(Set(originalIDs.prefix(2))), document: reordered, pageIDs: moved)
-        precondition(selected == Array(originalIDs.prefix(2)))
-        let subset = try ReaderPDFExportData.representation(of: reordered)
-        guard let extracted = PDFDocument(data: subset),
+        let result = try await ReaderPDFEditing.exportPages(.extract(Set(originalIDs.prefix(2))), source: movedData, pageIDs: moved)
+        guard case .extracted(let subset) = result, let extracted = PDFDocument(data: subset),
               let linkPage = extracted.page(at: 0), let survivingPage = extracted.page(at: 1),
               let rootOutline = extracted.outlineRoot else {
             preconditionFailure("Could not reopen extracted pages and outline")
@@ -9911,10 +9919,47 @@ struct ReaderLibraryTests {
         let external = linkPage.annotations.first { $0.bounds.minY == 70 }?.action as? PDFActionURL
         precondition(keptLink?.destination?.page === survivingPage && external?.url?.absoluteString == "https://example.com/")
         precondition(!linkPage.annotations.contains { $0.bounds.minY == 20 })
+        precondition(linkPage.annotations.filter { $0.type == "Text" && $0.contents == note.contents }.count == 1)
         let heading = rootOutline.child(at: 0)
         precondition(rootOutline.numberOfChildren == 1 && heading?.label == "Third page" && heading?.destination == nil)
         precondition(heading?.numberOfChildren == 1 && heading?.child(at: 0)?.label == "Surviving child"
                      && heading?.child(at: 0)?.destination?.page === survivingPage)
+
+        let split = try await ReaderPDFEditing.exportPages(.split(before: originalIDs[1]), source: movedData, pageIDs: moved)
+        guard case .split(let boundary, let earlier, let later) = split else { preconditionFailure("No split copies") }
+        let firstOutput = root.appending(path: "Pages 1-2.pdf")
+        let secondOutput = root.appending(path: "Pages 3-3.pdf")
+        try earlier.write(to: firstOutput)
+        try later.write(to: secondOutput)
+        guard let opening = PDFDocument(url: firstOutput), let ending = PDFDocument(url: secondOutput),
+              let first = opening.page(at: 0), let second = opening.page(at: 1)
+        else { preconditionFailure("Could not reopen both split copies") }
+        precondition(boundary == 2 && labels(opening) == ["iv", "附A"] && labels(ending) == ["v"])
+        let splitLink = first.annotations.first { $0.bounds.minY == 20 }?.destination
+        precondition(splitLink?.page === second && splitLink?.point == CGPoint(x: 24, y: 52) && splitLink?.zoom == 1.5)
+        precondition(!first.annotations.contains { $0.bounds.minY == 45 })
+        precondition(first.annotations.filter { $0.type == "Text" && $0.contents == note.contents }.count == 1)
+        precondition(ending.page(at: 0)?.annotations.contains { $0.contents == note.contents } == false)
+        precondition(opening.outlineRoot?.child(at: 2)?.label == group.label)
+        precondition(ending.outlineRoot?.numberOfChildren == 1)
+        precondition(ending.outlineRoot?.child(at: 0)?.child(at: 0)?.destination?.page === ending.page(at: 0))
+
+        let invalidRequests: [ReaderPDFEditing.PageExport] = [.extract([]), .extract([moved[0], "removed"]),
+                                                              .split(before: moved[0]), .split(before: "removed")]
+        for request in invalidRequests {
+            do {
+                _ = try await ReaderPDFEditing.exportPages(request, source: movedData, pageIDs: moved)
+                preconditionFailure("An invalid PDF export target was accepted")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ReaderPDFEditing.exportPages(.split(before: originalIDs[1]), source: movedData, pageIDs: moved)
+        }
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("A cancelled split produced copies")
+        } catch is CancellationError {}
 
         let library = ReaderLibrary(root: root.appending(path: "Library"))
         let book = try await library.importBook(from: host)
@@ -9939,6 +9984,7 @@ struct ReaderLibraryTests {
         precondition(saved.selected && merged.pageCount == 5 && explicit?.page === thirdCopy
                      && explicit?.point == CGPoint(x: 24, y: 52) && explicit?.zoom == 1.5)
         precondition(implicit?.page === secondCopy && website?.url?.absoluteString == "https://example.com/")
+        print("PDF extraction and split kept retained labels, links, annotations and outline groups and rejected stale selections")
     }
 
     @MainActor
@@ -10315,15 +10361,20 @@ struct ReaderLibraryTests {
         precondition(reorderedFields.map(\.buttonWidgetStateString) == ["Second", "Accepted", "First"])
         precondition(reorderedFields.map(\.buttonWidgetState) == [.onState, .onState, .offState])
         precondition(reorderedFields.first?.widgetStringValue == "Second")
-        let extracted = PDFDocument(url: revisionURL)!
-        _ = try ReaderPDFEditing.apply(.retain([pages[0]]), document: extracted, pageIDs: pages)
-        let extractedBytes = try ReaderPDFExportData.representation(of: extracted)
-        let extractedForm = PDFDocument(data: extractedBytes)!
+        let savedBytes = try Data(contentsOf: revisionURL)
+        let split = try await ReaderPDFEditing.exportPages(.split(before: pages[1]), source: savedBytes, pageIDs: pages)
+        guard case .split(1, let extractedBytes, let secondPart) = split, let extractedForm = PDFDocument(data: extractedBytes),
+              let secondForm = PDFDocument(data: secondPart) else { preconditionFailure("Could not reopen split forms") }
         let extractedButtons = buttons(in: extractedForm)
         checkFormTree(extractedBytes, expectedWidgets: 2)
+        checkFormTree(secondPart, expectedWidgets: 1)
+        precondition(extractedButtons.first?.buttonWidgetState == .onState)
         precondition(extractedButtons.last?.buttonWidgetState == .offState)
         precondition(extractedButtons.last?.widgetStringValue == "Off",
                      "Extracting the other page must clear a radio choice whose widget was removed")
+        let secondButtons = buttons(in: secondForm)
+        precondition(secondButtons.count == 1 && secondButtons.first?.buttonWidgetState == .onState
+                     && secondButtons.first?.widgetStringValue == "Second")
 
         let insertion = try await library.queuePDFEdit(.insert(after: reordered.pages.last!), input: reorderedURL,
                                                         inserted: original, scope: book.generation,

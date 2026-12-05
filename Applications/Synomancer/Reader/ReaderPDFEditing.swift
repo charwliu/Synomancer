@@ -15,6 +15,16 @@ enum ReaderPDFEditing {
 
     enum Direction: String, Codable, Sendable { case earlier, later }
 
+    enum PageExport: Sendable {
+        case extract(Set<String>)
+        case split(before: String)
+    }
+
+    enum ExportedPages: Sendable {
+        case extracted(Data)
+        case split(at: Int, earlier: Data, later: Data)
+    }
+
     enum Protection: Equatable {
         case encrypted, signature, dynamicForm, scriptedForm
 
@@ -103,6 +113,31 @@ enum ReaderPDFEditing {
         guard let targetInOrder = order.firstIndex(of: target) else { return nil }
         order.insert(contentsOf: group, at: sourceIndex < targetIndex ? targetInOrder + 1 : targetInOrder)
         return order == pages ? nil : order
+    }
+
+    @concurrent
+    static func exportPages(_ request: PageExport, source: Data, pageIDs: [String]) async throws -> ExportedPages {
+        let allPages = Set(pageIDs)
+        guard allPages.count == pageIDs.count else { throw ReaderFailure.unsupportedPDFEdit }
+
+        func subset(_ ids: Set<String>) throws -> Data {
+            try Task.checkCancellation()
+            guard !ids.isEmpty, ids.isSubset(of: allPages), let copy = PDFDocument(data: source)
+            else { throw ReaderFailure.unsupportedPDFEdit }
+            let retained = try apply(.retain(ids), document: copy, pageIDs: pageIDs)
+            let bytes = try ReaderPDFExportData.normalized(ReaderPDFExportData.representation(of: copy))
+            guard PDFDocument(data: bytes)?.pageCount == retained.count else { throw ReaderFailure.unsupportedPDFEdit }
+            try Task.checkCancellation()
+            return bytes
+        }
+
+        switch request {
+        case .extract(let ids):
+            return try .extracted(subset(ids))
+        case .split(let page):
+            guard let index = pageIDs.firstIndex(of: page), index > 0 else { throw ReaderFailure.unsupportedPDFEdit }
+            return try .split(at: index, earlier: subset(Set(pageIDs[..<index])), later: subset(Set(pageIDs[index...])))
+        }
     }
 
     static func isProtected(_ document: PDFDocument) -> Bool {
@@ -386,11 +421,13 @@ enum ReaderPDFEditing {
         func pruneChildren(of outline: PDFOutline) {
             for index in (0..<outline.numberOfChildren).reversed() {
                 guard let item = outline.child(at: index) else { continue }
+                let wasGroup = item.numberOfChildren > 0
                 pruneChildren(of: item)
-                guard removes(item.destination) else { continue }
                 if item.numberOfChildren == 0 {
-                    item.removeFromParent()
-                } else {
+                    if removes(item.destination) || (wasGroup && item.destination == nil && item.action == nil) {
+                        item.removeFromParent()
+                    }
+                } else if removes(item.destination) {
                     // Keep the heading and its surviving descendants without a link to the removed page.
                     item.action = nil
                     item.destination = nil
