@@ -48,6 +48,7 @@ struct ReaderMarkdownPreview: View {
     @State private var failedMermaid: Set<Data> = []
     @State private var mermaidDark: Bool?
     @State private var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+    @State private var proseProjectionTask: Task<Void, Never>?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -89,12 +90,14 @@ struct ReaderMarkdownPreview: View {
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
             guard !markdown.utf8.elementsEqual(document.source.utf8) else { return }
+            proseProjectionTask?.cancel()
             document = parseNote(markdown)
             selection = proseEditing?.selection.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch)
                 ?? NSRange(location: 0, length: 0)
             showingTranslation = false
             translationText = ""
         }
+        .onDisappear { proseProjectionTask?.cancel() }
         .task(id: mermaidRequest) { [request = mermaidRequest] in await renderMermaid(request) }
         .task(id: codeSnippets) { [snippets = codeSnippets] in
             let colors = await ReaderCodeHighlighter.shared.colors(for: snippets)
@@ -188,6 +191,7 @@ struct ReaderMarkdownPreview: View {
 
     private func commitProse(_ edit: ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument? {
         guard let proseEditing, proseEditing.commit(edit) else { return nil }
+        proseProjectionTask?.cancel()
         let projection = parseNote(edit.markdown).revealingProse(at: edit.caret)
         proseEditing.selection.wrappedValue = [NSRange(location: edit.caret, length: 0)]
         document = projection
@@ -195,20 +199,24 @@ struct ReaderMarkdownPreview: View {
     }
 
     private func moveActiveProse(to caret: Int) {
-        guard let revealed = document.revealedSource, caret < revealed.location || caret > NSMaxRange(revealed) else { return }
+        proseProjectionTask?.cancel()
+        let revealed = document.revealedSource
+        if let revealed, (revealed.location...NSMaxRange(revealed)).contains(caret) { return }
         let source = document.source
-        Task { @MainActor in
-            guard proseEditing?.selection.wrappedValue == [NSRange(location: caret, length: 0)],
+        proseProjectionTask = Task { @MainActor in
+            guard !Task.isCancelled, proseEditing?.selection.wrappedValue == [NSRange(location: caret, length: 0)],
                   document.source.utf8.elementsEqual(source.utf8), document.revealedSource == revealed else { return }
             document = parseNote(source).revealingProse(at: caret)
         }
     }
 
     private func finishEditingProse() {
+        proseProjectionTask?.cancel()
         guard let revealed = document.revealedSource else { return }
         let source = document.source
-        Task { @MainActor in
-            guard document.revealedSource == revealed, document.source.utf8.elementsEqual(source.utf8) else { return }
+        proseProjectionTask = Task { @MainActor in
+            guard !Task.isCancelled, document.revealedSource == revealed,
+                  document.source.utf8.elementsEqual(source.utf8) else { return }
             document = parseNote(source)
         }
     }
@@ -411,12 +419,13 @@ private struct ReaderMarkdownTextView {
         return (result, result.displayCaret(for: edit.caret) ?? 0)
     }
 
-    private func reportSelection(_ range: NSRange) {
+    private func reportSelection(_ range: NSRange, editing: Bool = false) {
         selectionChanged?(range)
-        guard let prose, let mapped = document.sourceSelectionForModeSwitch(range),
-              prose.selection.wrappedValue != [mapped] else { return }
-        prose.selection.wrappedValue = [mapped]
-        if mapped.length == 0, document.sourceSelection(for: range) == mapped { prose.moveCaret(mapped.location) }
+        guard let prose, let mapped = document.sourceSelectionForModeSwitch(range) else { return }
+        if prose.selection.wrappedValue != [mapped] { prose.selection.wrappedValue = [mapped] }
+        guard editing, mapped.length == 0 else { return }
+        if document.sourceSelection(for: range) == mapped { prose.moveCaret(mapped.location) }
+        else { prose.editingEnded() }
     }
 
     private func restoredSelection(fallback: NSRange) -> NSRange {
@@ -729,9 +738,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         func textDidEndEditing(_ notification: Notification) { settings?.prose?.editingEnded() }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let view = notification.object as? NSTextView, let settings,
+            guard let view = notification.object as? TextView, !view.trackingMouseSelection else { return }
+            selectionChanged(in: view)
+        }
+
+        func selectionChanged(in view: NSTextView) {
+            guard let settings,
                   !view.hasMarkedText(), view.string.utf8.elementsEqual(settings.document.text.utf8) else { return }
-            settings.reportSelection(view.selectedRange())
+            settings.reportSelection(view.selectedRange(), editing: view.window?.firstResponder === view)
         }
 
         func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -765,6 +779,18 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         weak var coordinator: Coordinator?
         weak var proseUndo: UndoManager?
         private var doubleClickCharacter: Int?
+        private(set) var trackingMouseSelection = false
+
+        override func becomeFirstResponder() -> Bool {
+            let accepted = super.becomeFirstResponder()
+            if accepted, proseUndo != nil {
+                Task { @MainActor [weak self] in
+                    guard let self, !trackingMouseSelection else { return }
+                    coordinator?.selectionChanged(in: self)
+                }
+            }
+            return accepted
+        }
 
         override func unmarkText() {
             super.unmarkText()
@@ -787,8 +813,11 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 if event.clickCount == 2, editBlockAt?(offset) == true { return }
             }
             doubleClickCharacter = event.clickCount == 2 ? character(at: point) : nil
-            defer { doubleClickCharacter = nil }
+            trackingMouseSelection = true
             super.mouseDown(with: event)
+            trackingMouseSelection = false
+            doubleClickCharacter = nil
+            coordinator?.selectionChanged(in: self)
         }
 
         override func selectionRange(forProposedRange range: NSRange, granularity: NSSelectionGranularity) -> NSRange {
@@ -966,6 +995,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             }
         } else if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
+            if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
+               view.window?.firstResponder === view { view.scrollRangeToVisible(selection) }
         }
     }
 }
@@ -1032,13 +1063,19 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             settings.reportSelection(selection)
         }
 
+        func textViewDidBeginEditing(_ textView: UITextView) { selectionChanged(in: textView) }
+
         func textViewDidEndEditing(_ textView: UITextView) { settings?.prose?.editingEnded() }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             (textView as? TextView)?.applyPressedWord()
+            selectionChanged(in: textView)
+        }
+
+        private func selectionChanged(in textView: UITextView) {
             guard let settings, textView.markedTextRange == nil,
                   textView.text.utf8.elementsEqual(settings.document.text.utf8) else { return }
-            settings.reportSelection(textView.selectedRange)
+            settings.reportSelection(textView.selectedRange, editing: textView.isFirstResponder)
         }
 
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
@@ -1288,6 +1325,8 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             }
         } else if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
+            if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
+               view.isFirstResponder { view.scrollRangeToVisible(selection) }
         }
     }
 }
