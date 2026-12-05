@@ -49,6 +49,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     let textIndex = ReaderSearchSession()
     var toggleReadingControls: (() -> Void)?
     var acceptsPageArrows = true
+    #if os(macOS)
+    @ObservationIgnored var animatePageTurn: ((Bool) -> Bool)?
+    #endif
     private(set) var outline: [ReaderReflowOutlineItem] = []
     private(set) var pages: [ReaderReflowOutlineItem] = []
     private(set) var progress: ReaderReflowProgress?
@@ -308,10 +311,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
-                        plan: ReaderEPUBSpread?) throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
+                        plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil)
+        throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
         let settings = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification)
         if let plan {
-            let chapters = plan.sections.compactMap { $0 == chapter.spineIndex ? chapter : retainedChapter(for: $0) }
+            let chapters = plan.sections.compactMap { section in
+                if section == chapter.spineIndex { return chapter }
+                if let companion, companion.spineIndex == section { return companion }
+                return retainedChapter(for: section)
+            }
             if chapters.count == plan.sections.count,
                let spread = try ReaderEPUBFixedSpread(plan: plan, chapters: chapters, package: package, configuration: settings),
                let layout = spread.layouts[chapter.spineIndex] { return (layout, spread) }
@@ -376,6 +384,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func turnFromEdge(_ right: Bool) {
+        #if os(macOS)
+        if animatePageTurn?(right) == true { return }
+        #endif
         turn(forward: right != (progress?.rightToLeft == true), right: right)
     }
 
@@ -396,6 +407,62 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                        token: token, recordHistory: false, reading: true, right: right)
             }
         }
+    }
+
+    struct PageTurnPreview {
+        fileprivate let source: UUID
+        let layout: ReaderEPUBLayout
+        let spread: ReaderEPUBFixedSpread?
+        let index: Int
+        fileprivate let offset: Int
+    }
+
+    func previewPageTurn(right: Bool) async throws -> PageTurnPreview? {
+        guard ready, acceptsPageArrows, selection == nil, selectionDrag == nil,
+              let layout, let package else { return nil }
+        let source = presentation
+        let advancing = right != (progress?.rightToLeft == true)
+        let index = pageIndex + (advancing ? 1 : -1)
+        if layout.pages.indices.contains(index) {
+            return PageTurnPreview(source: source, layout: layout, spread: fixedSpread, index: index,
+                                   offset: layout.logicalRange(onPage: index)?.lowerBound ?? 0)
+        }
+        guard let section = neighbor(forward: advancing) else { return nil }
+        let chapter = try await chapter(for: section)
+        try Task.checkCancellation()
+        guard presentation == source else { return nil }
+        let plan = spreadPlan(for: chapter)
+        var companion: ReaderEPUBChapter?
+        if let partner = plan?.sections.first(where: { $0 != section }) {
+            companion = try? await self.chapter(for: partner)
+        }
+        try Task.checkCancellation()
+        guard presentation == source else { return nil }
+        let (destination, spread) = try self.layout(for: chapter, package: package, plan: plan, companion: companion)
+        let offset = advancing ? 0 : chapter.text.length
+        return PageTurnPreview(source: source, layout: destination, spread: spread,
+                               index: destination.pageIndex(forLogicalOffset: offset) ?? 0, offset: offset)
+    }
+
+    func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
+        guard ready, acceptsPageArrows, selection == nil, selectionDrag == nil,
+              presentation == preview.source else { return false }
+        cancelNavigation()
+        companionTask?.cancel()
+        pageTurnRight = nil
+        if preview.layout === layout {
+            setPage(preview.index, reading: true)
+        } else {
+            let section = preview.layout.chapter.spineIndex
+            companionChapter = preview.spread?.layouts.first(where: { $0.key != section })?.value.chapter
+            zoomFocus = nil
+            install(preview.layout, spread: preview.spread, at: Address(section: section, offset: preview.offset))
+            if preview.spread == nil, let package {
+                loadCompanionIfNeeded(spreadPlan(for: preview.layout.chapter), for: section, package: package)
+            }
+            publish(reading: true)
+        }
+        return true
     }
 
     func pageScrolled(to index: Int) {

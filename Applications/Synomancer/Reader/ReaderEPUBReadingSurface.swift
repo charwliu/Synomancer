@@ -23,6 +23,7 @@ struct ReaderEPUBReadingSurface: View {
     let acceptsArrows: Bool
     let pageMode: Bool
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: Int.self)
@@ -61,6 +62,23 @@ struct ReaderEPUBReadingSurface: View {
                 }
             }
             .clipped()
+            .overlay {
+                let scene = transitionScene(viewport: geometry.size)
+                #if os(iOS)
+                ReaderInteractivePageCurl(scene: scene, canTurn: canStartPageTurn) { right in
+                    await transitionDestination(right: right, viewport: geometry.size)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                #elseif os(macOS)
+                ReaderSlidingPageTurn(scene: scene, session: session, animate: session.curlsPages && !reduceMotion,
+                                      canTurn: canStartPageTurn) { right in
+                    await transitionDestination(right: right, viewport: geometry.size)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                #endif
+            }
         }
         .onPreferenceChange(PageFrames.self) { pageFrames = $0 }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
@@ -127,7 +145,8 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         .background {
-            ReaderTrackpadPageInput(enabled: acceptsArrows && (session.fixed ? fixedFitsHorizontally : pageMode),
+            ReaderTrackpadPageInput(enabled: acceptsArrows && transitionScene(viewport: surfaceSize) == nil
+                                    && (session.fixed ? fixedFitsHorizontally : pageMode),
                                     canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
         }
         #endif
@@ -381,7 +400,7 @@ struct ReaderEPUBReadingSurface: View {
         }
     }
 
-    private struct FixedPagePlacement {
+    private struct PagePlacement {
         let layout: ReaderEPUBLayout
         let index: Int
         let center: CGPoint
@@ -389,19 +408,94 @@ struct ReaderEPUBReadingSurface: View {
         var section: Int { layout.chapter.spineIndex }
     }
 
-    private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
-        let spread = session.fixedSpread
-        let canvas = spread?.geometry.canvas ?? layout.pages[session.pageIndex].size
-        let placements: [FixedPagePlacement]
+    private static func pagePlacements(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, index: Int)
+        -> (canvas: CGSize, pages: [PagePlacement]) {
         if let spread {
-            placements = spread.geometry.slots.compactMap { slot in
+            let pages = spread.geometry.slots.compactMap { slot in
                 spread.layouts[slot.section].map {
-                    FixedPagePlacement(layout: $0, index: 0, center: CGPoint(x: slot.rect.midX, y: slot.rect.midY))
+                    PagePlacement(layout: $0, index: 0, center: CGPoint(x: slot.rect.midX, y: slot.rect.midY))
                 }
             }
-        } else {
-            placements = [.init(layout: layout, index: session.pageIndex, center: CGPoint(x: canvas.width / 2, y: canvas.height / 2))]
+            return (spread.geometry.canvas, pages)
         }
+        let size = layout.pages[index].size
+        return (size, [.init(layout: layout, index: index, center: CGPoint(x: size.width / 2, y: size.height / 2))])
+    }
+
+    private func canStartPageTurn(_ right: Bool) -> Bool {
+        guard acceptsArrows, session.selectedLocation == nil, !session.draggingSpineSelection else { return false }
+        return right != (session.progress?.rightToLeft == true) ? session.canGoToNextPage : session.canGoToPreviousPage
+    }
+
+    private func transitionScene(viewport: CGSize) -> ReaderPageTurnScene? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad, session.curlsPages, !reduceMotion else { return nil }
+        #endif
+        guard acceptsArrows, let layout = session.layout,
+              viewport.width > 0, viewport.height > 0, layout.pages.indices.contains(session.pageIndex),
+              session.fixed || pageMode else { return nil }
+        if let table = layout.pages[session.pageIndex].table, table.needsHorizontalScroll { return nil }
+        return transitionScene(layout, spread: session.fixedSpread, index: session.pageIndex, viewport: viewport,
+                               identity: session.presentation, requireWholePage: true)
+    }
+
+    private func transitionDestination(right: Bool, viewport: CGSize) async -> ReaderPageTurnDestination? {
+        guard let preview = try? await session.previewPageTurn(right: right),
+              let scene = transitionScene(preview.layout, spread: preview.spread, index: preview.index, viewport: viewport,
+                                          identity: session.presentation, requireWholePage: false) else { return nil }
+        return ReaderPageTurnDestination(scene: scene, commit: { session.commitPageTurn(preview) })
+    }
+
+    private func transitionScene(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, index: Int, viewport: CGSize,
+                                 identity: UUID, requireWholePage: Bool) -> ReaderPageTurnScene? {
+        let placements = Self.pagePlacements(layout, spread: spread, index: index)
+        let canvas = placements.canvas
+        guard !requireWholePage || (canvas.width <= viewport.width + 0.5 && canvas.height <= viewport.height + 0.5) else { return nil }
+        let paperColor = ReaderEPUBTypography.background(layout.configuration.appearance.theme)
+        let padding = max(0, (viewport.width - canvas.width) / 2)
+        let viewportBounds = CGRect(origin: .zero, size: viewport)
+        struct Sheet {
+            let placement: PagePlacement
+            let origin: CGPoint
+            let selection: Range<Int>?
+            let highlights: [ReaderEPUBLayout.Highlight]
+            let rubyMatch: ReaderEPUBChapter.RubySearchMatch?
+        }
+        var paperBounds = CGRect.null
+        let sheets = placements.pages.map { page in
+            let size = page.layout.pages[page.index].size
+            let origin = CGPoint(x: padding + page.center.x - size.width / 2, y: page.center.y - size.height / 2)
+            paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)
+                ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
+            let isCurrent = session.layout === page.layout && session.pageIndex == page.index
+            return Sheet(placement: page, origin: origin, selection: isCurrent ? session.selection : nil,
+                         highlights: isCurrent ? session.highlights : session.highlights(in: page.layout.chapter),
+                         rubyMatch: isCurrent ? session.rubySearchMatch : nil)
+        }
+        #if os(iOS)
+        let background = UIColor.systemBackground.cgColor
+        #else
+        let background = NSColor.windowBackgroundColor.cgColor
+        #endif
+        let paper = paperBounds.intersection(viewportBounds)
+        guard !paper.isEmpty, !paper.isNull else { return nil }
+        return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: paper, paperColor: paperColor,
+                                   background: background) { context in
+            context.setFillColor(paperColor)
+            context.fill(CGRect(origin: CGPoint(x: padding, y: 0), size: canvas))
+            for sheet in sheets {
+                context.saveGState()
+                context.translateBy(x: sheet.origin.x, y: sheet.origin.y)
+                sheet.placement.layout.draw(page: sheet.placement.index, in: context, selection: sheet.selection,
+                                            highlights: sheet.highlights, rubyMatch: sheet.rubyMatch)
+                context.restoreGState()
+            }
+        }
+    }
+
+    private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
+        let spread = session.fixedSpread
+        let (canvas, placements) = Self.pagePlacements(layout, spread: spread, index: session.pageIndex)
         let axes: Axis.Set = canvas.width > viewport.width + 0.5 ? [.horizontal, .vertical] : .vertical
         return ScrollView(axes) {
             ZStack(alignment: .topLeading) {
@@ -426,7 +520,7 @@ struct ReaderEPUBReadingSurface: View {
         }
         #if os(iOS)
         .overlay {
-            ReaderEPUBFixedPageCurl(scene: fixedCurlScene(placements, canvas: canvas, viewport: viewport),
+            ReaderEPUBFixedPageCurl(scene: fixedCurlScene(layout, spread: spread, index: session.pageIndex, viewport: viewport),
                                    turnRight: session.pageTurnRight)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
@@ -453,30 +547,13 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     #if os(iOS)
-    private func fixedCurlScene(_ placements: [FixedPagePlacement], canvas: CGSize, viewport: CGSize)
-        -> ReaderEPUBFixedPageCurl.Scene? {
-        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, viewport.width > 0, viewport.height > 0,
-              canvas.width <= viewport.width + 0.5, canvas.height <= viewport.height + 0.5,
-              let layout = session.layout else { return nil }
-        let paper = UIColor(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
-        let padding = max(0, (viewport.width - canvas.width) / 2)
-        let pages = placements.map { placement in
-            let isCurrent = placement.layout === layout
-            let highlights = isCurrent ? session.highlights : session.highlights(in: placement.layout.chapter)
-            return (placement, isCurrent ? session.selection : nil, highlights, isCurrent ? session.rubySearchMatch : nil)
-        }
-        return .init(sections: placements.map(\.section), viewport: viewport, paper: paper) { context in
-            context.setFillColor(paper.cgColor)
-            context.fill(CGRect(origin: CGPoint(x: padding, y: 0), size: canvas))
-            for (placement, selection, highlights, rubyMatch) in pages {
-                let size = placement.layout.pages[placement.index].size
-                context.saveGState()
-                context.translateBy(x: padding + placement.center.x - size.width / 2, y: placement.center.y - size.height / 2)
-                placement.layout.draw(page: placement.index, in: context, selection: selection,
-                                      highlights: highlights, rubyMatch: rubyMatch)
-                context.restoreGState()
-            }
-        }
+    private func fixedCurlScene(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, index: Int,
+                                viewport: CGSize) -> ReaderEPUBFixedPageCurl.Scene? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, !reduceMotion,
+              let scene = transitionScene(layout, spread: spread, index: index, viewport: viewport,
+                                          identity: session.presentation, requireWholePage: true) else { return nil }
+        return .init(sections: spread?.plan.sections ?? [layout.chapter.spineIndex],
+                     viewport: scene.viewport, paper: UIColor(cgColor: scene.paperColor), draw: scene.draw)
     }
     #endif
 

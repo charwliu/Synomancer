@@ -8,18 +8,20 @@ struct ReaderWebAppearanceView: View {
 
     var body: some View {
         Form {
-            #if os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .pad {
+            if showsPageTurnEffect {
                 Picker("Page Turn Effect", selection: Binding(
                     get: { appearance.pageTurnEffect ?? .curl },
                     set: { appearance.pageTurnEffect = $0 }
                 )) {
+                    #if os(macOS)
+                    Text("Slide").tag(ReaderWebAppearance.PageTurnEffect.curl)
+                    #else
                     Text("Page Curl").tag(ReaderWebAppearance.PageTurnEffect.curl)
+                    #endif
                     Text("Instant").tag(ReaderWebAppearance.PageTurnEffect.instant)
                 }
                 .disabled(!fixed && appearance.flow == .scrolled)
             }
-            #endif
             if fixed {
                 if showsFixedSpreads {
                     Picker("Page Layout", selection: $appearance.columns) {
@@ -56,6 +58,14 @@ struct ReaderWebAppearanceView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 320, minHeight: fixed ? 100 : 430)
+    }
+
+    private var showsPageTurnEffect: Bool {
+        #if os(macOS)
+        true
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad
+        #endif
     }
 
     @ViewBuilder
