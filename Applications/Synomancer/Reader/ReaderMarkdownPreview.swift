@@ -36,6 +36,7 @@ struct ReaderMarkdownPreview: View {
     @State private var translationText = ""
     @State private var showingTranslation = false
     @State private var speechError: String?
+    @State private var tableFrames: [Int: CGRect] = [:]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -66,12 +67,16 @@ struct ReaderMarkdownPreview: View {
                 }, prose: proseEditing.map { editor in
                     ReaderMarkdownTextView.Prose(selection: editor.selection, undo: editor.undo,
                                                  editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse)
+                }, tableFramesChanged: { frames in
+                    if tableFrames != frames { tableFrames = frames }
                 })
+                .overlay(alignment: .topLeading) { inlineTables(in: size.size) }
+                .clipped()
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
             guard !markdown.utf8.elementsEqual(document.source.utf8) else { return }
-            document = ReaderMarkdownDocument(markdown, inlineNoteImages: true)
+            document = parseNote(markdown)
             selection = NSRange(location: 0, length: 0)
             showingTranslation = false
             translationText = ""
@@ -83,9 +88,41 @@ struct ReaderMarkdownPreview: View {
         } message: { Text(speechError ?? "") }
     }
 
+    private func parseNote(_ source: String) -> ReaderMarkdownDocument {
+        ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil)
+    }
+
+    private func inlineTables(in size: CGSize) -> some View {
+        let bounds = CGRect(origin: .zero, size: size)
+        return ZStack(alignment: .topLeading) {
+            ForEach(document.blocks.compactMap(\.table)) { table in
+                if let frame = tableFrames[table.id], bounds.intersects(frame) {
+                    let source = document.source
+                    ReaderMarkdownTableGrid(table: table, source: source, bodySize: bodySize) { mutation in
+                        guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
+                        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: table.id)
+                        guard proseEditing.commit(edit) else { return false }
+                        let updated = parseNote(markdown)
+                        var caret = table.id
+                        if case .cell(let row, let column, _) = mutation,
+                           let updatedTable = updated.blocks.lazy.compactMap(\.table).first(where: { $0.id == table.id }),
+                           updatedTable.rows.indices.contains(row), updatedTable.rows[row].contents.indices.contains(column) {
+                            caret = updatedTable.rows[row].contents[column].location
+                        }
+                        proseEditing.selection.wrappedValue = [NSRange(location: caret, length: 0)]
+                        document = updated
+                        return true
+                    }
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+                }
+            }
+        }
+    }
+
     private func commitProse(_ edit: ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument? {
         guard let proseEditing, proseEditing.commit(edit) else { return nil }
-        let projection = ReaderMarkdownDocument(edit.markdown, inlineNoteImages: true).revealingProse(at: edit.caret)
+        let projection = parseNote(edit.markdown).revealingProse(at: edit.caret)
         proseEditing.selection.wrappedValue = [NSRange(location: edit.caret, length: 0)]
         document = projection
         return projection
@@ -97,7 +134,7 @@ struct ReaderMarkdownPreview: View {
         Task { @MainActor in
             guard proseEditing?.selection.wrappedValue == [NSRange(location: caret, length: 0)],
                   document.source.utf8.elementsEqual(source.utf8), document.revealedSource == revealed else { return }
-            document = ReaderMarkdownDocument(source, inlineNoteImages: true).revealingProse(at: caret)
+            document = parseNote(source).revealingProse(at: caret)
         }
     }
 
@@ -106,7 +143,7 @@ struct ReaderMarkdownPreview: View {
         let source = document.source
         Task { @MainActor in
             guard document.revealedSource == revealed, document.source.utf8.elementsEqual(source.utf8) else { return }
-            document = ReaderMarkdownDocument(source, inlineNoteImages: true)
+            document = parseNote(source)
         }
     }
 
@@ -277,6 +314,22 @@ private struct ReaderMarkdownTextView {
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
+    var tableFramesChanged: (([Int: CGRect]) -> Void)? = nil
+
+    private var hasTables: Bool { document.blocks.contains { $0.table != nil } }
+
+    private func tableSize(_ table: ReaderMarkdownTable) -> CGSize {
+        CGSize(width: max(1, width - 24), height: ReaderMarkdownTableGrid.height(for: table, bodySize: bodySize))
+    }
+
+    private func tableFrames(rect: (NSRange) -> CGRect?) -> [Int: CGRect] {
+        var frames: [Int: CGRect] = [:]
+        for block in document.blocks {
+            guard let table = block.table, let glyph = rect(NSRange(block.range)), !glyph.isEmpty else { continue }
+            frames[table.id] = CGRect(origin: glyph.origin, size: tableSize(table))
+        }
+        return frames
+    }
 
     private func applyNativeText(_ text: String, proposed: InputChange?) -> (ReaderMarkdownDocument, Int)? {
         guard let prose else { return nil }
@@ -323,6 +376,17 @@ private struct ReaderMarkdownTextView {
         let foreground = PreviewColor.label
         #endif
         for block in document.blocks {
+            if let table = block.table {
+                let attachment = NSTextAttachment()
+                #if os(macOS)
+                attachment.image = NSImage(size: NSSize(width: 1, height: 1))
+                #else
+                attachment.image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
+                #endif
+                attachment.bounds = CGRect(origin: .zero, size: tableSize(table))
+                result.addAttribute(.attachment, value: attachment, range: NSRange(block.range))
+                continue
+            }
             let paragraph = NSMutableParagraphStyle()
             paragraph.paragraphSpacing = 7
             if block.quoted { paragraph.headIndent = 16; paragraph.firstLineHeadIndent = 16 }
@@ -447,7 +511,7 @@ private struct ReaderMarkdownTextView {
         guard let previous else { return true }
         return focus != previous.focus || document.revealedSource != previous.document.revealedSource
             || (toggleTask == nil) != (previous.toggleTask == nil)
-            || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty)
+            || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
@@ -472,6 +536,27 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var source: Data?
         var sizingContainer: NSTextContainer?
         private var proposed: InputChange?
+        private var tableLayoutPending = false
+
+        func scheduleTables(in view: TextView) {
+            guard settings?.tableFramesChanged != nil, !tableLayoutPending else { return }
+            tableLayoutPending = true
+            Task { @MainActor [weak self, weak view] in
+                guard let self else { return }
+                tableLayoutPending = false
+                guard let view, let settings, let publish = settings.tableFramesChanged,
+                      let clip = view.enclosingScrollView?.contentView,
+                      let layout = view.layoutManager, let container = view.textContainer else { return }
+                publish(settings.tableFrames { range in
+                    let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                    let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                        .offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+                    let box = clip.convert(rect, from: view)
+                    let y = clip.isFlipped ? box.minY - clip.bounds.minY : clip.bounds.maxY - box.maxY
+                    return CGRect(x: box.minX - clip.bounds.minX, y: y, width: box.width, height: box.height)
+                })
+            }
+        }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
             proposed = replacementString.map { InputChange(range: range, replacement: $0) }
@@ -527,7 +612,19 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
     }
 
+    private final class TableScrollView: NSScrollView {
+        override func reflectScrolledClipView(_ clip: NSClipView) {
+            super.reflectScrolledClipView(clip)
+            if let textView = documentView as? TextView { textView.coordinator?.scheduleTables(in: textView) }
+        }
+    }
+
     final class TextView: NSTextView {
+        override func layout() {
+            super.layout()
+            coordinator?.scheduleTables(in: self)
+        }
+
         var perform: ((ReaderMarkdownCommand) -> Void)?
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
@@ -666,7 +763,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             context.coordinator.sizingContainer = sizing
             return view
         }
-        let scroll = NSScrollView()
+        let scroll = TableScrollView()
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.documentView = view
@@ -717,6 +814,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.textStorage?.setAttributedString(renderedText())
         view.setSelectedRange(selection)
         view.delegate = coordinator
+        coordinator.scheduleTables(in: view)
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
                 guard coordinator.source == source, coordinator.settings?.focus == focus else { return }
@@ -732,6 +830,27 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var settings: ReaderMarkdownTextView?
         var source: Data?
         private var proposed: InputChange?
+        private var tableLayoutPending = false
+
+        func scheduleTables(in view: UITextView) {
+            guard settings?.tableFramesChanged != nil, !tableLayoutPending else { return }
+            tableLayoutPending = true
+            Task { @MainActor [weak self, weak view] in
+                guard let self else { return }
+                tableLayoutPending = false
+                guard let view, let settings, let publish = settings.tableFramesChanged else { return }
+                publish(settings.tableFrames { range in
+                    guard let start = view.position(from: view.beginningOfDocument, offset: range.location),
+                          let end = view.position(from: start, offset: range.length),
+                          let textRange = view.textRange(from: start, to: end) else { return nil }
+                    return view.firstRect(for: textRange).offsetBy(dx: -view.bounds.minX, dy: -view.bounds.minY)
+                })
+            }
+        }
+
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            if let view = scrollView as? UITextView { scheduleTables(in: view) }
+        }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
             proposed = InputChange(range: range, replacement: text)
@@ -824,6 +943,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     }
 
     final class TextView: UITextView, UIGestureRecognizerDelegate {
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            coordinator?.scheduleTables(in: self)
+        }
+
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
         var editBlockAt: ((Int) -> Bool)?
@@ -987,6 +1111,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.attributedText = renderedText()
         view.selectedRange = selection
         view.delegate = coordinator
+        coordinator.scheduleTables(in: view)
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
                 guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }

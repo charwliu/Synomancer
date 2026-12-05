@@ -5038,6 +5038,7 @@ struct ReaderLibraryTests {
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
         checkMarkdownProseEditing()
+        checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
         checkMarkdownTasks()
         checkMarkdownFormatting()
@@ -5107,6 +5108,58 @@ struct ReaderLibraryTests {
         let newLine = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 0, length: 0), replacement: "丙\n")!
         precondition(newLine.markdown.utf8.elementsEqual("丙\r\n甲\r\n\r\n乙".utf8))
         print("Live Markdown prose edits preserved inline syntax, CRLF, CJK, caret positions, formulas and fenced blocks")
+    }
+
+    private static func checkMarkdownTableEditing() {
+        let original = [
+            "开始", "", "| **名称** | 数字 | 字面值 |", "| :--- | ---: | :---: |",
+            #"| 甲\|乙 | | 三 | ignored |"#, "| 少一格 |", "| | | |", "", "尾声"
+        ].joined(separator: "\r\n")
+        func model(_ source: String) -> (ReaderMarkdownDocument, ReaderMarkdownTable) {
+            let document = ReaderMarkdownDocument(source, inlineTables: true)
+            let tables = document.blocks.compactMap(\.table)
+            precondition(tables.count == 1, source)
+            return (document, tables[0])
+        }
+        let (document, table) = model(original)
+        precondition(table.columns == 3 && table.rows.count == 4)
+        precondition(table.alignments == [.left, .right, .center])
+        precondition(table.cellSource(row: 0, column: 0, in: original) == "**名称**")
+        precondition(table.cellSource(row: 1, column: 0, in: original) == #"甲\|乙"#)
+        precondition(String(ReaderMarkdownTable.displayCell(#"`a\|b`"#).characters) == "a|b")
+        precondition(document.text == "开始\n\u{FFFC}\n尾声")
+        precondition(document.copyWithFormulas(in: NSRange(location: 3, length: 1))?.contains("甲|乙\t\t三") == true)
+        let reveal = document.revealingProse(at: 0)
+        precondition(reveal.blocks.compactMap(\.table) == [table])
+
+        let changed = table.changed(.cell(row: 1, column: 1, value: "9|10"), in: original)!
+        let expected = original.replacingOccurrences(of: #"| 甲\|乙 | | 三"#, with: #"| 甲\|乙 |9\|10 | 三"#)
+        precondition(changed.utf8.elementsEqual(expected.utf8))
+        let (_, edited) = model(changed)
+        let missing = edited.changed(.cell(row: 2, column: 2, value: "补齐"), in: changed)!
+        let (_, widened) = model(missing)
+        precondition(widened.rows.count == 4 && widened.cellSource(row: 2, column: 1, in: missing).isEmpty)
+        precondition(widened.cellSource(row: 2, column: 2, in: missing) == "补齐")
+        let added = widened.changed(.insertColumn(after: 1), in: missing)!
+        let (_, four) = model(added)
+        precondition(four.columns == 4 && four.cellSource(row: 1, column: 3, in: added) == "三")
+        precondition(added.contains("ignored") && added.hasSuffix("\r\n\r\n尾声"))
+        let removed = four.changed(.removeColumn(2), in: added)!
+        let (_, three) = model(removed)
+        precondition(three.columns == 3 && three.cellSource(row: 1, column: 2, in: removed) == "三")
+        let rowAdded = three.changed(.insertRow(after: 0), in: removed)!
+        let (_, withNewRow) = model(rowAdded)
+        precondition(withNewRow.rows.count == 5)
+        precondition(withNewRow.cellSource(row: 1, column: 0, in: rowAdded).isEmpty)
+        let undoNewRow = withNewRow.changed(.removeRow(1), in: rowAdded)!
+        precondition(undoNewRow.utf8.elementsEqual(removed.utf8))
+        let empty = "before\n\n| | |\n| --- | --- |\n| | |\n\nafter"
+        let (emptyDocument, emptyTable) = model(empty)
+        precondition(emptyDocument.text == "before\n\u{FFFC}\nafter")
+        precondition(emptyTable.rows.count == 2)
+        precondition(ReaderMarkdownDocument("```\n| | |\n| --- | --- |\n```", inlineTables: true)
+            .blocks.compactMap(\.table).isEmpty)
+        print("Markdown table editing preserved source offsets, escaped pipes, ragged rows, and adjacent CRLF prose")
     }
 
     private static func checkMarkdownBlockEditing() {

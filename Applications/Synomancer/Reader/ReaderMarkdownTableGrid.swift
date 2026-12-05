@@ -1,0 +1,170 @@
+import CoreText
+import SwiftUI
+
+struct ReaderMarkdownTableGrid: View {
+    private struct Cell: Hashable {
+        let row: Int
+        let column: Int
+    }
+
+    let table: ReaderMarkdownTable
+    let source: String
+    let bodySize: CGFloat
+    let change: (ReaderMarkdownTable.Mutation) -> Bool
+
+    @State private var selected = Cell(row: 0, column: 0)
+    @State private var editing: Cell?
+    @State private var draft = ""
+    @FocusState private var focused: Cell?
+
+    static func rowHeight(for bodySize: CGFloat) -> CGFloat { ceil(max(38, bodySize * 1.85)) }
+
+    static func height(for table: ReaderMarkdownTable, bodySize: CGFloat) -> CGFloat {
+        rowHeight(for: bodySize) * CGFloat(table.rows.count + 1)
+    }
+
+    private var rowHeight: CGFloat { Self.rowHeight(for: bodySize) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Menu("Table", systemImage: "tablecells") {
+                    Button("Insert Row Below") { apply(.insertRow(after: selected.row)) }
+                    Button("Delete Row", role: .destructive) { apply(.removeRow(selected.row)) }
+                        .disabled(selected.row == 0)
+                    Divider()
+                    Button("Insert Column to the Right") { apply(.insertColumn(after: selected.column)) }
+                    Button("Delete Column", role: .destructive) { apply(.removeColumn(selected.column)) }
+                        .disabled(table.columns == 1)
+                    Divider()
+                    Menu("Column Alignment") {
+                        Button("Align Left") { apply(.alignColumn(selected.column, .left)) }
+                        Button("Align Center") { apply(.alignColumn(selected.column, .center)) }
+                        Button("Align Right") { apply(.alignColumn(selected.column, .right)) }
+                    }
+                }
+                .accessibilityIdentifier("MarkdownTableActions")
+                .disabled(editing != nil)
+                Spacer()
+                if editing != nil {
+                    Button("Cancel") { cancelCell() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Done") { finishCell() }
+                }
+            }
+            .buttonStyle(.borderless)
+            .padding(.horizontal, 8)
+            .frame(height: rowHeight)
+            ScrollView(.horizontal) {
+                let widths = columnWidths()
+                VStack(spacing: 0) {
+                    ForEach(table.rows.indices, id: \.self) { row in
+                        HStack(spacing: 0) {
+                            ForEach(0..<table.columns, id: \.self) { column in
+                                let cell = Cell(row: row, column: column)
+                                cellView(cell)
+                                    .frame(width: widths[column], height: rowHeight)
+                                    .background(row == 0 ? Color.primary.opacity(0.06) : .clear)
+                                    .overlay(alignment: .trailing) { Rectangle().fill(.quaternary).frame(width: 1) }
+                                    .overlay(alignment: .bottom) { Rectangle().fill(.quaternary).frame(height: 1) }
+                            }
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("MarkdownTableHorizontalScroll")
+        }
+        #if os(macOS)
+        .background(Color(nsColor: .textBackgroundColor))
+        #else
+        .background(Color(uiColor: .systemBackground))
+        #endif
+        .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.quaternary) }
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+        .onChange(of: focused) { previous, current in
+            if previous != nil, current == nil { finishCell() }
+        }
+        .onChange(of: table) {
+            selected = Cell(row: min(selected.row, table.rows.count - 1), column: min(selected.column, table.columns - 1))
+        }
+        .onDisappear { finishCell() }
+    }
+
+    @ViewBuilder
+    private func cellView(_ cell: Cell) -> some View {
+        if editing == cell {
+            TextField("Cell Markdown", text: $draft)
+                .textFieldStyle(.plain)
+                .font(.system(size: bodySize, design: .monospaced))
+                .autocorrectionDisabled()
+                .focused($focused, equals: cell)
+                .onSubmit(finishCell)
+                .padding(.horizontal, 7)
+                .accessibilityIdentifier("MarkdownTableCellEditor")
+        } else {
+            Button {
+                beginEditing(cell)
+            } label: {
+                Text(ReaderMarkdownTable.displayCell(cellText(cell)))
+                    .font(.system(size: bodySize, weight: cell.row == 0 ? .semibold : .regular))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(cell.column))
+                    .padding(.horizontal, 7)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .background(selected == cell ? Color.accentColor.opacity(0.08) : .clear)
+            .accessibilityLabel(cellText(cell).isEmpty ? Text("Empty Cell") : Text(ReaderMarkdownTable.displayCell(cellText(cell))))
+            .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
+        }
+    }
+
+    private func beginEditing(_ cell: Cell) {
+        finishCell()
+        selected = cell
+        draft = cellText(cell)
+        editing = cell
+        Task { @MainActor in
+            if editing == cell { focused = cell }
+        }
+    }
+
+    private func cancelCell() {
+        editing = nil
+        focused = nil
+    }
+
+    private func finishCell() {
+        guard let cell = editing else { return }
+        let value = draft
+        cancelCell()
+        if value != cellText(cell) { _ = change(.cell(row: cell.row, column: cell.column, value: value)) }
+    }
+
+    private func apply(_ mutation: ReaderMarkdownTable.Mutation) { _ = change(mutation) }
+
+    private func cellText(_ cell: Cell) -> String { table.cellSource(row: cell.row, column: cell.column, in: source) }
+
+    private func alignment(_ column: Int) -> SwiftUI.Alignment {
+        switch table.alignments[column] {
+        case .left: .leading
+        case .center: .center
+        case .right: .trailing
+        }
+    }
+
+    private func columnWidths() -> [CGFloat] {
+        let font = CTFontCreateUIFontForLanguage(.system, bodySize, nil) ?? CTFontCreateWithName("Helvetica" as CFString, bodySize, nil)
+        let fontKey = NSAttributedString.Key(rawValue: kCTFontAttributeName as String)
+        return (0..<table.columns).map { column in
+            let widest = table.rows.indices.map { row in
+                let display = ReaderMarkdownTable.displayCell(cellText(Cell(row: row, column: column)))
+                let line = CTLineCreateWithAttributedString(
+                    NSAttributedString(string: String(display.characters), attributes: [fontKey: font])
+                )
+                return CTLineGetTypographicBounds(line, nil, nil, nil)
+            }.max() ?? 0
+            return max(88, ceil(widest * 1.12) + 22)
+        }
+    }
+}

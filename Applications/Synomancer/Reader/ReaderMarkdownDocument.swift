@@ -32,6 +32,7 @@ struct ReaderMarkdownDocument {
         let quoted: Bool
         let task: TaskMarker?
         let runs: [Run]
+        var table: ReaderMarkdownTable? = nil
     }
 
     struct EditableBlock: Equatable {
@@ -56,7 +57,7 @@ struct ReaderMarkdownDocument {
     let hasRenderedMath: Bool
     let revealedSource: NSRange?
 
-    init(_ source: String, inlineNoteImages: Bool = false) {
+    init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false) {
         self.source = source
         let original = Self.parse(source)
         let math = Self.math(in: source, parsed: original)
@@ -69,8 +70,11 @@ struct ReaderMarkdownDocument {
                            noteImage: noteImage)
         }
         builder.finishBlock()
-        text = builder.text
-        blocks = builder.blocks
+        let tables = inlineTables ? ReaderMarkdownTable.recognized(in: source, parsed: original) : []
+        let projection = tables.isEmpty ? (builder.text, builder.blocks)
+            : Self.projectTables(tables, from: builder.text, blocks: builder.blocks)
+        text = projection.0
+        blocks = projection.1
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
         revealedSource = nil
     }
@@ -81,6 +85,53 @@ struct ReaderMarkdownDocument {
         self.blocks = blocks
         self.revealedSource = revealedSource
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
+    }
+
+    private static func projectTables(_ tables: [ReaderMarkdownTable], from text: String,
+                                      blocks: [Block]) -> (String, [Block]) {
+        let display = text as NSString
+        var projected = ""
+        var result: [Block] = []
+        var consumed = Set<Int>()
+        var offset = 0
+        func separator() {
+            if offset > 0 { projected += "\n"; offset += 1 }
+        }
+        func appendTable(_ table: ReaderMarkdownTable) {
+            guard consumed.insert(table.id).inserted else { return }
+            separator()
+            let span = offset..<(offset + 1)
+            let anchor = Run(range: span, sourceRange: Range(table.sourceRange), exact: false,
+                             style: [], link: nil, formula: nil, noteImage: nil)
+            result.append(Block(range: span, displayRange: span, kind: .tableHeaderRow, quoted: false,
+                                task: nil, runs: [anchor], table: table))
+            projected += "\u{FFFC}"
+            offset += 1
+        }
+        var nextTable = 0
+        for block in blocks {
+            let start = block.runs.compactMap(\.sourceRange?.lowerBound).min()
+            if let start {
+                while nextTable < tables.count, NSMaxRange(tables[nextTable].sourceRange) <= start {
+                    appendTable(tables[nextTable])
+                    nextTable += 1
+                }
+            }
+            switch block.kind {
+            case .tableHeaderRow, .tableRow:
+                if let start, nextTable < tables.count, NSLocationInRange(start, tables[nextTable].sourceRange) {
+                    appendTable(tables[nextTable])
+                    continue
+                }
+            default: break
+            }
+            separator()
+            result.append(block.shiftingDisplay(by: offset - block.displayRange.lowerBound))
+            projected += display.substring(with: NSRange(block.displayRange))
+            offset += block.displayRange.count
+        }
+        for table in tables.dropFirst(nextTable) { appendTable(table) }
+        return (projected, result)
     }
 
     private static func parse(_ source: String) -> AttributedString {
@@ -189,7 +240,10 @@ struct ReaderMarkdownDocument {
 
     func copyWithFormulas(in range: NSRange) -> String? {
         guard let selection = validRange(range),
-              blocks.contains(where: { $0.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) } }) else { return nil }
+              blocks.contains(where: { block in
+                  block.range.overlaps(selection) && (block.table != nil
+                      || block.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) })
+              }) else { return nil }
         return readableText(in: selection, blocks: blocks)
     }
 
@@ -198,6 +252,16 @@ struct ReaderMarkdownDocument {
         var output = ""
         var offset = range.lowerBound
         for block in blocks where block.range.overlaps(range) {
+            if let table = block.table {
+                output += string.substring(with: NSRange(offset..<block.range.lowerBound))
+                output += table.rows.indices.map { row in
+                    (0..<table.columns).map { column in
+                        String(ReaderMarkdownTable.displayCell(table.cellSource(row: row, column: column, in: source)).characters)
+                    }.joined(separator: "\t")
+                }.joined(separator: "\n")
+                offset = block.range.upperBound
+                continue
+            }
             for run in block.runs where run.range.overlaps(range) {
                 guard let replacement = run.formula?.expression?.linearText ?? run.noteImage?.filename else { continue }
                 output += string.substring(with: NSRange(offset..<run.range.lowerBound))
@@ -592,6 +656,6 @@ private extension ReaderMarkdownDocument.Block {
                      runs: runs.map {
             .init(range: shift($0.range), sourceRange: $0.sourceRange, exact: $0.exact, style: $0.style,
                   link: $0.link, formula: $0.formula, noteImage: $0.noteImage)
-        })
+        }, table: table)
     }
 }
