@@ -5039,6 +5039,7 @@ struct ReaderLibraryTests {
         checkMarkdownBlockEditing()
         checkMarkdownMermaidProjection()
         checkMarkdownEmptyCodeFences()
+        try checkMarkdownNoteLinks()
         checkMarkdownProseEditing()
         checkMarkdownModeTransfer()
         checkMarkdownTableEditing()
@@ -5157,6 +5158,55 @@ struct ReaderLibraryTests {
         precondition(rendered.sourceSelectionForModeSwitch(formulaDisplay) == formula)
         precondition(rendered.source.utf8.elementsEqual(source.utf8))
         print("Markdown mode transfer retained duplicate-heading, reflow, code, and formula anchors in the unchanged source")
+    }
+
+    private static func checkMarkdownNoteLinks() throws {
+        func note(_ title: String, _ source: String, notebook: UUID = ReaderNotebook.defaultID,
+                  privateNote: Bool = false) throws -> ReaderPersonalNote {
+            let id = UUID()
+            let revision = try ReaderNoteRevision(noteID: id, parents: [], title: title, source: Data(source.utf8),
+                                                  privateNote: privateNote)
+            return ReaderPersonalNote(id: id, versions: [revision], notebookID: notebook)
+        }
+        let notebook = ReaderNotebook(id: UUID(), name: "港口", redirect: nil, revision: .init(sequence: 1, id: UUID()))
+        let target = try note("日报", "# 同名 **标题**\r\n\r\n甲\r\n\r\n# 同名 **标题**\r\n\r\n正文 🐚 ^coast",
+                              notebook: notebook.id)
+        let other = try note("日报", "另一个笔记。")
+        let secret = try note("日报", "私密正文。", privateNote: true)
+        guard let blockID = target.current.blocks.last?.id else { throw ReaderNoteError.unavailable }
+        let references = ["[[日报]]", "[[港口/日报.md#同名 标题]]", "[[港口/日报^coast]]", "[[港口/日报#^\(blockID.uuidString)]]",
+                          "[[\(target.id.uuidString).md]]", "[[#本页]]"]
+        let raw = "# 本页\r\n\r\n📝 " + references.joined(separator: "、")
+            + "\r\n\r\n" + #"\[[已转义]] 和 ![[嵌入]]、`[[行内代码]]`。"#
+            + " [[有效]]。\r\n\r\n~~~text\r\n[[围栏内]]\r\n~~~\r\n\r\n$[[公式]]$"
+        let origin = try note("起点", raw)
+        let parser = ReaderMarkdownDocument(raw)
+        let parsed = ReaderNoteWikiLink.matches(in: parser)
+        let source = raw as NSString
+        precondition(parsed.map { source.substring(with: $0.source) } == references + ["[[有效]]"])
+        precondition(parsed.allSatisfy { (parser.text as NSString).substring(with: $0.display) == source.substring(with: $0.source) })
+        let revealed = parser.revealingProse(at: parsed[0].source.location)
+        precondition(!ReaderNoteWikiLink.matches(in: revealed).contains { $0.source == parsed[0].source })
+        precondition(parser.source.utf8.elementsEqual(raw.utf8))
+
+        let notes = [origin, other, target, secret]
+        func matches(_ index: Int) -> [ReaderNoteWikiLink.Destination] {
+            parsed[index].target.destinations(from: origin, notes: notes, notebooks: [notebook])
+        }
+        precondition(matches(0).map(\.noteID) == [other.id, target.id])
+        precondition(matches(0).allSatisfy { $0.id.sourceBytes == nil })
+        let headings = matches(1)
+        precondition(headings.map(\.noteID) == [target.id, target.id] && headings.compactMap(\.line) == [1, 5])
+        precondition(Set(headings.map(\.id)).count == 2)
+        precondition(headings.compactMap { $0.id.sourceBytes }.map { String(decoding: target.current.source[$0], as: UTF8.self) }
+                     == ["同名 **标题", "同名 **标题"])
+        let authored = matches(2).first?.id.sourceBytes
+        precondition(authored.map { String(decoding: target.current.source[$0], as: UTF8.self) } == "正文 🐚 ^coast")
+        precondition(matches(3).first?.id.sourceBytes == authored)
+        precondition(matches(4).map(\.noteID) == [target.id] && matches(5).map(\.noteID) == [origin.id])
+        precondition(matches(6).isEmpty)
+        precondition(parsed[0].target.destinations(from: secret, notes: notes, notebooks: [notebook]).map(\.noteID) == [secret.id])
+        print("Wiki links retained exact Unicode source ranges, disambiguated notes and headings, and stayed within the source note's privacy scope")
     }
 
     private static func checkMarkdownEmptyCodeFences() {

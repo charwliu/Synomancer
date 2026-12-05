@@ -28,6 +28,7 @@ struct ReaderMarkdownPreview: View {
     let speechID: UUID
     var sourceFocus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
+    var openNoteLink: ((ReaderNoteWikiLink) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
@@ -51,11 +52,15 @@ struct ReaderMarkdownPreview: View {
     @State private var proseProjectionTask: Task<Void, Never>?
 
     var body: some View {
+        let noteLinks = openNoteLink == nil ? [] : ReaderNoteWikiLink.matches(in: document)
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
                     .disabled(document.validRange(selection) == nil)
                 readingMenu
+                if let openNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
+                    Button("Open Linked Note", systemImage: "link") { openNoteLink(link.target) }
+                }
                 if let editBlock {
                     Button("Edit Block Source", systemImage: "chevron.left.forwardslash.chevron.right") {
                         if let block = document.editableBlock(at: selection.location) { editBlock(block, document.source) }
@@ -73,6 +78,7 @@ struct ReaderMarkdownPreview: View {
                     perform(command)
                 }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
                                        focusedSource: sourceFocus, noteImages: noteImages,
+                                       noteLinks: noteLinks, openNoteLink: openNoteLink,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
                     guard let block = document.editableBlock(at: offset), let editBlock else { return false }
                     editBlock(block, document.source)
@@ -386,6 +392,8 @@ private struct ReaderMarkdownTextView {
     var focus: NSRange? = nil
     var focusedSource: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
+    var noteLinks: [ReaderNoteWikiLink.Match] = []
+    var openNoteLink: ((ReaderNoteWikiLink) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
@@ -455,6 +463,12 @@ private struct ReaderMarkdownTextView {
     private func tapTask(at offset: Int) -> Bool {
         guard let task = task(at: offset), let toggleTask else { return false }
         toggleTask(task, document.source)
+        return true
+    }
+
+    private func tapNoteLink(at offset: Int) -> Bool {
+        guard let target = noteLinks.first(where: { NSLocationInRange(offset, $0.display) }), let openNoteLink else { return false }
+        openNoteLink(target.target)
         return true
     }
 
@@ -567,6 +581,15 @@ private struct ReaderMarkdownTextView {
         if let focus {
             result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: focus)
         }
+        #if os(macOS)
+        let linkColor = PreviewColor.linkColor
+        #else
+        let linkColor = PreviewColor.tintColor
+        #endif
+        for link in noteLinks {
+            result.addAttributes([.foregroundColor: linkColor, .underlineStyle: NSUnderlineStyle.single.rawValue],
+                                 range: link.display)
+        }
         colorCode(in: result)
         return result
     }
@@ -648,6 +671,7 @@ private struct ReaderMarkdownTextView {
         guard let previous else { return true }
         return focus != previous.focus || focusedSource != previous.focusedSource
             || document.revealedSource != previous.document.revealedSource
+            || noteLinks != previous.noteLinks
             || (toggleTask == nil) != (previous.toggleTask == nil)
             || noteImages != previous.noteImages || bodySize != previous.bodySize
             || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables || !mermaidImages.isEmpty)
@@ -776,6 +800,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var chineseWord: ((Int) -> NSRange?)?
         var editBlockAt: ((Int) -> Bool)?
         var tapTaskAt: ((Int) -> Bool)?
+        var tapNoteLinkAt: ((Int) -> Bool)?
         weak var coordinator: Coordinator?
         weak var proseUndo: UndoManager?
         private var doubleClickCharacter: Int?
@@ -809,7 +834,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
             if let offset = character(at: point) {
-                if event.clickCount == 1, tapTaskAt?(offset) == true { return }
+                if event.clickCount == 1, tapNoteLinkAt?(offset) == true || tapTaskAt?(offset) == true { return }
                 if event.clickCount == 2, editBlockAt?(offset) == true { return }
             }
             doubleClickCharacter = event.clickCount == 2 ? character(at: point) : nil
@@ -944,6 +969,11 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.copyFormula = document.copyWithFormulas(in:)
         view.chineseWord = document.chineseWord(at:)
         view.editBlockAt = editBlockAt
+        if noteLinks.isEmpty {
+            view.tapNoteLinkAt = nil
+        } else {
+            view.tapNoteLinkAt = { [weak coordinator] offset in coordinator?.settings?.tapNoteLink(at: offset) ?? false }
+        }
         if prose != nil {
             view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }
         } else {
@@ -990,8 +1020,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         if restoreNoteMode(in: view, source: source) { return }
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
-                guard coordinator.source == source, coordinator.settings?.focus == focus else { return }
-                view?.scrollRangeToVisible(focus)
+                guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
+                if !view.restoreNoteViewport(.init(offset: focus.location, lineFraction: 0)) {
+                    view.scrollRangeToVisible(focus)
+                }
             }
         } else if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
@@ -1137,6 +1169,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var chineseWord: ((Int) -> NSRange?)?
         var editBlockAt: ((Int) -> Bool)?
         var tapTaskAt: ((Int) -> Bool)?
+        var tapNoteLinkAt: ((Int) -> Bool)?
         weak var coordinator: Coordinator?
         weak var proseUndo: UndoManager?
         private var pressedWord: NSRange?
@@ -1177,7 +1210,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer === blockTap { return editBlockAt != nil || tapTaskAt != nil }
+            if gestureRecognizer === blockTap { return editBlockAt != nil || tapTaskAt != nil || tapNoteLinkAt != nil }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
@@ -1190,7 +1223,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             let local = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
             guard let offset = ReaderMarkdownTextView.character(at: local, in: text as NSString, layout: layoutManager,
                                                                 container: textContainer) else { return }
-            if tapTaskAt?(offset) != true { _ = editBlockAt?(offset) }
+            if tapNoteLinkAt?(offset) != true, tapTaskAt?(offset) != true { _ = editBlockAt?(offset) }
         }
 
         @objc private func handleWordPress(_ press: UILongPressGestureRecognizer) {
@@ -1270,6 +1303,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             view.copyFormula = document.copyWithFormulas(in:)
             view.chineseWord = document.chineseWord(at:)
             view.editBlockAt = editBlockAt
+            if noteLinks.isEmpty {
+                view.tapNoteLinkAt = nil
+            } else {
+                view.tapNoteLinkAt = { [weak coordinator] offset in coordinator?.settings?.tapNoteLink(at: offset) ?? false }
+            }
             if prose != nil {
                 view.tapTaskAt = { [weak coordinator] offset in coordinator?.settings?.tapTask(at: offset) ?? false }
             } else {
@@ -1320,8 +1358,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
                 guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
-                view.layoutIfNeeded()
-                view.scrollRangeToVisible(focus)
+                if !view.restoreNoteViewport(.init(offset: focus.location, lineFraction: 0)) {
+                    view.scrollRangeToVisible(focus)
+                }
             }
         } else if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))

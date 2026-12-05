@@ -121,9 +121,12 @@ extension ReaderNoteNativeTextView {
         scroll.reflectScrolledClipView(clip)
         #else
         guard bounds.height > 0 else { return false }
+        // TextKit can finish laying out a long note before UITextView publishes its updated content size.
+        layoutManager.ensureLayout(for: textContainer)
         layoutIfNeeded()
         let top = -adjustedContentInset.top
-        let bottom = max(top, contentSize.height - bounds.height + adjustedContentInset.bottom)
+        let measuredHeight = layoutManager.usedRect(for: textContainer).maxY + textContainerInset.top + textContainerInset.bottom
+        let bottom = max(top, max(contentSize.height, measuredHeight) - bounds.height + adjustedContentInset.bottom)
         let y = layoutManager.noteLineY(at: anchor, in: textContainer)
             .map { $0 + textContainerInset.top - adjustedContentInset.top } ?? top
         setContentOffset(CGPoint(x: contentOffset.x, y: atStart ? top : min(bottom, max(top, y))), animated: false)

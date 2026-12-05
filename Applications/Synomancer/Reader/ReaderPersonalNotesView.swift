@@ -47,6 +47,7 @@ struct ReaderPersonalNotesView: View {
     @State private var searchResults: SearchResults?
     @State private var attachmentSearchRevisions: Set<UUID> = []
     @State private var searchFocus: ReaderCitedNote?
+    @State private var noteLinkChoice: NoteLinkChoice?
     @State private var savedSearchPassage: ReaderCitedNote?
     @State private var showsAI = false
     let drafts: ReaderNoteDrafts
@@ -67,6 +68,12 @@ struct ReaderPersonalNotesView: View {
         let request: SearchRequest
         var hits: [UUID: [ReaderNoteSearchHit]] = [:]
         var failure: String?
+    }
+
+    private struct NoteLinkChoice {
+        let sourceID: UUID
+        let account: UUID
+        let destinations: [ReaderNoteWikiLink.Destination]
     }
 
     var body: some View {
@@ -132,6 +139,23 @@ struct ReaderPersonalNotesView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(error ?? "")
+        }
+        .confirmationDialog("Choose Linked Note", isPresented: Binding(
+            get: { noteLinkChoice != nil }, set: { if !$0 { noteLinkChoice = nil } }
+        ), titleVisibility: .visible, presenting: noteLinkChoice) { choice in
+            ForEach(choice.destinations) { destination in
+                Button {
+                    followNoteLink(destination, from: choice.sourceID, account: choice.account)
+                } label: {
+                    if let line = destination.line {
+                        Text("\(destination.title) · \(destination.notebook) · Line \(line)")
+                    } else if choice.destinations.filter({ $0.notebook == destination.notebook }).count > 1 {
+                        Text("\(destination.title) · \(destination.notebook) · \(destination.noteID.uuidString.prefix(8))")
+                    } else {
+                        Text("\(destination.title) · \(destination.notebook)")
+                    }
+                }
+            }
         }
         .confirmationDialog("Permanently Delete Note?", isPresented: Binding(
             get: { deletionRequest != nil }, set: { if !$0 { deletionRequest = nil } }),
@@ -531,6 +555,41 @@ struct ReaderPersonalNotesView: View {
         compactColumn = .detail
     }
 
+    private func openNoteLink(_ link: ReaderNoteWikiLink, from sourceID: UUID) {
+        guard selection == sourceID, let source = notes.first(where: { $0.id == sourceID }) else { return }
+        let account = cloud.libraryRevision
+        let destinations = link.destinations(from: source, notes: notes, notebooks: notebooks)
+        switch destinations.count {
+        case 0:
+            error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
+        case 1:
+            followNoteLink(destinations[0], from: sourceID, account: account)
+        default:
+            noteLinkChoice = NoteLinkChoice(sourceID: sourceID, account: account, destinations: destinations)
+        }
+    }
+
+    private func followNoteLink(_ destination: ReaderNoteWikiLink.Destination, from sourceID: UUID, account: UUID) {
+        guard account == cloud.libraryRevision, selection == sourceID,
+              let source = notes.first(where: { $0.id == sourceID }),
+              let note = notes.first(where: { $0.id == destination.noteID }),
+              note.current.isPrivate == source.current.isPrivate, note.current.id == destination.id.revision else {
+            error = String(localized: "The linked note changed. Open the link again.")
+            return
+        }
+        openRequestedNote(note.id)
+        guard let editing = drafts.editors[note.id] else { return }
+        if !editing.hasEdits, !editing.saving, editing.base.id != note.current.id { editing.open(note.current) }
+        let passage = ReaderCitedNote(revision: note.current, sourceBytes: destination.id.sourceBytes ?? 0..<0)
+        if destination.id.sourceBytes != nil, (editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
+            ReaderMarkdownDocument(note.current.markdown).visibleRange(overlapping: $0)
+        }) == nil) {
+            savedSearchPassage = passage
+        } else {
+            searchFocus = passage
+        }
+    }
+
     private var selectedNotebook: UUID? {
         if case .notebook(let id) = scope { return id }
         return nil
@@ -621,7 +680,8 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
-            ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus)
+            ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus,
+                             openNoteLink: { openNoteLink($0, from: id) })
             .id(id)
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
@@ -948,6 +1008,7 @@ private struct ReaderNoteEditor: View {
     let editing: ReaderNoteEditing
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
+    let openNoteLink: (ReaderNoteWikiLink) -> Void
 
     private var searchPassage: ReaderCitedNote? {
         guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }
@@ -1452,6 +1513,7 @@ private struct ReaderNoteEditor: View {
         }
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
                                      sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
+                                     openNoteLink: openNoteLink,
                                      toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text
