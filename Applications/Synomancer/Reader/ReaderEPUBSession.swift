@@ -16,6 +16,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let target: ReaderEPUBReference?
     }
 
+    private struct IndexedPages {
+        let firstPage: Int
+        let chapter: ReaderEbookPosition.ChapterPages
+    }
+
     private struct SelectionDrag {
         let id = UUID()
         let section: Int
@@ -108,6 +113,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var spineByPath: [String: [Int]] = [:]
     private var spineByID: [String: [Int]] = [:]
     private var contentsEntries: [Entry] = []
+    private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String)]] = [:]
+    private var indexedPages: [Int: IndexedPages] = [:]
+    private var previewPages: (section: Int, pages: ReaderEbookPosition.ChapterPages)?
+    private var countingPages = false
     private var pageEntries: [Entry] = []
     private var back: [Address] = []
     private var forward: [Address] = []
@@ -126,6 +135,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
+    @ObservationIgnored private var progressPagination: (id: UUID, configuration: ReaderEPUBLayout.Configuration,
+                                                          task: Task<Void, Never>)?
+    @ObservationIgnored private var preparingPreviewPages: (section: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var spreadPlansCache: (viewport: CGSize, columns: ReaderWebAppearance.Columns,
+                                                        plans: [Int: ReaderEPUBSpread])?
     @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
@@ -316,6 +330,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         forward.removeAll()
         spineByPath.removeAll()
         spineByID.removeAll()
+        sectionTitleEntries.removeAll()
+        resetProgressPagination()
+        spreadPlansCache = nil
         highlights.removeAll()
         marks.removeAll()
         verifiedSpineMarks.removeAll()
@@ -323,10 +340,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func spreadPlan(for chapter: ReaderEPUBChapter) -> ReaderEPUBSpread? {
-        guard chapter.isFixedPage, viewport.width > 0, viewport.height > 0,
+        chapter.isFixedPage ? spreadPlan(at: chapter.spineIndex) : nil
+    }
+
+    private func spreadPlan(at section: Int) -> ReaderEPUBSpread? {
+        guard viewport.width > 0, viewport.height > 0,
               appearance.flow != .scrolled || continuousWritingMode == nil,
               let epub = package as? ReaderEPUBPackage else { return nil }
-        return epub.fixedSpreads(viewport: viewport, columns: appearance.columns)[chapter.spineIndex]
+        if spreadPlansCache?.viewport != viewport || spreadPlansCache?.columns != appearance.columns {
+            spreadPlansCache = (viewport, appearance.columns, epub.fixedSpreads(viewport: viewport, columns: appearance.columns))
+        }
+        return spreadPlansCache?.plans[section]
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
@@ -381,6 +405,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         continuousVisibleSections = []
         error = nil
         updateContinuousLayouts(layout)
+        updateProgressPagination()
         probeImages(in: layout)
     }
 
@@ -684,6 +709,134 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return publish(reading: reading)
     }
 
+    private func resetProgressPagination() {
+        progressPagination?.task.cancel()
+        progressPagination = nil
+        preparingPreviewPages?.task.cancel()
+        preparingPreviewPages = nil
+        previewPages = nil
+        indexedPages.removeAll()
+        countingPages = false
+    }
+
+    private func updateProgressPagination() {
+        guard !readOnly, appearance.flow == .paginated, let package, let sections = continuousSpine?.linear,
+              !fixed || (package as? ReaderEPUBPackage)?.layout != "pre-paginated" else {
+            if progressPagination != nil { resetProgressPagination() }
+            return
+        }
+        var settings = appearance
+        settings.pageTurnEffect = nil
+        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: settings)
+        guard progressPagination?.configuration != configuration else { return }
+        resetProgressPagination()
+        countingPages = true
+        let id = UUID()
+        let titles = sectionTitleEntries
+        let task = Task(priority: .utility) { [weak self, readingLease] in
+            var firstPage = 1
+            defer {
+                if let self, progressPagination?.id == id { countingPages = false }
+            }
+            for section in sections {
+                guard !Task.isCancelled else { return }
+                guard let chapter = try? await Self.readProgressPages(section, in: package, configuration: configuration,
+                                                                       titles: titles[section] ?? [], lease: readingLease),
+                      !Task.isCancelled, let self, progressPagination?.id == id else { return }
+                indexedPages[section] = IndexedPages(firstPage: firstPage, chapter: chapter)
+                firstPage += chapter.count
+            }
+        }
+        progressPagination = (id, configuration, task)
+    }
+
+    var ebookPosition: ReaderEbookPosition? {
+        guard ready, let progress, let index = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
+            return nil
+        }
+        if fixed {
+            return fixedEbookPosition(at: index, count: count, spread: fixedSpread?.plan)
+        }
+        guard let fraction = progress.fraction, fraction.isFinite else { return nil }
+        return .init(fraction: fraction, label: .section(title: progress.chapter ?? sectionTitleEntries[index]?.first?.title,
+                                                        index: index, count: count),
+                     renderedPage: indexedPages[index].map { $0.firstPage + pageIndex }, authoredPage: progress.page,
+                     countsPages: countingPages)
+    }
+
+    func prepareEbookPreview(_ fraction: Double?) {
+        guard !fixed, let fraction, let package, let pagination = progressPagination,
+              let target = progressSource(at: fraction, count: package.spine.count),
+              indexedPages[target.section] == nil, previewPages?.section != target.section else {
+            preparingPreviewPages?.task.cancel()
+            preparingPreviewPages = nil
+            return
+        }
+        let section = target.section
+        guard preparingPreviewPages?.section != section else { return }
+        preparingPreviewPages?.task.cancel()
+        let titles = sectionTitleEntries[section] ?? []
+        let task = Task { [weak self, readingLease] in
+            let pages = try? await Self.readProgressPages(section, in: package, configuration: pagination.configuration,
+                                                          titles: titles, lease: readingLease)
+            guard !Task.isCancelled, let self, progressPagination?.id == pagination.id else { return }
+            preparingPreviewPages = nil
+            if let pages { previewPages = (section, pages) }
+        }
+        preparingPreviewPages = (section, task)
+    }
+
+    func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
+        guard ready, let count = package?.spine.count, count > 0 else { return nil }
+        if fixed, let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) {
+            return fixedEbookPosition(at: index, count: count, spread: spreadPlan(at: index))
+        }
+        guard let target = progressSource(at: fraction, count: count) else { return nil }
+        let indexed = indexedPages[target.section]
+        let chapter = indexed?.chapter ?? (previewPages?.section == target.section ? previewPages?.pages : nil)
+        let offset = target.textOffset(length: chapter?.length ?? 0)
+        let title = chapter?.titles.last { $0.offset <= offset }?.title ?? sectionTitleEntries[target.section]?.first?.title
+        let page = chapter?.pageIndex(at: offset)
+        return .init(fraction: min(1, max(0, fraction)),
+                     label: .section(title: title, index: target.section, count: count),
+                     renderedPage: indexed.flatMap { entry in page.map { entry.firstPage + $0 } },
+                     chapterPage: page.map { $0 + 1 },
+                     countsPages: countingPages || preparingPreviewPages?.section == target.section)
+    }
+
+    private func fixedEbookPosition(at index: Int, count: Int, spread: ReaderEPUBSpread?) -> ReaderEbookPosition {
+        let pages = spread?.sections ?? [index]
+        var position = ReaderEbookPosition.fixedPosition((pages.first ?? index)...(pages.last ?? index), count: count)
+        position.chapterTitle = sectionTitleEntries[index]?.first?.title ?? String(localized: "Section \(index + 1) of \(count)")
+        return position
+    }
+
+    private func progressSource(at fraction: Double, count: Int) -> ReaderEbookPosition.SourcePosition? {
+        guard let linear = continuousSpine?.linear else { return nil }
+        return ReaderEbookPosition.sourcePosition(at: fraction, sectionCount: count, linear: linear)
+    }
+
+    func seekEbookPosition(_ fraction: Double) {
+        guard ready, let count = package?.spine.count else { return }
+        let target: ReaderEbookPosition.SourcePosition
+        if fixed {
+            guard let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) else { return }
+            let group = spreadPlan(at: index)?.sections ?? [index]
+            guard let first = group.first, let section = address?.section, !group.contains(section) else { return }
+            target = .init(section: first, fractionInSection: 0)
+        } else {
+            guard let destination = progressSource(at: fraction, count: count) else { return }
+            target = destination
+        }
+        enqueue { session, token in
+            let chapter = try await session.chapter(for: target.section)
+            let offset = chapter.isFixedPage ? 0 : target.textOffset(in: chapter.text.string)
+            let destination = Address(section: target.section, offset: offset)
+            guard session.address != destination else { return }
+            try await session.move(to: destination, chapter: chapter, token: token, recordHistory: true, reading: true)
+        }
+    }
+
     func navigate(_ direction: String, _ value: String) {
         switch direction {
         case "previous": turn(forward: false)
@@ -880,6 +1033,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         flatten(navigation.contents, into: &contents)
         flatten(navigation.pages, into: &printPages)
         contentsEntries = contents
+        for entry in contents {
+            guard let path = entry.target?.path else { continue }
+            guard let reference = entry.target else { continue }
+            for section in spineByPath[path] ?? [] {
+                sectionTitleEntries[section, default: []].append((reference, entry.item.label))
+            }
+        }
         pageEntries = printPages
         outline = contents.map(\.item)
         pages = printPages.map(\.item)
@@ -1613,6 +1773,23 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private static func readChapter(_ index: Int, _ package: any ReaderReflowPublication,
                                     lease: ReaderReadingLease?) async throws -> ReaderEPUBChapter {
         try withExtendedLifetime(lease) { try package.chapter(at: index) }
+    }
+
+    @concurrent
+    private static func readProgressPages(_ section: Int, in package: any ReaderReflowPublication,
+                                          configuration: ReaderEPUBLayout.Configuration,
+                                          titles: [(reference: ReaderEPUBReference, title: String)],
+                                          lease: ReaderReadingLease?) async throws -> ReaderEbookPosition.ChapterPages {
+        try withExtendedLifetime(lease) {
+            let chapter = try package.chapter(at: section)
+            let dimensions = try ReaderEPUBLayout.measureImages(ReaderEPUBLayout.reflowImages(in: chapter), in: package)
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                                              configuration: configuration, imageDimensions: dimensions)
+            let resolved = titles.compactMap { entry in
+                chapter.offset(for: entry.reference).map { ReaderEbookPosition.ChapterTitle(offset: $0, title: entry.title) }
+            }.sorted { $0.offset < $1.offset }
+            return layout.progressPages(titles: resolved)
+        }
     }
 
     @concurrent

@@ -602,6 +602,7 @@ function readingProgress(detail) {
         sectionCount: detail.section?.total,
         fraction: Number.isFinite(detail.fraction) ? detail.fraction : null,
         rightToLeft: pageIsRightToLeft(),
+        singleFixedPage: reader.isFixedLayout ? reader.renderer.showsSinglePage : undefined,
     }
 }
 
@@ -979,6 +980,10 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
             .map(item => ({ id: item.id, label: item.label, href: item.href }))
         post('opened', { toc: book.toc ?? [], pages, location: lastLocation, progress, fixed: reader.isFixedLayout,
             restored,
+            progressStarts: reader.getSectionFractions().map(value => value - Number.EPSILON),
+            progressTitles: book.sections.map((_, index) => reader.getProgressOf(index).tocItem?.label ?? null),
+            progressPrintPages: book.sections.map((_, index) => reader.getProgressOf(index).pageItem?.label ?? null),
+            fixedPositionGroups: reader.isFixedLayout ? reader.renderer.getPositionGroups() : undefined,
             searchUnits: book.sections.length })
         announceHistory()
         void publicationPreview(book, needsCover !== false).then(preview => {
@@ -1140,6 +1145,8 @@ window.reader = {
             else if (direction === 'forward') await reader.goThroughHistory(1)
             else if (direction === 'fraction' && Number.isFinite(value)) {
                 await reader.goToFraction(Math.max(0, Math.min(1, value)))
+            } else if (direction === 'page-index' && Number.isSafeInteger(value) && reader.isFixedLayout) {
+                await reader.goTo(value)
             } else if (direction === 'location') await reader.goTo(value)
         })
     },

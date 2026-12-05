@@ -4194,6 +4194,7 @@ struct ReaderLibraryTests {
         try await checkChapterResume(in: root)
         try await checkViewportResume(in: root)
         try await checkVerticalPublicationLayout(in: root)
+        checkEbookPositionBarTargets()
         try checkContinuousChapterFrames(in: root)
         try await checkFootnoteHistory(in: root)
         try await checkWebExcerptCitation(in: root, fixedLayout: false)
@@ -6119,6 +6120,11 @@ struct ReaderLibraryTests {
         for (size, font) in [(CGSize(width: 310, height: 330), 100), (CGSize(width: 460, height: 350), 140)] {
             let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
                 configuration: .init(viewport: size, appearance: .init(textSize: font, columns: .single)))
+            let previewPages = layout.progressPages()
+            precondition(previewPages.count == layout.pages.count)
+            for offset in 0...chapter.text.length {
+                precondition(previewPages.pageIndex(at: offset) == layout.pageIndex(forLogicalOffset: offset))
+            }
             let pageIndices = layout.pages.indices.filter { layout.pages[$0].table != nil }
             precondition(pageIndices.count > 3)
             precondition(layout.pages[pageIndices[0]].table!.needsHorizontalScroll)
@@ -8153,6 +8159,32 @@ struct ReaderLibraryTests {
         print("AZW3 derived EPUB validation, edition-bound navigation, backup and deletion passed")
     }
 
+    private static func checkEbookPositionBarTargets() {
+        let linear = [1, 2, 4, 5]
+        func target(_ value: Double) -> ReaderEbookPosition.SourcePosition? {
+            ReaderEbookPosition.sourcePosition(at: value, sectionCount: 7, linear: linear)
+        }
+        precondition(target(0) == .init(section: 1, fractionInSection: 0))
+        precondition(target(0.5) == .init(section: 4, fractionInSection: 0))
+        precondition(target(0.75) == .init(section: 5, fractionInSection: 0.25))
+        precondition(target(1) == .init(section: 5, fractionInSection: 1))
+        precondition(target(.nan) == nil)
+        let insideGrapheme = ReaderEbookPosition.SourcePosition(section: 1, fractionInSection: 0.5)
+        precondition(insideGrapheme.textOffset(in: "A😀B") == 1)
+        precondition(insideGrapheme.textOffset(in: "Ae\u{0301}B") == 1)
+        precondition(target(1)?.textOffset(in: "A😀B") == 4)
+        precondition(ReaderEbookPosition.fixedPage(at: 0.5, count: 8) == 4)
+        precondition(ReaderEbookPosition.fixedPage(at: 1, count: 8) == 7)
+        precondition(ReaderEbookPosition.fixedPosition(6...7, count: 8).fraction == 1)
+        let starts: [Double?] = [0, 0, 0.15, 0.5, 0.5, 1, 1]
+        precondition(ReaderEbookPosition.webSection(at: 0, starts: starts) == 1)
+        precondition(ReaderEbookPosition.webSection(at: 0.149, starts: starts) == 1)
+        precondition(ReaderEbookPosition.webSection(at: 0.15, starts: starts) == 2)
+        precondition(ReaderEbookPosition.webSection(at: 0.5, starts: starts) == 4)
+        precondition(ReaderEbookPosition.webSection(at: 1, starts: starts) == 4)
+        print("Ebook progress mapped linear source ranges, Unicode boundaries, physical pages and web section fractions")
+    }
+
     private static func checkContinuousChapterFrames(in root: URL) throws {
         let spine = ReaderEPUBContinuousSpine(linear: [0, 1, 3, 4, 5, 7])
         precondition(spine.window(around: 0) == [0, 1, 3])
@@ -8182,6 +8214,11 @@ struct ReaderLibraryTests {
             let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
                                               configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled)))
             precondition(layout.writingMode == mode && layout.pages.count == 1)
+            let progressPages = layout.progressPages()
+            precondition(progressPages.count == layout.pages.count)
+            for offset in 0...chapter.text.length {
+                precondition(progressPages.pageIndex(at: offset) == layout.pageIndex(forLogicalOffset: offset))
+            }
             let compact = layout.continuousFrame(onPage: 0, mode: mode)
             switch mode {
             case .horizontal: precondition(compact.height < viewport.height && compact.width == viewport.width)

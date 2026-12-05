@@ -25,6 +25,7 @@ struct ReaderEPUBReadingSurface: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.readerEbookProgressOverlayVisible) private var progressOverlayVisible
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
     @State private var scroll = ScrollPosition(idType: ReaderEPUBContinuousPageID.self)
@@ -149,7 +150,8 @@ struct ReaderEPUBReadingSurface: View {
         #if os(macOS)
         .background {
             if acceptsArrows, session.supportsSpineSelection {
-                ReaderEPUBMouseSelection(changed: { start, current in updateDrag(from: start, to: current, beginsAtWord: false) },
+                ReaderEPUBMouseSelection(progressOverlayVisible: progressOverlayVisible,
+                                         changed: { start, current in updateDrag(from: start, to: current, beginsAtWord: false) },
                                          finished: { finishDrag() }, cancelled: { finishDrag(cancelled: true) },
                                          hasDraft: { session.draggingSpineSelection })
             }
@@ -847,6 +849,7 @@ private struct ReaderEPUBFormulaDetail: View, Identifiable {
 #if os(macOS)
 /// The window-level monitor keeps a single mouse drag alive when a page's NSView is replaced.
 private struct ReaderEPUBMouseSelection: NSViewRepresentable {
+    let progressOverlayVisible: Bool
     let changed: (CGPoint, CGPoint) -> Void
     let finished: () -> Void
     let cancelled: () -> Void
@@ -901,7 +904,8 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
             let point = view.convert(event.locationInWindow, from: nil)
             switch event.type {
             case .leftMouseDown:
-                origin = view.bounds.contains(point) ? point : nil
+                let onProgress = callbacks.progressOverlayVisible && ReaderEbookProgressBar.contains(point, in: view.bounds)
+                origin = view.bounds.contains(point) && !onProgress ? point : nil
             case .leftMouseDragged:
                 if let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 {
                     callbacks.changed(origin, point)

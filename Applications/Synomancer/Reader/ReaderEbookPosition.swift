@@ -1,0 +1,133 @@
+import Foundation
+
+struct ReaderEbookPosition: Equatable {
+    enum Label: Equatable {
+        case section(title: String?, index: Int, count: Int)
+        case pages(ClosedRange<Int>, count: Int)
+    }
+
+    let fraction: Double
+    let label: Label
+    var chapterTitle: String? = nil
+    var renderedPage: Int? = nil
+    var authoredPage: String? = nil
+    var chapterPage: Int? = nil
+    var countsPages = false
+
+    var previewTitle: String? {
+        switch label {
+        case .section(let title, let index, let count):
+            return title ?? String(localized: "Section \(index + 1) of \(count)")
+        case .pages: return chapterTitle
+        }
+    }
+
+    var previewDetail: String {
+        if let renderedPage { return String(localized: "Page \(renderedPage)") }
+        if let authoredPage { return String(localized: "Print page \(authoredPage)") }
+        if let chapterPage { return String(localized: "Chapter page \(chapterPage)") }
+        if countsPages { return String(localized: "Calculating pages…") }
+        if case .pages = label { return description }
+        return fraction.formatted(.percent.precision(.fractionLength(0)))
+    }
+
+    var description: String {
+        switch label {
+        case .section(let title, let index, let count):
+            let heading = title ?? String(localized: "Section \(index + 1) of \(count)")
+            return String(localized: "\(heading) · \(fraction, format: .percent.precision(.fractionLength(0)))")
+        case .pages(let pages, let count):
+            if pages.lowerBound == pages.upperBound {
+                return String(localized: "Page \(pages.lowerBound + 1) of \(count)")
+            }
+            return String(localized: "Pages \(pages.lowerBound + 1)–\(pages.upperBound + 1) of \(count)")
+        }
+    }
+
+    struct ChapterPages: Sendable {
+        struct Table: Sendable {
+            let page: Int
+            let source: Range<Int>
+            let visibleText: [Range<Int>]
+        }
+
+        let length: Int
+        let pageEnds: [Int]
+        let tables: [Table]
+        let titles: [ChapterTitle]
+        var count: Int { pageEnds.count }
+
+        func pageIndex(at offset: Int) -> Int? {
+            guard !pageEnds.isEmpty else { return nil }
+            var tablePage: Int?
+            for table in tables where table.source.contains(offset) {
+                if table.visibleText.contains(where: { $0.contains(offset) }) { return table.page }
+                if tablePage == nil { tablePage = table.page }
+            }
+            if let tablePage { return tablePage }
+            var low = 0
+            var high = pageEnds.count
+            while low < high {
+                let middle = (low + high) / 2
+                if pageEnds[middle] > offset { high = middle }
+                else { low = middle + 1 }
+            }
+            return min(low, pageEnds.count - 1)
+        }
+    }
+
+    struct ChapterTitle: Sendable {
+        let offset: Int
+        let title: String
+    }
+
+    struct SourcePosition: Equatable {
+        let section: Int
+        let fractionInSection: Double
+
+        func textOffset(length: Int) -> Int { Int(fractionInSection * Double(length)) }
+
+        func textOffset(in text: String) -> Int {
+            let source = text as NSString
+            let offset = textOffset(length: source.length)
+            return offset == source.length ? offset : source.rangeOfComposedCharacterSequence(at: offset).location
+        }
+    }
+
+    static func sourcePosition(at fraction: Double, sectionCount: Int, linear: [Int]) -> SourcePosition? {
+        guard fraction.isFinite, sectionCount > 0, let first = linear.first, let last = linear.last else { return nil }
+        if fraction <= 0 { return .init(section: first, fractionInSection: 0) }
+        if fraction >= 1 { return .init(section: last, fractionInSection: 1) }
+        let scaled = fraction * Double(sectionCount)
+        let section = min(sectionCount - 1, Int(scaled))
+        if let next = linear.first(where: { $0 >= section }) {
+            return .init(section: next, fractionInSection: next == section ? scaled - Double(section) : 0)
+        }
+        return .init(section: last, fractionInSection: 1)
+    }
+
+    static func fixedPage(at fraction: Double, count: Int) -> Int? {
+        guard fraction.isFinite, count > 0 else { return nil }
+        return Int((min(1, max(0, fraction)) * Double(count - 1)).rounded())
+    }
+
+    static func fixedPosition(_ pages: ClosedRange<Int>, count: Int) -> Self {
+        let fraction = pages.upperBound + 1 == count && count > 1 ? 1
+            : Double(pages.lowerBound) / Double(max(1, count - 1))
+        return .init(fraction: fraction, label: .pages(pages, count: count))
+    }
+
+    static func webSection(at fraction: Double, starts: [Double?]) -> Int? {
+        guard fraction.isFinite, starts.count > 1 else { return nil }
+        // A zero-length section has the same progress as the following section.
+        var low = 0
+        var high = starts.count - 1
+        let fraction = min(1 - .ulpOfOne, max(0, fraction))
+        while low < high {
+            let middle = (low + high) / 2
+            if let start = starts[middle], start <= fraction { low = middle + 1 }
+            else { high = middle }
+        }
+        return low == 0 ? nil : low - 1
+    }
+}

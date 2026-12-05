@@ -4,7 +4,7 @@ import Foundation
 
 /// All public geometry is in points from the top left of the page.
 final class ReaderEPUBLayout {
-    struct Configuration: Equatable {
+    struct Configuration: Equatable, Sendable {
         var viewport: CGSize
         var appearance: ReaderWebAppearance
         var fixedMagnification: CGFloat = 1
@@ -304,6 +304,21 @@ final class ReaderEPUBLayout {
         if let tablePage { return tablePage }
         let index = Self.lowerBound(pages.count) { pages[$0].layoutRange.upperBound > target }
         return min(index, pages.count - 1)
+    }
+
+    func progressPages(titles: [ReaderEbookPosition.ChapterTitle] = []) -> ReaderEbookPosition.ChapterPages {
+        func sourceBoundary(_ part: Int) -> Int {
+            Self.lowerBound(chapter.text.length + 1) {
+                text.layoutOffset(forSource: $0, affinity: .after) >= part
+            }
+        }
+        let tables: [ReaderEbookPosition.ChapterPages.Table] = pages.enumerated().compactMap { index, page in
+            guard let fragment = page.table?.fragment else { return nil }
+            let ranges = fragment.readingRanges.map { sourceBoundary($0.lowerBound)..<sourceBoundary($0.upperBound) }
+            return .init(page: index, source: fragment.source, visibleText: ranges)
+        }
+        return .init(length: chapter.text.length, pageEnds: pages.map { sourceBoundary($0.layoutRange.upperBound) },
+                     tables: tables, titles: titles)
     }
 
     func startSelector(onPage index: Int) -> String? {

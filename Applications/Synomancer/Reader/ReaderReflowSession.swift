@@ -23,6 +23,7 @@ struct ReaderReflowProgress: Decodable {
     let sectionCount: Int?
     let fraction: Double?
     let rightToLeft: Bool?
+    var singleFixedPage: Bool? = nil
 }
 
 @MainActor
@@ -34,6 +35,7 @@ protocol ReaderReflowSession: AnyObject {
     var outline: [ReaderReflowOutlineItem] { get }
     var pages: [ReaderReflowOutlineItem] { get }
     var progress: ReaderReflowProgress? { get }
+    var ebookPosition: ReaderEbookPosition? { get }
     var fixed: Bool { get }
     var supportsFixedSpreads: Bool { get }
     var ready: Bool { get }
@@ -60,6 +62,9 @@ protocol ReaderReflowSession: AnyObject {
     func deactivate()
     func stop()
     func turnFromEdge(_ right: Bool)
+    func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition?
+    func seekEbookPosition(_ fraction: Double)
+    func prepareEbookPreview(_ fraction: Double?)
     func navigate(_ direction: String, _ value: String)
     @discardableResult func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation?
     func loadAppearance(for bookID: String) async -> ReaderWebAppearance
@@ -92,6 +97,7 @@ protocol ReaderReflowSession: AnyObject {
 
 extension ReaderReflowSession {
     var supportsFixedSpreads: Bool { false }
+    func prepareEbookPreview(_ fraction: Double?) {}
     func navigate(_ direction: String) { navigate(direction, "") }
     func readAloud() { readAloud(selection: nil) }
 

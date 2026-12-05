@@ -42,6 +42,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
+    #if os(macOS)
+    @State private var hoveringProgressEdge = false
+    @State private var readingHeight: CGFloat = 0
+    #endif
 
     init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: Session, edition: ReaderDerivedEPUB? = nil,
          initialPosition: ReaderLocation? = nil,
@@ -123,9 +127,13 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var readingContent: some View {
-        ZStack {
+        let hasProgressBar = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
+            && !editingNote && !showingAppearance && (appearance.flow == .paginated || session.fixed)
+        let position = hasProgressBar ? session.ebookPosition : nil
+        return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance,
                                    pageMode: appearance.flow == .paginated)
+                .environment(\.readerEbookProgressOverlayVisible, position != nil && showsProgressBar)
             if let error = session.error {
                 ContentUnavailableView("Could Not Read Book", systemImage: "book.closed",
                                        description: Text(error))
@@ -143,12 +151,40 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             }
         }
         .overlay(alignment: .bottom) {
+            if let position {
+                ReaderEbookProgressBar(position: position, preview: session.previewEbookPosition,
+                                       prepare: session.prepareEbookPreview, seek: session.seekEbookPosition,
+                                       step: { session.navigate($0 ? "next" : "previous") },
+                                       rightToLeft: session.progress?.rightToLeft == true,
+                                       visible: showsProgressBar)
+                    .padding(.horizontal, ReaderEbookProgressBar.horizontalPadding)
+                    .padding(.bottom, ReaderEbookProgressBar.bottomPadding)
+            }
+        }
+        #if os(macOS)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingHeight = $0 }
+        .onContinuousHover { phase in
+            switch phase {
+            case .active(let point): hoveringProgressEdge = point.y >= readingHeight - 58
+            case .ended: hoveringProgressEdge = false
+            }
+        }
+        #endif
+        .overlay(alignment: .bottom) {
             if isTabActive, session is ReaderWebSession, session.selectedLocation != nil, saveReaderNoteExcerpt != nil {
                 Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
                     .buttonStyle(.borderedProminent)
                     .padding(.bottom, 12)
             }
         }
+    }
+
+    private var showsProgressBar: Bool {
+        #if os(macOS)
+        return controls?.hidden != true || hoveringProgressEdge
+        #else
+        return controls?.hidden != true
+        #endif
     }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
@@ -656,12 +692,20 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         let direction: String?
         let sweep: String?
         let searchUnits: Int?
+        let progressStarts: [Double?]?
+        let progressTitles: [String?]?
+        let progressPrintPages: [String?]?
+        let fixedPositionGroups: [[Int]]?
     }
 
     private(set) var browser: WKWebView?
     private(set) var outline: [OutlineItem] = []
     private(set) var pages: [OutlineItem] = []
     private(set) var progress: Progress?
+    private var progressStarts: [Double?] = []
+    private var progressTitles: [String?] = []
+    private var progressPrintPages: [String?] = []
+    private var fixedPositionGroups: [[Int]] = []
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var matches: [SearchItem] = []
@@ -788,10 +832,64 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         canGoForward = false
         marks = []
         selectedLocation = nil
+        progressStarts = []
+        progressTitles = []
+        progressPrintPages = []
+        fixedPositionGroups = []
         updateLocation = nil
         didRestorePosition = nil
         openExternal = nil
         initialPosition = nil
+    }
+
+    var ebookPosition: ReaderEbookPosition? {
+        guard ready, let progress, let section = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
+            return nil
+        }
+        if fixed { return fixedEbookPosition(at: section, count: count) }
+        guard let fraction = progress.fraction, fraction.isFinite, !progressStarts.isEmpty else { return nil }
+        return .init(fraction: fraction, label: .section(title: progress.chapter, index: section, count: count),
+                     authoredPage: progress.page)
+    }
+
+    func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
+        guard ready, let count = progress?.sectionCount, count > 0 else { return nil }
+        if fixed, let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) {
+            return fixedEbookPosition(at: index, count: count)
+        }
+        guard let index = ReaderEbookPosition.webSection(at: fraction, starts: progressStarts), index < count else { return nil }
+        let title = progressTitles.indices.contains(index) ? progressTitles[index] : nil
+        let page = progressPrintPages.indices.contains(index) ? progressPrintPages[index] : nil
+        return .init(fraction: min(1, max(0, fraction)), label: .section(title: title, index: index, count: count),
+                     authoredPage: page)
+    }
+
+    private func fixedEbookPosition(at section: Int, count: Int) -> ReaderEbookPosition {
+        let pages: ClosedRange<Int>
+        if progress?.singleFixedPage != true, fixedPositionGroups.indices.contains(section),
+           let start = fixedPositionGroups[section].first, let end = fixedPositionGroups[section].last {
+            pages = start...end
+        } else {
+            pages = section...section
+        }
+        var position = ReaderEbookPosition.fixedPosition(pages, count: count)
+        let title = progressTitles.indices.contains(section) ? progressTitles[section] : nil
+        position.chapterTitle = title ?? String(localized: "Section \(section + 1) of \(count)")
+        return position
+    }
+
+    func seekEbookPosition(_ fraction: Double) {
+        guard fraction.isFinite, let position = previewEbookPosition(fraction) else { return }
+        #if os(iOS)
+        cancelPageTurn()
+        #endif
+        switch position.label {
+        case .pages(let group, _):
+            guard let section = progress?.sectionIndex, !group.contains(section) else { return }
+            invoke("await window.reader.navigate('page-index', value)", ["value": group.lowerBound])
+        case .section:
+            invoke("await window.reader.navigate('fraction', value)", ["value": min(1, max(0, fraction))])
+        }
     }
 
     func navigate(_ direction: String, _ value: String = "") {
@@ -1128,6 +1226,10 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             outline = flatten(event.toc ?? [])
             pages = flatten(event.pages ?? [])
             progress = event.progress
+            progressStarts = event.progressStarts ?? []
+            progressTitles = event.progressTitles ?? []
+            progressPrintPages = event.progressPrintPages ?? []
+            fixedPositionGroups = event.fixedPositionGroups ?? []
             fixed = event.fixed ?? false
             ready = true
             if !readOnly, let book, let units = event.searchUnits { indexSearchText(in: book, units: units) }

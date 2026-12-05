@@ -478,6 +478,22 @@
     "Books" : {
 
     },
+    "Calculating pages…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在计算页码…"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在計算頁碼…"
+          }
+        }
+      }
+    },
     "Cancel" : {
       "localizations" : {
         "ja" : {
@@ -533,6 +549,22 @@
     },
     "Cancel Signature Placement" : {
 
+    },
+    "Chapter page %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章第 %lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章第 %lld 頁"
+          }
+        }
+      }
     },
     "Chat" : {
 
@@ -2734,6 +2766,22 @@
     "Page Zoom" : {
 
     },
+    "Pages %lld–%lld of %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld–%2$lld 页，共 %3$lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %1$lld–%2$lld 頁，共 %3$lld 頁"
+          }
+        }
+      }
+    },
     "Pages" : {
 
     },
@@ -3100,7 +3148,20 @@
 
     },
     "Reading progress" : {
-
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "阅读进度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "閱讀進度"
+          }
+        }
+      }
     },
     "Reading Tabs" : {
 

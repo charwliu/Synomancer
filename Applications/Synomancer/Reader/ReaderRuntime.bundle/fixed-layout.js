@@ -418,6 +418,17 @@ export class FixedLayout extends HTMLElement {
         this.dispatchEvent(new CustomEvent('relocate', { detail:
             { reason, range: null, index: this.index, pagePoint: this.#point, fraction: 0, size: 1, reachedSectionEnd: true } }))
     }
+    get showsSinglePage() { return this.#portrait }
+    getPositionGroups() {
+        const indices = new Map(this.book.sections.map((section, index) => [section, index]))
+        const groups = this.book.sections.map((_, index) => [index])
+        for (const { left, right, center } of this.#spreads) {
+            const pages = [left, right, center].flatMap(section => indices.has(section) ? [indices.get(section)] : [])
+                .sort((a, b) => a - b)
+            for (const index of pages) groups[index] = pages
+        }
+        return groups
+    }
     getSpreadOf(section) {
         const spreads = this.#spreads
         for (let index = 0; index < spreads.length; index++) {
