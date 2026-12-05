@@ -52,6 +52,7 @@ struct ReaderPersonalNotesView: View {
     @State private var showsAI = false
     @State private var showsLinks = false
     @State private var noteLinksRevision = UUID()
+    @State private var graphRequest: ReaderNoteGraphRequest?
     let drafts: ReaderNoteDrafts
     @Binding var requestedNote: UUID?
     let returnToLibrary: () -> Void
@@ -133,6 +134,15 @@ struct ReaderPersonalNotesView: View {
         }
         .sheet(item: $savedSearchPassage) { ReaderCitedNoteView(passage: $0) }
         .sheet(item: $archivedNotePreview) { ReaderCitedNoteView(passage: $0) }
+        .sheet(item: $graphRequest) { request in
+            if let library {
+                ReaderNoteGraphView(library: library, request: request, revision: noteLinksRevision) { id in
+                    guard notes.contains(where: { $0.id == id && $0.current.isPrivate == request.isPrivate }) else { return }
+                    graphRequest = nil
+                    openRequestedNote(id)
+                }
+            }
+        }
         .task { await openLibrary() }
         .task(id: cloud.progressRevision) { await refresh() }
         .task(id: searchRequest) { [request = searchRequest] in
@@ -345,6 +355,12 @@ struct ReaderPersonalNotesView: View {
             HStack(spacing: 10) {
                 TextField("Search Notes", text: $query)
                     .textFieldStyle(.roundedBorder)
+                Button("Note Graph", systemImage: "point.3.connected.trianglepath.dotted") {
+                    graphRequest = .init(isPrivate: scope == .privateNotes)
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("OpenNoteGraph")
+                .disabled(library == nil)
                 Menu("Filter and Sort", systemImage: "line.3.horizontal.decrease") {
                     Picker("Sort Notes", selection: $sort) {
                         Text("Date Modified").tag(ReaderNoteSort.modified)
@@ -775,7 +791,9 @@ struct ReaderPersonalNotesView: View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
             ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, editing: editing, versions: note.versions, searchFocus: searchFocus,
                              openNoteLink: { openNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks,
-                             networkLibrary: library, noteLinksRevision: noteLinksRevision,
+                             networkLibrary: library, noteLinksRevision: noteLinksRevision, openGraph: {
+                                 graphRequest = .init(isPrivate: note.current.isPrivate, focus: id)
+                             },
                              openIndexedLink: openIndexedLink, openLinkPassage: openLinkPassage, linkMention: linkMention)
             .id(id)
         } else {
@@ -1173,6 +1191,7 @@ private struct ReaderNoteEditor: View {
     let notebooks: [ReaderNotebook]
     let networkLibrary: ReaderLibrary?
     let noteLinksRevision: UUID
+    let openGraph: () -> Void
     let openIndexedLink: (ReaderNoteLinks.Outgoing) -> Void
     let openLinkPassage: (ReaderNoteLinks.Passage) -> Void
     let linkMention: (ReaderNoteLinks.Mention, ReaderNoteWikiLink.Destination) async throws -> Void
@@ -1649,6 +1668,9 @@ private struct ReaderNoteEditor: View {
             }
             .accessibilityIdentifier("OpenNoteLinks")
             .accessibilityValue(showsLinks ? "Shown" : "Hidden")
+            Button("Local Note Graph", systemImage: "point.3.connected.trianglepath.dotted", action: openGraph)
+                .labelStyle(.iconOnly)
+                .accessibilityIdentifier("OpenLocalNoteGraph")
             Button("AI", systemImage: "sparkles") {
                 showsAI.toggle()
                 if showsAI { showsLinks = false }

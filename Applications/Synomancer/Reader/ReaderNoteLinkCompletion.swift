@@ -57,7 +57,9 @@ struct ReaderNoteLinkCompletion {
         let scope = notes.filter { $0.current.isPrivate == origin.isPrivate }
         let named = scope.map { note in
             let shelf = notebooks.first(where: { $0.id == note.notebookID })?.name ?? ReaderNotebook.defaultNotebook.name
-            return (note: note, shelf: shelf, keys: note.current.linkAliases + [note.displayTitle, shelf + "/" + note.displayTitle, note.id.uuidString])
+            return (note: note, shelf: shelf, keys: note.current.linkAliases
+                    + [note.displayTitle, shelf + "/" + note.displayTitle, note.id.uuidString]
+                    + (note.current.declaredMarkdownPath.map { [$0] } ?? []))
         }
         let term = ReaderNoteWikiLink.pathKey(query)
         let matching = named.filter { entry in
@@ -78,7 +80,8 @@ struct ReaderNoteLinkCompletion {
 
         var choices: [Choice] = []
         for entry in ranked {
-            let noteReference = Self.referenceName(title: entry.note.displayTitle, shelf: entry.shelf, id: entry.note.id) { name in
+            let noteReference = Self.referenceName(title: entry.note.displayTitle, shelf: entry.shelf, id: entry.note.id,
+                                                   path: entry.note.current.declaredMarkdownPath) { name in
                 let key = ReaderNoteWikiLink.pathKey(name)
                 return named.count(where: { $0.keys.contains { ReaderNoteWikiLink.pathKey($0) == key } }) == 1
             }
@@ -88,10 +91,10 @@ struct ReaderNoteLinkCompletion {
         return choices
     }
 
-    static func referenceName(title: String, shelf: String, id: UUID, unique: (String) -> Bool) -> String {
+    static func referenceName(title: String, shelf: String, id: UUID, path: String? = nil, unique: (String) -> Bool) -> String {
         let invalid = CharacterSet(charactersIn: "#^[]").union(.newlines)
-        let path = shelf + "/" + title
-        for name in [title, path] where name.rangeOfCharacter(from: invalid) == nil && unique(name) {
+        let names = [title] + (path.map { [$0] } ?? []) + [shelf + "/" + title]
+        for name in names where name.rangeOfCharacter(from: invalid) == nil && unique(name) {
             return name
         }
         return id.uuidString + ".md"
@@ -144,24 +147,40 @@ struct ReaderNoteLinkCompletion {
 }
 
 extension ReaderNoteRevision {
+    var declaredMarkdownPath: String? {
+        let key = "path:"
+        guard let line = linkFrontMatter.first(where: { $0.hasPrefix(key) }),
+              let path = Self.cleanedScalar(String(line.dropFirst(key.count))),
+              path.lowercased().hasSuffix(".md"), path.utf8.count <= 1024,
+              path.rangeOfCharacter(from: CharacterSet(charactersIn: "\\:#^[]").union(.controlCharacters)) == nil,
+              path.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
+                  !$0.isEmpty && $0 != "." && $0 != ".." && ReaderNoteWikiLink.trim($0) == $0
+              }) else { return nil }
+        return path
+    }
+
     /// Accept the common Markdown front matter scalar, inline list, and indented list forms.
     var linkAliases: [String] {
-        guard source.starts(with: "---".utf8) else { return [] }
-        var lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        guard lines.first.map(ReaderNoteWikiLink.trim) == "---" else { return [] }
-        lines.removeFirst()
-        guard let end = lines.firstIndex(where: { ReaderNoteWikiLink.trim($0) == "---" || ReaderNoteWikiLink.trim($0) == "..." }) else { return [] }
-        guard let key = lines[..<end].firstIndex(where: { $0.hasPrefix("aliases:") }) else { return [] }
+        let lines = linkFrontMatter
+        guard let key = lines.firstIndex(where: { $0.hasPrefix("aliases:") }) else { return [] }
         let value = ReaderNoteWikiLink.trim(lines[key].dropFirst(8))
         if value.hasPrefix("["), value.hasSuffix("]") {
             return Self.inlineLinkAliases(value.dropFirst().dropLast())
         }
-        if !value.isEmpty { return Self.cleanedAlias(value).map { [$0] } ?? [] }
-        return lines[(key + 1)..<end].prefix { $0.isEmpty || $0.first == " " || $0.first == "\t" }.compactMap { line in
+        if !value.isEmpty { return Self.cleanedScalar(value).map { [$0] } ?? [] }
+        return lines.dropFirst(key + 1).prefix { $0.isEmpty || $0.first == " " || $0.first == "\t" }.compactMap { line in
             let item = ReaderNoteWikiLink.trim(line)
             guard item.hasPrefix("- ") else { return nil }
-            return Self.cleanedAlias(String(item.dropFirst(2)))
+            return Self.cleanedScalar(String(item.dropFirst(2)))
         }
+    }
+
+    private var linkFrontMatter: [Substring] {
+        guard source.starts(with: "---".utf8) else { return [] }
+        let lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.first.map(ReaderNoteWikiLink.trim) == "---",
+              let end = lines.dropFirst().firstIndex(where: { ["---", "..."].contains(ReaderNoteWikiLink.trim($0)) }) else { return [] }
+        return Array(lines[1..<end])
     }
 
     private static func inlineLinkAliases(_ value: Substring) -> [String] {
@@ -178,16 +197,16 @@ extension ReaderNoteRevision {
             } else if character == "\"" || character == "'" {
                 quote = character
             } else if character == "," {
-                if let alias = cleanedAlias(String(value[start..<index])) { aliases.append(alias) }
+                if let alias = cleanedScalar(String(value[start..<index])) { aliases.append(alias) }
                 start = value.index(after: index)
             }
         }
         guard quote == nil else { return [] }
-        if let alias = cleanedAlias(String(value[start...])) { aliases.append(alias) }
+        if let alias = cleanedScalar(String(value[start...])) { aliases.append(alias) }
         return aliases
     }
 
-    private static func cleanedAlias(_ raw: String) -> String? {
+    private static func cleanedScalar(_ raw: String) -> String? {
         let value = ReaderNoteWikiLink.trim(raw)
         guard !value.isEmpty else { return nil }
         if value.hasPrefix("\"") { return try? JSONDecoder().decode(String.self, from: Data(value.utf8)) }

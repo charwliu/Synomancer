@@ -100,6 +100,7 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
             let notebook = notebooks.first { $0.id == note.notebookID }?.name ?? ReaderNotebook.defaultNotebook.name
             let title = note.displayTitle
             let aliases = [title, notebook + "/" + title, note.id.uuidString] + note.current.linkAliases
+                + (note.current.declaredMarkdownPath.map { [$0] } ?? [])
             guard query.isEmpty ? note.id == origin.id : aliases.contains(where: { Self.pathKey($0) == query }) else { return [] }
             let revision = note.current
             guard let anchor else {

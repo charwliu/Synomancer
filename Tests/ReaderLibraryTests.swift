@@ -129,6 +129,7 @@ struct ReaderLibraryTests {
         try await checkStableNoteLinks(in: temporary)
         try await checkWikiLinkCompletion(in: temporary)
         try await checkNoteLinks(in: temporary)
+        try await checkNoteGraph(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3920,6 +3921,85 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkNoteGraph(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Note Graph"))
+        let field = try await library.createNotebook("Field Work")
+        let tag = try await library.createNoteTag("Estuary")
+        func note(_ title: String, _ text: String, notebook: UUID? = nil, secret: Bool = false) async throws -> ReaderNoteRevision {
+            try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: title,
+                                               source: Data(text.utf8), privateNote: secret, notebookID: notebook)
+        }
+        let beta = try await note("Beta", "---\npath: \"Research/Estuary/Beta.md\"\n---\n\n# Arrival", notebook: field.id)
+        let alpha = try await note("Alpha", "[[Research/Estuary/Beta.md#Arrival]] and [[Beta]].")
+        let gamma = try await note("Gamma", "[[Alpha]]")
+        let delta = try await note("Delta", "[[Gamma]]")
+        let isolated = try await note("Isolated", "We mentioned Beta once.")
+        let privateTarget = try await note("Beta", "Private entry", secret: true)
+        let privateSource = try await note("Private Alpha", "[[Beta]] and [[Alpha]]", secret: true)
+        let ambiguous = try await note("Ambiguous", "[[Dock]]")
+        let firstDock = try await note("Dock", "North")
+        let secondDock = try await note("Dock", "South")
+        let unsafePath = try await note("Invalid Path", "---\npath: ../NotOwned.md\n---\n\nOpen water.")
+        try await library.setNoteTag(tag.id, on: beta.noteID, attached: true)
+        try await library.setNoteTag(tag.id, on: gamma.noteID, attached: true)
+        let initial = try await library.personalNoteGraph(isPrivate: false)
+        let initialIDs = Set(initial.nodes.map(\.id))
+        precondition(initialIDs == Set([beta, alpha, gamma, delta, isolated, ambiguous, firstDock, secondDock, unsafePath].map(\.noteID)))
+        precondition(initial.edges == [.init(source: alpha.noteID, target: beta.noteID),
+                                       .init(source: gamma.noteID, target: alpha.noteID),
+                                       .init(source: delta.noteID, target: gamma.noteID)])
+        let privateGraph = try await library.personalNoteGraph(isPrivate: true)
+        precondition(Set(privateGraph.nodes.map(\.id)) == [privateTarget.noteID, privateSource.noteID])
+        precondition(privateGraph.edges == [.init(source: privateSource.noteID, target: privateTarget.noteID)])
+        precondition(privateGraph.nodes.allSatisfy { $0.path == nil })
+        do {
+            _ = try await library.personalNoteGraph(isPrivate: false, focus: privateTarget.noteID)
+            preconditionFailure("A private note became the center of the public graph")
+        } catch ReaderNoteError.unavailable {}
+
+        let local = try await library.personalNoteGraph(isPrivate: false, focus: alpha.noteID)
+        let direct = local.projected(depth: 1, filters: .init())
+        precondition(Set(direct.nodes.map(\.id)) == [alpha.noteID, beta.noteID, gamma.noteID])
+        let extended = local.projected(depth: 2, filters: .init())
+        precondition(Set(extended.nodes.map(\.id)) == [alpha.noteID, beta.noteID, gamma.noteID, delta.noteID])
+        let filtered = local.projected(depth: 2, filters: .init(tag: tag.id.uuidString, notebook: field.id.uuidString,
+                                                              folder: "folder:Research/Estuary", path: "beta.md"))
+        precondition(Set(filtered.nodes.map(\.id)) == [alpha.noteID, beta.noteID])
+        let destination = filtered.nodes.first(where: { $0.id == beta.noteID })!
+        precondition(destination.path == "Research/Estuary/Beta.md")
+        precondition(destination.group(by: .folder, activeTag: nil)?.title == "Research/Estuary")
+        precondition(destination.group(by: .tag, activeTag: nil)?.id == tag.id.uuidString)
+        precondition(destination.group(by: .notebook, activeTag: nil)?.title == field.name)
+        precondition(destination.group(by: .path, activeTag: nil)?.title == destination.path)
+        precondition(initial.nodes.first { $0.id == unsafePath.noteID }?.path == unsafePath.noteID.uuidString + ".md")
+        let layout = try ReaderNoteGraphLayout(extended.topology)
+        let duplicateLayout = try ReaderNoteGraphLayout(extended.topology)
+        precondition(layout == duplicateLayout && layout.locations[alpha.noteID] == .zero)
+        let expandedBounds = layout.bounds.insetBy(dx: -0.01, dy: -0.01)
+        precondition(layout.locations.count == extended.nodes.count && layout.locations.values.allSatisfy {
+            $0.x.isFinite && $0.y.isFinite && expandedBounds.contains($0)
+        })
+        let crowded = ReaderNoteGraph.Topology(ids: (0..<620).map { _ in UUID() }, edges: [], focus: nil)
+        let crowdedLayout = try ReaderNoteGraphLayout(crowded)
+        precondition(crowdedLayout.locations.count == 620 && crowdedLayout.bounds.width > 0)
+
+        let incoming = try await library.personalNoteLinks(for: beta.noteID)
+        let mention = incoming.mentions.first { $0.passage.noteID == isolated.noteID }!
+        _ = try await library.linkPersonalNoteMention(mention.passage, to: mention.candidates[0])
+        let converted = try await library.personalNoteGraph(isPrivate: false)
+        precondition(converted.edges == initial.edges.union([.init(source: isolated.noteID, target: beta.noteID)]))
+        _ = try await library.savePersonalNote(noteID: beta.noteID, revisionID: UUID(), baseID: beta.id,
+                                               title: "Moved Beta", source: Data("---\npath: Archive/Beta.md\n---\n\n# Arrival".utf8))
+        let changed = try await library.personalNoteGraph(isPrivate: false)
+        precondition(changed.edges.contains(.init(source: isolated.noteID, target: beta.noteID)))
+        precondition(changed.nodes.first { $0.id == beta.noteID }?.folder == "Archive")
+        try await library.trashPersonalNote(gamma.noteID)
+        let trashed = try await library.personalNoteGraph(isPrivate: false)
+        precondition(!trashed.nodes.contains { $0.id == gamma.noteID }
+                     && !trashed.edges.contains { $0.source == gamma.noteID || $0.target == gamma.noteID })
+        print("Note graph preserved isolates and stable links, separated private notes, and filtered local relationships by depth, folder, tag and path")
     }
 
     private static func checkNoteLinks(in root: URL) async throws {

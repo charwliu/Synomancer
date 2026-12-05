@@ -4,6 +4,22 @@
     "" : {
       "shouldTranslate" : false
     },
+    "%lld notes · %lld links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 篇笔记 · %lld 条链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 篇筆記 · %lld 條連結"
+          }
+        }
+      }
+    },
     "Align Center" : {
       "localizations" : {
         "zh-Hans" : {
@@ -48,6 +64,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "靠右對齊"
+          }
+        }
+      }
+    },
+    "All Folders" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有資料夾"
+          }
+        }
+      }
+    },
+    "All Notebooks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有笔记本"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "所有筆記本"
           }
         }
       }
@@ -148,6 +196,22 @@
         }
       }
     },
+    "Could Not Load Note Graph" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载笔记图谱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法載入筆記圖譜"
+          }
+        }
+      }
+    },
     "Could Not Load Note Links" : {
       "localizations" : {
         "zh-Hans" : {
@@ -196,6 +260,22 @@
         }
       }
     },
+    "Depth %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关系深度 %lld"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關係深度 %lld"
+          }
+        }
+      }
+    },
     "Empty Cell" : {
       "localizations" : {
         "zh-Hans" : {
@@ -208,6 +288,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "空白儲存格"
+          }
+        }
+      }
+    },
+    "Fit Graph" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "适应窗口"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "配合視窗"
+          }
+        }
+      }
+    },
+    "Folder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "資料夾"
+          }
+        }
+      }
+    },
+    "Graph Options" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "图谱选项"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "圖譜選項"
+          }
+        }
+      }
+    },
+    "Group By" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分组依据"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分組依據"
           }
         }
       }
@@ -260,6 +404,38 @@
         }
       }
     },
+    "Local Note Graph" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "局部笔记图谱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "局部筆記圖譜"
+          }
+        }
+      }
+    },
+    "Markdown Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Markdown 相对路径"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Markdown 相對路徑"
+          }
+        }
+      }
+    },
     "New Note" : {
       "localizations" : {
         "zh-Hans" : {
@@ -288,6 +464,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "沒有反向連結"
+          }
+        }
+      }
+    },
+    "No Folder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無資料夾"
+          }
+        }
+      }
+    },
+    "No Markdown Path" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无 Markdown 路径"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無 Markdown 路徑"
+          }
+        }
+      }
+    },
+    "No Matching Notes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有符合条件的笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有符合條件的筆記"
           }
         }
       }
@@ -340,6 +564,22 @@
         }
       }
     },
+    "Note Graph" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "笔记图谱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筆記圖譜"
+          }
+        }
+      }
+    },
     "Note Links" : {
       "localizations" : {
         "zh-Hans" : {
@@ -356,6 +596,22 @@
         }
       }
     },
+    "Open Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開筆記"
+          }
+        }
+      }
+    },
     "Outgoing Links" : {
       "localizations" : {
         "zh-Hans" : {
@@ -368,6 +624,54 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "出鏈"
+          }
+        }
+      }
+    },
+    "Private Note Graph" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "私密笔记图谱"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "私密筆記圖譜"
+          }
+        }
+      }
+    },
+    "Relationship Depth" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关系深度"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關係深度"
+          }
+        }
+      }
+    },
+    "Root Folder" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根文件夹"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根資料夾"
           }
         }
       }
@@ -566,6 +870,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "未連結提及"
+          }
+        }
+      }
+    },
+    "Untagged" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无标签"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無標籤"
           }
         }
       }

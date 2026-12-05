@@ -213,7 +213,8 @@ struct ReaderNoteLinks: Sendable {
                 for name in Set(names.map(ReaderNoteWikiLink.key)) {
                     byMention[name, default: []].append(note)
                 }
-                for name in Set((aliases + [title, shelf + "/" + title, note.id.uuidString]).map(ReaderNoteWikiLink.pathKey)) {
+                let paths = note.current.declaredMarkdownPath.map { [$0] } ?? []
+                for name in Set((aliases + [title, shelf + "/" + title, note.id.uuidString] + paths).map(ReaderNoteWikiLink.pathKey)) {
                     byName[name, default: []].append(note)
                 }
             }
@@ -245,7 +246,8 @@ struct ReaderNoteLinks: Sendable {
             let name = ReaderNoteWikiLink.pathKey(mention)
             let invalid = CharacterSet(charactersIn: "#^[]").union(.newlines)
             if mention.rangeOfCharacter(from: invalid) == nil, targets(named: name) == [target.id] { return mention }
-            return ReaderNoteLinkCompletion.referenceName(title: target.displayTitle, shelf: shelf(for: target), id: target.id) {
+            return ReaderNoteLinkCompletion.referenceName(title: target.displayTitle, shelf: shelf(for: target), id: target.id,
+                                                          path: target.current.declaredMarkdownPath) {
                 targets(named: ReaderNoteWikiLink.pathKey($0)) == [target.id]
             }
         }

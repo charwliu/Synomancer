@@ -2305,6 +2305,40 @@ actor ReaderLibrary {
         return .init(source: revision.source, workspace: workspace)
     }
 
+    func personalNoteGraph(isPrivate: Bool, focus: UUID? = nil) throws -> ReaderNoteGraph {
+        let shelf = try personalNoteShelf()
+        let notes = shelf.notes.filter { $0.current.isPrivate == isPrivate }
+        if let focus, !notes.contains(where: { $0.id == focus }) { throw ReaderNoteError.unavailable }
+        let space = ReaderNoteLinks.Space(notes: notes, notebooks: shelf.notebooks)
+        let notebooks = Dictionary(uniqueKeysWithValues: shelf.notebooks.map { ($0.id, $0.name) })
+        let tags = Dictionary(uniqueKeysWithValues: shelf.tags.map { ($0.id, $0.name) })
+        let database = try store()
+        return try database.transaction {
+            var nodes: [ReaderNoteGraph.Node] = []
+            var edges: Set<ReaderNoteGraph.Edge> = []
+            for note in notes {
+                try Task.checkCancellation()
+                let revision = note.current
+                let title = note.displayTitle
+                let notebook = notebooks[note.notebookID] ?? ReaderNotebook.defaultNotebook.name
+                let labels = note.tagIDs.compactMap { id in tags[id].map { ReaderNoteGraph.Label(id: id.uuidString, title: $0) } }
+                    .sorted { ($0.title, $0.id) < ($1.title, $1.id) }
+                let path = revision.declaredMarkdownPath ?? (isPrivate ? nil : note.id.uuidString + ".md")
+                nodes.append(.init(id: note.id, title: title, notebook: .init(id: note.notebookID.uuidString, title: notebook),
+                                   tags: labels, path: path))
+                let index = try database.noteLinkIndex(for: revision)
+                let bindings = Dictionary(uniqueKeysWithValues: (revision.wikiLinkBindings ?? []).map { ($0.noteBytes, $0) })
+                for link in index.links {
+                    let destinations = space.destinations(for: link, from: note, binding: bindings[link.range])
+                    if destinations.count == 1, let target = destinations.first {
+                        edges.insert(.init(source: note.id, target: target.noteID))
+                    }
+                }
+            }
+            return .init(nodes: nodes.sorted { $0.id.uuidString < $1.id.uuidString }, edges: edges, focus: focus)
+        }
+    }
+
     func personalNoteLinks(for noteID: UUID) throws -> ReaderNoteLinks {
         let shelf = try personalNoteShelf()
         guard let note = shelf.notes.first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
