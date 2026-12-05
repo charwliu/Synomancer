@@ -468,8 +468,10 @@ final class ReaderDatabase {
         }
     }
 
-    func updateTextMark(_ id: String, note: String, color: ReaderTextMark.Color) throws {
-        try updateTextMarkFields(id, ["note": note, "color": color.rawValue])
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color) throws {
+        var fields = ["color": color.rawValue]
+        fields["note"] = note
+        try updateTextMarkFields(id, fields)
     }
 
     func relocateTextMark(_ id: String, to location: ReaderLocation) throws {

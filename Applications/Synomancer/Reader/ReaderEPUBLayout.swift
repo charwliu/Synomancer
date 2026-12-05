@@ -93,6 +93,7 @@ final class ReaderEPUBLayout {
     }
 
     struct Highlight {
+        let markID: String
         let range: Range<Int>
         let color: ReaderTextMark.Color
     }
@@ -820,13 +821,7 @@ final class ReaderEPUBLayout {
             }
         }
         for highlight in highlights {
-            let color: (CGFloat, CGFloat, CGFloat) = switch highlight.color {
-            case .yellow: (0.95, 0.75, 0.13)
-            case .green: (0.20, 0.73, 0.38)
-            case .blue: (0.21, 0.61, 0.96)
-            case .pink: (0.94, 0.37, 0.62)
-            }
-            context.setFillColor(CGColor(red: color.0, green: color.1, blue: color.2, alpha: 0.40))
+            context.setFillColor(highlight.color.epubColor(alpha: 0.40))
             fill(highlight.range)
         }
         if let selection {
@@ -2634,5 +2629,18 @@ private final class AttachmentMetrics {
             return nil
         }
         return result
+    }
+}
+
+
+extension ReaderTextMark.Color {
+    func epubColor(alpha: CGFloat = 1) -> CGColor {
+        let components: (CGFloat, CGFloat, CGFloat) = switch self {
+        case .yellow: (0.95, 0.75, 0.13)
+        case .green: (0.20, 0.73, 0.38)
+        case .blue: (0.21, 0.61, 0.96)
+        case .pink: (0.94, 0.37, 0.62)
+        }
+        return CGColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
     }
 }

@@ -201,12 +201,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         marks.compactMap { mark in
             if mark.location.epubRangeEnd != nil {
                 guard let range = verifiedSpineMarks[mark.id]?.ranges[chapter.spineIndex] else { return nil }
-                return .init(range: range, color: mark.color)
+                return .init(markID: mark.id, range: range, color: mark.color)
             }
             guard section(for: mark.location) == chapter.spineIndex,
                   let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
                   !range.isEmpty else { return nil }
-            return .init(range: range, color: mark.color)
+            return .init(markID: mark.id, range: range, color: mark.color)
         }
     }
 
@@ -1399,6 +1399,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
+    func selectionRange(in page: ReaderEPUBLayout) -> Range<Int>? {
+        if page === layout { return selection }
+        let section = page.chapter.spineIndex
+        if let drag = selectionDrag {
+            return ReaderEPUBSpineSelection.visibleRange(from: drag.anchor, to: drag.focus, in: page.chapter)
+        }
+        return selectedSpine?.range(in: section)
+    }
+
+    func dismissSelection() { clearSelection() }
+
     private func clearSelection() {
         if selectionTurning { cancelNavigation() }
         selectionTurning = false
@@ -1569,6 +1580,46 @@ final class ReaderEPUBSession: ReaderReflowSession {
             else { try await self.library.saveTextMark(scoped) }
         }
     }
+
+    #if os(macOS)
+    func changeHighlightColor(_ color: ReaderTextMark.Color, id: String) {
+        updateMarks { try await self.library.updateTextMark(id, note: nil, color: color) }
+    }
+
+    private func highlightSelection(_ mark: ReaderTextMark) async throws -> (ReaderEPUBChapter, ReaderEPUBSpineSelection.Resolved)? {
+        let session = sessionID
+        guard let book, mark.bookID == book.id, let section = section(for: mark.location) else { return nil }
+        let chapter = try await chapter(for: section)
+        let result: ReaderEPUBSpineSelection.Resolved
+        if mark.location.epubRangeEnd != nil {
+            guard let span = try await resolveSpineSelection(mark.location) else { return nil }
+            result = span
+        } else {
+            guard let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
+                  !range.isEmpty else { return nil }
+            let value = (chapter.text.string as NSString).substring(with: NSRange(range))
+            let paragraphs = chapter.text.paragraphs(in: range).map {
+                ($0.lowerBound - range.lowerBound)..<($0.upperBound - range.lowerBound)
+            }
+            result = .init(start: .init(section: section, offset: range.lowerBound),
+                           fragments: [.init(section: section, range: range, text: value, language: nil, paragraphs: paragraphs)])
+        }
+        guard session == sessionID, !Task.isCancelled else { return nil }
+        return (chapter, result)
+    }
+
+    func highlightText(_ mark: ReaderTextMark, translating: Bool) async -> String? {
+        guard let (_, content) = try? await highlightSelection(mark) else { return nil }
+        return translating ? content.translationText : content.text
+    }
+
+    func readAloud(highlight mark: ReaderTextMark) async {
+        guard let (chapter, content) = try? await highlightSelection(mark), acceptsPageArrows,
+              let bounds = content.bounds else { return }
+        startNarration(from: .init(section: bounds.start.section, offset: bounds.start.offset),
+                       to: .init(section: bounds.end.section, offset: bounds.end.offset), in: chapter)
+    }
+    #endif
 
     func removeTextMark(_ mark: ReaderTextMark) {
         updateMarks { try await self.library.deleteTextMark(mark.id) }

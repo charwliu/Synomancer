@@ -20,6 +20,13 @@ struct ReaderEPUBPageView: View {
     var onReadFromHere: ((Int) -> Void)?
     var onWordPress: ((CGPoint) -> Void)?
     var onWordPressEnd: ((Bool) -> Void)?
+    #if os(macOS)
+    var onArrowKey: ((Bool) -> Void)?
+    var onShowHighlightActions: (([String]) -> Bool)?
+    var onDictionaryLookup: (() -> Void)?
+    var onCopySelection: (() -> Void)?
+    var onHighlightSelection: ((ReaderTextMark.Color) -> Void)?
+    #endif
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
     var tableFocus: Int?
@@ -150,6 +157,18 @@ struct ReaderEPUBPageView: View {
         return layout.chapter.word(at: position, in: bounds)
     }
 
+    #if os(macOS)
+    fileprivate func dictionaryWord(at point: CGPoint) -> (range: Range<Int>, text: String, rect: CGRect)? {
+        guard onDictionaryLookup != nil, formula(at: point) == nil, let word = word(at: point), !word.isEmpty else { return nil }
+        let origin = table == nil ? viewportCrop?.origin ?? .zero : .zero
+        let rects = table == nil ? layout.selectionRects(for: word, onPage: index)
+            : layout.tableSelectionRects(for: word, onPage: index)
+        guard let rect = rects.first(where: { $0.contains(uncroppedPoint(point)) }) ?? rects.first else { return nil }
+        let text = (layout.chapter.text.string as NSString).substring(with: NSRange(word))
+        return (word, text, rect.offsetBy(dx: -origin.x, dy: -origin.y))
+    }
+    #endif
+
     fileprivate var accessibilityText: String {
         let text = layout.accessibilityText(onPage: index)
         if text.isEmpty { return String(localized: "Page \(index + 1)") }
@@ -182,48 +201,136 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
     }
 
     final class Surface: NSView {
-        var page: ReaderEPUBPageView?
+        var page: ReaderEPUBPageView? {
+            didSet {
+                if oldValue?.layout !== page?.layout || oldValue?.index != page?.index
+                    || oldValue?.viewportCrop != page?.viewportCrop || page?.onDictionaryLookup == nil {
+                    cancelLookup()
+                }
+            }
+        }
         var fillsPaper = true
         private var anchor: Int?
         private var origin: CGPoint?
         private var selecting = false
+        private var lookupConsumedPress = false
+        private var lookupTask: Task<Void, Never>?
 
         override var isFlipped: Bool { true }
         override var isOpaque: Bool { fillsPaper }
+        override var acceptsFirstResponder: Bool { page?.onArrowKey != nil }
 
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
             page?.draw(in: context, fillsPaper: fillsPaper)
         }
 
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window == nil { cancelLookup() }
+        }
+
         override func mouseDown(with event: NSEvent) {
+            if acceptsFirstResponder, let window, window.firstResponder !== self {
+                window.makeFirstResponder(self)
+            }
+            cancelLookup()
+            lookupConsumedPress = false
             let point = convert(event.locationInWindow, from: nil)
             origin = point
             anchor = page?.textHit(point)?.logicalOffset
             selecting = event.clickCount > 1
-            if selecting, let word = page?.word(at: point) { page?.onSelection?(word, nil) }
+            if selecting {
+                if let word = page?.word(at: point) { page?.onSelection?(word, nil) }
+            } else if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+                      let word = page?.dictionaryWord(at: point) {
+                lookupTask = Task { [weak self] in
+                    do { try await Task.sleep(for: .milliseconds(500)) }
+                    catch { return }
+                    guard let self, origin != nil, window?.isKeyWindow == true else { return }
+                    showLookup(word, consumingPress: true)
+                }
+            }
         }
 
         override func mouseDragged(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
-            guard let origin, hypot(point.x - origin.x, point.y - origin.y) > 3,
-                  let anchor, let end = page?.textHit(point)?.logicalOffset, anchor != end else { return }
+            guard !lookupConsumedPress, let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 else { return }
+            cancelLookup()
+            guard let anchor, let end = page?.textHit(point)?.logicalOffset, anchor != end else { return }
             selecting = true
             page?.onSelection?(min(anchor, end)..<max(anchor, end), nil)
         }
 
         override func mouseUp(with event: NSEvent) {
-            if !selecting { page?.hit(convert(event.locationInWindow, from: nil)) }
+            cancelLookup()
+            if !selecting && !lookupConsumedPress { page?.hit(convert(event.locationInWindow, from: nil)) }
+            lookupConsumedPress = false
             selecting = false
             anchor = nil
             origin = nil
         }
 
+        override func keyDown(with event: NSEvent) {
+            if let turn = page?.onArrowKey, [123, 124].contains(event.keyCode),
+               event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
+                if !event.isARepeat { turn(event.keyCode == 124) }
+                return
+            }
+            super.keyDown(with: event)
+        }
+
+        override func quickLook(with event: NSEvent) {
+            if lookupConsumedPress { return }
+            let point = convert(event.locationInWindow, from: nil)
+            if !selecting, bounds.contains(point), let word = page?.dictionaryWord(at: point) {
+                showLookup(word, consumingPress: origin != nil && NSEvent.pressedMouseButtons & 1 != 0)
+            } else {
+                super.quickLook(with: event)
+            }
+        }
+
+        private func cancelLookup() {
+            lookupTask?.cancel()
+            lookupTask = nil
+        }
+
+        private func showLookup(_ word: (range: Range<Int>, text: String, rect: CGRect), consumingPress: Bool) {
+            let rect = word.rect.intersection(bounds)
+            guard !rect.isNull, !rect.isEmpty, let page else { return }
+            cancelLookup()
+            if consumingPress {
+                lookupConsumedPress = true
+                page.onDictionaryLookup?()
+            }
+            page.onSelection?(word.range, nil)
+            // Keep AppKit's source indicator below the selected line. The page supplies the actual text highlight.
+            let query = NSAttributedString(string: word.text, attributes: [
+                .font: NSFont.systemFont(ofSize: 0.1), .foregroundColor: NSColor.clear
+            ])
+            showDefinition(for: query, range: NSRange(location: 0, length: query.length),
+                           options: [.presentationType: NSView.DefinitionPresentationType.overlay.rawValue]) { _ in
+                CGPoint(x: rect.midX, y: rect.maxY + 3)
+            }
+        }
+
         override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
             guard let page, let offset = page.sourceCharacter(at: point)?.lowerBound else { return super.menu(for: event) }
+            let ids = page.highlights.filter { $0.range.contains(offset) }.map(\.markID)
+            if !ids.isEmpty, page.onShowHighlightActions?(ids) == true { return nil }
             let menu = NSMenu()
             if page.selection?.contains(offset) == true {
+                if let highlight = page.onHighlightSelection {
+                    let colors = NSMenu()
+                    for color in ReaderTextMark.Color.allCases {
+                        addAction(color.name, to: colors) { highlight(color) }
+                    }
+                    addSubmenu(colors, title: String(localized: "Highlight Selection"), to: menu)
+                }
+                if let copy = page.onCopySelection {
+                    addAction(String(localized: "Copy Selection"), to: menu, perform: copy)
+                }
                 if let translate = page.onTranslateSelection {
                     addAction(String(localized: "Translate Selection"), to: menu, perform: translate)
                 }
@@ -232,6 +339,10 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             }
             if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }
             return menu.items.isEmpty ? super.menu(for: event) : menu
+        }
+
+        private func addSubmenu(_ submenu: NSMenu, title: String, to menu: NSMenu) {
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
         }
 
         private func addAction(_ title: String, to menu: NSMenu, perform: @escaping () -> Void) {

@@ -10565,6 +10565,11 @@ struct ReaderLibraryTests {
         let change = ReaderPendingChange(kind: .textMark, id: note.id, version: "newer-reader", payload: payload)
         try database.stageRemote([ReaderRemoteRecord(change: change, systemFields: Data([1]))])
         _ = try database.advanceCloudCheckpoint(account: "owner", checkpoint: Data([1]))
+        try database.transaction { try database.updateTextMark(note.id, note: nil, color: .green) }
+        let recolored = try database.read(.textMark, id: note.id, as: ReaderTextMark.self)
+        precondition(recolored?.id == note.id && recolored?.color == .green)
+        precondition(recolored?.note == note.note && recolored?.location == location)
+
         try database.transaction { try database.updateTextMark(note.id, note: "Edited offline", color: .blue) }
         guard let bytes = try database.pendingChanges(limit: 1).first?.payload,
               let edited = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],

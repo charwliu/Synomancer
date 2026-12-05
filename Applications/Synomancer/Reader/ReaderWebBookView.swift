@@ -156,6 +156,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                    pageMode: appearance.flow == .paginated)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
+                .environment(\.readerEditEPUBHighlightNote, { edit($0, existing: true) })
                 #else
                 .environment(\.readerEbookProgressOverlayVisible, position != nil && showsProgressBar)
                 #endif

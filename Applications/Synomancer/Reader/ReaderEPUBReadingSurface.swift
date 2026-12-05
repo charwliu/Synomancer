@@ -2,6 +2,10 @@ import SwiftUI
 import Translation
 #if os(macOS)
 import AppKit
+
+extension EnvironmentValues {
+    @Entry var readerEditEPUBHighlightNote: (@MainActor (ReaderTextMark) -> Void)? = nil
+}
 #endif
 
 struct ReaderEPUBReadingSurface: View {
@@ -46,6 +50,16 @@ struct ReaderEPUBReadingSurface: View {
     @State private var edgeDirection: Bool?
     @State private var edgeTask: Task<Void, Never>?
     @GestureState private var gestureActive = false
+    #if os(macOS)
+    @Environment(\.readerEditEPUBHighlightNote) private var editHighlightNote
+    @State private var lookupConsumedPress = false
+    @State private var selectionBeforePress: ReaderLocation?
+    @State private var selectionActionsPoint: CGPoint?
+    @State private var showsSelectionActions = false
+    @State private var contextMenuPoint: CGPoint?
+    @State private var highlightActionIDs: [String] = []
+    @State private var activeHighlightID: String?
+    #endif
     #if os(iOS)
     @GestureState private var handleGestureActive = false
     @State private var grabbedHandle: ReaderEPUBSpineSelection.Edge?
@@ -149,11 +163,28 @@ struct ReaderEPUBReadingSurface: View {
             if !active { showingTranslation = false }
         }
         #if os(macOS)
+        .overlay(alignment: .topLeading) { selectionActionsPopover }
+        .onChange(of: showsSelectionActions) { _, visible in
+            if !visible { hideSelectionActions() }
+        }
+        .onChange(of: session.marks) { _, marks in
+            let ids = Set(marks.map(\.id))
+            if let activeHighlightID, !ids.contains(activeHighlightID) { hideSelectionActions() }
+            else if !highlightActionIDs.isEmpty, highlightActionIDs.allSatisfy({ !ids.contains($0) }) { hideSelectionActions() }
+        }
+        .onChange(of: session.hasCompletedSelection) { _, _ in presentSelectionActionsIfReady() }
+        .onChange(of: acceptsArrows) { _, active in if !active { hideSelectionActions() } }
         .background {
-            if acceptsArrows, session.supportsSpineSelection {
+            if acceptsArrows {
                 ReaderEPUBMouseSelection(progressOverlayVisible: progressOverlayVisible,
-                                         changed: { start, current in updateDrag(from: start, to: current, beginsAtWord: false) },
-                                         finished: { finishDrag() }, cancelled: { finishDrag(cancelled: true) },
+                                         began: beginMouseSelection,
+                                         changed: { start, current in
+                    if !lookupConsumedPress { updateDrag(from: start, to: current, beginsAtWord: false) }
+                },
+                                         finished: finishMouseSelection,
+                                         cancelled: { finishDrag(cancelled: true) },
+                                         contextRequested: prepareContextActions,
+                                         cancelActions: cancelSelectionActions,
                                          hasDraft: { session.draggingSpineSelection })
             }
         }
@@ -169,13 +200,13 @@ struct ReaderEPUBReadingSurface: View {
     private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil) -> some View {
         let continuous = crop != nil
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
+        page.selection = session.selectionRange(in: layout)
+        if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
+            page.onTranslateSelection = translateSelection
+            page.onAddSelectionToNote = addSelectionToNote
+            page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
+        }
         if layout === session.layout {
-            page.selection = session.selection
-            if acceptsArrows, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
-                page.onTranslateSelection = translateSelection
-                page.onAddSelectionToNote = addSelectionToNote
-                page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
-            }
             page.rubyMatch = session.rubySearchMatch
             page.highlights = session.highlights
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
@@ -194,6 +225,20 @@ struct ReaderEPUBReadingSurface: View {
         }
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
+        #if os(macOS)
+        if acceptsArrows {
+            page.onArrowKey = session.turnWithArrow
+            page.onShowHighlightActions = presentHighlightActions
+            page.onDictionaryLookup = {
+                lookupConsumedPress = true
+                hideSelectionActions()
+            }
+            if session.hasCompletedSelection {
+                page.onCopySelection = copySelection
+                page.onHighlightSelection = highlightSelection
+            }
+        }
+        #endif
         #if os(iOS)
         if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
@@ -243,6 +288,196 @@ struct ReaderEPUBReadingSurface: View {
         translationText = text
         showingTranslation = true
     }
+
+    #if os(macOS)
+    @ViewBuilder
+    private var selectionActionsPopover: some View {
+        if let point = selectionActionsPoint {
+            Color.clear
+                .frame(width: 2, height: 2)
+                .allowsHitTesting(false)
+                .popover(isPresented: $showsSelectionActions, arrowEdge: .bottom) {
+                    if highlightActionIDs.count > 1 && activeHighlightID == nil {
+                        highlightActionsChooser
+                    } else {
+                        selectionActions(for: session.marks.first { $0.id == activeHighlightID })
+                    }
+                }
+                .position(x: min(max(1, point.x), max(1, surfaceSize.width - 1)),
+                          y: min(max(1, point.y), max(1, surfaceSize.height - 1)))
+        }
+    }
+
+    private var highlightActionsChooser: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(session.marks.filter { highlightActionIDs.contains($0.id) }) { mark in
+                Button {
+                    activeHighlightID = mark.id
+                } label: {
+                    HStack(alignment: .top, spacing: 8) {
+                        Circle().fill(Color(cgColor: mark.color.epubColor())).frame(width: 12, height: 12)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(mark.location.quote ?? String(localized: "Highlighted Text")).lineLimit(2)
+                            if !mark.note.isEmpty { Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(Text(mark.color.name))
+            }
+        }
+        .frame(idealWidth: 270, maxWidth: 300, alignment: .leading)
+        .padding(12)
+        .accessibilityIdentifier("ReaderEbookHighlightChooser")
+    }
+
+    private func selectionActions(for mark: ReaderTextMark?) -> some View {
+        HStack(spacing: 9) {
+            ForEach(ReaderTextMark.Color.allCases) { color in
+                Button {
+                    if let mark {
+                        if color != mark.color { session.changeHighlightColor(color, id: mark.id) }
+                        hideSelectionActions()
+                    } else { highlightSelection(color) }
+                } label: {
+                    Circle().fill(Color(cgColor: color.epubColor()))
+                        .frame(width: 19, height: 19)
+                        .overlay { Circle().strokeBorder(.primary.opacity(color == mark?.color ? 0.8 : 0.18)) }
+                }
+                .accessibilityLabel(Text(color.name))
+                .help(Text(color.name))
+            }
+            Divider().frame(height: 18)
+            Button("Copy Selection", systemImage: "document.on.document") {
+                if let mark { useHighlightText(mark, translating: false) }
+                else { copySelection() }
+            }
+            Button("Translate Selection", systemImage: "translate") {
+                if let mark { useHighlightText(mark, translating: true) }
+                else {
+                    hideSelectionActions()
+                    translateSelection()
+                }
+            }
+            if let mark, let editHighlightNote {
+                let title = mark.note.isEmpty ? String(localized: "Add Note") : String(localized: "Edit Note")
+                Button(title, systemImage: "note.text") {
+                    hideSelectionActions()
+                    editHighlightNote(mark)
+                }
+            } else if mark == nil, let addSelectionToNote {
+                Button("Add to Note", systemImage: "note.text") {
+                    hideSelectionActions()
+                    addSelectionToNote()
+                }
+            }
+            Button("Read Selection", systemImage: "speaker.wave.2") {
+                hideSelectionActions()
+                if let mark { Task { await session.readAloud(highlight: mark) } }
+                else if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
+            }
+            if let mark {
+                Button("Delete Highlight", systemImage: "trash", role: .destructive) {
+                    hideSelectionActions()
+                    session.removeTextMark(mark)
+                }
+                .help("Delete Highlight")
+            }
+            Button("Cancel", systemImage: "xmark") { _ = cancelSelectionActions() }
+                .keyboardShortcut(.escape, modifiers: [])
+        }
+        .buttonStyle(.borderless)
+        .labelStyle(.iconOnly)
+        .padding(12)
+        .accessibilityIdentifier("ReaderEbookSelectionActions")
+    }
+
+    private func prepareContextActions(at point: CGPoint?) {
+        hideSelectionActions()
+        contextMenuPoint = point
+    }
+
+    private func presentHighlightActions(_ ids: [String]) -> Bool {
+        guard let point = contextMenuPoint else { return false }
+        let matches = session.marks.filter { ids.contains($0.id) }.map(\.id)
+        guard !matches.isEmpty else { return false }
+        contextMenuPoint = nil
+        session.dismissSelection()
+        highlightActionIDs = matches
+        activeHighlightID = matches.count == 1 ? matches.first : nil
+        selectionActionsPoint = point
+        showsSelectionActions = true
+        return true
+    }
+
+    private func useHighlightText(_ mark: ReaderTextMark, translating: Bool) {
+        hideSelectionActions()
+        Task {
+            guard let text = await session.highlightText(mark, translating: translating), !text.isEmpty, acceptsArrows,
+                  session.acceptsPageArrows else { return }
+            if translating {
+                translationText = text
+                showingTranslation = true
+            } else {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+        }
+    }
+
+    private func beginMouseSelection() {
+        hideSelectionActions()
+        contextMenuPoint = nil
+        lookupConsumedPress = false
+        selectionBeforePress = session.selectedLocation
+    }
+
+    private func finishMouseSelection(at point: CGPoint?) {
+        if !lookupConsumedPress, session.draggingSpineSelection || session.selectedLocation != selectionBeforePress {
+            selectionActionsPoint = point
+        }
+        finishDrag()
+        presentSelectionActionsIfReady()
+    }
+
+    private func presentSelectionActionsIfReady() {
+        guard selectionActionsPoint != nil, highlightActionIDs.isEmpty else { return }
+        if session.hasCompletedSelection { showsSelectionActions = true }
+        else if !session.draggingSpineSelection { hideSelectionActions() }
+    }
+
+    private func hideSelectionActions() {
+        showsSelectionActions = false
+        selectionActionsPoint = nil
+        highlightActionIDs = []
+        activeHighlightID = nil
+    }
+
+    private func cancelSelectionActions() -> Bool {
+        guard showsSelectionActions else { return false }
+        hideSelectionActions()
+        session.dismissSelection()
+        return true
+    }
+
+    private func highlightSelection(_ color: ReaderTextMark.Color) {
+        guard session.hasCompletedSelection else { return }
+        session.addTextMark(color: color)
+        hideSelectionActions()
+        session.dismissSelection()
+    }
+
+    private func copySelection() {
+        guard let location = session.selectedLocation, let selector = location.selector else { return }
+        hideSelectionActions()
+        Task {
+            guard let text = await session.selectionText(selector), !text.isEmpty else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+            if session.selectedLocation == location { session.dismissSelection() }
+        }
+    }
+    #endif
 
     #if os(iOS)
     private var spineSelectionGesture: some Gesture {
@@ -851,9 +1086,12 @@ private struct ReaderEPUBFormulaDetail: View, Identifiable {
 /// The window-level monitor keeps a single mouse drag alive when a page's NSView is replaced.
 private struct ReaderEPUBMouseSelection: NSViewRepresentable {
     let progressOverlayVisible: Bool
+    let began: () -> Void
     let changed: (CGPoint, CGPoint) -> Void
-    let finished: () -> Void
+    let finished: (CGPoint?) -> Void
     let cancelled: () -> Void
+    let contextRequested: (CGPoint?) -> Void
+    let cancelActions: () -> Bool
     let hasDraft: () -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -884,9 +1122,10 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
         var callbacks: ReaderEPUBMouseSelection?
         private var monitor: Any?
         private var origin: CGPoint?
+        private var moved = false
 
         func start() {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]) {
                 [weak self] event in
                 guard let self else { return event }
                 return self.receive(event)
@@ -904,22 +1143,31 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
                   !view.isHiddenOrHasHiddenAncestor else { return event }
             let point = view.convert(event.locationInWindow, from: nil)
             switch event.type {
+            case .leftMouseDown where event.modifierFlags.contains(.control), .rightMouseDown:
+                origin = nil
+                callbacks.contextRequested(view.bounds.contains(point) ? point : nil)
             case .leftMouseDown:
+                callbacks.began()
+                moved = false
                 let onProgress = callbacks.progressOverlayVisible && ReaderEbookProgressBar.contains(point, in: view.bounds)
                 origin = view.bounds.contains(point) && !onProgress ? point : nil
             case .leftMouseDragged:
                 if let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 {
+                    moved = true
                     callbacks.changed(origin, point)
                 }
             case .leftMouseUp:
                 let selected = callbacks.hasDraft()
-                if origin != nil { callbacks.finished() }
+                if origin != nil { callbacks.finished(moved ? point : nil) }
                 origin = nil
                 if selected { return nil }
-            case .keyDown where event.keyCode == 53 && callbacks.hasDraft():
-                callbacks.cancelled()
-                origin = nil
-                return nil
+            case .keyDown where event.keyCode == 53:
+                if callbacks.hasDraft() {
+                    callbacks.cancelled()
+                    origin = nil
+                    return nil
+                }
+                if callbacks.cancelActions() { return nil }
             default: break
             }
             return event

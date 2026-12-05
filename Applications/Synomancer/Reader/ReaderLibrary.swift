@@ -1907,8 +1907,8 @@ actor ReaderLibrary {
         }
     }
 
-    func updateTextMark(_ id: String, note: String, color: ReaderTextMark.Color) throws {
-        guard note.utf8.count <= 32 * 1024 else { throw ReaderFailure.invalidCloudData }
+    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color) throws {
+        if let note, note.utf8.count > 32 * 1024 { throw ReaderFailure.invalidCloudData }
         let database = try store()
         try database.transaction {
             try database.updateTextMark(id, note: note, color: color)
