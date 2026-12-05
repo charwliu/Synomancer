@@ -1945,6 +1945,75 @@ struct ReaderLibraryTests {
         precondition(confirmations == [.visible, .visible, .cancelled, .visible, .cancelled])
         precondition(view.isReadingPageVisible(scanPage, region: scanBox))
         try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
+        try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
+                                                      source: url, in: temporary)
+    }
+
+    @MainActor
+    private static func checkPDFBookmarkAndAnnotationAnchors(_ view: ReaderPDFNavigationView, document: PDFDocument,
+                                                            scanRegion: CGRect, source: URL, in temporary: URL) async throws {
+        guard let scan = document.page(at: 1), let firstPage = document.page(at: 0) else {
+            preconditionFailure("The bookmark test needs both fixture pages")
+        }
+        func restore(_ page: PDFPage, region: CGRect? = nil) async throws -> ReaderPDFNavigationView.ReadingRestoreResult? {
+            var result: ReaderPDFNavigationView.ReadingRestoreResult?
+            view.restoreReadingPage(page, region: region) { result = $0 }
+            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            return result
+        }
+        let initial = try await restore(scan, region: scanRegion)
+        precondition(initial == .visible)
+        guard let point = view.readingPagePoint(on: scan) else { preconditionFailure("Missing visible bookmark point") }
+        precondition(point.displayBox == PDFDisplayBox.cropBox.rawValue)
+        let originalRegion = view.readingRegion(for: point, on: scan)
+        precondition(originalRegion.map { view.isReadingPageVisible(scan, region: $0) } == true)
+
+        let root = temporary.appending(path: "PDF Bookmark Library")
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: source)
+        let legacyID = ReaderPDFAnchor.originalID(at: 1)
+        let location = ReaderLocation(pageIndex: 1, pdfPageID: legacyID, progression: 1, pdfPagePoint: point)
+        let bookmark = ReaderBookmark(bookID: book.id, location: location, title: "Rotated page")
+        let legacy = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 1), title: "Legacy page")
+        try await library.addBookmark(bookmark)
+        try await library.addBookmark(legacy)
+        _ = try await library.savePosition(location, for: book.id, reachedEnd: false)
+        let reopened = try await ReaderLibrary(root: root).readingState(for: book.id)
+        precondition(reopened?.book.location == location && reopened?.bookmarks.contains(bookmark) == true)
+        precondition(reopened?.bookmarks.first(where: { $0.id == legacy.id })?.location.pdfPagePoint == nil)
+        let movedPages = [legacyID, ReaderPDFAnchor.originalID(at: 0)]
+        precondition(ReaderPDFAnchor.index(in: movedPages, id: legacyID, legacyIndex: location.pageIndex) == 0)
+        precondition(ReaderPDFAnchor.index(in: movedPages, id: nil, legacyIndex: legacy.location.pageIndex) == 0)
+
+        let moved = try await restore(firstPage)
+        precondition(moved == .visible && !view.isReadingPageVisible(scan, region: originalRegion))
+        view.scaleFactor = 2
+        guard let savedPoint = reopened?.book.location?.pdfPagePoint,
+              let restoredRegion = view.readingRegion(for: savedPoint, on: scan) else {
+            preconditionFailure("Saved bookmark could not be resolved after scaling")
+        }
+        let restored = try await restore(scan, region: restoredRegion)
+        precondition(restored == .visible && view.isReadingPageVisible(scan, region: restoredRegion))
+
+        let clipped = CGRect(x: 0, y: 0, width: 20, height: 20)
+        func corners(_ box: CGRect) -> [CGPoint] {
+            [CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY),
+             CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY)]
+        }
+        var mark = ReaderPDFMark(bookID: book.id, pageIndex: 1, pageID: legacyID, bounds: clipped.union(scanRegion),
+                                 kind: .highlight, contents: "")
+        mark.quadrilateralPoints = corners(clipped) + corners(scanRegion)
+        let region = mark.navigationRegion(in: scan.bounds(for: .cropBox))
+        precondition(region == scanRegion)
+        let reset = try await restore(firstPage)
+        precondition(reset == .visible && !view.isReadingPageVisible(scan, region: region))
+        let annotation = try await restore(scan, region: region)
+        precondition(annotation == .visible && view.isReadingPageVisible(scan, region: region))
+        precondition(ReaderPDFAnchor.index(in: [movedPages[1]], id: mark.pageID, legacyIndex: mark.pageIndex) == nil)
+        mark.quadrilateralPoints = corners(clipped)
+        precondition(mark.navigationRegion(in: scan.bounds(for: .cropBox)) == nil)
+        let croppedPoint = ReaderPDFPagePoint(x: clipped.midX, y: clipped.midY, displayBox: PDFDisplayBox.mediaBox.rawValue)
+        precondition(view.readingRegion(for: croppedPoint, on: scan) == nil)
     }
 
     @MainActor

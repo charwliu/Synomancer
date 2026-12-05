@@ -75,6 +75,7 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var pagePoint: ReaderPagePoint?
     var kf8Source: ReaderKF8SourceRange?
     var epubRangeEnd: ReaderEPUBRangeEnd?
+    var pdfPagePoint: ReaderPDFPagePoint?
 
     var mayHaveTruncatedQuote: Bool {
         guard let quote else { return false }
@@ -117,6 +118,12 @@ struct ReaderQuoteExtent: Codable, Equatable, Sendable {
 struct ReaderPagePoint: Codable, Equatable, Sendable {
     let x: Double
     let y: Double
+}
+
+struct ReaderPDFPagePoint: Codable, Equatable, Sendable {
+    let x: Double
+    let y: Double
+    let displayBox: Int
 }
 
 struct ReaderPositionRequest: Equatable {
@@ -463,6 +470,23 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
 
     static let maximumPathPoints = 2_048
     var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
+
+    func navigationRegion(in pageBox: CGRect) -> CGRect? {
+        guard hasValidGeometry else { return nil }
+        guard let points = quadrilateralPoints else {
+            let region = bounds.intersection(pageBox)
+            return region.isEmpty ? nil : region
+        }
+        for start in stride(from: 0, to: points.count, by: 4) {
+            let quad = points[start..<(start + 4)]
+            let x = quad.map(\.x)
+            let y = quad.map(\.y)
+            guard let left = x.min(), let right = x.max(), let bottom = y.min(), let top = y.max() else { continue }
+            let region = CGRect(x: left, y: bottom, width: right - left, height: top - bottom).intersection(pageBox)
+            if !region.isEmpty { return region }
+        }
+        return nil
+    }
 
     static func originalIdentity(pageID: String, annotation: String) -> String {
         SHA256.hash(data: Data("\(pageID)\u{0}\(annotation)".utf8)).map { String(format: "%02x", $0) }.joined()

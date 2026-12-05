@@ -878,17 +878,46 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func isReadingPageVisible(_ page: PDFPage, region: CGRect? = nil) -> Bool {
-        guard window != nil, let document, page.document === document,
-              visiblePages.contains(where: { $0 === page }) else { return false }
-        #if os(macOS)
-        let content = scrollView?.contentView
-        let visible = visibleRect.intersection(content.map { convert($0.bounds, from: $0) } ?? bounds)
-        #else
-        let visible = bounds.intersection(scrollView.map { convert($0.bounds, from: $0) } ?? bounds)
-        #endif
+        guard let visible = visibleReadingRect(on: page) else { return false }
         let paper = page.bounds(for: displayBox)
         let target = region.map { $0.intersection(paper) } ?? paper
         return !target.isEmpty && !convert(target, from: page).intersection(visible).isEmpty
+    }
+
+    func readingPagePoint(on page: PDFPage) -> ReaderPDFPagePoint? {
+        guard let visible = visibleReadingRect(on: page) else { return nil }
+        let paper = visible.intersection(convert(page.bounds(for: displayBox), from: page))
+        guard !paper.isEmpty else { return nil }
+        let point = convert(CGPoint(x: paper.midX, y: paper.midY), to: page)
+        return .init(x: point.x, y: point.y, displayBox: displayBox.rawValue)
+    }
+
+    var readingFocusPage: PDFPage? {
+        let viewport = readingViewport
+        if !viewport.isEmpty, let page = page(for: CGPoint(x: viewport.midX, y: viewport.midY), nearest: false) { return page }
+        return currentPage
+    }
+
+    func readingRegion(for anchor: ReaderPDFPagePoint, on page: PDFPage) -> CGRect? {
+        let point = CGPoint(x: anchor.x, y: anchor.y)
+        guard anchor.x.isFinite, anchor.y.isFinite, let sourceBox = PDFDisplayBox(rawValue: anchor.displayBox),
+              page.bounds(for: sourceBox).contains(point), page.bounds(for: displayBox).contains(point) else { return nil }
+        return readingRegion(around: point, on: page)
+    }
+
+    private func visibleReadingRect(on page: PDFPage) -> CGRect? {
+        guard window != nil, let document, page.document === document,
+              visiblePages.contains(where: { $0 === page }) else { return nil }
+        return readingViewport
+    }
+
+    private var readingViewport: CGRect {
+        #if os(macOS)
+        let content = scrollView?.contentView
+        return visibleRect.intersection(content.map { convert($0.bounds, from: $0) } ?? bounds)
+        #else
+        return bounds.intersection(scrollView.map { convert($0.bounds, from: $0) } ?? bounds)
+        #endif
     }
 
     func restoreAfterLayout(_ action: (() -> Void)?) {

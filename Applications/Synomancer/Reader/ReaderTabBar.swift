@@ -11,7 +11,7 @@ struct ReaderBookToolbar: View {
     let continueLatest: (() -> Void)?
     let continueOther: (() -> Void)?
     let canBookmark: Bool
-    let addBookmark: () -> Void
+    var addBookmark: () -> Void
     let switchEdition: (() -> Void)?
     let switchingEdition: Bool
 

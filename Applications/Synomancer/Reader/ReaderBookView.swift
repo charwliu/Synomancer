@@ -43,7 +43,8 @@ struct ReaderBookView: View {
                         file: file, book: book, jump: jump, library: library,
                         onLocation: updateLocation, initialLocation: initialLocation, bookmarkPanel: bookmarkPanel,
                         readingLease: readingLease, resumeRequest: pendingResume?.request,
-                        onPositionRestored: didRestorePDFPosition, onResume: didResumePosition)
+                        onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
+                        onAddBookmark: { addBookmark(at: $0) })
                     .id(book.generation)
                 } else {
                     let editionID = edition?.id
@@ -139,7 +140,7 @@ struct ReaderBookView: View {
             { Task { await load(keepingEdition: true) } }
         } else { nil }
         return ReaderBookToolbar(continueLatest: resumeLatest, continueOther: resumeAlternate,
-                                 canBookmark: lastPosition != nil, addBookmark: addBookmark,
+                                 canBookmark: lastPosition != nil, addBookmark: { addBookmark() },
                                  switchEdition: switchEdition, switchingEdition: switchingEdition)
     }
 
@@ -150,7 +151,9 @@ struct ReaderBookView: View {
 
     private func didRestorePDFPosition(_ location: ReaderLocation) {
         guard let openingPosition, let pageID = location.pdfPageID,
-              ReaderPDFAnchor.pageID(for: openingPosition.location) == pageID else { return }
+              ReaderPDFAnchor.pageID(for: openingPosition.location) == pageID,
+              openingPosition.location.pdfPagePoint == nil
+                  || openingPosition.location.pdfPagePoint == location.pdfPagePoint else { return }
         confirmOpeningPosition()
     }
 
@@ -288,8 +291,8 @@ struct ReaderBookView: View {
         }
     }
 
-    private func addBookmark() {
-        guard let location = lastPosition, let book else { return }
+    private func addBookmark(at visibleLocation: ReaderLocation? = nil) {
+        guard let location = visibleLocation ?? lastPosition, let book else { return }
         let title: String
         if let index = location.pageIndex {
             title = String(localized: "Page \(index + 1)")

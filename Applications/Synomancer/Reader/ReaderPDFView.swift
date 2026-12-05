@@ -18,7 +18,9 @@ struct ReaderPDFView: View {
     var resumeRequest: ReaderPositionRequest? = nil
     var onPositionRestored: ((ReaderLocation) -> Void)? = nil
     var onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil
+    var onAddBookmark: ((ReaderLocation) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
+    @Environment(\.readerBookToolbar) private var bookToolbar
     @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @Environment(\.readerControls) private var controls
@@ -282,6 +284,7 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
+        .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
             if opening { load() }
@@ -449,6 +452,15 @@ struct ReaderPDFView: View {
             }
             preparingPrint?.cancel()
         }
+    }
+
+    private var bookmarkToolbar: ReaderBookToolbar? {
+        guard var toolbar = bookToolbar, let onAddBookmark else { return bookToolbar }
+        toolbar.addBookmark = {
+            guard let location = displayedLocation(capturingPoint: true) else { return }
+            onAddBookmark(location)
+        }
+        return toolbar
     }
 
     private var documentView: some View {
@@ -1519,10 +1531,7 @@ struct ReaderPDFView: View {
             List(marks.filter { markFilter == nil || $0.kind == markFilter }
                 .sorted { ($0.pageIndex, $0.createdAt) < ($1.pageIndex, $1.createdAt) }) { mark in
                 Button {
-                    if let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex) {
-                        go(to: index)
-                        didNavigate()
-                    }
+                    if revealAnnotation(mark) { didNavigate() }
                 } label: {
                     VStack(alignment: .leading) {
                         Text(mark.contents.isEmpty ? mark.kind.name : mark.contents).lineLimit(3)
@@ -1567,6 +1576,17 @@ struct ReaderPDFView: View {
                 }
             }
         }
+    }
+
+    private func revealAnnotation(_ mark: ReaderPDFMark) -> Bool {
+        guard let document, let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
+              let page = document.page(at: index) else { return false }
+        guard let region = mark.navigationRegion(in: page.bounds(for: pdfView.displayBox)) else {
+            operationError = String(localized: "Could not display the requested PDF page.")
+            return false
+        }
+        jumpToConfirmedTarget(.page(page, region: region), in: document)
+        return true
     }
 
     private func load() {
@@ -1674,10 +1694,13 @@ struct ReaderPDFView: View {
         storeCurrentPage()
         restoring = false
         guard let page = document.page(at: target) else { return }
-        pdfView.restoreReadingPage(page) { result in
+        let point = index == nil ? nil : preferred?.pdfPagePoint
+        let region = point.flatMap { pdfView.readingRegion(for: $0, on: page) }
+        pdfView.restoreReadingPage(page, region: region) { result in
             guard result == .visible, pdfView.document === document else { return }
             storeCurrentPage()
-            if let index, revision?.id == sourceBook.pdfRevisionID, let displayed = pageLocation(at: index, in: document) {
+            if let index, revision?.id == sourceBook.pdfRevisionID,
+               let displayed = pageLocation(at: index, in: document, point: region == nil ? nil : point) {
                 onPositionRestored?(displayed)
             }
         }
@@ -1812,7 +1835,7 @@ struct ReaderPDFView: View {
             pendingBookmarkJump = nil
             return
         }
-        restoreVisiblePage(index, in: document) { location in
+        restoreVisiblePage(index, in: document, point: bookmark.location.pdfPagePoint) { location in
             guard pendingBookmarkJump?.id == bookmark.id else { return }
             pendingBookmarkJump = nil
             if let location { reportJump(location, at: index, in: document) }
@@ -1830,21 +1853,30 @@ struct ReaderPDFView: View {
             return
         }
         pendingBookmarkJump = nil
-        restoreVisiblePage(index, in: document) { location in
+        restoreVisiblePage(index, in: document, point: request.location.pdfPagePoint) { location in
             finishResume(request, at: location, reachedEnd: location != nil && index + 1 == document.pageCount)
         }
     }
 
-    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, finished: @escaping (ReaderLocation?) -> Void) {
+    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, point: ReaderPDFPagePoint? = nil,
+                                    finished: @escaping (ReaderLocation?) -> Void) {
         guard let page = document.page(at: index) else {
             finished(nil)
             return
         }
-        restoreVisibleTarget(.page(page), in: document, from: currentViewport(), finished: finished)
+        let region = point.flatMap { pdfView.readingRegion(for: $0, on: page) }
+        if point != nil, region == nil {
+            operationError = String(localized: "Could not display the requested PDF page.")
+            finished(nil)
+            return
+        }
+        restoreVisibleTarget(.page(page, region: region), in: document, from: currentViewport(),
+                             point: point, finished: finished)
     }
 
     private func restoreVisibleTarget(_ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument,
-                                      from origin: ReaderPDFJumpHistory.Viewport?, recordHistory: Bool = true,
+                                      from origin: ReaderPDFJumpHistory.Viewport?, point: ReaderPDFPagePoint? = nil,
+                                      recordHistory: Bool = true,
                                       finished: @escaping (ReaderLocation?) -> Void) {
         guard pdfView.document === document, target.page.document === document else {
             finished(nil)
@@ -1870,21 +1902,23 @@ struct ReaderPDFView: View {
             if recordHistory, let origin, let destination = currentViewport() {
                 jumpHistory.record(from: origin, to: destination)
             }
-            let location = pageLocation(at: index, in: document)
+            let location = pageLocation(at: index, in: document, point: point)
             if let location { preferredPageLocation = location }
             finished(location)
         }
     }
 
-    private func displayedLocation() -> ReaderLocation? {
-        guard let document, let page = pdfView.currentPage else { return nil }
-        return pageLocation(at: document.index(for: page), in: document)
+    private func displayedLocation(capturingPoint: Bool = false) -> ReaderLocation? {
+        let activePage = capturingPoint ? pdfView.readingFocusPage : pdfView.currentPage
+        guard let document, let page = activePage else { return nil }
+        let point = capturingPoint ? pdfView.readingPagePoint(on: page) : nil
+        return pageLocation(at: document.index(for: page), in: document, point: point)
     }
 
-    private func pageLocation(at index: Int, in document: PDFDocument) -> ReaderLocation? {
+    private func pageLocation(at index: Int, in document: PDFDocument, point: ReaderPDFPagePoint? = nil) -> ReaderLocation? {
         guard pageIDs.indices.contains(index) else { return nil }
         return ReaderLocation(pageIndex: index, pdfPageID: pageIDs[index],
-                              progression: Double(index + 1) / Double(document.pageCount))
+                              progression: Double(index + 1) / Double(document.pageCount), pdfPagePoint: point)
     }
 
     private func storeCurrentPage() {
