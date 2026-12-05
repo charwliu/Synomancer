@@ -6,6 +6,8 @@ import AppKit
 extension EnvironmentValues {
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
 }
+#elseif os(iOS)
+import UIKit
 #endif
 
 struct ReaderEPUBReadingSurface: View {
@@ -129,8 +131,11 @@ struct ReaderEPUBReadingSurface: View {
         .overlay(alignment: .bottom) {
             if acceptsArrows, session.hasCompletedSelection {
                 HStack {
+                    if session.readOnly {
+                        Button("Copy Selection", systemImage: "document.on.document", action: copySelection)
+                    }
                     Button("Translate Selection", systemImage: "translate", action: translateSelection)
-                    if let addSelectionToNote {
+                    if !session.readOnly, let addSelectionToNote {
                         Button("Add to Note", systemImage: "note.text") { addSelectionToNote() }
                     }
                     Menu("Read Aloud", systemImage: "speaker.wave.2") {
@@ -216,7 +221,7 @@ struct ReaderEPUBReadingSurface: View {
         page.highlights = session.displayedHighlights(in: layout)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
-            page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } }
+            if !session.readOnly { page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } } }
             page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
         }
         if layout === session.layout {
@@ -367,19 +372,22 @@ struct ReaderEPUBReadingSurface: View {
 
     private func selectionActions(for mark: ReaderTextMark?) -> some View {
         HStack(spacing: 9) {
-            ForEach(ReaderTextMark.Color.allCases) { color in
-                Button {
-                    if let mark {
-                        if color != mark.color { session.updateTextMark(mark.id, note: nil, color: color) }
-                        hideSelectionActions()
-                    } else { highlightSelection(color) }
-                } label: {
-                    Circle().fill(Color(cgColor: color.epubColor()))
-                        .frame(width: 19, height: 19)
-                        .overlay { Circle().strokeBorder(.primary.opacity(color == mark?.color ? 0.8 : 0.18)) }
+            if !session.readOnly {
+                ForEach(ReaderTextMark.Color.allCases) { color in
+                    Button {
+                        if let mark {
+                            if color != mark.color { session.updateTextMark(mark.id, note: nil, color: color) }
+                            hideSelectionActions()
+                        } else { highlightSelection(color) }
+                    } label: {
+                        Circle().fill(Color(cgColor: color.epubColor()))
+                            .frame(width: 19, height: 19)
+                            .overlay { Circle().strokeBorder(.primary.opacity(color == mark?.color ? 0.8 : 0.18)) }
+                    }
+                    .accessibilityLabel(Text(color.name))
+                    .help(Text(color.name))
                 }
-                .accessibilityLabel(Text(color.name))
-                .help(Text(color.name))
+                Divider().frame(height: 18)
             }
             Divider().frame(height: 18)
             if let contextLookup {
@@ -404,13 +412,13 @@ struct ReaderEPUBReadingSurface: View {
                     translateSelection()
                 }
             }
-            if let mark, let editHighlightNote {
+            if !session.readOnly, let mark, let editHighlightNote {
                 let title = mark.note.isEmpty ? String(localized: "Add Note") : String(localized: "Edit Note")
                 Button(title, systemImage: "note.text") {
                     hideSelectionActions()
                     editHighlightNote(mark)
                 }
-            } else if mark == nil, let addSelectionToNote {
+            } else if !session.readOnly, mark == nil, let addSelectionToNote {
                 Button("Add to Note", systemImage: "note.text") {
                     hideSelectionActions()
                     addSelectionToNote()
@@ -421,7 +429,7 @@ struct ReaderEPUBReadingSurface: View {
                 if let mark { Task { await session.readAloud(highlight: mark) } }
                 else if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
             }
-            if let mark {
+            if !session.readOnly, let mark {
                 Button("Delete Highlight", systemImage: "trash", role: .destructive) {
                     hideSelectionActions()
                     session.removeTextMark(mark)
@@ -499,18 +507,25 @@ struct ReaderEPUBReadingSurface: View {
         hideSelectionActions()
         session.dismissSelection()
     }
+    #endif
 
     private func copySelection() {
         guard let location = session.selectedLocation, let selector = location.selector else { return }
+        #if os(macOS)
         hideSelectionActions()
+        #endif
         Task {
-            guard let text = await session.selectionText(selector), !text.isEmpty else { return }
+            guard let text = await session.selectionText(selector), !text.isEmpty, !Task.isCancelled,
+                  session.acceptsPageArrows, session.selectedLocation == location else { return }
+            #if os(macOS)
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(text, forType: .string)
-            if session.selectedLocation == location { session.dismissSelection() }
+            #elseif os(iOS)
+            UIPasteboard.general.string = text
+            #endif
+            session.dismissSelection()
         }
     }
-    #endif
 
     #if os(iOS)
     private var spineSelectionGesture: some Gesture {

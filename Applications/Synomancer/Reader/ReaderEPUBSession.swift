@@ -1650,7 +1650,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         zoomFocus = nil
         appearance = settings
         cancelNavigation(preservingRestoration: true)
-        appearanceStore.save(settings, for: book.generation)
+        if !readOnly { appearanceStore.save(settings, for: book.generation) }
         rebuild()
     }
 
@@ -1769,7 +1769,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func reloadMarks() async {
-        guard ready, let book else { return }
+        guard !readOnly, ready, let book else { return }
         let id = sessionID
         let ticket = UUID()
         markReloadID = ticket
@@ -1856,6 +1856,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func updateMarks(_ perform: @escaping @MainActor () async throws -> Void) {
+        guard !readOnly else { return }
         let id = sessionID
         Task {
             do {

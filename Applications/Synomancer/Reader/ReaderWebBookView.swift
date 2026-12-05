@@ -863,16 +863,28 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     @ViewBuilder
     func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> some View {
         if let browser {
-            #if os(macOS)
-            ReaderWebPlatformView(view: browser)
-                .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: turnWithArrow))
-                .background {
-                    ReaderTrackpadPageInput(enabled: acceptsArrows && (fixed ? !horizontalOverflow : pageMode),
-                                            canTurn: { self.selectedLocation == nil }, turn: turnWithTrackpad)
+            Group {
+                #if os(macOS)
+                ReaderWebPlatformView(view: browser)
+                    .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: turnWithArrow))
+                    .background {
+                        ReaderTrackpadPageInput(enabled: acceptsArrows && (fixed ? !horizontalOverflow : pageMode),
+                                                canTurn: { self.selectedLocation == nil }, turn: turnWithTrackpad)
+                    }
+                #else
+                ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil)
+                #endif
+            }
+            .overlay(alignment: .bottom) {
+                if readOnly, acceptsArrows, let selector = selectedLocation?.selector {
+                    Menu("Read Aloud", systemImage: "speaker.wave.2") {
+                        Button("Read Selection") { self.readAloud(selection: selector) }
+                        Button("Stop Reading", action: self.stopReading)
+                    }
+                    .buttonStyle(.glass)
+                    .padding(.bottom, 12)
                 }
-            #else
-            ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil)
-            #endif
+            }
         }
     }
 
@@ -1139,7 +1151,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             appearanceStore.error = error.localizedDescription
             return
         }
-        appearanceStore.save(settings, for: book.generation)
+        if !readOnly { appearanceStore.save(settings, for: book.generation) }
     }
 
     func resetMagnification() {
@@ -1282,7 +1294,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     func reloadMarks() async {
-        guard ready, let book, let browser else { return }
+        guard !readOnly, ready, let book, let browser else { return }
         let ticket = UUID()
         markReloadID = ticket
         do {
@@ -1300,6 +1312,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     private func updateTextMarks(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !readOnly else { return }
         Task {
             do {
                 try await action()
@@ -1390,7 +1403,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
                 openExternal?(url)
             }
         case "preview":
-            guard edition == nil else { return }
+            guard !readOnly, edition == nil else { return }
             if let book {
                 let metadata = ReaderPublicationMetadata(title: event.title, author: event.author,
                                                          language: event.language, encodedCover: event.cover)

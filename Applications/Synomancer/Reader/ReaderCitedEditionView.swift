@@ -134,10 +134,13 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
     @State private var validationFailed = false
 
     var body: some View {
-        session.readingSurface(acceptsArrows: verified, pageMode: true)
-            .opacity(verified ? 1 : 0)
-            .allowsHitTesting(verified)
-            .accessibilityHidden(!verified)
+        Color.clear
+            .overlay {
+                session.readingSurface(acceptsArrows: verified, pageMode: true)
+                    .opacity(verified ? 1 : 0)
+                    .allowsHitTesting(verified)
+                    .accessibilityHidden(!verified)
+            }
             .overlay {
                 if let error = session.error {
                     ContentUnavailableView("Could Not Open Citation", systemImage: "book.closed", description: Text(error))

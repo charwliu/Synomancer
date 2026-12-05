@@ -6993,6 +6993,7 @@ struct ReaderLibraryTests {
         var anchor = picked.location
         anchor.publicationRevision = imported.id
         try await checkNativeEPUBCitation(in: file, library: publisher, book: imported, anchor: anchor, text: original)
+        try await checkReadOnlyEPUB(in: file)
         let mark = ReaderTextMark(bookID: imported.id, location: anchor, color: .yellow, note: "Original")
         try await publisher.saveTextMark(mark)
         let create = try await publisher.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
@@ -7081,6 +7082,62 @@ struct ReaderLibraryTests {
         precondition(!canceledResult && locationEvents == canceledEvents)
         precondition(session.displayedHighlights(in: session.layout!).isEmpty)
         print("Native EPUB citation waited for the current viewport, preserved cross-chapter highlighting through a page turn, and ignored a canceled report")
+    }
+
+    @MainActor
+    private static func checkReadOnlyEPUB(in file: URL) async throws {
+        let library = ReaderLibrary(root: file.deletingLastPathComponent().appending(path: "Read-only EPUB QA"))
+        let book = try await library.importBook(from: file)
+        let editable = ReaderEPUBSession(library: library, readingLease: nil)
+        editable.setViewport(.init(width: 620, height: 580))
+        await editable.open(file: file, book: book, edition: nil, initialPosition: nil,
+                            appearance: .init(), location: { _, _, _ in }, restored: nil, external: { _ in })
+        defer { editable.stop() }
+        let editablePage = editable.layout!
+        let selected = (editablePage.chapter.text.string as NSString).range(of: "Introduction")
+        editable.select(Range(selected)!, on: editablePage)
+        editable.addTextMark(color: .blue)
+        var saved: [ReaderTextMark] = []
+        for _ in 0..<200 {
+            saved = try await library.textMarks(for: book.id)
+            if !saved.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(saved.count == 1 && saved[0].color == .blue)
+        let existing = saved[0]
+        let changes = try await library.pendingCloudChanges()
+
+        let archive = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let appearance = await archive.appearanceStore.load(for: book.generation)
+        archive.setViewport(.init(width: 620, height: 580))
+        await archive.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
+        defer { archive.stop() }
+        await archive.reloadMarks()
+        precondition(archive.marks.isEmpty)
+        let archivePage = archive.layout!
+        let other = (archivePage.chapter.text.string as NSString).range(of: "selected text")
+        archive.select(Range(other)!, on: archivePage)
+        let location = archive.selectedLocation!
+        let copied = await archive.selectionText(location.selector!)
+        precondition(copied == "selected text" && archive.translationSelectionText() == "selected text")
+
+        archive.addTextMark(color: .yellow)
+        archive.saveTextMark(.init(bookID: book.id, location: location, color: .green))
+        archive.updateTextMark(existing.id, note: "Archive edit", color: .pink)
+        archive.relocateTextMark(existing)
+        archive.removeTextMark(existing)
+        var enlarged = appearance
+        enlarged.textSize += 15
+        archive.applyAppearance(enlarged)
+        let persistedAppearance = await archive.appearanceStore.load(for: book.generation)
+        precondition(persistedAppearance == appearance)
+        // Allow any scheduled library writes to reach the actor before checking the durable state.
+        try await Task.sleep(for: .milliseconds(100))
+        let persisted = try await library.textMarks(for: book.id)
+        let pending = try await library.pendingCloudChanges()
+        precondition(persisted == [existing] && pending == changes && archive.marks.isEmpty)
+        print("Read-only native EPUBs retained selection text and rejected annotation and appearance writes")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {
