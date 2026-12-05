@@ -111,6 +111,7 @@ struct ReaderLibraryTests {
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
         try await checkPDFRestoreAcrossFocusChanges(source: second)
+        try await checkPDFSearchRegionNavigation(in: temporary)
         try checkPDFTranslation(in: temporary)
         try checkPDFChineseWords(in: temporary)
         try checkPDFTaggedTranslation(in: temporary)
@@ -1867,6 +1868,82 @@ struct ReaderLibraryTests {
         view.setReadingViewportActive(true)
         try await Task.sleep(for: .milliseconds(60))
         precondition(completions == [.visible, .cancelled] && view.isReadingPageVisible(third))
+    }
+
+    @MainActor
+    private static func checkPDFSearchRegionNavigation(in temporary: URL) async throws {
+        let url = temporary.appending(path: "Search Regions.pdf")
+        var paper = CGRect(x: 0, y: 0, width: 720, height: 1_100)
+        guard let context = CGContext(url as CFURL, mediaBox: &paper, nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let phrase = "the copper lamp"
+        let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: phrase, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
+        context.beginPDFPage(nil)
+        for point in [CGPoint(x: 80, y: 980), CGPoint(x: 460, y: 115)] {
+            context.textPosition = point
+            CTLineDraw(line, context)
+        }
+        context.endPDFPage()
+        let scanBox = CGRect(x: 475, y: 120, width: 160, height: 25)
+        context.beginPDFPage(nil)
+        context.fill(scanBox)
+        context.endPDFPage()
+        context.closePDF()
+
+        guard let document = PDFDocument(url: url), let textPage = document.page(at: 0),
+              let scanPage = document.page(at: 1), let string = textPage.string else {
+            preconditionFailure("The sample must have a text page and a scan region")
+        }
+        let hits = ReaderSearchText.hits(in: string, normalizedQuery: phrase, unit: 0, passage: 0, limit: 3)
+        guard hits.count == 2,
+              let upper = textPage.selection(for: hits[0].range)?.bounds(for: textPage),
+              let lower = textPage.selection(for: hits[1].range)?.bounds(for: textPage),
+              !upper.isEmpty, !lower.isEmpty else {
+            preconditionFailure("The sample must have two distinct search hits")
+        }
+        scanPage.rotation = 90
+        scanPage.setBounds(CGRect(x: 35, y: 60, width: 630, height: 1_000), for: .cropBox)
+
+        let frame = CGRect(x: 0, y: 0, width: 420, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        view.prepareNavigation {
+            view.applyReaderPageLayout(.singlePageContinuous)
+            view.displayBox = .cropBox
+            view.document = document
+            view.autoScales = false
+            view.scaleFactor = 1.5
+        }
+        typealias Result = ReaderPDFNavigationView.ReadingRestoreResult
+        var confirmations: [Result] = []
+        view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
+        for _ in 0..<100 where confirmations.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(confirmations == [.visible] && view.isReadingPageVisible(textPage, region: upper))
+        precondition(view.isReadingPageVisible(textPage) && !view.isReadingPageVisible(textPage, region: lower))
+
+        view.restoreReadingPage(textPage, region: lower) { confirmations.append($0) }
+        for _ in 0..<100 where confirmations.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(confirmations == [.visible, .visible] && view.isReadingPageVisible(textPage, region: lower))
+        precondition(!view.isReadingPageVisible(textPage, region: upper))
+
+        view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
+        view.restoreReadingPage(scanPage, region: scanBox) { confirmations.append($0) }
+        for _ in 0..<100 where confirmations.count < 4 { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(confirmations == [.visible, .visible, .cancelled, .visible])
+        precondition(view.isReadingPageVisible(scanPage, region: scanBox))
+
+        view.restoreReadingPage(textPage, region: lower) { confirmations.append($0) }
+        view.cancelReadingRestore()
+        try await Task.sleep(for: .milliseconds(60))
+        precondition(confirmations == [.visible, .visible, .cancelled, .visible, .cancelled])
+        precondition(view.isReadingPageVisible(scanPage, region: scanBox))
     }
 
     private static func checkPDFNavigation() {

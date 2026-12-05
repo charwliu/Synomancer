@@ -180,6 +180,7 @@ final class ReaderPDFNavigationView: PDFView {
         let id = UUID()
         let page: PDFPage
         let document: PDFDocument
+        let region: CGRect?
         let canProceed: (() -> Bool)?
         let finish: (ReadingRestoreResult) -> Void
     }
@@ -577,6 +578,10 @@ final class ReaderPDFNavigationView: PDFView {
         clearOCRSelection()
         setCurrentSelection(nil, animate: false)
         go(to: rect, on: first.page)
+        showOCRHighlights(pages)
+    }
+
+    func showOCRHighlights(_ pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {
         ocrCitation = pages
         updateOCRCitation()
     }
@@ -817,14 +822,15 @@ final class ReaderPDFNavigationView: PDFView {
         if active { scheduleRestoreIfLaidOut() }
     }
 
-    func restoreReadingPage(_ page: PDFPage, canProceed: (() -> Bool)? = nil,
+    func restoreReadingPage(_ page: PDFPage, region: CGRect? = nil, canProceed: (() -> Bool)? = nil,
                             finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore()
         guard let document, page.document === document else {
             finished(.unavailable)
             return
         }
-        pendingRestore = ReadingRestore(page: page, document: document, canProceed: canProceed, finish: finished)
+        pendingRestore = ReadingRestore(page: page, document: document, region: region,
+                                        canProceed: canProceed, finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
@@ -836,7 +842,7 @@ final class ReaderPDFNavigationView: PDFView {
         if notify { restore?.finish(.cancelled) }
     }
 
-    func isReadingPageVisible(_ page: PDFPage) -> Bool {
+    func isReadingPageVisible(_ page: PDFPage, region: CGRect? = nil) -> Bool {
         guard window != nil, let document, page.document === document,
               visiblePages.contains(where: { $0 === page }) else { return false }
         #if os(macOS)
@@ -845,8 +851,9 @@ final class ReaderPDFNavigationView: PDFView {
         #else
         let visible = bounds.intersection(scrollView.map { convert($0.bounds, from: $0) } ?? bounds)
         #endif
-        let paper = convert(page.bounds(for: displayBox), from: page)
-        return !paper.intersection(visible).isEmpty
+        let paper = page.bounds(for: displayBox)
+        let target = region.map { $0.intersection(paper) } ?? paper
+        return !target.isEmpty && !convert(target, from: page).intersection(visible).isEmpty
     }
 
     func restoreAfterLayout(_ action: (() -> Void)?) {
@@ -885,7 +892,9 @@ final class ReaderPDFNavigationView: PDFView {
                     return
                 }
                 self.layoutReadingViewport()
-                if attempt == 0 || !self.isReadingPageVisible(restore.page) { self.go(toReaderPage: restore.page) }
+                if attempt == 0 || !self.isReadingPageVisible(restore.page, region: restore.region) {
+                    self.revealReadingTarget(restore)
+                }
                 // PDFKit can leave visiblePages empty for several layout passes after a document swap.
                 do { try await Task.sleep(for: .milliseconds(delay)) }
                 catch { return }
@@ -895,13 +904,23 @@ final class ReaderPDFNavigationView: PDFView {
                     return
                 }
                 self.layoutReadingViewport()
-                if self.document === restore.document, self.isReadingPageVisible(restore.page) {
+                if self.document === restore.document,
+                   self.isReadingPageVisible(restore.page, region: restore.region) {
                     self.finishReadingRestore(restore, result: .visible)
                     return
                 }
             }
             self?.finishReadingRestore(restore, result: .unavailable)
         }
+    }
+
+    private func revealReadingTarget(_ restore: ReadingRestore) {
+        guard let region = restore.region else {
+            go(toReaderPage: restore.page)
+            return
+        }
+        if !isReadingPageVisible(restore.page) { go(toReaderPage: restore.page) }
+        prepareNavigation { go(to: region, on: restore.page) }
     }
 
     private func canProceed(with restore: ReadingRestore) -> Bool {

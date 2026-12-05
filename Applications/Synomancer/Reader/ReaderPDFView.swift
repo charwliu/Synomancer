@@ -60,6 +60,7 @@ struct ReaderPDFView: View {
     @State private var invalidPassword = false
     @State private var protection: ReaderPDFEditing.Protection?
     @State private var query = ""
+    @State private var pendingSearchJump: SearchJump?
     @FocusState private var searchFocused: Bool
     @State private var commandOwner = UUID()
     @State private var matches: [PDFSelection] = []
@@ -316,6 +317,7 @@ struct ReaderPDFView: View {
         .onChange(of: book.pdfRevisionID) { _, selected in
             if revision?.id != selected {
                 pdfView.cancelReadingRestore(notify: false)
+                pendingSearchJump = nil
                 startedBookmark = nil
                 startedResume = nil
             }
@@ -424,6 +426,7 @@ struct ReaderPDFView: View {
             recognizedWordWork = nil
             pdfView.clearOCRSelection()
             pdfView.cancelReadingRestore(notify: false)
+            pendingSearchJump = nil
             startedBookmark = nil
             startedResume = nil
             revisionLoad = nil
@@ -1297,8 +1300,9 @@ struct ReaderPDFView: View {
                     .focused($searchFocused)
                     .onSubmit(search)
                     .task { searchFocused = true }
-                if isSearching || textIndex.isWorking || ocrSearchTask != nil {
+                if isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingSearchJump != nil {
                     Button("Cancel") {
+                        cancelSearchJump()
                         document?.cancelFindString()
                         isSearching = false
                         textIndex.cancel()
@@ -1326,10 +1330,7 @@ struct ReaderPDFView: View {
                 }
                 ForEach(Array(matches.enumerated()), id: \.offset) { _, match in
                     Button {
-                        navigate(recordingJump: true) {
-                            pdfView.setCurrentSelection(match, animate: false)
-                            pdfView.go(to: match)
-                        }
+                        revealSearchSelection(match)
                         didNavigate()
                     } label: {
                         VStack(alignment: .leading) {
@@ -1406,6 +1407,7 @@ struct ReaderPDFView: View {
     }
 
     private func openRecognizedText() {
+        cancelSearchJump()
         document?.cancelFindString()
         isSearching = false
         query = ""
@@ -1423,8 +1425,9 @@ struct ReaderPDFView: View {
             guard canExtractText, let index = pageIDs.firstIndex(of: pageID),
                   let page = document?.page(at: index) else { return }
             let boxes = regions.map { $0.intersection(page.bounds(for: .cropBox)) }.filter { !$0.isEmpty }
-            guard !boxes.isEmpty else { return }
-            navigate(recordingJump: true) { pdfView.go(toOCRCitation: [.init(page: page, regions: boxes)]) }
+            revealSearchResult(on: page, region: boxes.first) {
+                pdfView.showOCRHighlights([.init(page: page, regions: boxes)])
+            }
             onNavigate()
         } label: {
             VStack(alignment: .leading) {
@@ -1594,6 +1597,7 @@ struct ReaderPDFView: View {
         endDrawing()
         restoring = true
         pdfView.cancelReadingRestore(notify: false)
+        pendingSearchJump = nil
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
@@ -1789,6 +1793,7 @@ struct ReaderPDFView: View {
     }
 
     private func cancelPendingPageRequest() {
+        pendingSearchJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
         pdfView.cancelReadingRestore(notify: false)
@@ -1835,16 +1840,18 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, finished: @escaping (ReaderLocation?) -> Void) {
+    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, region: CGRect? = nil,
+                                    from jumpOrigin: ReaderPDFJumpHistory.Viewport? = nil,
+                                    finished: @escaping (ReaderLocation?) -> Void) {
         guard pdfView.document === document, let page = document.page(at: index) else {
             finished(nil)
             return
         }
-        let origin = currentViewport()
+        let origin = jumpOrigin ?? currentViewport()
         navigationInput.lastAction = nil
         pdfView.clearOCRSelection()
         pdfView.clearOCRCitation()
-        pdfView.restoreReadingPage(page, canProceed: {
+        pdfView.restoreReadingPage(page, region: region, canProceed: {
             #if os(macOS)
             pane?.isReading ?? true
             #else
@@ -1897,6 +1904,7 @@ struct ReaderPDFView: View {
     }
 
     private func search() {
+        cancelSearchJump()
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         ocrQuery = text
         ocrSearchEnabled = !text.isEmpty
@@ -1939,15 +1947,56 @@ struct ReaderPDFView: View {
         let range = match.range
         let selection = range.location >= 0 && range.length > 0 && NSMaxRange(range) <= page.numberOfCharacters
             ? page.selection(for: range) : nil
-        navigate(recordingJump: true) {
-            if let selection, let text = selection.string,
-               ReaderSearchText.normalize(text) == ReaderSearchText.normalize(match.match) {
-                pdfView.setCurrentSelection(selection, animate: false)
-                pdfView.go(to: selection)
-            } else {
-                pdfView.go(to: page)
-            }
+        let exactSelection = selection.flatMap { selection in
+            selection.string.map(ReaderSearchText.normalize) == ReaderSearchText.normalize(match.match) ? selection : nil
         }
+        guard let exactSelection else {
+            cancelSearchJump()
+            operationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+            return
+        }
+        revealSearchSelection(exactSelection)
+    }
+
+    private func revealSearchSelection(_ selection: PDFSelection) {
+        let page = selection.pages.first
+        let region = page.flatMap { page in
+            let paper = page.bounds(for: pdfView.displayBox)
+            return selection.selectionsByLine().lazy.map { $0.bounds(for: page).intersection(paper) }.first { !$0.isEmpty }
+        }
+        revealSearchResult(on: page, region: region) {
+            pdfView.setCurrentSelection(selection, animate: false)
+        }
+    }
+
+    private func revealSearchResult(on page: PDFPage?, region: CGRect?, highlight: @escaping () -> Void) {
+        let origin = pendingSearchJump?.origin ?? currentViewport()
+        cancelPendingPageRequest()
+        guard let document, let page, page.document === document, let region,
+              !region.intersection(page.bounds(for: pdfView.displayBox)).isEmpty else {
+            operationError = String(localized: "Could not display the requested PDF page.")
+            return
+        }
+        let index = document.index(for: page)
+        activatePositionPane()
+        pendingSearchJump = SearchJump(origin: origin)
+        pdfView.setCurrentSelection(nil, animate: false)
+        restoreVisiblePage(index, in: document, region: region, from: origin) { location in
+            pendingSearchJump = nil
+            guard let location else { return }
+            highlight()
+            reportJump(location, at: index, in: document)
+        }
+    }
+
+    private struct SearchJump {
+        let origin: ReaderPDFJumpHistory.Viewport?
+    }
+
+    private func cancelSearchJump() {
+        guard pendingSearchJump != nil else { return }
+        pendingSearchJump = nil
+        pdfView.cancelReadingRestore(notify: false)
     }
 
     private func rectangle(from start: CGPoint, to end: CGPoint) -> CGRect {
