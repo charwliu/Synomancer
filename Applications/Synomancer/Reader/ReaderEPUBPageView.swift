@@ -97,13 +97,14 @@ struct ReaderEPUBPageView: View {
             }
     }
 
-    fileprivate func draw(in context: CGContext) {
+    fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
         if table != nil {
             layout.drawTable(onPage: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
         } else {
             context.saveGState()
             if let viewportCrop { context.translateBy(x: -viewportCrop.minX, y: -viewportCrop.minY) }
-            layout.draw(page: index, in: context, selection: selection, highlights: highlights, rubyMatch: rubyMatch)
+            layout.draw(page: index, in: context, selection: selection, highlights: highlights,
+                        rubyMatch: rubyMatch, fillsPaper: fillsPaper)
             context.restoreGState()
         }
     }
@@ -159,8 +160,13 @@ struct ReaderEPUBPageView: View {
 #if os(macOS)
 import AppKit
 
+extension EnvironmentValues {
+    @Entry var readerUsesSharedPaper = false
+}
+
 private struct ReaderEPUBPlatformPage: NSViewRepresentable {
     let page: ReaderEPUBPageView
+    @Environment(\.readerUsesSharedPaper) private var usesSharedPaper
 
     func makeNSView(context: Context) -> Surface {
         Surface(frame: .zero)
@@ -168,6 +174,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         view.page = page
+        view.fillsPaper = !usesSharedPaper || page.table != nil
         view.setAccessibilityElement(page.table == nil)
         view.setAccessibilityRole(.staticText)
         view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
@@ -176,16 +183,17 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
 
     final class Surface: NSView {
         var page: ReaderEPUBPageView?
+        var fillsPaper = true
         private var anchor: Int?
         private var origin: CGPoint?
         private var selecting = false
 
         override var isFlipped: Bool { true }
-        override var isOpaque: Bool { true }
+        override var isOpaque: Bool { fillsPaper }
 
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
-            page?.draw(in: context)
+            page?.draw(in: context, fillsPaper: fillsPaper)
         }
 
         override func mouseDown(with event: NSEvent) {

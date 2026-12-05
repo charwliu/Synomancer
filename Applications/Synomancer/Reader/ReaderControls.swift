@@ -269,6 +269,7 @@ struct ReaderPositionDragInput: NSViewRepresentable {
     let cancel: () -> Void
     let seek: (Double) -> Void
     let step: (Bool) -> Void
+    var click: ((CGFloat) -> Void)? = nil
 
     func makeNSView(context: Context) -> Surface { Surface() }
 
@@ -279,31 +280,50 @@ struct ReaderPositionDragInput: NSViewRepresentable {
     final class Surface: NSView {
         var input: ReaderPositionDragInput?
         private var dragging = false
+        private var pendingClick: CGPoint?
 
         override var acceptsFirstResponder: Bool { true }
 
         override func mouseDown(with event: NSEvent) {
             if window?.firstResponder !== self { window?.makeFirstResponder(self) }
-            dragging = true
-            input?.begin(trackPosition(event))
+            if input?.click != nil { pendingClick = event.locationInWindow }
+            else { startDrag(at: event.locationInWindow) }
         }
 
         override func mouseDragged(with event: NSEvent) {
-            if dragging { input?.update(trackPosition(event)) }
+            beginDragIfMoved(to: event.locationInWindow)
+            if dragging { input?.update(trackPosition(at: event.locationInWindow)) }
         }
 
         override func mouseUp(with event: NSEvent) {
-            guard dragging else { return }
-            dragging = false
-            input?.finish(trackPosition(event))
+            beginDragIfMoved(to: event.locationInWindow)
+            if let origin = pendingClick {
+                pendingClick = nil
+                input?.click?(trackPosition(at: origin))
+            } else if dragging {
+                dragging = false
+                input?.finish(trackPosition(at: event.locationInWindow))
+            }
         }
 
-        private func trackPosition(_ event: NSEvent) -> CGFloat {
-            let point = convert(event.locationInWindow, from: nil)
+        private func beginDragIfMoved(to point: CGPoint) {
+            guard let origin = pendingClick, hypot(point.x - origin.x, point.y - origin.y) >= 4 else { return }
+            pendingClick = nil
+            startDrag(at: origin)
+        }
+
+        private func startDrag(at point: CGPoint) {
+            dragging = true
+            input?.begin(trackPosition(at: point))
+        }
+
+        private func trackPosition(at location: CGPoint) -> CGFloat {
+            let point = convert(location, from: nil)
             return input?.vertical == true ? bounds.maxY - point.y : point.x
         }
 
         override func cancelOperation(_ sender: Any?) {
+            pendingClick = nil
             guard dragging else { return }
             dragging = false
             input?.cancel()
@@ -313,7 +333,7 @@ struct ReaderPositionDragInput: NSViewRepresentable {
             guard let input, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
             else { super.keyDown(with: event); return }
             switch event.keyCode {
-            case 53 where dragging: cancelOperation(nil)
+            case 53 where dragging || pendingClick != nil: cancelOperation(nil)
             case 115: input.seek(0)
             case 119: input.seek(1)
             case 123 where !input.vertical, 124 where !input.vertical: input.step(event.keyCode == 124)

@@ -117,30 +117,33 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        #if os(macOS)
+        .toolbar {
+            if isActive, controls?.hidden != true {
+                ToolbarItem(placement: .principal) {
+                    ReaderWindowToolbarStrip { toolbarItems }
+                }
+            }
+        }
+        #endif
     }
 
     private var readerColumn: some View {
         VStack(spacing: 0) {
+            #if !os(macOS)
             if isActive, controls?.hidden != true { toolbar }
+            #endif
             if let tabBar { tabBar }
             reader().frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
+    #if !os(macOS)
     private var toolbar: some View {
         ScrollView(.horizontal) {
-            HStack(spacing: 12) {
-                if let bookToolbar { bookToolbar }
-                tools()
-                #if os(macOS)
-                if let comparisonMenu { comparisonMenu }
-                #endif
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-            .menuIndicator(.hidden)
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            toolbarItems
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize)
@@ -148,6 +151,20 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier("ReaderToolbar")
+    }
+    #endif
+
+    private var toolbarItems: some View {
+        HStack(spacing: 12) {
+            if let bookToolbar { bookToolbar }
+            tools()
+            #if os(macOS)
+            if let comparisonMenu { comparisonMenu }
+            #endif
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
     }
 
     private var resizeHandle: some View {

@@ -43,7 +43,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
     #if os(macOS)
+    @Environment(\.appearsActive) private var windowAppearsActive
+    @State private var hoveringReadingViewport = false
     @State private var hoveringProgressEdge = false
+    @State private var interactingWithProgress = false
     @State private var readingHeight: CGFloat = 0
     #endif
 
@@ -120,6 +123,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         } tools: {
             readerToolbar
         }
+        #if os(macOS)
+        .modifier(ReaderEbookImmersiveTitlebar(enabled: isTabActive && controls?.hidden == true,
+                                              title: book.title, paper: ebookPaperColors.paper,
+                                              ink: ebookPaperColors.ink, isReady: session.ready,
+                                              hasBookmarksPanel: bookmarkPanel != nil,
+                                              section: $sidebarSection, showingAppearance: $showingAppearance,
+                                              search: toggleSearch, appearanceMenu: { appearanceMenu }))
+        #endif
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             if isTabActive { controls?.toggle() }
         }
@@ -128,13 +139,26 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private var readingContent: some View {
         let isPaginated = appearance.flow == .paginated || session.fixed
-        let hasProgressBar = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
+        let canScrub = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
             && !editingNote && !showingAppearance && isPaginated
-        let position = hasProgressBar ? session.ebookPosition : nil
+        #if os(macOS)
+        let position = isPaginated ? session.ebookPosition : nil
+        let paperColors = ebookPaperColors
+        let footerInk = paperColors.ink
+        let showFooterDetails = windowAppearsActive && (hoveringReadingViewport || interactingWithProgress)
+        #else
+        let position = canScrub ? session.ebookPosition : nil
+        let footerInk: Color? = nil
+        let showFooterDetails = true
+        #endif
         return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance,
                                    pageMode: appearance.flow == .paginated)
+                #if os(macOS)
+                .environment(\.readerUsesSharedPaper, true)
+                #else
                 .environment(\.readerEbookProgressOverlayVisible, position != nil && showsProgressBar)
+                #endif
             if let error = session.error {
                 ContentUnavailableView("Could Not Read Book", systemImage: "book.closed",
                                        description: Text(error))
@@ -151,32 +175,52 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                        turnRight: session.turnFromEdge)
             }
         }
+        #if !os(macOS)
         .overlay(alignment: .bottom) {
             if let position {
-                ReaderEbookProgressBar(position: position, preview: session.previewEbookPosition,
-                                       prepare: session.prepareEbookPreview, seek: session.seekEbookPosition,
-                                       step: { session.navigate($0 ? "next" : "previous") },
-                                       rightToLeft: session.progress?.rightToLeft == true,
-                                       visible: showsProgressBar)
+                progressBar(position, visible: showsProgressBar)
                     .padding(.horizontal, ReaderEbookProgressBar.horizontalPadding)
                     .padding(.bottom, ReaderEbookProgressBar.bottomPadding)
             }
         }
+        #endif
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isPaginated && session.error == nil {
-                ReaderEbookPageFooter(position: session.ebookFooter,
-                                      canGoBack: isTabActive && session.canGoBack,
-                                      canGoForward: isTabActive && session.canGoForward,
-                                      goBack: { session.navigate("back") },
-                                      goForward: { session.navigate("forward") })
+                VStack(spacing: 0) {
+                    ReaderEbookPageFooter(position: session.ebookFooter,
+                                          canGoBack: isTabActive && session.canGoBack,
+                                          canGoForward: isTabActive && session.canGoForward,
+                                          goBack: { session.navigate("back") },
+                                          goForward: { session.navigate("forward") },
+                                          paperInk: footerInk, showsDetails: showFooterDetails)
+                    #if os(macOS)
+                    Group {
+                        if let position {
+                            progressBar(position, visible: hoveringProgressEdge && showFooterDetails,
+                                        acceptsInput: canScrub && windowAppearsActive, showsThumb: showFooterDetails) {
+                                interactingWithProgress = $0
+                            }
+                                .padding(.horizontal, 8)
+                                .foregroundStyle(paperColors.ink)
+                        } else {
+                            Color.clear.frame(height: ReaderEbookProgressBar.stripHeight)
+                        }
+                    }
+                    #endif
+                }
             }
         }
         #if os(macOS)
+        .background(paperColors.paper, ignoresSafeAreaEdges: .vertical)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingHeight = $0 }
         .onContinuousHover { phase in
             switch phase {
-            case .active(let point): hoveringProgressEdge = point.y >= readingHeight - 92
-            case .ended: hoveringProgressEdge = false
+            case .active(let point):
+                hoveringReadingViewport = true
+                hoveringProgressEdge = point.y >= readingHeight - 92
+            case .ended:
+                hoveringReadingViewport = false
+                hoveringProgressEdge = false
             }
         }
         #endif
@@ -189,13 +233,36 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         }
     }
 
-    private var showsProgressBar: Bool {
-        #if os(macOS)
-        return controls?.hidden != true || hoveringProgressEdge
-        #else
-        return controls?.hidden != true
-        #endif
+    #if os(macOS)
+    private var ebookPaperColors: (paper: Color, ink: Color) {
+        if session is ReaderWebSession {
+            if session.fixed { return (Color(nsColor: .textBackgroundColor), Color(nsColor: .textColor)) }
+            switch appearance.theme {
+            case .light: return (.white, Color(white: 0.086))
+            case .paper:
+                return (Color(red: 247 / 255, green: 243 / 255, blue: 235 / 255),
+                        Color(red: 38 / 255, green: 34 / 255, blue: 30 / 255))
+            case .dark:
+                return (Color(red: 25 / 255, green: 26 / 255, blue: 30 / 255), Color(white: 0.933))
+            }
+        }
+        let theme = (session as? ReaderEPUBSession)?.layout?.configuration.appearance.theme ?? appearance.theme
+        return (Color(cgColor: ReaderEPUBTypography.background(theme)),
+                Color(cgColor: ReaderEPUBTypography.foreground(theme)))
     }
+    #endif
+
+    private func progressBar(_ position: ReaderEbookPosition, visible: Bool, acceptsInput: Bool = true,
+                             showsThumb: Bool = true, onInteractionChange: @escaping (Bool) -> Void = { _ in }) -> ReaderEbookProgressBar {
+        ReaderEbookProgressBar(position: position, preview: session.previewEbookPosition,
+                               prepare: session.prepareEbookPreview, seek: session.seekEbookPosition,
+                               step: { session.navigate($0 ? "next" : "previous") },
+                               rightToLeft: session.progress?.rightToLeft == true,
+                               visible: visible, acceptsInput: acceptsInput,
+                               showsThumb: showsThumb, onInteractionChange: onInteractionChange)
+    }
+
+    private var showsProgressBar: Bool { controls?.hidden != true }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
         guard isTabActive else { throw ReaderAIBookSearch.Failure.unavailable }
@@ -209,10 +276,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             sidebarSection = sidebarSection == .ai ? nil : .ai
         }
         .disabled(!session.ready)
-        Button("Search in Book", systemImage: "magnifyingglass") {
-            if sidebarSection == .search { sidebarSection = nil }
-            else { showSearch() }
-        }
+        Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
             .disabled(!session.ready)
         Menu("Highlights and Notes", systemImage: "highlighter") {
             Button("Copy Selection", systemImage: "document.on.document") { copySelection() }
@@ -247,11 +311,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         readingMenu
         Button("Appearance", systemImage: "textformat.size") { showingAppearance.toggle() }
             .disabled(!session.ready)
-            .popover(isPresented: $showingAppearance) {
-                ReaderWebAppearanceView(appearance: $appearance, fixed: session.fixed,
-                                        showsFixedSpreads: session.supportsFixedSpreads,
-                                        resetMagnification: session.resetMagnification)
-            }
+            .popover(isPresented: $showingAppearance) { appearanceMenu }
         Menu("Jump History", systemImage: "arrow.turn.up.left") {
             Button("Go Back", systemImage: "arrow.left") { session.navigate("back") }
                 .disabled(!session.canGoBack)
@@ -259,6 +319,17 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 .disabled(!session.canGoForward)
         }
         .disabled(!session.canGoBack && !session.canGoForward)
+    }
+
+    private var appearanceMenu: some View {
+        ReaderWebAppearanceView(appearance: $appearance, fixed: session.fixed,
+                                showsFixedSpreads: session.supportsFixedSpreads,
+                                resetMagnification: session.resetMagnification)
+    }
+
+    private func toggleSearch() {
+        if sidebarSection == .search { sidebarSection = nil }
+        else { showSearch() }
     }
 
     private var bookContentWithNavigation: some View {
@@ -285,6 +356,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             handledNoteCitation = request.id
             request.finish(opened)
         }
+        #if os(macOS)
+        .onChange(of: controls?.hidden) { _, _ in showingAppearance = false }
+        #endif
         .onChange(of: appearance) { _, settings in
             if session.ready { session.applyAppearance(settings) }
         }

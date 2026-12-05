@@ -40,6 +40,7 @@ struct SynomancerApp: App {
         }
         .defaultSize(width: 940, height: 690)
         .defaultLaunchBehavior(.presented)
+        .windowToolbarStyle(.unified)
         .handlesExternalEvents(matching: ["*"])
         .commands {
             Menus()

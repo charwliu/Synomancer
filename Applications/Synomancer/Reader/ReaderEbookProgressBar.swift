@@ -10,6 +10,9 @@ extension EnvironmentValues {
 struct ReaderEbookProgressBar: View {
     static let horizontalPadding: CGFloat = 40
     static let bottomPadding: CGFloat = 8
+    #if os(macOS)
+    static let stripHeight: CGFloat = 16
+    #endif
     private static let height: CGFloat = 47
 
     static func contains(_ point: CGPoint, in viewport: CGRect) -> Bool {
@@ -25,68 +28,123 @@ struct ReaderEbookProgressBar: View {
     let step: (Bool) -> Void
     let rightToLeft: Bool
     let visible: Bool
+    var acceptsInput = true
+    var showsThumb = true
+    var onInteractionChange: (Bool) -> Void = { _ in }
 
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focused: Bool
     @GestureState private var tracking = false
     @State private var draft: Double?
     @State private var cancelled = false
+    #if os(macOS)
+    @State private var keyboardActivity: ContinuousClock.Instant?
+    #endif
 
+    #if os(macOS)
+    private let inset: CGFloat = 12
+    #else
     private let inset: CGFloat = 10
+    #endif
     private var displayedPosition: ReaderEbookPosition { draft.flatMap(preview) ?? position }
     private var displayedFraction: Double {
         min(1, max(0, draft ?? position.fraction))
     }
-    private var presented: Bool { visible || draft != nil }
+    private var expanded: Bool {
+        #if os(macOS)
+        acceptsInput && (visible || draft != nil || keyboardActivity != nil)
+        #else
+        visible || draft != nil
+        #endif
+    }
+
+    private var presented: Bool {
+        #if os(macOS)
+        showsThumb || expanded
+        #else
+        expanded
+        #endif
+    }
+
+    private var canFocus: Bool {
+        #if os(macOS)
+        acceptsInput
+        #else
+        presented && acceptsInput
+        #endif
+    }
 
     var body: some View {
+        surface
+            #if !os(macOS)
+            .opacity(presented ? 1 : 0)
+            #endif
+            .allowsHitTesting(canFocus)
+            .focusable(canFocus)
+            .focused($focused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .escape], phases: [.down]) { press in
+                guard canFocus, press.modifiers.isEmpty else { return .ignored }
+                switch press.key {
+                case .escape:
+                    guard draft != nil else { return .ignored }
+                    cancel()
+                case .home: seekFromKeyboard(0)
+                case .end: seekFromKeyboard(1)
+                default: stepFromKeyboard((press.key == .rightArrow) != rightToLeft)
+                }
+                return .handled
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Reading progress")
+            .accessibilityIdentifier("ReaderEbookProgress")
+            .accessibilityValue(accessibilityValue)
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: stepFromKeyboard(true)
+                case .decrement: stepFromKeyboard(false)
+                @unknown default: break
+                }
+            }
+            .accessibilityHidden(!canFocus)
+            .accessibilityRespondsToUserInteraction(acceptsInput)
+            .onChange(of: tracking) { _, active in
+                if !active { draft = nil; cancelled = false }
+            }
+            .onChange(of: draft) { _, value in prepare(value) }
+            .onDisappear { prepare(nil) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { cancel() }
+            }
+            #if os(macOS)
+            .onChange(of: focused) { _, focused in
+                if focused { keyboardActivity = .now }
+            }
+            .onChange(of: acceptsInput) { _, active in
+                if !active { cancel(); keyboardActivity = nil }
+            }
+            .onChange(of: draft != nil || keyboardActivity != nil, initial: true) { _, active in
+                onInteractionChange(active)
+            }
+            .onDisappear { onInteractionChange(false) }
+            .task(id: keyboardActivity) {
+                guard let activity = keyboardActivity else { return }
+                do { try await Task.sleep(for: .milliseconds(900)) } catch { return }
+                if keyboardActivity == activity { keyboardActivity = nil }
+            }
+            #endif
+    }
+
+    private var surface: some View {
+        #if os(macOS)
+        track.frame(height: Self.stripHeight)
+        #else
         VStack(spacing: 2) {
             Text(position.description)
                 .font(.caption)
                 .lineLimit(1)
                 .padding(.horizontal, 10)
-            GeometryReader { geometry in
-                let width = max(1, geometry.size.width - inset * 2)
-                let distance = width * displayedFraction
-                let thumb = rightToLeft ? width - distance : distance
-                ZStack(alignment: .leading) {
-                    Capsule().fill(.secondary.opacity(0.25)).frame(width: width, height: 4)
-                    Capsule().fill(Color.accentColor)
-                        .frame(width: distance, height: 4)
-                        .offset(x: rightToLeft ? width - distance : 0)
-                    Circle().fill(Color.accentColor)
-                        .frame(width: 12, height: 12)
-                        .offset(x: thumb - 6)
-                }
-                .padding(.horizontal, inset)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
-                #if os(macOS)
-                .overlay {
-                    ReaderPositionDragInput(vertical: false,
-                                            begin: { cancelled = false; draft = fraction(at: $0, width: width) },
-                                            update: { if !cancelled { draft = fraction(at: $0, width: width) } },
-                                            finish: { completeDrag(at: $0, width: width) },
-                                            cancel: cancel, seek: seek, step: { step($0 != rightToLeft) })
-                }
-                #else
-                .gesture(drag(width: width))
-                #endif
-                .overlay(alignment: .topLeading) {
-                    if draft != nil {
-                        let panelWidth = min(300, max(1, geometry.size.width - inset * 2))
-                        let left = max(inset, min(geometry.size.width - inset - panelWidth,
-                                                  inset + thumb - panelWidth / 2))
-                        previewPanel
-                            .frame(width: panelWidth)
-                            .offset(x: left, y: -59)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-                }
-            }
-            .frame(height: 23)
-            .environment(\.layoutDirection, .leftToRight)
+            track.frame(height: 23)
         }
         .padding(.top, 6)
         .padding(.horizontal, 8)
@@ -97,42 +155,83 @@ struct ReaderEbookProgressBar: View {
                 .strokeBorder(focused || draft != nil ? Color.accentColor : Color.secondary.opacity(0.2))
                 .allowsHitTesting(false)
         }
-        .focusable(presented)
-        .focused($focused)
-        .focusEffectDisabled()
-        .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .escape], phases: [.down]) { press in
-            guard presented, press.modifiers.isEmpty else { return .ignored }
-            switch press.key {
-            case .escape:
-                guard draft != nil else { return .ignored }
-                cancel()
-            case .home: seek(0)
-            case .end: seek(1)
-            default: step((press.key == .rightArrow) != rightToLeft)
+        #endif
+    }
+
+    private var track: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width - inset * 2)
+            let distance = width * displayedFraction
+            let thumb = rightToLeft ? width - distance : distance
+            ZStack(alignment: .leading) {
+                #if os(macOS)
+                Capsule().fill(.foreground.opacity(0.16))
+                    .frame(width: width, height: 4)
+                    .opacity(expanded ? 1 : 0)
+                Capsule().fill(.foreground.opacity(0.55))
+                    .frame(width: inset * 2, height: 8)
+                    .offset(x: thumb - inset)
+                    .opacity(presented ? 1 : 0)
+                #else
+                Capsule().fill(.secondary.opacity(0.25)).frame(width: width, height: 4)
+                Capsule().fill(Color.accentColor)
+                    .frame(width: distance, height: 4)
+                    .offset(x: rightToLeft ? width - distance : 0)
+                Circle().fill(Color.accentColor)
+                    .frame(width: 12, height: 12)
+                    .offset(x: thumb - 6)
+                #endif
             }
-            return .handled
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Reading progress")
-        .accessibilityValue(accessibilityValue)
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: step(true)
-            case .decrement: step(false)
-            @unknown default: break
+            .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            #if os(macOS)
+            .overlay {
+                ReaderPositionDragInput(vertical: false,
+                                        begin: { cancelled = false; draft = fraction(at: $0, width: width) },
+                                        update: { if !cancelled { draft = fraction(at: $0, width: width) } },
+                                        finish: { completeDrag(at: $0, width: width) },
+                                        cancel: cancel, seek: seekFromKeyboard, step: { stepFromKeyboard($0 != rightToLeft) },
+                                        click: { clickTrack(at: $0, thumb: thumb...(thumb + inset * 2)) })
+            }
+            #else
+            .gesture(drag(width: width))
+            #endif
+            .overlay(alignment: .topLeading) {
+                if draft != nil {
+                    let panelWidth = min(300, max(1, geometry.size.width - inset * 2))
+                    let left = max(inset, min(geometry.size.width - inset - panelWidth,
+                                              inset + thumb - panelWidth / 2))
+                    previewPanel
+                        .frame(width: panelWidth)
+                        .offset(x: left, y: -59)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
         }
-        .opacity(presented ? 1 : 0)
-        .allowsHitTesting(presented)
-        .accessibilityHidden(!presented)
-        .onChange(of: tracking) { _, active in
-            if !active { draft = nil; cancelled = false }
-        }
-        .onChange(of: draft) { _, value in prepare(value) }
-        .onDisappear { prepare(nil) }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { cancel() }
-        }
+        .environment(\.layoutDirection, .leftToRight)
+    }
+
+    #if os(macOS)
+    private func clickTrack(at x: CGFloat, thumb: ClosedRange<CGFloat>) {
+        guard acceptsInput, !thumb.contains(x) else { return }
+        step((x > thumb.upperBound) != rightToLeft)
+    }
+    #endif
+
+    private func seekFromKeyboard(_ fraction: Double) {
+        #if os(macOS)
+        keyboardActivity = .now
+        #endif
+        seek(fraction)
+    }
+
+    private func stepFromKeyboard(_ forward: Bool) {
+        #if os(macOS)
+        keyboardActivity = .now
+        #endif
+        step(forward)
     }
 
     private var accessibilityValue: Text {
@@ -156,6 +255,7 @@ struct ReaderEbookProgressBar: View {
         .padding(.horizontal, 9)
         .padding(.vertical, 7)
         .frame(maxWidth: .infinity)
+        .foregroundStyle(Color.primary)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))
         .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.secondary.opacity(0.25)) }
     }

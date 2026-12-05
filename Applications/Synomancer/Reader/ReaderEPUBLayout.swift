@@ -773,15 +773,17 @@ final class ReaderEPUBLayout {
 
     /// The caller provides a context whose origin is the top left and whose y axis points down.
     func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil, highlights: [Highlight] = [],
-              rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) {
+              rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil, fillsPaper: Bool = true) {
         guard pages.indices.contains(index) else { return }
         let page = pages[index]
         context.saveGState()
         defer { context.restoreGState() }
         let sheet = CGRect(origin: .zero, size: page.size)
         context.clip(to: sheet)
-        context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
-        context.fill(sheet)
+        if fillsPaper {
+            context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
+            context.fill(sheet)
+        }
         if let table = page.table {
             context.clip(to: table.frame)
             context.translateBy(x: table.frame.minX, y: table.frame.minY)

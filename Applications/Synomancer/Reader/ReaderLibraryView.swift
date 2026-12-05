@@ -103,6 +103,9 @@ struct ReaderLibraryView: View {
     @State private var snapshotRequest = UUID()
     @State private var readingTabs = ReaderTabs()
     @State private var controls = ReaderControls()
+    #if os(macOS)
+    @State private var windowWidth: CGFloat = 0
+    #endif
     @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var noteDrafts = ReaderNoteDrafts()
@@ -176,6 +179,12 @@ struct ReaderLibraryView: View {
     }
 
     private var isImmersive: Bool { controls.hidden && selection != .library }
+
+    #if os(macOS)
+    private var hasEbookTitlebar: Bool {
+        readingTabs.books.contains { selection == .book($0.id) && $0.format != .pdf }
+    }
+    #endif
 
     private var tabBar: ReaderTabBar? {
         guard !isImmersive, snapshotRevision == cloud.libraryRevision, !readingTabs.books.isEmpty else { return nil }
@@ -251,7 +260,10 @@ struct ReaderLibraryView: View {
         .environment(\.openReaderNotePassage, openNotePassage)
         .environment(\.readerControls, controls)
         #if os(macOS)
-        .toolbarVisibility(selection == .library ? .automatic : .hidden, for: .windowToolbar)
+        .environment(\.readerWindowWidth, windowWidth)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+        .toolbarVisibility(!isImmersive || hasEbookTitlebar ? .automatic : .hidden, for: .windowToolbar)
+        .modifier(ReaderWindowTitleStyle(replacesTitle: selection != .library, transparent: hasEbookTitlebar && isImmersive))
         .onExitCommand { controls.show() }
         #else
         .statusBarHidden(isImmersive)

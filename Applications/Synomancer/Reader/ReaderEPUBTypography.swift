@@ -600,7 +600,7 @@ struct ReaderEPUBTypography {
         }
     }
 
-    private static func foreground(_ theme: ReaderWebAppearance.Theme) -> CGColor {
+    static func foreground(_ theme: ReaderWebAppearance.Theme) -> CGColor {
         CGColor(gray: theme == .dark ? 0.93 : 0.10, alpha: 1)
     }
 
