@@ -474,9 +474,17 @@ final class ReaderEPUBLayout {
         exposed(readingAnchorRects(at: offset, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
     }
 
+    func hasReadingAnchor(at offset: Int, onPage index: Int) -> Bool {
+        !readingAnchorRects(at: offset, onPage: index).isEmpty
+    }
+
     func searchTargetVisibility(_ target: ReaderEPUBChapter.SearchTarget, onPage index: Int, in visible: CGRect,
                                 tableOffset: CGFloat? = nil) -> Bool? {
         exposed(searchTargetRects(target, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
+    }
+
+    func hasSearchTarget(_ target: ReaderEPUBChapter.SearchTarget, onPage index: Int) -> Bool {
+        !searchTargetRects(target, onPage: index).isEmpty
     }
 
     private func searchTargetRects(_ target: ReaderEPUBChapter.SearchTarget, onPage index: Int) -> [CGRect] {

@@ -6239,6 +6239,8 @@ struct ReaderLibraryTests {
             let offset = layout.tableScrollOffset(for: second.lowerBound, onPage: secondPage)!
             precondition(offset > 0 && (offset..<offset + page.frame.width).contains(hitPoint.x))
             let viewport = CGRect(origin: .zero, size: size)
+            precondition(layout.hasReadingAnchor(at: second.lowerBound, onPage: secondPage))
+            precondition(!layout.hasReadingAnchor(at: second.lowerBound, onPage: firstPage))
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport) != true)
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: 0) != true)
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: offset) == true)
@@ -6247,6 +6249,8 @@ struct ReaderLibraryTests {
             precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: 0) == false)
             precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: offset) == true)
             precondition(layout.searchTargetVisibility(.body(second), onPage: firstPage, in: viewport, tableOffset: offset) == nil)
+            precondition(layout.hasSearchTarget(.body(second), onPage: secondPage))
+            precondition(!layout.hasSearchTarget(.body(second), onPage: firstPage))
             let item = page.fragment.cells.first { $0.source.id == "second" }!
             precondition(layout.tableCellText(item) == "Remarks, Batch A, 42")
             let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
