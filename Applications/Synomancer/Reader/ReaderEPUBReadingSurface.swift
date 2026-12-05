@@ -40,6 +40,9 @@ struct ReaderEPUBReadingSurface: View {
     @State private var scrollSettling: Task<Void, Never>?
     @State private var pan = ScrollPosition()
     @State private var fixedVisible = CGRect.zero
+    @State private var fixedScrollPhase: ScrollPhase = .idle
+    @State private var fixedPanOrigin: (presentation: UUID, offset: CGPoint)?
+    @State private var fixedScrollSettling: Task<Void, Never>?
     @State private var userScrolling = false
     @State private var expandedFormula: ReaderEPUBFormulaDetail?
     @State private var showingTranslation = false
@@ -1017,13 +1020,53 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
+            clearFixedPan()
             if let offset = session.fixedPanOffset() { pan.scrollTo(point: offset) }
         }
-        .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { _, visible in fixedVisible = visible }
-        .onScrollPhaseChange { old, phase in
-            if phase == .idle, old == .interacting || old == .decelerating, acceptsArrows {
-                session.imagePanned(in: fixedVisible)
+        .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { old, visible in
+            fixedVisible = visible
+            // A wheel or scrollbar may move this viewport without a scroll phase.
+            guard acceptsArrows, magnification == nil, pan.isPositionedByUser, fixedScrollPhase == .idle,
+                  old.size == visible.size, old.origin != visible.origin else { return }
+            if fixedPanOrigin == nil { fixedPanOrigin = (session.presentation, old.origin) }
+            fixedScrollSettling?.cancel()
+            fixedScrollSettling = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(160)) }
+                catch { return }
+                finishFixedPan(in: fixedVisible)
             }
+        }
+        .onScrollPhaseChange { old, phase, context in
+            fixedScrollPhase = phase
+            switch phase {
+            case .tracking, .interacting:
+                fixedScrollSettling?.cancel()
+                if fixedPanOrigin == nil, acceptsArrows, magnification == nil {
+                    fixedPanOrigin = (session.presentation, context.geometry.visibleRect.origin)
+                }
+            case .idle:
+                if old == .interacting || old == .decelerating {
+                    finishFixedPan(in: context.geometry.visibleRect)
+                } else {
+                    clearFixedPan()
+                }
+            case .decelerating:
+                break
+            case .animating:
+                clearFixedPan()
+            @unknown default:
+                clearFixedPan()
+            }
+        }
+        .onDisappear {
+            clearFixedPan()
+            fixedScrollPhase = .idle
+        }
+        .onChange(of: acceptsArrows) { _, active in
+            if !active { clearFixedPan() }
+        }
+        .onChange(of: magnification != nil) { _, magnifying in
+            if magnifying { clearFixedPan() }
         }
         .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
         .simultaneousGesture(MagnifyGesture().updating($magnification) { value, state, _ in
@@ -1033,6 +1076,20 @@ struct ReaderEPUBReadingSurface: View {
             let target = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
             session.magnifyFixedPage(by: value.magnification, at: target, in: fixedVisible)
         })
+    }
+
+    private func clearFixedPan() {
+        fixedScrollSettling?.cancel()
+        fixedScrollSettling = nil
+        fixedPanOrigin = nil
+    }
+
+    private func finishFixedPan(in visible: CGRect) {
+        defer { clearFixedPan() }
+        guard acceptsArrows, magnification == nil, let origin = fixedPanOrigin,
+              origin.presentation == session.presentation,
+              hypot(visible.minX - origin.offset.x, visible.minY - origin.offset.y) >= 0.5 else { return }
+        session.imagePanned(in: visible)
     }
 
     #if os(iOS)

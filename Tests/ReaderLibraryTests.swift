@@ -6650,11 +6650,26 @@ struct ReaderLibraryTests {
                 precondition(CGRect(origin: pan, size: landscape).contains(marker))
             }
             if zoom == .fitPage { precondition(canvas.page(at: CGPoint(x: 4, y: 4)) == nil) }
+            if canvas.canvas.width >= landscape.width * 1.5 {
+                for (preferred, expected, margin) in [(1, 2, 0.25), (2, 1, 0.75)] {
+                    let offset = right.minX - landscape.width * margin
+                    let visible = CGRect(origin: CGPoint(x: offset, y: 0), size: landscape)
+                    precondition(visible.intersects(left) && visible.intersects(right))
+                    let focus = canvas.focus(in: visible, preferredSection: preferred)!
+                    precondition(focus.section == expected)
+                    let active = canvas.rect(for: expected)!
+                    let x = active.minX + active.width * focus.point.x
+                    let y = active.minY + active.height * focus.point.y
+                    precondition(hypot(x - visible.midX, y - visible.midY) <= 0.5)
+                }
+            }
         }
         let synthetic = ReaderEPUBSpread.plan([.init(section: 1), .init(section: 2)], rightToLeft: false)[1]!
         let gutter = ReaderEPUBSpreadGeometry(spread: synthetic, dimensions: [1: .init(width: 1000, height: 1600),
                                                      2: .init(width: 1000, height: 1500)], viewport: landscape, zoom: .fitPage)!
         precondition(gutter.page(at: CGPoint(x: gutter.rect(for: 1)!.maxX + 6, y: gutter.rect(for: 2)!.midY)) == nil)
+        precondition(gutter.focus(in: .zero, preferredSection: 2) == nil)
+        precondition(gutter.focus(in: CGRect(origin: .zero, size: landscape), preferredSection: 2)?.section == 2)
         let location = ReaderLocation(resource: "right.xhtml", spineID: book.spine[2].fixedLocationID,
                                       selectorVersion: 1, publicationRevision: "fixture", pagePoint: focus)
         let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(location))

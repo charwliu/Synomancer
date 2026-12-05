@@ -109,6 +109,8 @@ struct ReaderEPUBSpreadGeometry {
     }
 
     func focus(in visible: CGRect, preferredSection: Int) -> (section: Int, point: ReaderPagePoint)? {
+        guard !visible.isEmpty else { return nil }
+        if let center = page(at: CGPoint(x: visible.midX, y: visible.midY)) { return center }
         let sections = [preferredSection] + slots.map(\.section).filter { $0 != preferredSection }
         for section in sections {
             guard let rect = rect(for: section) else { continue }

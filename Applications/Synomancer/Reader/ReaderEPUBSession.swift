@@ -276,7 +276,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         rebuild()
     }
 
-    private func rebuild(reading: Bool = false) {
+    private func rebuild() {
         guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
         companionTask?.cancel()
         do {
@@ -290,7 +290,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 didRestorePosition = nil
                 if !readOnly { Task { await reloadMarks() } }
             }
-            publish(reading: reading)
+            publish(reading: false)
             if spread == nil { loadCompanionIfNeeded(plan, for: address.section, package: package) }
         } catch {
             self.error = error.localizedDescription
@@ -1192,7 +1192,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func imagePanned(in visible: CGRect) {
-        guard let (page, point) = visiblePage(in: visible), activate(page) else { return }
+        guard fixed, let (page, point) = visiblePage(in: visible), activate(page) else { return }
+        zoomFocus = nil
         updateFixedPagePoint(point)
         publish(reading: true)
     }
@@ -1232,7 +1233,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let (page, point) = direct ?? visiblePage(in: visible), activate(page) { updateFixedPagePoint(point) }
         fixedMagnification = magnification
         zoomFocus = direct == nil ? nil : target
-        rebuild(reading: true)
+        rebuild()
     }
 
     private func updateFixedPagePoint(_ point: ReaderPagePoint) {
