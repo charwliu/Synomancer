@@ -158,6 +158,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var pendingRestoration:
         (address: Address, opening: Bool, text: TextDestination?, finish: (Bool) -> Void)?
     @ObservationIgnored private var pageExposure: (presentation: UUID, visible: CGRect, tableOffset: CGFloat?)?
+    struct NarrationPage {
+        let layout: ReaderEPUBLayout
+        let index: Int
+        let visible: CGRect
+        let tableOffset: CGFloat?
+    }
+    @ObservationIgnored private var narrationViewport: (presentation: UUID, pages: [NarrationPage])?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var progressPagination: (id: UUID, configuration: ReaderEPUBLayout.Configuration,
@@ -336,6 +343,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func deactivate() {
         pageExposure = nil
+        narrationViewport = nil
         cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
         citedRanges.removeAll()
         clearSelection()
@@ -365,6 +373,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         ready = false
         exactOpeningPosition = false
         pageExposure = nil
+        narrationViewport = nil
         updateLocation = nil
         didRestorePosition = nil
         openExternal = nil
@@ -1318,6 +1327,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         confirmPositionRestoration()
     }
 
+    func showNarrationViewport(_ pages: [NarrationPage], for presentation: UUID) {
+        guard self.presentation == presentation else { return }
+        narrationViewport = (presentation, pages.sorted {
+            ($0.layout.chapter.spineIndex, $0.index) < ($1.layout.chapter.spineIndex, $1.index)
+        })
+    }
+
     func cancelPositionRestoration() {
         restorationID = UUID()
         let restore = pendingRestoration
@@ -1662,19 +1678,26 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func readAloud(selection: String? = nil) {
-        guard let chapter, let address, selectionDrag == nil else { return }
-        let bounds = selectionBounds
-        let end: SpeechReadingStream.Position?
-        if let selection {
-            guard selectedLocation?.selector == selection, let bounds else { return }
-            end = .init(section: bounds.end.section, offset: bounds.end.offset)
-        } else {
-            end = nil
+        guard let chapter, ready, selectionDrag == nil else { return }
+        if let bounds = selectionBounds {
+            guard selection == nil || selectedLocation?.selector == selection else { return }
+            let start = SpeechReadingStream.Position(section: bounds.start.section, offset: bounds.start.offset)
+            let end = selection.map { _ in SpeechReadingStream.Position(section: bounds.end.section, offset: bounds.end.offset) }
+            startNarration(from: start, to: end, in: chapter)
+            return
         }
-        let visibleStart = layout?.logicalRange(onPage: pageIndex)?.lowerBound ?? address.offset
-        let start = SpeechReadingStream.Position(section: bounds?.start.section ?? address.section,
-                                                 offset: bounds?.start.offset ?? visibleStart)
-        startNarration(from: start, to: end, in: chapter)
+        guard selection == nil else { return }
+        if let viewport = narrationViewport, viewport.presentation == presentation {
+            for page in viewport.pages {
+                if let offset = page.layout.firstVisibleNarrationOffset(onPage: page.index, in: page.visible,
+                                                                       tableOffset: page.tableOffset) {
+                    let chapter = page.layout.chapter
+                    startNarration(from: .init(section: chapter.spineIndex, offset: offset), to: nil, in: chapter)
+                    return
+                }
+            }
+        }
+        speechError = String(localized: "There is no readable text at this position.")
     }
 
     func readAloudFromContext(at offset: Int, on page: ReaderEPUBLayout) {

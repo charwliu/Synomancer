@@ -148,6 +148,8 @@ Mac 和 iPad 在 PDF、EPUB、MOBI、AZW3 正文及笔记 Markdown 预览中提�
 
 启动时固定内容修订、命令、起点和排他终点。选区按原文阅读顺序取较早和较晚的边界，单字选区只读一个完整字素。「从这里朗读」通过朗读菜单启动时，已有选区取其起点，无选区取当前视口起点。命中正文末字仍读该字，在正文结束边界或空笔记启动且没有后续可读内容时提示并保持空闲。开始后，翻页、调整选区或笔记换行重排只更新界面。朗读沿启动时的修订继续，后续编辑在下一次启动时生效。
 
+原生电子书的朗读菜单按当前视口中的字形定位。连续滚动经过章界时，跳过仅露出页边距的上一章。固定页平移及宽表横滚后，从实际可见的字素开始，跳过重复表头。排版变化后只采用新视口的测量结果。启动朗读本身不改变续读位置。
+
 ## 3. 应用结构与渲染
 
 在现有 SwiftUI 应用中增加 macOS 与 iPadOS 的书库和阅读入口。两端共享导入验证、文件仓库、位置模型、索引、PDF 编辑事务和同步协议。渲染视图分别通过 `NSViewRepresentable` 与 `UIViewRepresentable` 接入 SwiftUI，文件选择、分享、笔迹采集和窗口命令留在各平台。阅读数据和全文索引使用独立的 SQLite 事务型存储。现有聊天及补全使用 SwiftData。现有 target 已包含 iPad，实施时补上阅读入口、云端签名配置和双平台构建验证。 [应用场景](../Applications/Synomancer/SynomancerApp.swift) · [Mac 菜单](../Applications/Synomancer/UI/macOS/Menus.swift) · [Xcode 配置](../Synomancer.xcodeproj/project.pbxproj) · [现有数据服务](../Applications/Synomancer/Services/DataService/SwiftDataService.swift)

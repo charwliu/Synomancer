@@ -116,6 +116,7 @@ struct ReaderEPUBReadingSurface: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
             session.setViewport(size)
+            reportNarrationViewport()
         }
         #if os(iOS)
         .simultaneousGesture(spineSelectionGesture, including: acceptsArrows && session.supportsSpineSelection ? .all : .none)
@@ -171,6 +172,7 @@ struct ReaderEPUBReadingSurface: View {
         .onChange(of: acceptsArrows) { _, active in
             if active { reportReadingViewport() }
             else {
+                session.showNarrationViewport([], for: session.presentation)
                 showingTranslation = false
                 suspendContinuousScroll(recording: false)
             }
@@ -299,6 +301,7 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func reportReadingViewport() {
+        reportNarrationViewport()
         guard acceptsArrows || session.readOnly, magnification == nil, !userScrolling, let layout = session.layout else { return }
         let address = pageAddress(in: layout, index: session.pageIndex)
         guard let frame = pageFrames[address] else { return }
@@ -308,6 +311,35 @@ struct ReaderEPUBReadingSurface: View {
         }
         let tableOffset = pageFrames[address.table].map { -$0.minX }
         session.showReadingViewport(visible, tableOffset: tableOffset, for: address.presentation)
+    }
+
+    private func reportNarrationViewport() {
+        guard acceptsArrows, let layout = session.layout else { return }
+        let presentation = session.presentation
+        let mode: ReaderEPUBWritingMode?
+        let layouts: [ReaderEPUBLayout]
+        if session.fixed && (pageMode || session.continuousWritingMode == nil) {
+            mode = nil
+            layouts = session.fixedSpread.map { Array($0.layouts.values) } ?? [layout]
+        } else if pageMode {
+            mode = nil
+            layouts = [layout]
+        } else {
+            mode = session.continuousWritingMode ?? layout.writingMode
+            layouts = session.continuousLayouts.isEmpty ? [layout] : session.continuousLayouts
+        }
+        let active = Dictionary(uniqueKeysWithValues: layouts.map { (ObjectIdentifier($0), $0) })
+        let pages = pageFrames.compactMap { key, frame -> ReaderEPUBSession.NarrationPage? in
+            guard !key.tableContent, key.presentation == presentation, let page = active[key.layout],
+                  page.pages.indices.contains(key.page) else { return nil }
+            let viewport = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
+            let content = mode.map { page.continuousFrame(onPage: key.page, mode: $0) }
+                ?? CGRect(origin: .zero, size: page.pages[key.page].size)
+            let visible = viewport.intersection(content)
+            guard !visible.isEmpty else { return nil }
+            return .init(layout: page, index: key.page, visible: visible, tableOffset: pageFrames[key.table].map { -$0.minX })
+        }
+        session.showNarrationViewport(pages, for: presentation)
     }
 
     private func translateSelection() {

@@ -35,10 +35,12 @@ struct ReaderEPUBReadingSurface: View {
 @MainActor
 final class SpeechSynthesizer {
     static let shared = SpeechSynthesizer()
+    var onRead: ((SpeechReadingStream, UUID) -> Void)?
 
     func read(_ stream: SpeechReadingStream, for owner: UUID,
               onEmpty: @escaping () -> Void, onInterrupted: @escaping () -> Void) throws {
-        preconditionFailure("The native navigation tests do not start speech")
+        guard let onRead else { preconditionFailure("Unexpected narration request") }
+        onRead(stream, owner)
     }
 
     func stopReading(for owner: UUID) {}
@@ -5873,7 +5875,58 @@ struct ReaderLibraryTests {
         let hit = layout.sourceCharacter(at: CGPoint(x: bankRect.maxX - 1, y: bankRect.midY), onPage: 0)!
         let fromHit = try await rest.segment(after: .init(section: 1, offset: hit.lowerBound))
         precondition(fromHit?.text == "岸。")
+        try await checkNarrationViewport(file: url, root: root)
         print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
+    }
+
+    @MainActor
+    private static func checkNarrationViewport(file: URL, root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Narration Viewport Library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        let initialSize = CGSize(width: 420, height: 360)
+        var positions = 0
+        session.setViewport(initialSize)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(flow: .scrolled, columns: .single),
+                           location: { _, _, reading in if reading { positions += 1 } }, restored: nil, external: { _ in })
+        defer { session.stop() }
+        session.setContinuousScrollActive(true)
+        for _ in 0..<200 where !session.continuousLayouts.contains(where: { $0.chapter.spineIndex == 1 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard let first = session.layout, let second = session.continuousLayouts.first(where: { $0.chapter.spineIndex == 1 }) else {
+            preconditionFailure("Both chapters must be mounted before measuring narration")
+        }
+        let anchor = (second.chapter.text.string as NSString).range(of: "岸")
+        let char = second.selectionRects(for: anchor.location..<NSMaxRange(anchor), onPage: 0).first!
+        let clipped = char.insetBy(dx: char.width * 0.22, dy: char.height * 0.22)
+        let visible = ReaderEPUBSession.NarrationPage(layout: second, index: 0, visible: clipped, tableOffset: nil)
+        let margin = ReaderEPUBSession.NarrationPage(layout: first, index: 0,
+                                                    visible: CGRect(x: 0, y: 0, width: 2, height: 2), tableOffset: nil)
+        let presentation = session.presentation
+        var streams: [SpeechReadingStream] = []
+        SpeechSynthesizer.shared.onRead = { stream, owner in
+            precondition(owner == session.speechID)
+            streams.append(stream)
+        }
+        defer { SpeechSynthesizer.shared.onRead = nil }
+
+        // Keep the old chapter active while the visible portion has reached the following chapter.
+        session.showNarrationViewport([visible, margin], for: presentation)
+        session.readAloud()
+        precondition(streams.count == 1 && session.layout === first && positions == 0)
+        let stream = streams[0]
+        precondition(stream.position == .init(section: 1, offset: anchor.location))
+        let narration = try await stream.load(stream.position)
+        precondition(narration?.text == "岸。")
+
+        session.setViewport(CGSize(width: 400, height: 380))
+        precondition(session.presentation != presentation)
+        session.showNarrationViewport([visible], for: presentation)
+        session.readAloud()
+        precondition(streams.count == 1 && session.speechError != nil && positions == 0)
+        print("Native ebook narration used the first visible grapheme during a chapter crossing and rejected the old viewport")
     }
 
     @MainActor
@@ -8260,6 +8313,11 @@ struct ReaderLibraryTests {
             precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: 0) == false)
             precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: offset) == true)
             precondition(layout.searchTargetVisibility(.body(second), onPage: firstPage, in: viewport, tableOffset: offset) == nil)
+            let digit = layout.tableSelectionRects(for: second.lowerBound..<(second.lowerBound + 1), onPage: secondPage).first!
+            let exposedDigit = digit.insetBy(dx: digit.width * 0.22, dy: digit.height * 0.22)
+                .offsetBy(dx: page.frame.minX - offset, dy: page.frame.minY)
+            precondition(layout.firstVisibleNarrationOffset(onPage: secondPage, in: exposedDigit, tableOffset: offset) == second.lowerBound)
+            precondition(layout.firstVisibleNarrationOffset(onPage: secondPage, in: exposedDigit, tableOffset: nil) == nil)
             precondition(layout.hasSearchTarget(.body(second), onPage: secondPage))
             precondition(!layout.hasSearchTarget(.body(second), onPage: firstPage))
             let item = page.fragment.cells.first { $0.source.id == "second" }!
@@ -8333,6 +8391,11 @@ struct ReaderLibraryTests {
             precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: frame) == true)
             let away = CGRect(x: marker.x - 4, y: marker.y - 4, width: 8, height: 8)
             precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: away) == false)
+            let caption = (chapter.text.string as NSString).range(of: "text")
+            let letter = layout.selectionRects(for: caption.location..<(caption.location + 1), onPage: 0).first!
+            let visibleLetter = letter.insetBy(dx: letter.width * 0.22, dy: letter.height * 0.22)
+            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: visibleLetter, tableOffset: nil) == caption.location)
+            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: away, tableOffset: nil) == nil)
             let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
             precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
             appearance.restorePublicationTypography()
@@ -10512,6 +10575,11 @@ struct ReaderLibraryTests {
                 view.size.width -= offset
             }
             precondition(layout.continuousAnchorOffset(onPage: 0, in: view) == saved)
+            let nextCharacter = saved + 1
+            let box = layout.selectionRects(for: nextCharacter..<(nextCharacter + 1), onPage: 0).first!
+            let exposed = box.insetBy(dx: box.width * 0.22, dy: box.height * 0.22)
+            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: exposed, tableOffset: nil) == nextCharacter,
+                         "The first visible narration character must follow source order in \(mode)")
             let trailingMargin: CGRect
             switch mode {
             case .horizontal: trailingMargin = CGRect(x: 0, y: compact.maxY - 2, width: compact.width, height: 2)

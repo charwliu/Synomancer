@@ -581,6 +581,49 @@ final class ReaderEPUBLayout {
         return nil
     }
 
+    func firstVisibleNarrationOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
+        guard pages.indices.contains(index), !rect.isEmpty else { return nil }
+        let page = pages[index]
+        let columns: [Column]
+        let visible: CGRect
+        if let table = page.table {
+            if table.needsHorizontalScroll && tableOffset == nil { return nil }
+            visible = rect.intersection(table.frame)
+                .offsetBy(dx: (tableOffset ?? 0) - table.frame.minX, dy: -table.frame.minY)
+            columns = table.fragment.cells.filter { !$0.repeatHeading }.map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
+        } else {
+            visible = rect.intersection(page.fixedDrawing?.rect ?? CGRect(origin: .zero, size: page.size))
+            columns = page.columns
+        }
+        guard !visible.isEmpty else { return nil }
+        let fixedTransform = page.fixedDrawing?.transform ?? .identity
+        let source = chapter.text.string as NSString
+        var first: Int?
+        for column in columns {
+            let transform = column.transform.concatenating(fixedTransform)
+            let clip = column.clipInPage?.applying(fixedTransform) ?? column.bounds.applying(transform)
+            let exposure = visible.intersection(clip)
+            guard !exposure.isEmpty else { continue }
+            for line in column.lines where line.bounds.applying(transform).intersects(exposure) {
+                let start = text.sourceOffset(forLayout: line.layoutRange.lowerBound)
+                let end = min(first ?? source.length, text.sourceOffset(forLayout: line.layoutRange.upperBound))
+                let singleLine = Column(bounds: column.bounds, lines: [line], frame: nil)
+                var offset = start
+                while offset < end {
+                    let cluster = source.rangeOfComposedCharacterSequence(at: offset)
+                    offset = NSMaxRange(cluster)
+                    guard !source.substring(with: cluster).allSatisfy(\.isWhitespace) else { continue }
+                    let rectangles = selectionRects(for: cluster.location..<NSMaxRange(cluster), in: [singleLine])
+                    if rectangles.contains(where: { $0.applying(transform).intersects(exposure) }) {
+                        first = cluster.location
+                        break
+                    }
+                }
+            }
+        }
+        return first
+    }
+
     func continuousAnchorOffset(onPage index: Int, in rect: CGRect) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         if let offset = firstVisibleOffset(onPage: index, in: rect) { return offset }
