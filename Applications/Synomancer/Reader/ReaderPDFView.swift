@@ -888,9 +888,7 @@ struct ReaderPDFView: View {
             readPDF(.fromSelection)
             return
         }
-        guard let document, let page = pdfView.visiblePages.min(by: { document.index(for: $0) < document.index(for: $1) })
-            ?? pdfView.currentPage else { return }
-        readPDF(.visible(page: document.index(for: page), rect: pdfView.convert(pdfView.bounds, to: page)))
+        readPDF(.viewport(pdfView.visibleSpeechPages))
     }
 
     private func readPDF(_ requested: ReaderPDFSpeech.Origin) {

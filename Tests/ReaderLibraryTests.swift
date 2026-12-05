@@ -1750,7 +1750,45 @@ struct ReaderLibraryTests {
         let fromRecognizedWord = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
                                                                origin: .recognized(page: 0, line: recognized.id, offset: 1)))
         precondition(fromRecognizedWord == "二。下一页。", fromRecognizedWord)
+
+        func visibleGrapheme(_ value: String, on page: PDFPage) -> CGRect {
+            let range = (page.string! as NSString).range(of: value)
+            let rect = page.selection(for: range)!.bounds(for: page)
+            return rect.insetBy(dx: rect.width * 0.2, dy: rect.height * 0.2)
+        }
+        let clip = visibleGrapheme("二", on: page)
+        let zoomed = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
+                                                 origin: .viewport([.init(index: 0, region: clip)])))
+        precondition(zoomed == "二。右一。右二。下一页。", zoomed)
+        let next = visibleGrapheme("一", on: document.page(at: 1)!)
+        let margin = ReaderPDFSpeech.VisiblePage(index: 0, region: CGRect(x: 0, y: 0, width: 600, height: 20))
+        let atBoundary = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
+                                                     origin: .viewport([.init(index: 1, region: next), margin])))
+        precondition(atBoundary == "一页。", atBoundary)
+        precondition(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil, origin: .viewport([margin])) == nil)
+
+        let rightClip = CGRect(x: 342, y: 592, width: 12, height: 12)
+        precondition(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
+                                     origin: .viewport([.init(index: 0, region: rightClip)])) == nil)
+        let legacy = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
+                                                 origin: .viewport([.init(index: 0, region: recognized.bounds)])))
+        precondition(legacy == "右二。下一页。", legacy)
+        var scanned = recognized
+        scanned.glyphs = (0..<3).map { i in
+            .init(range: i..<(i + 1), bounds: CGRect(x: 325 + 16 * i, y: 589, width: 16, height: 19))
+        }
+        let scannedDocument = PDFDocument(url: url)!
+        scannedDocument.removePage(at: 0)
+        let scanPage = PDFPage()
+        scanPage.setBounds(mediaBox, for: .mediaBox)
+        scanPage.setBounds(CGRect(x: 30, y: 40, width: 550, height: 640), for: .cropBox)
+        scanPage.rotation = 90
+        scannedDocument.insert(scanPage, at: 0)
+        let rotated = try passage(ReaderPDFSpeech(document: scannedDocument, recognition: [0: [scanned]], selection: nil,
+                                                  origin: .viewport([.init(index: 0, region: rightClip)])))
+        precondition(rotated == "二。下一页。", rotated)
         print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
+        print("PDF viewport narration skipped visible margins and began at the first exposed native or OCR grapheme")
     }
 
     private static func checkPDFChineseWords(in directory: URL) throws {
@@ -1813,6 +1851,7 @@ struct ReaderLibraryTests {
         print("PDF Chinese word selection preserved wrapped glyphs, distinct columns and copying permissions")
     }
 
+    @MainActor
     private static func checkPDFTaggedTranslation(in directory: URL) throws {
         func stream(_ text: String) -> String { "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream" }
         let firstPage = """
@@ -1854,6 +1893,13 @@ struct ReaderLibraryTests {
         let page = document.page(at: 0)!
         let artifactOnly = page.selection(for: (page.string! as NSString).range(of: "Archived document"))!
         precondition(ReaderPDFTranslation.text(for: artifactOnly) == "Archived document")
+        let artifactRegion = ReaderPDFSpeech.VisiblePage(index: 0, region: artifactOnly.bounds(for: page))
+        precondition(ReaderPDFSpeech(document: document, recognition: [:], selection: nil,
+                                     origin: .viewport([artifactRegion])) == nil)
+        let order = ReaderPDFSpeech(document: document, recognition: [:], selection: nil,
+                                    origin: .viewport([.init(index: 0, region: page.bounds(for: .cropBox))]))!
+        let firstTagged = try order.segment(after: order.stream().position)
+        precondition(firstTagged?.text == "The author placed the")
 
         // A selected run may not be omitted if the tag tree is incomplete or contradictory.
         for invalid in [paragraph.replacingOccurrences(of: "/K [1", with: "/K [99"),
@@ -2069,6 +2115,18 @@ struct ReaderLibraryTests {
         for _ in 0..<100 where confirmations.count < 2 { try await Task.sleep(for: .milliseconds(20)) }
         precondition(confirmations == [.visible, .visible] && view.isReadingPageVisible(textPage, region: lower))
         precondition(!view.isReadingPageVisible(textPage, region: upper))
+        let zoomedPages = view.visibleSpeechPages
+        guard let clip = zoomedPages.first(where: { $0.index == 0 })?.region,
+              let speech = ReaderPDFSpeech(document: document, recognition: [:], selection: nil, origin: .viewport(zoomedPages)) else {
+            preconditionFailure("The PDFKit viewport did not supply a visible speech position")
+        }
+        precondition(clip.intersects(lower) && !clip.intersects(upper))
+        let visiblePassage = try speech.segment(after: speech.stream().position)
+        precondition(visiblePassage?.text.hasSuffix("copper lamp") == true)
+        if let visiblePassage {
+            let more = try speech.segment(after: visiblePassage.end)
+            precondition(more == nil)
+        }
 
         view.restoreReadingPage(textPage, region: upper) { confirmations.append($0) }
         view.restoreReadingPage(scanPage, region: scanBox) { confirmations.append($0) }

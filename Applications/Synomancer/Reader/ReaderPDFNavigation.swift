@@ -945,6 +945,18 @@ final class ReaderPDFNavigationView: PDFView {
         return .init(x: point.x, y: point.y, displayBox: displayBox.rawValue)
     }
 
+    var visibleSpeechPages: [ReaderPDFSpeech.VisiblePage] {
+        guard window != nil, let document else { return [] }
+        let viewport = readingViewport
+        guard !viewport.isEmpty else { return [] }
+        return visiblePages.compactMap { page in
+            guard page.document === document else { return nil }
+            let region = convert(viewport, to: page).intersection(page.bounds(for: displayBox))
+            guard !region.isEmpty else { return nil }
+            return .init(index: document.index(for: page), region: region)
+        }
+    }
+
     var readingFocusPage: PDFPage? {
         let viewport = readingViewport
         if !viewport.isEmpty, let page = page(for: CGPoint(x: viewport.midX, y: viewport.midY), nearest: false) { return page }

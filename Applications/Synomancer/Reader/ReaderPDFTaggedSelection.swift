@@ -39,6 +39,20 @@ enum ReaderPDFTaggedSelection {
     static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
                         joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
         guard let ordered = orderedPieces(for: selection) else { return nil }
+        return content(from: ordered, firstOffset: { page, range in
+            guard let start else { return range.lowerBound }
+            return page == start.page && range.contains(start.offset) ? start.offset : nil
+        }, joining: join)
+    }
+
+    static func visibleText(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
+                            joining join: (String, inout String) -> Void) -> String? {
+        guard let ordered = orderedPieces(for: selection) else { return nil }
+        return content(from: ordered, firstOffset: { _, range in firstOffset(range) }, joining: join)?.text ?? ""
+    }
+
+    private static func content(from ordered: [OrderedPiece], firstOffset: (Int, Range<Int>) -> Int?,
+                                joining join: (String, inout String) -> Void) -> (text: String, first: (page: Int, offset: Int))? {
         var result: [String] = []
         var first: (page: Int, offset: Int)?
         var previous: OrderedPiece?
@@ -46,10 +60,10 @@ enum ReaderPDFTaggedSelection {
             let piece = current.piece
             var raw = piece.text
             var offset = piece.range.lowerBound
-            if first == nil, let start {
-                guard current.page == start.page, piece.range.contains(start.offset) else { continue }
-                raw = (raw as NSString).substring(from: start.offset - offset)
-                offset = start.offset
+            if first == nil {
+                guard let start = firstOffset(current.page, piece.range), piece.range.contains(start) else { continue }
+                raw = (raw as NSString).substring(from: start - offset)
+                offset = start
             }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { continue }

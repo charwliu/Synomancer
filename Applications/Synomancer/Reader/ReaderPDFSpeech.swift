@@ -3,11 +3,16 @@ import PDFKit
 
 @MainActor
 final class ReaderPDFSpeech {
+    struct VisiblePage {
+        let index: Int
+        let region: CGRect
+    }
+
     enum Origin {
         case selection
         case fromSelection
         case point(page: Int, point: CGPoint)
-        case visible(page: Int, rect: CGRect)
+        case viewport([VisiblePage])
         case recognized(page: Int, line: UUID, offset: Int)
     }
 
@@ -49,10 +54,12 @@ final class ReaderPDFSpeech {
             self.selection = nil
             self.firstPage = page
             self.start = .point(point)
-        case .visible(let page, let rect):
+        case .viewport(let pages):
             self.selection = nil
-            self.firstPage = page
-            self.start = .visible(rect)
+            guard let first = Self.firstVisiblePassage(in: document, pages: pages, recognition: recognition) else { return nil }
+            self.firstPage = first.index
+            self.start = .visible(first.region)
+            self.cachedPage = (first.index, first.paragraphs)
         case .recognized(let page, let line, let offset):
             self.selection = nil
             self.firstPage = page
@@ -75,7 +82,9 @@ final class ReaderPDFSpeech {
             else {
                 let text: String
                 if let selection { text = ReaderPDFTranslation.text(for: selection) }
-                else if let page = document.page(at: index) { text = self.text(on: page, index: index) }
+                else if let page = document.page(at: index) {
+                    text = Self.text(on: page, index: index, recognition: recognition[index] ?? [], start: index == firstPage ? start : nil)
+                }
                 else { throw ReaderFailure.storage(String(localized: "The PDF page could not be opened.")) }
                 paragraphs = text.split(whereSeparator: \.isNewline).map(String.init)
                 cachedPage = (index, paragraphs)
@@ -111,10 +120,23 @@ final class ReaderPDFSpeech {
         return nil
     }
 
-    private func text(on page: PDFPage, index: Int) -> String {
+    private static func firstVisiblePassage(in document: PDFDocument, pages: [VisiblePage], recognition: [Int: [ReaderPDFRecognizedLine]])
+        -> (index: Int, region: CGRect, paragraphs: [String])? {
+        for entry in pages.sorted(by: { $0.index < $1.index }) {
+            guard (0..<document.pageCount).contains(entry.index), let page = document.page(at: entry.index) else { continue }
+            let region = entry.region.intersection(page.bounds(for: .cropBox))
+            guard !region.isEmpty else { continue }
+            let passage = text(on: page, index: entry.index, recognition: recognition[entry.index] ?? [], start: .visible(region))
+            let paragraphs = passage.split(whereSeparator: \.isNewline).map(String.init)
+            if !paragraphs.isEmpty { return (entry.index, region, paragraphs) }
+        }
+        return nil
+    }
+
+    private static func text(on page: PDFPage, index: Int, recognition: [ReaderPDFRecognizedLine], start: Start?) -> String {
         let full = page.selection(for: page.bounds(for: .cropBox))
         let native = ReaderPDFTranslation.readingLines(on: page, pageIndex: index, selection: full)
-        let ocr: [Line] = ReaderPDFRecognition.merge([], adding: recognition[index] ?? []).compactMap { line in
+        let ocr: [Line] = ReaderPDFRecognition.merge([], adding: recognition).compactMap { line in
             guard !ReaderPDFRecognition.hasNativeText(line.text, in: line.bounds, on: page),
                   let bounds = ReaderPDFTranslation.displayed(line.bounds, rotation: page.rotation) else { return nil }
             return Line(text: line.text, page: index, bounds: bounds, recognition: line)
@@ -127,7 +149,7 @@ final class ReaderPDFSpeech {
         var first: Int?
         var offset: Int?
         var recognizedOffset: Int?
-        if index == firstPage, let start {
+        if let start {
             switch start {
             case .offset(let location):
                 first = ordered.firstIndex { $0.sourceRange?.contains(location) == true }
@@ -141,8 +163,23 @@ final class ReaderPDFSpeech {
                 // A context command on an image or blank margin has no text start.
                 if first == nil { return "" }
             case .visible(let rect):
-                if let bounds = ReaderPDFTranslation.displayed(rect, rotation: page.rotation) {
-                    first = ordered.firstIndex { $0.bounds?.intersects(bounds) == true }
+                guard let bounds = ReaderPDFTranslation.displayed(rect, rotation: page.rotation) else { return "" }
+                if ocr.isEmpty, let full, let tagged = ReaderPDFTaggedSelection.visibleText(for: full, firstOffset: { range in
+                    firstVisibleCharacter(in: rect, on: page, source: source, range: range)
+                }, joining: ReaderTranslationText.append) { return tagged }
+                for (lineIndex, line) in ordered.enumerated() where line.bounds?.intersects(bounds) == true {
+                    if let recognized = line.recognition {
+                        guard let start = firstVisibleOCRCharacter(in: rect, bounds: bounds, line: recognized,
+                                                                   displayedLine: line.bounds) else { continue }
+                        recognizedOffset = start
+                    } else if let range = line.sourceRange {
+                        guard let start = firstVisibleCharacter(in: rect, on: page, source: source, range: range) else { continue }
+                        offset = start
+                    } else {
+                        guard let row = line.bounds, bounds.contains(row) else { continue }
+                    }
+                    first = lineIndex
+                    break
                 }
                 if first == nil { return "" }
             case .recognized(let line, let start):
@@ -152,7 +189,7 @@ final class ReaderPDFSpeech {
                 recognizedOffset = start
             }
         }
-        if ocr.isEmpty, let full {
+        if ocr.isEmpty, let full, !isViewport(start) {
             if let tagOffset = offset ?? first.flatMap({ ordered[$0].sourceRange?.lowerBound }),
                let tagged = ReaderPDFTaggedSelection.content(for: full, startingAt: (index, tagOffset),
                                                               joining: ReaderTranslationText.append) {
@@ -170,18 +207,49 @@ final class ReaderPDFSpeech {
         return ReaderPDFTranslation.text(from: suffix, pageLines: { _ in all })
     }
 
-    private func displayPoint(_ point: CGPoint, on page: PDFPage) -> CGPoint {
+    private static func isViewport(_ start: Start?) -> Bool {
+        if case .visible? = start { return true }
+        return false
+    }
+
+    private static func firstVisibleOCRCharacter(in region: CGRect, bounds: CGRect, line: ReaderPDFRecognizedLine,
+                                                 displayedLine: CGRect?) -> Int? {
+        guard let glyphs = line.glyphs, !glyphs.isEmpty else {
+            // Legacy caches describe a whole line. Only use it when none of its inline text is clipped.
+            guard let displayedLine, displayedLine.minX >= bounds.minX, displayedLine.maxX <= bounds.maxX else { return nil }
+            return 0
+        }
+        let source = line.text as NSString
+        return glyphs.compactMap { glyph -> Int? in
+            guard !glyph.range.isEmpty, glyph.range.lowerBound >= 0, glyph.range.upperBound <= source.length,
+                  glyph.bounds.intersects(region), !source.substring(with: NSRange(glyph.range)).allSatisfy(\.isWhitespace) else { return nil }
+            return source.rangeOfComposedCharacterSequence(at: glyph.range.lowerBound).location
+        }.min()
+    }
+
+    private static func displayPoint(_ point: CGPoint, on page: PDFPage) -> CGPoint {
         let marker = CGRect(x: point.x - 0.05, y: point.y - 0.05, width: 0.1, height: 0.1)
         let rect = ReaderPDFTranslation.displayed(marker, rotation: page.rotation) ?? marker
         return CGPoint(x: rect.midX, y: rect.midY)
     }
 
-    private func character(at point: CGPoint, on page: PDFPage, source: NSString, in range: Range<Int>) -> Int? {
+    private static func character(at point: CGPoint, on page: PDFPage, source: NSString, in range: Range<Int>) -> Int? {
+        firstCharacter(on: page, source: source, in: range, skipWhitespace: false) { $0.contains(point) }
+    }
+
+    private static func firstVisibleCharacter(in region: CGRect, on page: PDFPage, source: NSString, range: Range<Int>) -> Int? {
+        firstCharacter(on: page, source: source, in: range, skipWhitespace: true) { $0.intersects(region) }
+    }
+
+    private static func firstCharacter(on page: PDFPage, source: NSString, in range: Range<Int>, skipWhitespace: Bool,
+                                       meets: (CGRect) -> Bool) -> Int? {
+        guard range.lowerBound >= 0, range.upperBound <= source.length else { return nil }
         var index = range.lowerBound
         while index < range.upperBound {
             let cluster = source.rangeOfComposedCharacterSequence(at: index)
-            if let selection = page.selection(for: cluster), selection.bounds(for: page).contains(point) { return cluster.location }
             index = NSMaxRange(cluster)
+            if skipWhitespace, source.substring(with: cluster).allSatisfy(\.isWhitespace) { continue }
+            if let selection = page.selection(for: cluster), meets(selection.bounds(for: page)) { return cluster.location }
         }
         return nil
     }
