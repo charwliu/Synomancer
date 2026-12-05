@@ -31,6 +31,7 @@ sources=(
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor
     ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources ReaderWordSelection
+    ReaderWebSpeech
     ReaderEPUBContinuousSpine ReaderPageCurlMesh ReaderPageTurnScene
 )
 reader_files=()

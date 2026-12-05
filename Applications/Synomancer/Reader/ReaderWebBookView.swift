@@ -18,7 +18,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
     let previewMarks: [ReaderTextMark]
     @State private var session: Session
-    @ObservedObject private var speech = SpeechSynthesizer.shared
     @Binding var sidebarSection: ReaderSidebarSection?
     @State private var query = ""
     @State private var appearance = ReaderWebAppearance()
@@ -35,7 +34,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var exportingNotes = false
     @State private var notesExport: ReaderMarkdownNotes?
     @State private var exportError: String?
-    @State private var readingRetryMessage: String?
     @State private var excerptError: String?
     @Environment(\.openURL) private var openURL
     @Environment(\.readerTabIsActive) private var isTabActive
@@ -318,7 +316,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         #if os(iOS)
         .keyboardShortcut("f")
         #endif
-        readingMenu
+        ReaderReflowSpeechMenu(session: session)
         Button("Appearance", systemImage: "textformat.size") { showingAppearance.toggle() }
             .disabled(!session.ready)
             .popover(isPresented: $showingAppearance) { appearanceMenu }
@@ -405,7 +403,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             if !active {
                 preparingNotes = false
                 showingAppearance = false
-                readingRetryMessage = nil
                 session.deactivate()
             }
         }
@@ -463,20 +460,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             set: { if !$0 { session.clearSearchNavigationError() } })) {
             Button("OK") { session.clearSearchNavigationError() }
         } message: { Text(session.searchNavigationError ?? "") }
-        .alert("Read Aloud", isPresented: Binding(get: { session.speechError != nil },
-                                                set: { if !$0 { session.clearSpeechError() } })) {
-            Button("OK", role: .cancel) { session.clearSpeechError() }
-        } message: { Text(session.speechError ?? "") }
-        .onChange(of: speech.readingError(for: session.speechID)) { _, error in
-            if isTabActive { readingRetryMessage = error }
-        }
-        .alert("Read Aloud", isPresented: Binding(get: { readingRetryMessage != nil },
-                                                 set: { if !$0 { readingRetryMessage = nil } })) {
-            Button("Try Again") { speech.retryReading(for: session.speechID) }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(readingRetryMessage ?? "")
-        }
+        .modifier(ReaderReflowSpeechAlerts(session: session, active: isTabActive))
         .alert("Could Not Export Notes", isPresented: Binding(get: { exportError != nil },
                                                               set: { if !$0 { exportError = nil } })) {
             Button("OK", role: .cancel) { exportError = nil }
@@ -485,30 +469,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             preparingNotes = false
             session.stop()
         }
-    }
-
-    private var readingMenu: some View {
-        let playing = speech.isReading(for: session.speechID)
-        return Menu("Read Aloud", systemImage: playing ? "speaker.wave.2.fill" : "speaker.wave.2") {
-            Button("Read from Here", systemImage: "play") { session.readAloud() }
-            Button("Read Selection", systemImage: "text.cursor") {
-                if let selector = session.selectedLocation?.selector { session.readAloud(selection: selector) }
-            }
-            .disabled(session.selectedLocation?.selector == nil)
-            if playing {
-                Divider()
-                if speech.readingError(for: session.speechID) != nil {
-                    Button("Try Again", systemImage: "arrow.clockwise") { speech.retryReading(for: session.speechID) }
-                }
-                if speech.isReaderPaused {
-                    Button("Resume", systemImage: "play") { speech.continueReading(for: session.speechID) }
-                } else {
-                    Button("Pause", systemImage: "pause") { speech.pauseReading(for: session.speechID) }
-                }
-                Button("Stop Reading", systemImage: "stop") { session.stopReading() }
-            }
-        }
-        .disabled(!session.ready)
     }
 
     private var lookupTerm: String? {
@@ -835,7 +795,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private var book: ReaderBook?
     private var initialPosition: ReaderLocation?
     private var appearance = ReaderWebAppearance()
-    private var preparingSpeech: Task<Void, Never>?
+    private var narrationSelector: String?
     #if os(iOS)
     private var pageTurnTask: Task<Void, Never>?
     private var pageTurnGeneration = UUID()
@@ -875,21 +835,10 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
                 ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil)
                 #endif
             }
-            .overlay(alignment: .bottom) {
-                if readOnly, acceptsArrows, let selector = selectedLocation?.selector {
-                    Menu("Read Aloud", systemImage: "speaker.wave.2") {
-                        Button("Read Selection") { self.readAloud(selection: selector) }
-                        Button("Stop Reading", action: self.stopReading)
-                    }
-                    .buttonStyle(.glass)
-                    .padding(.bottom, 12)
-                }
-            }
         }
     }
 
     func deactivate() {
-        cancelSpeechPreparation()
         guard let browser else { return }
         #if os(macOS)
         if let responder = browser.window?.firstResponder as? NSView, responder.isDescendant(of: browser) {
@@ -954,6 +903,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         marks = []
         hasLoadedMarks = false
         selectedLocation = nil
+        narrationSelector = nil
         progressStarts = []
         progressTitles = []
         progressPrintPages = []
@@ -1160,38 +1110,32 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     func readAloud(selection: String? = nil) {
-        guard ready, let browser else { return }
-        cancelSpeechPreparation()
+        guard ready, let browser, let revision = edition?.file.fingerprint ?? book?.id,
+              selection == nil || selectedLocation?.selector == selection else { return }
+        let selector = selection ?? selectedLocation?.selector ?? narrationSelector
+        let selectionOnly = selection != nil
         speechError = nil
-        preparingSpeech = Task { [weak self] in
-            do {
-                let value = try await browser.callAsyncJavaScript("return window.reader.speechSegments(selection)",
-                    arguments: ["selection": selection as Any? ?? NSNull()], in: nil, contentWorld: .page)
-                try Task.checkCancellation()
-                guard let self, self.browser === browser else { return }
-                guard let value, JSONSerialization.isValidJSONObject(value) else {
-                    throw ReaderFailure.storage(String(localized: "The book text could not be read aloud."))
-                }
-                let data = try JSONSerialization.data(withJSONObject: value)
-                let segments = try JSONDecoder().decode([SpeechSynthesizer.ReadingSegment].self, from: data)
-                guard !segments.isEmpty else {
-                    self.speechError = String(localized: "There is no readable text at this position.")
-                    return
-                }
-                try SpeechSynthesizer.shared.read(segments, for: self.speechID)
-            } catch {
-                if !Task.isCancelled { self?.speechError = error.localizedDescription }
-            }
+        let source = ReaderWebSpeech { [weak self, weak browser] index in
+            guard let self, let browser, self.browser === browser else { throw CancellationError() }
+            let value = try await browser.callAsyncJavaScript("return await window.reader.speechChapter(anchor, selectionOnly, index, revision)",
+                arguments: ["anchor": selector as Any? ?? NSNull(), "selectionOnly": selectionOnly,
+                            "index": index as Any? ?? NSNull(), "revision": revision], in: nil, contentWorld: .page)
+            try Task.checkCancellation()
+            guard self.browser === browser else { throw CancellationError() }
+            guard let value, !(value is NSNull) else { return nil }
+            guard JSONSerialization.isValidJSONObject(value) else { throw ReaderFailure.invalidFormat }
+            return try JSONDecoder().decode(ReaderWebSpeech.Chapter.self, from: JSONSerialization.data(withJSONObject: value))
         }
-    }
-
-    func cancelSpeechPreparation() {
-        preparingSpeech?.cancel()
-        preparingSpeech = nil
+        do {
+            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onEmpty: { [weak self] in
+                self?.speechError = String(localized: "There is no readable text at this position.")
+            }, onInterrupted: { [weak self] in
+                self?.speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            })
+        } catch { speechError = error.localizedDescription }
     }
 
     func stopReading() {
-        cancelSpeechPreparation()
         SpeechSynthesizer.shared.stopReading(for: speechID)
     }
 
@@ -1366,6 +1310,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             fixedPositionGroups = event.fixedPositionGroups ?? []
             fixed = event.fixed ?? false
             ready = true
+            narrationSelector = event.location?.selector
             if !readOnly, let book, let units = event.searchUnits { indexSearchText(in: book, units: units) }
             if let location = event.location { updateLocation?(location, false, false) }
             if event.restored == true { didRestorePosition?() }
@@ -1377,6 +1322,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         case "location":
             progress = event.progress
             if let location = event.location {
+                narrationSelector = location.selector
                 let reading = event.reading == true
                 let finished = reading && location.reachedPublicationEnd == true
                 updateLocation?(location, finished, reading)
@@ -1436,6 +1382,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        stopReading()
         textIndex.cancel()
         error = String(localized: "The book renderer closed unexpectedly. Reopen the book to continue.")
     }

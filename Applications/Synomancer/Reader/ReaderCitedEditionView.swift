@@ -23,6 +23,7 @@ struct ReaderCitedEditionView: View {
     @State private var content: Content?
     @State private var error: String?
     @State private var retry = UUID()
+    @State private var verifiedSpeechID: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,6 +39,7 @@ struct ReaderCitedEditionView: View {
                     }
                 }
                 Spacer()
+                narrationMenu
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
@@ -52,9 +54,10 @@ struct ReaderCitedEditionView: View {
                             { openLegacyRenderer(file, replacing: session, lease: lease) }
                         } else { nil }
                         ReaderCitedReflowView(presentation: presentation, file: file, session: session,
-                                               legacyFallback: fallback)
+                                               legacyFallback: fallback, passageVerified: { verifiedSpeechID = session.speechID })
                     case .web(let file, let session):
-                        ReaderCitedReflowView(presentation: presentation, file: file, session: session)
+                        ReaderCitedReflowView(presentation: presentation, file: file, session: session,
+                                               passageVerified: { verifiedSpeechID = session.speechID })
                     }
                 } else if let error {
                     ContentUnavailableView {
@@ -81,6 +84,22 @@ struct ReaderCitedEditionView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private var narrationMenu: some View {
+        Group {
+            switch content {
+            case .reflow(_, let session, _) where verifiedSpeechID == session.speechID:
+                ReaderReflowSpeechMenu(session: session)
+            case .web(_, let session) where verifiedSpeechID == session.speechID:
+                ReaderReflowSpeechMenu(session: session)
+            default:
+                EmptyView()
+            }
+        }
+        .labelStyle(.iconOnly)
+        .accessibilityIdentifier("CitedEditionReadAloud")
     }
 
     private func open() async {
@@ -130,6 +149,7 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
     let file: URL
     let session: Session
     var legacyFallback: (() -> Void)? = nil
+    let passageVerified: () -> Void
     @State private var verified = false
     @State private var validationFailed = false
 
@@ -178,11 +198,13 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
                 verified = opened
                 validationFailed = !opened
                 session.acceptsPageArrows = opened
+                if opened { passageVerified() }
             }
             .task(id: session.error) {
                 guard !Task.isCancelled, !verified, session.error != nil else { return }
                 legacyFallback?()
             }
+            .modifier(ReaderReflowSpeechAlerts(session: session, active: verified))
             .onDisappear { session.stop() }
     }
 }

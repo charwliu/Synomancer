@@ -146,6 +146,7 @@ struct ReaderLibraryTests {
         try checkPDFChineseWords(in: temporary)
         try checkPDFTaggedTranslation(in: temporary)
         try checkPDFSpeech(in: temporary)
+        try await checkWebNarration(in: temporary)
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
@@ -10223,6 +10224,76 @@ struct ReaderLibraryTests {
                 selection = anchor
             }
         }
+    }
+
+    @MainActor
+    private static func checkWebNarration(in root: URL) async throws {
+        enum FixtureError: Error { case delayedChapter }
+        let first = "<html><body><p>Hidden prefix. <em id='anchor'>Chosen Café 🧾</em> plus remainder.</p></body></html>"
+        let second = "<html lang='en'><body><p>Next chapter.</p><p style='display:none'>Hidden second text</p><p>Last paragraph.</p></body></html>"
+        let file = try makeEPUB(in: root, name: "Web narration", chapterMarkup: first, notesMarkup: second, notesLinear: true)
+        let browser = try await openPublicationFixture(file)
+        let selector = try await browser.callAsyncJavaScript("""
+            const reader = document.querySelector('foliate-view');
+            const doc = reader.renderer.getContents().find(item => item.index === 0)?.doc;
+            const node = doc?.getElementById('anchor')?.firstChild;
+            if (!node) return null;
+            const range = doc.createRange();
+            range.selectNodeContents(node);
+            return reader.getCFI(0, range);
+            """, in: nil, contentWorld: .page) as? String
+        guard let selector else { preconditionFailure("WebKit did not mount the narration fixture") }
+        let initialLocation = try await browser.evaluateJavaScript("document.querySelector('foliate-view').lastLocation.cfi") as? String
+        var loads: [Int?] = []
+        var failOnce = true
+        func source(selectionOnly: Bool) -> ReaderWebSpeech {
+            ReaderWebSpeech { index in
+                loads.append(index)
+                if index == 1 && failOnce { failOnce = false; throw FixtureError.delayedChapter }
+                let result = try await browser.callAsyncJavaScript("return await window.reader.speechChapter(anchor, selectionOnly, index, 'fixture')",
+                    arguments: ["anchor": selector, "selectionOnly": selectionOnly, "index": index as Any? ?? NSNull()],
+                    in: nil, contentWorld: .page)
+                guard let result, JSONSerialization.isValidJSONObject(result) else { return nil }
+                return try JSONDecoder().decode(ReaderWebSpeech.Chapter.self, from: JSONSerialization.data(withJSONObject: result))
+            }
+        }
+
+        let selected = source(selectionOnly: true).stream()
+        let selectedPassage = try await selected.load(selected.position)!
+        let selectedEnd = try await selected.load(selectedPassage.end)
+        precondition(selectedPassage.text == "Chosen Café 🧾" && selectedEnd == nil && loads == [nil])
+        loads.removeAll()
+
+        let ongoing = source(selectionOnly: false).stream()
+        let opening = try await ongoing.load(ongoing.position)!
+        precondition(opening.start.section == 0 && opening.text == "Chosen Café 🧾 plus remainder.")
+        do {
+            _ = try await ongoing.load(opening.end)
+            preconditionFailure("The first attempt to load the next chapter had to fail")
+        } catch FixtureError.delayedChapter {}
+        let continuation = try await ongoing.load(opening.end)!
+        let last = try await ongoing.load(continuation.end)!
+        let end = try await ongoing.load(last.end)
+        precondition(continuation.start.section == 1 && continuation.text == "Next chapter." && continuation.language == "en")
+        precondition(last.text == "Last paragraph." && end == nil && loads == [nil, 1, 1])
+        let finalLocation = try await browser.evaluateJavaScript("document.querySelector('foliate-view').lastLocation.cfi") as? String
+        precondition(initialLocation != nil && initialLocation == finalLocation)
+
+        let fixedFile = try makeEPUB(in: root, name: "Fixed Web narration", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=720,height=900"/></head>
+            <body><p>First line of the fixed page.</p></body></html>
+            """, fixedLayout: true)
+        let fixed = try await openPublicationFixture(fixedFile)
+        let fixedPage = try await fixed.callAsyncJavaScript("""
+            const reader = document.querySelector('foliate-view');
+            return await window.reader.speechChapter(reader.lastLocation.cfi, false, null, 'fixture');
+            """, in: nil, contentWorld: .page)
+        guard let fixedPage, JSONSerialization.isValidJSONObject(fixedPage) else {
+            preconditionFailure("WebKit did not return the fixed page narration")
+        }
+        let fixedChapter = try JSONDecoder().decode(ReaderWebSpeech.Chapter.self, from: JSONSerialization.data(withJSONObject: fixedPage))
+        precondition(fixedChapter.index == 0 && fixedChapter.passages.map(\.text) == ["First line of the fixed page."])
+        print("WebKit narration read a fixed page, clipped selection, retried and crossed a chapter without moving the visible page")
     }
 
     @MainActor

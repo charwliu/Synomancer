@@ -331,35 +331,55 @@ function textSelection(document, index) {
     }
 }
 
-function speechSegments(selector) {
-    if (!ready) return []
-    const source = selector ?? lastLocation?.selector
-    const position = source ? reader.resolveNavigation(source) : null
-    const contents = reader.renderer.getContents()
-    const doc = (position ? contents.find(item => item.index === position.index) : contents[0])?.doc
+async function speechChapter(selector, selectionOnly, chapterIndex, revision) {
+    if (!ready || revision !== publicationRevision) return null
+    const first = chapterIndex == null
+    const position = first && selector ? reader.resolveNavigation(selector) : null
+    if (first && selector && !position) throw new Error('The narration position could not be opened.')
+    const index = first ? position?.index ?? reader.renderer.getContents()[0]?.index : chapterIndex
+    const publication = book
+    if (!Number.isSafeInteger(index) || !publication.sections[index]) return null
+    let next = null
+    if (!selectionOnly) {
+        for (let following = index + 1; following < publication.sections.length; following++) {
+            if (publication.sections[following].linear === 'no') continue
+            next = following
+            break
+        }
+    }
+    const doc = await sectionDocument(index)
+    if (!ready || revision !== publicationRevision || publication !== book) return null
     const root = doc?.body ?? doc?.documentElement
-    if (!root) return []
+    if (!root) return { index, next, passages: [] }
 
-    const target = selector ? position?.anchor?.(doc) : reader.lastLocation?.range
+    // Fixed pages report a spine position without a document range.
+    const target = typeof position?.anchor === 'function' && selector !== reader.getCFI(index)
+        ? position.anchor(doc) : null
     const scope = doc.createRange()
     scope.selectNodeContents(root)
     if (target?.startContainer && root.contains(target.startContainer)) {
         scope.setStart(target.startContainer, target.startOffset)
-        if (selector) scope.setEnd(target.endContainer, target.endOffset)
-    } else if (selector) return []
+        if (selectionOnly) scope.setEnd(target.endContainer, target.endOffset)
+    } else if (selectionOnly) return { index, next, passages: [] }
 
     const contexts = new WeakMap()
+    const view = doc.defaultView
+    const inlineStyle = view ? null : document.createElement('span').style
     const silentTags = new Set(['head', 'style', 'script', 'rt', 'rp', 'title', 'desc'])
+    const blockTags = new Set(['article', 'aside', 'blockquote', 'dd', 'details', 'div', 'dt', 'figcaption', 'h1', 'h2',
+        'h3', 'h4', 'h5', 'h6', 'li', 'p', 'pre', 'section', 'td', 'th'])
     const speechContext = element => {
         if (!element) return { language: doc.documentElement.getAttribute('lang') || doc.documentElement.getAttribute('xml:lang') }
         if (contexts.has(element)) return contexts.get(element)
         const parent = speechContext(element.parentElement)
-        const style = doc.defaultView.getComputedStyle(element)
+        if (inlineStyle) inlineStyle.cssText = element.getAttribute('style') ?? ''
+        const style = view?.getComputedStyle(element) ?? inlineStyle
+        const display = style.display || (blockTags.has(element.localName) ? 'block' : 'inline')
         const context = {
             silent: parent.silent || silentTags.has(element.localName) || element.hasAttribute('hidden')
-                || element.getAttribute('aria-hidden') === 'true' || style.display === 'none' || style.visibility === 'hidden',
+                || element.getAttribute('aria-hidden') === 'true' || display === 'none' || style.visibility === 'hidden',
             language: element.getAttribute('lang') || element.getAttribute('xml:lang') || parent.language,
-            block: style.display.startsWith('inline') || style.display === 'contents' ? parent.block : element,
+            block: display.startsWith('inline') || display === 'contents' ? parent.block : element,
         }
         contexts.set(element, context)
         return context
@@ -405,7 +425,7 @@ function speechSegments(selector) {
         parts.push(node.data.slice(start, end))
     }
     flush()
-    return segments
+    return { index, next, passages: segments }
 }
 
 function indexSections(keyFor) {
@@ -1055,7 +1075,7 @@ window.reader = {
     validatePublication,
     exportQuotes,
     resetMagnification() { if (reader?.isFixedLayout) reader.renderer.resetMagnification() },
-    speechSegments,
+    speechChapter,
     async turnWithArrow(right) {
         if (!ready || applyingAppearance) return
         const rtl = pageIsRightToLeft()
