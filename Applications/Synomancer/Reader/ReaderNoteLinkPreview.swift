@@ -18,6 +18,11 @@ struct ReaderNoteLinkPreview {
             return .init(markdown: String(text[..<limit]), truncated: limit != text.endIndex)
         }
 
+        var sourceSpan: NSRange {
+            let markdown = revision.markdown
+            return excerptRange(in: markdown, source: markdown as NSString)
+        }
+
         private func excerptRange(in markdown: String, source: NSString) -> NSRange {
             let bodyStart = ReaderNoteLinkIndex.bodyStart(in: markdown)
             guard let bytes = destination.id.sourceBytes, bytes.lowerBound >= 0, bytes.upperBound <= revision.sourceLength,

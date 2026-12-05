@@ -35,6 +35,7 @@ struct ReaderMarkdownDocument {
         var table: ReaderMarkdownTable? = nil
         var mermaid: Mermaid? = nil
         var code: ReaderMarkdownCode? = nil
+        var embed: ReaderNoteEmbed? = nil
     }
 
     struct Mermaid {
@@ -50,7 +51,7 @@ struct ReaderMarkdownDocument {
     }
 
     struct EditableBlock: Equatable {
-        enum Kind: Equatable { case formula, code, diagram }
+        enum Kind: Equatable { case formula, code, diagram, embed }
 
         let kind: Kind
         let sourceRange: NSRange
@@ -71,7 +72,7 @@ struct ReaderMarkdownDocument {
     let hasRenderedMath: Bool
     let revealedSource: NSRange?
 
-    init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false,
+    init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
          renderedMermaid: Set<Data>? = nil) {
         self.source = source
         let original = Self.parse(source)
@@ -91,18 +92,87 @@ struct ReaderMarkdownDocument {
         if let renderedMermaid {
             projection = Self.projectCodeBlocks(in: source, from: projection.0, blocks: projection.1, rendered: renderedMermaid)
         }
+        if inlineEmbeds {
+            let current = Self(source: source, text: projection.0, blocks: projection.1, revealedSource: nil)
+            let embeds = ReaderNoteEmbed.matches(in: current)
+            if !embeds.isEmpty { projection = Self.projectEmbeds(embeds, in: current) }
+        }
         text = projection.0
         blocks = projection.1
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
         revealedSource = nil
     }
 
-    private init(source: String, text: String, blocks: [Block], revealedSource: NSRange) {
+    private init(source: String, text: String, blocks: [Block], revealedSource: NSRange?) {
         self.source = source
         self.text = text
         self.blocks = blocks
         self.revealedSource = revealedSource
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
+    }
+
+    private static func projectEmbeds(_ embeds: [ReaderNoteEmbed], in document: Self) -> (String, [Block]) {
+        let display = document.text as NSString
+        let source = document.source as NSString
+        var text = ""
+        var blocks: [Block] = []
+        var offset = 0
+        var remaining = embeds[...]
+
+        func append(_ value: String, block: Block) {
+            if !blocks.isEmpty {
+                text += "\n"
+                offset += 1
+            }
+            blocks.append(block.shiftingDisplay(by: offset - block.displayRange.lowerBound))
+            text += value
+            offset += value.utf16.count
+        }
+
+        for block in document.blocks {
+            let matches = remaining.prefix { $0.match.display.location < block.range.upperBound }
+            guard !matches.isEmpty else {
+                append(display.substring(with: NSRange(block.displayRange)), block: block)
+                continue
+            }
+            remaining.removeFirst(matches.count)
+            var start = block.displayRange.lowerBound
+            var after: ReaderNoteEmbed?
+            func appendProse(to end: Int, before next: ReaderNoteEmbed?) {
+                guard start < end else { return }
+                let displayRange = start..<end
+                let value = display.substring(with: NSRange(displayRange))
+                guard !value.allSatisfy(\.isWhitespace) else { return }
+                let runs = block.runs.compactMap { run -> Run? in
+                    guard run.range.overlaps(displayRange) else { return nil }
+                    let piece = run.range.clamped(to: displayRange)
+                    guard let raw = run.sourceRange, piece != run.range else { return run }
+                    let lower = piece.lowerBound == run.range.lowerBound ? raw.lowerBound : after.map { NSMaxRange($0.match.source) } ?? raw.lowerBound
+                    let upper = piece.upperBound == run.range.upperBound ? raw.upperBound : next?.match.source.location ?? raw.upperBound
+                    guard lower < upper else { return nil }
+                    let mapped = lower..<upper
+                    let exact = source.substring(with: NSRange(mapped)).utf8.elementsEqual(display.substring(with: NSRange(piece)).utf8)
+                    return .init(range: piece, sourceRange: mapped, exact: exact, style: run.style, link: run.link,
+                                 formula: run.formula, noteImage: run.noteImage)
+                }
+                let content = max(start, block.range.lowerBound)..<end
+                let task = block.task.flatMap { displayRange.contains($0.displayOffset) ? $0 : nil }
+                append(value, block: .init(range: content, displayRange: displayRange, kind: block.kind, quoted: block.quoted,
+                                           task: task, runs: runs))
+            }
+            for embed in matches {
+                appendProse(to: embed.match.display.location, before: embed)
+                let span = 0..<1
+                let run = Run(range: span, sourceRange: Range(embed.match.source), exact: false,
+                              style: [], link: nil, formula: nil, noteImage: nil)
+                append("\u{FFFC}", block: .init(range: span, displayRange: span, kind: .paragraph,
+                                                 quoted: false, task: nil, runs: [run], embed: embed))
+                start = NSMaxRange(embed.match.display)
+                after = embed
+            }
+            appendProse(to: block.displayRange.upperBound, before: nil)
+        }
+        return (text, blocks)
     }
 
     private static func projectTables(_ tables: [ReaderMarkdownTable], from text: String,
@@ -331,6 +401,9 @@ struct ReaderMarkdownDocument {
     }
 
     func editableBlock(at offset: Int) -> EditableBlock? {
+        if let embed = blocks.first(where: { $0.range.contains(offset) })?.embed {
+            return EditableBlock(kind: .embed, sourceRange: embed.match.source)
+        }
         guard let block = blocks.first(where: { $0.range.contains(offset) }) else { return nil }
         if let formula = block.runs.first(where: { $0.range.contains(offset) })?.formula {
             return EditableBlock(kind: .formula, sourceRange: NSRange(formula.range))
@@ -887,7 +960,8 @@ extension ReaderMarkdownDocument {
 
 private extension ReaderMarkdownDocument.Block {
     var isProse: Bool {
-        switch kind {
+        if embed != nil { return false }
+        return switch kind {
         case .paragraph, .header: true
         default: false
         }
@@ -900,6 +974,6 @@ private extension ReaderMarkdownDocument.Block {
                      runs: runs.map {
             .init(range: shift($0.range), sourceRange: $0.sourceRange, exact: $0.exact, style: $0.style,
                   link: $0.link, formula: $0.formula, noteImage: $0.noteImage)
-        }, table: table, mermaid: mermaid, code: code)
+        }, table: table, mermaid: mermaid, code: code, embed: embed)
     }
 }

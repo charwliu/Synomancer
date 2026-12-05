@@ -699,6 +699,10 @@ actor ReaderLibrary {
             }
         }
         if let metadata { book.applyPublicationMetadata(metadata) }
+        if format == .pdf, book.pdfImportName == nil {
+            let name = source.url.lastPathComponent
+            if ReaderNotebook.validName(name) { book.pdfImportName = name }
+        }
         let destination = Self.fileURL(book, in: directory)
         var publishedFile = false
         do {
@@ -2305,6 +2309,174 @@ actor ReaderLibrary {
         return .init(source: revision.source, workspace: workspace)
     }
 
+    func contentForNoteEmbed(_ embed: ReaderNoteEmbed, from origin: ReaderNoteRevision, source: String,
+                             trail: [UUID]) async throws -> ReaderNoteEmbedContent {
+        let database = try store()
+        let shelf = try personalNoteShelf()
+        guard let current = shelf.notes.first(where: { $0.id == origin.noteID }), current.current.isPrivate == origin.isPrivate,
+              let occurrence = embed.match.sourceBytes(in: source) else { return .unavailable }
+        let target: ReaderNoteEmbedBinding.Target
+        if let saved = origin.embedBinding(at: occurrence, in: Data(source.utf8)) {
+            target = saved.target
+        } else {
+            let choices = try noteEmbedCandidates(embed, sourceID: origin.noteID, isPrivate: origin.isPrivate,
+                                                  shelf: shelf, database: database)
+            if choices.count > 1 { return .choose(choices) }
+            guard let choice = choices.first else { return .unavailable }
+            target = choice.target
+        }
+        switch target {
+        case .note(let id, let block):
+            if trail.contains(id) { return .cycle }
+            if trail.count >= 8 { return .nestingLimit }
+            let link = ReaderNoteLinkBinding(source: occurrence, targetNoteID: id, targetBlock: block)
+            guard let destination = link.destination(from: origin, notes: shelf.notes, notebooks: shelf.notebooks),
+                  let saved = shelf.notes.first(where: { $0.id == id })?.current else { return .unavailable }
+            let slice = ReaderNoteLinkPreview.Target(destination: destination, revision: saved, anchor: embed.match.target.anchor)
+            return .note(destination, saved, slice.sourceSpan)
+        case .pdf(let page):
+            let partition = partitionRevision
+            guard let backing = try pdfForNoteEmbed(page) else { return .unavailable }
+            if backing.edition.book.requiresPassword { return .restricted }
+            try await Self.verifyCitedBookFile(backing.file, identity: backing.edition.file)
+            try Task.checkCancellation()
+            guard partition == partitionRevision, try database.notePhase(origin.noteID) == .active,
+                  let verified = try pdfForNoteEmbed(page), verified.edition.file == backing.edition.file,
+                  verified.file == backing.file else { return .unavailable }
+            guard let pdf = PDFDocument(url: verified.file) else { return .unavailable }
+            guard !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying else { return .restricted }
+            guard let index = pdfEmbedIndex(page, edition: verified.edition), index < pdf.pageCount,
+                  let pageView = pdf.page(at: index), let image = Self.noteEmbedImage(pageView) else { return .unavailable }
+            return .pdf(verified.edition.book.title, index + 1, page, image)
+        }
+    }
+
+    func confirmNoteEmbed(_ target: ReaderNoteEmbedBinding.Target, occurrence: Range<Int>, in revisionID: UUID,
+                          noteID: UUID) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            let shelf = try personalNoteShelf()
+            guard let origin = shelf.notes.first(where: { $0.id == noteID })?.current, origin.id == revisionID,
+                  let embed = ReaderNoteEmbed.matches(in: origin.source).first(where: {
+                      $0.match.sourceBytes(in: origin.markdown) == occurrence
+                  }) else { throw ReaderNoteError.versionsChanged }
+            if let saved = origin.embedBinding(at: occurrence, in: origin.source) {
+                guard saved.target == target else { throw ReaderNoteError.versionsChanged }
+                return origin
+            }
+            let matches = try noteEmbedCandidates(embed, sourceID: noteID, isPrivate: origin.isPrivate,
+                                                  shelf: shelf, database: database)
+            guard matches.contains(where: { $0.target == target }), try canSaveEmbedBinding(target) else {
+                throw ReaderNoteError.versionsChanged
+            }
+            let binding = ReaderNoteEmbedBinding(noteBytes: occurrence, target: target)
+            let saved = try ReaderNoteRevision(noteID: noteID, parents: [origin], title: origin.title,
+                                               source: origin.source, embedding: [binding])
+            try saveNoteRevision(saved, in: database)
+            return saved
+        }
+    }
+
+    private func automaticNoteEmbeds(in source: Data, noteID: UUID, privateNote: Bool,
+                                     database: ReaderDatabase) throws -> [ReaderNoteEmbedBinding] {
+        let embeds = ReaderNoteEmbed.matches(in: source)
+        guard !embeds.isEmpty else { return [] }
+        let shelf = try personalNoteShelf()
+        let markdown = String(decoding: source, as: UTF8.self)
+        return try embeds.compactMap { embed in
+            let candidates = try noteEmbedCandidates(embed, sourceID: noteID, isPrivate: privateNote,
+                                                      shelf: shelf, database: database)
+            guard candidates.count == 1, let target = candidates.first?.target,
+                  let span = embed.match.sourceBytes(in: markdown), try canSaveEmbedBinding(target) else { return nil }
+            return .init(noteBytes: span, target: target)
+        }
+    }
+
+    private func noteEmbedCandidates(_ embed: ReaderNoteEmbed, sourceID: UUID, isPrivate: Bool,
+                                     shelf: ReaderNoteShelf, database: ReaderDatabase) throws -> [ReaderNoteEmbedContent.Candidate] {
+        if !embed.isPDF {
+            let destinations = embed.match.target.destinations(from: sourceID, isPrivate: isPrivate, notes: shelf.notes,
+                                                               notebooks: shelf.notebooks)
+            return destinations.compactMap { destination in
+                guard let revision = shelf.notes.first(where: { $0.id == destination.noteID })?.current,
+                      let link = ReaderNoteLinkBinding(source: 0..<0, destination: destination, revision: revision) else { return nil }
+                let detail = destination.line.map { destination.notebook + " · " + String(localized: "Line \($0)") } ?? destination.notebook
+                return .init(target: .note(link.targetNoteID, link.targetBlock), title: destination.title, detail: detail,
+                             id: destination.noteID.uuidString + ":\(destination.id.sourceBytes?.lowerBound ?? 0)")
+            }
+        }
+        guard let page = embed.physicalPage else { return [] }
+        let name = ReaderNoteWikiLink.key(embed.name)
+        let stem = String(name.dropLast(4))
+        return try database.read(.book, as: ReaderBook.self).compactMap { book in
+            guard book.format == .pdf, book.removedAt == nil, try !database.isClosed(book.generation),
+                  book.pdfImportName.map(ReaderNoteWikiLink.key) == name || book.id == stem
+                    || ReaderNoteWikiLink.key(book.title) == stem || ReaderNoteWikiLink.key(book.title) == name
+                    || book.originalTitle.map(ReaderNoteWikiLink.key) == stem else { return nil }
+            let target: ReaderNotePDFEmbed
+            if let id = book.pdfRevisionID {
+                guard let revision = try pdfRevision(id, for: book.id), page <= revision.pages.count else { return nil }
+                target = .init(book: book.generation, revision: revision.id.lowercased(),
+                               fingerprint: revision.file.fingerprint, pageID: revision.pages[page - 1])
+            } else {
+                target = .init(book: book.generation, revision: nil, fingerprint: book.id,
+                               pageID: ReaderPDFAnchor.originalID(at: page - 1))
+            }
+            return .init(target: .pdf(target), title: book.title, detail: book.pdfImportName ?? String(book.id.prefix(8)),
+                         id: book.id)
+        }.sorted { ($0.title, $0.id) < ($1.title, $1.id) }
+    }
+
+    private func canSaveEmbedBinding(_ target: ReaderNoteEmbedBinding.Target) throws -> Bool {
+        guard case .pdf(let page) = target else { return true }
+        guard let backing = try pdfForNoteEmbed(page), !backing.edition.book.requiresPassword,
+              let pdf = PDFDocument(url: backing.file), !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying,
+              let index = pdfEmbedIndex(page, edition: backing.edition) else { return false }
+        return index < pdf.pageCount
+    }
+
+    private func pdfForNoteEmbed(_ page: ReaderNotePDFEmbed) throws -> (edition: ReaderCitedBookEdition, file: URL)? {
+        do {
+            let edition = try citedBookEdition(for: page.citation(label: "PDF"))
+            let url: URL
+            if case .pdf(let revision) = edition.content { url = try file(for: revision) }
+            else { url = try file(for: edition.book) }
+            return (edition, url)
+        } catch ReaderFailure.missingBook {
+            return nil
+        } catch ReaderAINoteCitationError.sourceUnavailable {
+            return nil
+        } catch ReaderAINoteCitationError.editionUnavailable {
+            return nil
+        }
+    }
+
+    private func pdfEmbedIndex(_ page: ReaderNotePDFEmbed, edition: ReaderCitedBookEdition) -> Int? {
+        if case .pdf(let revision) = edition.content { return revision.pages.firstIndex(of: page.pageID) }
+        return ReaderPDFAnchor.originalIndex(of: page.pageID)
+    }
+
+    private static func noteEmbedImage(_ page: PDFPage) -> Data? {
+        let bounds = page.bounds(for: .cropBox).standardized
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { return nil }
+        let scale = min(1_280 / bounds.width, 1_280 / bounds.height)
+        let size = CGSize(width: bounds.width * scale, height: bounds.height * scale)
+        let thumbnail = page.thumbnail(of: size, for: .cropBox)
+        #if os(macOS)
+        var proposed = CGRect(origin: .zero, size: size)
+        return thumbnail.cgImage(forProposedRect: &proposed, context: nil, hints: nil).flatMap(Self.noteEmbedPNG)
+        #else
+        return thumbnail.cgImage.flatMap(Self.noteEmbedPNG)
+        #endif
+    }
+
+    private static func noteEmbedPNG(_ image: CGImage) -> Data? {
+        let bytes = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(bytes, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, nil)
+        return CGImageDestinationFinalize(destination) ? bytes as Data : nil
+    }
+
     func personalNoteGraph(isPrivate: Bool, focus: UUID? = nil) throws -> ReaderNoteGraph {
         let shelf = try personalNoteShelf()
         let notes = shelf.notes.filter { $0.current.isPrivate == isPrivate }
@@ -2671,8 +2843,12 @@ actor ReaderLibrary {
             } else {
                 parents = []
             }
+            let associations = phase == .active ? try automaticNoteEmbeds(in: source, noteID: noteID,
+                                                                           privateNote: parents.first?.isPrivate ?? privateNote,
+                                                                           database: database) : []
             let revision = try ReaderNoteRevision(id: revisionID, noteID: noteID, parents: parents,
-                                                  title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer)
+                                                  title: title, source: source, privateNote: privateNote, aiAnswer: aiAnswer,
+                                                  embedding: associations)
             try saveNoteRevision(revision, in: database)
             if parents.isEmpty {
                 if let notebookID { try setNotePlacement(noteID, notebookID: notebookID, in: database) }

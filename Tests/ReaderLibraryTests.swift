@@ -131,6 +131,7 @@ struct ReaderLibraryTests {
         try await checkNoteLinks(in: temporary)
         try await checkNoteGraph(in: temporary)
         try await checkNoteLinkPreviews(in: temporary)
+        try await checkNoteEmbeds(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3922,6 +3923,86 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkNoteEmbeds(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Embedded Note Library"))
+        let file = root.appending(path: "Embedded Folio.pdf")
+        try makePDF(file, pages: 3)
+        let book = try await library.importBook(from: file)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let revision = try await library.savePDFRevision(from: file, bookID: book.id, expectedParent: nil, pages: pages)
+        func note(_ title: String, _ markdown: String, privateNote: Bool = false) async throws -> ReaderNoteRevision {
+            try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: title,
+                                               source: Data(markdown.utf8), privateNote: privateNote)
+        }
+        let target = try await note("Public Atlas", "# Arrival\n\nBody 🧭 for the embedded section.\n\n# Elsewhere\n\nAnother section.")
+        let privateSource = try await note("Private Atlas", "A restricted note.", privateNote: true)
+        let raw = """
+        Before 🧭 ![[Public Atlas#Arrival]] and after [[Public Atlas]].
+
+        ![[Embedded Folio.pdf#page=2]]
+
+        `![[Public Atlas]]` and \\![[Public Atlas]] stay literal.
+
+        ![[Private Atlas]]
+        """
+        let source = try await note("Embed Origin", raw)
+        let parsed = ReaderMarkdownDocument(raw, inlineEmbeds: true)
+        let cards = parsed.blocks.compactMap(\.embed)
+        precondition(cards.count == 3 && parsed.source == raw)
+        precondition(parsed.text.contains("Before 🧭") && parsed.text.contains("and after [[Public Atlas]]"))
+        let link = ReaderNoteWikiLink.matches(in: parsed).first!
+        precondition((parsed.text as NSString).substring(with: link.display) == "[[Public Atlas]]")
+        precondition(source.embedBindings?.count == 2)
+        let excerpt = try await library.contentForNoteEmbed(cards[0], from: source, source: raw, trail: [source.noteID])
+        guard case .note(let destination, let current, let span) = excerpt else { preconditionFailure("No heading embed") }
+        precondition(destination.noteID == target.noteID && current.id == target.id)
+        precondition((current.markdown as NSString).substring(with: span) == "# Arrival\n\nBody 🧭 for the embedded section.\n\n")
+        let privacy = try await library.contentForNoteEmbed(cards[2], from: source, source: raw, trail: [source.noteID])
+        guard case .unavailable = privacy else { preconditionFailure("A normal note displayed private content") }
+        let privateLink = try await note("Private Host", "![[Private Atlas]]", privateNote: true)
+        let privateCard = ReaderNoteEmbed.matches(in: privateLink.source)[0]
+        let privateResult = try await library.contentForNoteEmbed(privateCard, from: privateLink, source: privateLink.markdown,
+                                                                  trail: [privateLink.noteID])
+        guard case .note(let privateTarget, _, _) = privateResult else { preconditionFailure("Private embed failed") }
+        precondition(privateTarget.noteID == privateSource.noteID)
+        let cycle = try await library.contentForNoteEmbed(cards[0], from: source, source: raw, trail: [source.noteID, target.noteID])
+        guard case .cycle = cycle else { preconditionFailure("Circular note embed resolved recursively") }
+        let pdf = try await library.contentForNoteEmbed(cards[1], from: source, source: raw, trail: [source.noteID])
+        guard case .pdf(_, let physical, let anchor, let bytes) = pdf else { preconditionFailure("No bound PDF page") }
+        precondition(physical == 2 && anchor.book == book.generation && anchor.revision == revision.id.lowercased())
+        precondition(anchor.pageID == pages[1] && bytes.prefix(4) == Data([0x89, 0x50, 0x4e, 0x47]))
+        let reordered = PDFDocument(url: file)!
+        let selected = reordered.page(at: 1)!
+        reordered.removePage(at: 1)
+        reordered.insert(selected, at: 0)
+        let edited = root.appending(path: "Reordered Embedded Folio.pdf")
+        precondition(reordered.write(to: edited))
+        _ = try await library.savePDFRevision(from: edited, bookID: book.id, expectedParent: revision.id,
+                                              pages: [pages[1], pages[0], pages[2]])
+        let movedText = "Preface.\n\n" + raw
+        let moved = try await library.savePersonalNote(noteID: source.noteID, revisionID: UUID(), baseID: source.id,
+                                                       title: source.title, source: Data(movedText.utf8))
+        let movedPDF = try await library.contentForNoteEmbed(ReaderNoteEmbed.matches(in: moved.source)[1], from: moved,
+                                                            source: movedText, trail: [moved.noteID])
+        guard case .pdf(_, 2, let retained, _) = movedPDF else { preconditionFailure("PDF embed retargeted after reorder") }
+        precondition(retained == anchor)
+        let protectedFile = root.appending(path: "Protected Embed.pdf")
+        var box = CGRect(x: 0, y: 0, width: 240, height: 160)
+        let protection = [kCGPDFContextOwnerPassword: "embeds-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
+        let protected = CGContext(consumer: CGDataConsumer(url: protectedFile as CFURL)!, mediaBox: &box, protection)!
+        protected.beginPDFPage(nil)
+        protected.fill(box)
+        protected.endPDFPage()
+        protected.closePDF()
+        _ = try await library.importBook(from: protectedFile)
+        let noCopy = try await note("Permission Host", "![[Protected Embed.pdf#page=1]]")
+        let restricted = try await library.contentForNoteEmbed(ReaderNoteEmbed.matches(in: noCopy.source)[0], from: noCopy,
+                                                              source: noCopy.markdown, trail: [noCopy.noteID])
+        guard case .restricted = restricted else { preconditionFailure("A protected PDF generated an embedded page image") }
+        precondition(noCopy.embedBindings == nil)
+        print("Note embeds kept Markdown bytes, isolated private notes, stopped cycles, and preserved a permitted historical PDF page")
     }
 
     private static func checkNoteLinkPreviews(in root: URL) async throws {

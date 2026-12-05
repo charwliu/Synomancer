@@ -164,6 +164,54 @@
         }
       }
     },
+    "Choose an Embed Target" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择嵌入目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇嵌入目標"
+          }
+        }
+      }
+    },
+    "Choose Target" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇目標"
+          }
+        }
+      }
+    },
+    "Circular Note Embed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "笔记循环嵌入"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筆記循環嵌入"
+          }
+        }
+      }
+    },
     "Close Note Links" : {
       "localizations" : {
         "zh-Hans" : {
@@ -208,6 +256,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "欄對齊"
+          }
+        }
+      }
+    },
+    "Could Not Associate Embed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法关联嵌入目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法關聯嵌入目標"
           }
         }
       }
@@ -260,6 +324,22 @@
         }
       }
     },
+    "Current Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前筆記"
+          }
+        }
+      }
+    },
     "Delete Column" : {
       "localizations" : {
         "zh-Hans" : {
@@ -304,6 +384,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關係深度 %lld"
+          }
+        }
+      }
+    },
+    "Embedded PDF Page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的 PDF 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的 PDF 頁"
+          }
+        }
+      }
+    },
+    "Embedded Source Unavailable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的来源不可用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "嵌入的來源無法使用"
           }
         }
       }
@@ -436,6 +548,22 @@
         }
       }
     },
+    "Line %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld 行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "第 %lld 行"
+          }
+        }
+      }
+    },
     "Link Mention" : {
       "localizations" : {
         "zh-Hans" : {
@@ -512,6 +640,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Markdown 相對路徑"
+          }
+        }
+      }
+    },
+    "Nested Embed Limit Reached" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已达嵌入层数上限"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已達嵌入層數上限"
           }
         }
       }
@@ -708,6 +852,22 @@
         }
       }
     },
+    "Open Source" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开来源"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開來源"
+          }
+        }
+      }
+    },
     "Other Targets" : {
       "localizations" : {
         "zh-Hans" : {
@@ -736,6 +896,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "出鏈"
+          }
+        }
+      }
+    },
+    "PDF Permissions Prevent Embedding" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 权限不允许嵌入"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 權限不允許嵌入"
           }
         }
       }
@@ -784,6 +960,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "根資料夾"
+          }
+        }
+      }
+    },
+    "Save Embed Target" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存嵌入目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "儲存嵌入目標"
           }
         }
       }

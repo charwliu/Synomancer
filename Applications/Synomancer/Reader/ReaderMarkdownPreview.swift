@@ -30,6 +30,7 @@ struct ReaderMarkdownPreview: View {
     var noteImages: [UUID: URL] = [:]
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var previewNoteLink: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
+    var embeds: ReaderNoteEmbedEnvironment? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
@@ -46,7 +47,7 @@ struct ReaderMarkdownPreview: View {
     @State private var translationText = ""
     @State private var showingTranslation = false
     @State private var speechError: String?
-    @State private var tableFrames: [Int: CGRect] = [:]
+    @State private var overlayFrames: [Int: CGRect] = [:]
     @State private var mermaidImages: [Data: CGImage] = [:]
     @State private var failedMermaid: Set<Data> = []
     @State private var mermaidDark: Bool?
@@ -96,11 +97,11 @@ struct ReaderMarkdownPreview: View {
                     ReaderMarkdownTextView.Prose(selection: editor.selection, undo: editor.undo,
                                                  editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse,
                                                  focusChanged: focusChanged)
-                }, tableFramesChanged: { frames in
-                    if tableFrames != frames { tableFrames = frames }
+                }, overlayFramesChanged: { frames in
+                    if overlayFrames != frames { overlayFrames = frames }
                 }, mermaidImages: mermaidImages, codeColors: codeColors,
                                        noteViewport: noteViewport, viewportRestoration: viewportRestoration)
-                .overlay(alignment: .topLeading) { inlineTables(in: size.size) }
+                .overlay(alignment: .topLeading) { inlineOverlays(in: size.size) }
                 .clipped()
             }
         }
@@ -129,6 +130,7 @@ struct ReaderMarkdownPreview: View {
 
     private func parseNote(_ source: String) -> ReaderMarkdownDocument {
         ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil,
+                               inlineEmbeds: embeds != nil,
                                renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys))
     }
 
@@ -177,11 +179,21 @@ struct ReaderMarkdownPreview: View {
         }
     }
 
-    private func inlineTables(in size: CGSize) -> some View {
+    private func inlineOverlays(in size: CGSize) -> some View {
         let bounds = CGRect(origin: .zero, size: size)
         return ZStack(alignment: .topLeading) {
+            if let embeds {
+                ForEach(document.blocks.compactMap(\.embed)) { embed in
+                    if let frame = overlayFrames[embed.id], bounds.intersects(frame) {
+                        ReaderNoteEmbedView(embed: embed, origin: embeds.revision, source: document.source,
+                                            trail: [embeds.revision.noteID], environment: embeds)
+                            .frame(width: frame.width, height: frame.height)
+                            .offset(x: frame.minX, y: frame.minY)
+                    }
+                }
+            }
             ForEach(document.blocks.compactMap(\.table)) { table in
-                if let frame = tableFrames[table.id], bounds.intersects(frame) {
+                if let frame = overlayFrames[table.id], bounds.intersects(frame) {
                     let source = document.source
                     ReaderMarkdownTableGrid(table: table, source: source, bodySize: bodySize) { mutation in
                         guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
@@ -409,23 +421,30 @@ private struct ReaderMarkdownTextView {
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
-    var tableFramesChanged: (([Int: CGRect]) -> Void)? = nil
+    var overlayFramesChanged: (([Int: CGRect]) -> Void)? = nil
     var mermaidImages: [Data: CGImage] = [:]
     var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
     var noteViewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
 
-    private var hasTables: Bool { document.blocks.contains { $0.table != nil } }
+    private var hasOverlays: Bool { document.blocks.contains { $0.table != nil || $0.embed != nil } }
 
     private func tableSize(_ table: ReaderMarkdownTable) -> CGSize {
         CGSize(width: max(1, width - 24), height: ReaderMarkdownTableGrid.height(for: table, bodySize: bodySize))
     }
 
-    private func tableFrames(rect: (NSRange) -> CGRect?) -> [Int: CGRect] {
+    private func embedSize(_ embed: ReaderNoteEmbed) -> CGSize {
+        let available = max(1, width - 28)
+        return CGSize(width: available, height: ReaderNoteEmbedView.height(for: embed, width: available))
+    }
+
+    private func overlayFrames(rect: (NSRange) -> CGRect?) -> [Int: CGRect] {
         var frames: [Int: CGRect] = [:]
         for block in document.blocks {
-            guard let table = block.table, let glyph = rect(NSRange(block.range)), !glyph.isEmpty else { continue }
-            frames[table.id] = CGRect(origin: glyph.origin, size: tableSize(table))
+            guard block.table != nil || block.embed != nil,
+                  let glyph = rect(NSRange(block.range)), !glyph.isEmpty else { continue }
+            if let table = block.table { frames[table.id] = CGRect(origin: glyph.origin, size: tableSize(table)) }
+            if let embed = block.embed { frames[embed.id] = CGRect(origin: glyph.origin, size: embedSize(embed)) }
         }
         return frames
     }
@@ -523,14 +542,14 @@ private struct ReaderMarkdownTextView {
         let foreground = PreviewColor.label
         #endif
         for block in document.blocks {
-            if let table = block.table {
+            if let size = block.table.map(tableSize) ?? block.embed.map(embedSize) {
                 let attachment = NSTextAttachment()
                 #if os(macOS)
                 attachment.image = NSImage(size: NSSize(width: 1, height: 1))
                 #else
                 attachment.image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
                 #endif
-                attachment.bounds = CGRect(origin: .zero, size: tableSize(table))
+                attachment.bounds = CGRect(origin: .zero, size: size)
                 result.addAttribute(.attachment, value: attachment, range: NSRange(block.range))
                 continue
             }
@@ -705,7 +724,7 @@ private struct ReaderMarkdownTextView {
             || noteLinks != previous.noteLinks
             || (toggleTask == nil) != (previous.toggleTask == nil)
             || noteImages != previous.noteImages || bodySize != previous.bodySize
-            || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables || !mermaidImages.isEmpty)
+            || ((document.hasRenderedMath || !noteImages.isEmpty || hasOverlays || !mermaidImages.isEmpty)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
@@ -731,18 +750,18 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         var sizingContainer: NSTextContainer?
         private var proposed: InputChange?
-        private var tableLayoutPending = false
+        private var overlayLayoutPending = false
 
-        func scheduleTables(in view: TextView) {
-            guard settings?.tableFramesChanged != nil, !tableLayoutPending else { return }
-            tableLayoutPending = true
+        func scheduleOverlays(in view: TextView) {
+            guard settings?.overlayFramesChanged != nil, !overlayLayoutPending else { return }
+            overlayLayoutPending = true
             Task { @MainActor [weak self, weak view] in
                 guard let self else { return }
-                tableLayoutPending = false
-                guard let view, let settings, let publish = settings.tableFramesChanged,
+                overlayLayoutPending = false
+                guard let view, let settings, let publish = settings.overlayFramesChanged,
                       let clip = view.enclosingScrollView?.contentView,
                       let layout = view.layoutManager, let container = view.textContainer else { return }
-                publish(settings.tableFrames { range in
+                publish(settings.overlayFrames { range in
                     let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
                     let rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
                         .offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
@@ -820,14 +839,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     private final class TableScrollView: NSScrollView {
         override func reflectScrolledClipView(_ clip: NSClipView) {
             super.reflectScrolledClipView(clip)
-            if let textView = documentView as? TextView { textView.coordinator?.scheduleTables(in: textView) }
+            if let textView = documentView as? TextView { textView.coordinator?.scheduleOverlays(in: textView) }
         }
     }
 
     final class TextView: NSTextView {
         override func layout() {
             super.layout()
-            coordinator?.scheduleTables(in: self)
+            coordinator?.scheduleOverlays(in: self)
             coordinator?.settings?.noteViewport?.layoutChanged()
         }
 
@@ -1085,7 +1104,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.textStorage?.setAttributedString(renderedText())
         view.setSelectedRange(selection)
         view.delegate = coordinator
-        coordinator.scheduleTables(in: view)
+        coordinator.scheduleOverlays(in: view)
         if restoreNoteMode(in: view, source: source) { return }
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
@@ -1109,16 +1128,16 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         var source: Data?
         var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         private var proposed: InputChange?
-        private var tableLayoutPending = false
+        private var overlayLayoutPending = false
 
-        func scheduleTables(in view: UITextView) {
-            guard settings?.tableFramesChanged != nil, !tableLayoutPending else { return }
-            tableLayoutPending = true
+        func scheduleOverlays(in view: UITextView) {
+            guard settings?.overlayFramesChanged != nil, !overlayLayoutPending else { return }
+            overlayLayoutPending = true
             Task { @MainActor [weak self, weak view] in
                 guard let self else { return }
-                tableLayoutPending = false
-                guard let view, let settings, let publish = settings.tableFramesChanged else { return }
-                publish(settings.tableFrames { range in
+                overlayLayoutPending = false
+                guard let view, let settings, let publish = settings.overlayFramesChanged else { return }
+                publish(settings.overlayFrames { range in
                     guard let start = view.position(from: view.beginningOfDocument, offset: range.location),
                           let end = view.position(from: start, offset: range.length),
                           let textRange = view.textRange(from: start, to: end) else { return nil }
@@ -1128,7 +1147,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
-            if let view = scrollView as? UITextView { scheduleTables(in: view) }
+            if let view = scrollView as? UITextView { scheduleOverlays(in: view) }
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
@@ -1236,7 +1255,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     final class TextView: UITextView, UIGestureRecognizerDelegate {
         override func layoutSubviews() {
             super.layoutSubviews()
-            coordinator?.scheduleTables(in: self)
+            coordinator?.scheduleOverlays(in: self)
             coordinator?.settings?.noteViewport?.layoutChanged()
         }
 
@@ -1461,7 +1480,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.attributedText = renderedText()
         view.selectedRange = selection
         view.delegate = coordinator
-        coordinator.scheduleTables(in: view)
+        coordinator.scheduleOverlays(in: view)
         if restoreNoteMode(in: view, source: source) { return }
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in

@@ -6,7 +6,7 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
         case block(String)
     }
 
-    struct Match: Equatable {
+    struct Match: Equatable, Sendable {
         let target: ReaderNoteWikiLink
         let display: NSRange
         let source: NSRange
@@ -73,7 +73,7 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
         }
     }
 
-    static func matches(in document: ReaderMarkdownDocument) -> [Match] {
+    static func matches(in document: ReaderMarkdownDocument, embeds: Bool = false) -> [Match] {
         guard document.text.contains("[[") else { return [] }
         let source = document.source as NSString
         let display = document.text as NSString
@@ -90,12 +90,16 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
                 guard raw.contains("[[") else { return [] }
                 var cursor = run.range.lowerBound
                 return brackets.matches(in: raw, range: NSRange(location: 0, length: rawRange.count)).compactMap { match in
-                    let span = NSRange(location: rawRange.lowerBound + match.range.location, length: match.range.length)
+                    let opening = rawRange.lowerBound + match.range.location
+                    let embedded = opening > 0 && source.character(at: opening - 1) == 33
+                    let start = embedded ? opening - 1 : opening
+                    let span = NSRange(start..<(opening + match.range.length))
+                    guard start >= rawRange.lowerBound else { return nil }
                     let literal = source.substring(with: span)
                     let visible = display.range(of: literal, options: .literal, range: NSRange(cursor..<run.range.upperBound))
                     guard visible.location != NSNotFound else { return nil }
                     cursor = NSMaxRange(visible)
-                    guard !isEscapedOrEmbedded(at: span.location, in: source),
+                    guard embedded == embeds, !isEscaped(at: span.location, in: source),
                           let target = Self((raw as NSString).substring(with: match.range(at: 1))) else { return nil }
                     return Match(target: target, display: visible, source: span)
                 }
@@ -103,23 +107,27 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
         }
     }
 
-    private static func isEscapedOrEmbedded(at offset: Int, in source: NSString) -> Bool {
+    private static func isEscaped(at offset: Int, in source: NSString) -> Bool {
         var start = offset
         while start > 0, source.character(at: start - 1) == 92 { start -= 1 }
-        if (offset - start) % 2 == 1 { return true }
-        return start == offset && offset > 0 && source.character(at: offset - 1) == 33
+        return (offset - start) % 2 == 1
     }
 
     func destinations(from origin: ReaderPersonalNote, notes: [ReaderPersonalNote],
                       notebooks: [ReaderNotebook]) -> [Destination] {
+        destinations(from: origin.id, isPrivate: origin.current.isPrivate, notes: notes, notebooks: notebooks)
+    }
+
+    func destinations(from origin: UUID, isPrivate: Bool, notes: [ReaderPersonalNote],
+                      notebooks: [ReaderNotebook]) -> [Destination] {
         let query = Self.pathKey(name)
         return notes.flatMap { note -> [Destination] in
-            guard note.current.isPrivate == origin.current.isPrivate else { return [] }
+            guard note.current.isPrivate == isPrivate else { return [] }
             let notebook = notebooks.first { $0.id == note.notebookID }?.name ?? ReaderNotebook.defaultNotebook.name
             let title = note.displayTitle
             let aliases = [title, notebook + "/" + title, note.id.uuidString] + note.current.linkAliases
                 + (note.current.declaredMarkdownPath.map { [$0] } ?? [])
-            guard query.isEmpty ? note.id == origin.id : aliases.contains(where: { Self.pathKey($0) == query }) else { return [] }
+            guard query.isEmpty ? note.id == origin : aliases.contains(where: { Self.pathKey($0) == query }) else { return [] }
             let revision = note.current
             guard let anchor else {
                 return [Destination(id: .init(revision: revision.id, sourceBytes: nil), noteID: note.id,
@@ -186,6 +194,12 @@ struct ReaderNoteLinkBinding: Codable, Equatable, Sendable {
     let targetNoteID: UUID
     let targetBlock: Block?
 
+    init(source: Range<Int>, targetNoteID: UUID, targetBlock: Block?) {
+        noteBytes = source
+        self.targetNoteID = targetNoteID
+        self.targetBlock = targetBlock
+    }
+
     init?(source: Range<Int>, destination: ReaderNoteWikiLink.Destination, revision: ReaderNoteRevision) {
         guard revision.id == destination.id.revision, revision.noteID == destination.noteID else { return nil }
         noteBytes = source
@@ -233,11 +247,21 @@ struct ReaderNoteLinkBinding: Codable, Equatable, Sendable {
     static func preserving(_ bindings: [Self], from original: ReaderNoteRevision, in edited: Data,
                            editedBlocks: [ReaderNoteRevision.Block]) -> [Self] {
         guard !bindings.isEmpty, edited != original.source else { return bindings }
-        let valid = validLinkRanges(in: edited)
+        let ranges = relocatedRanges(bindings.map(\.noteBytes), valid: validLinkRanges(in: edited),
+                                    from: original, in: edited, editedBlocks: editedBlocks)
+        return bindings.compactMap { binding in
+            guard let range = ranges[binding.noteBytes] else { return nil }
+            var updated = binding
+            updated.noteBytes = range
+            return updated
+        }.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+    }
+
+    static func relocatedRanges(_ ranges: [Range<Int>], valid: Set<Range<Int>>, from original: ReaderNoteRevision,
+                                in edited: Data, editedBlocks: [ReaderNoteRevision.Block]) -> [Range<Int>: Range<Int>] {
         let edit = ReaderNoteByteEdit(original: original.source, edited: edited)
         let blocks = Dictionary(uniqueKeysWithValues: editedBlocks.map { ($0.id, $0) })
-        let candidates = bindings.compactMap { binding -> Self? in
-            let previous = binding.noteBytes
+        let candidates = ranges.compactMap { previous -> (Range<Int>, Range<Int>)? in
             let oldBlock = original.blocks.first { $0.start <= previous.lowerBound && previous.upperBound <= $0.end }
             let unchangedBlock = oldBlock.flatMap { old in blocks[old.id].map { new in (old, new) } }
             let relocated: Range<Int>?
@@ -248,12 +272,10 @@ struct ReaderNoteLinkBinding: Codable, Equatable, Sendable {
                 relocated = edit.relocated(previous)
             }
             guard let relocated, valid.contains(relocated), original.source[previous].elementsEqual(edited[relocated]) else { return nil }
-            var updated = binding
-            updated.noteBytes = relocated
-            return updated
+            return (previous, relocated)
         }
         // Two source occurrences must never claim the same surviving occurrence.
-        let occurrences = Dictionary(grouping: candidates, by: \.noteBytes)
-        return candidates.filter { occurrences[$0.noteBytes]?.count == 1 }.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+        let occurrences = Dictionary(grouping: candidates, by: \.1)
+        return Dictionary(uniqueKeysWithValues: candidates.filter { occurrences[$0.1]?.count == 1 })
     }
 }

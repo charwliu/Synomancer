@@ -105,6 +105,11 @@ struct ReaderNoteAppendGraph {
                 throw ReaderFailure.invalidCloudData
             }
         }
+        if let embeds = revision.embedBindings {
+            guard embeds == ReaderNoteEmbedBinding.preservingAppend(from: bindingBase, in: revision.source) else {
+                throw ReaderFailure.invalidCloudData
+            }
+        }
         let bytes = Data(revision.source.dropFirst(parent.source.count))
         guard bytes.starts(with: "\n\n### ".utf8) else { throw ReaderFailure.invalidCloudData }
         let offset = parent.source.count

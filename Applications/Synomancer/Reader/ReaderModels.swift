@@ -297,6 +297,7 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var title: String
     var author: String
     var originalTitle: String?
+    var pdfImportName: String?
     var originalAuthor: String?
     var language: String?
     var status: ReaderStatus = .unread

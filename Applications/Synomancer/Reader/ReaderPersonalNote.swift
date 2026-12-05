@@ -38,6 +38,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
     let excerpts: [ReaderNoteExcerpt]?
     let wikiLinkBindings: [ReaderNoteLinkBinding]?
+    let embedBindings: [ReaderNoteEmbedBinding]?
     let appendHistory: ReaderNoteAppendHistory?
     let gitCommit: String?
     let privateNote: Bool?
@@ -50,7 +51,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
          appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
-         restoringLinkBindingsFrom snapshot: Self? = nil) throws {
+         restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = []) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -94,6 +95,11 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
             }
         }
         wikiLinkBindings = bindings.isEmpty ? nil : bindings.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
+        let inheritedEmbeds = snapshot?.embedBindings ?? (snapshot == nil
+            ? parents.first.map { ReaderNoteEmbedBinding.preserving(from: $0, in: source, editedBlocks: blockMap) } : nil)
+        var embeds = Dictionary(uniqueKeysWithValues: (inheritedEmbeds ?? []).map { ($0.noteBytes, $0) })
+        for association in associations where embeds[association.noteBytes] == nil { embeds[association.noteBytes] = association }
+        embedBindings = embeds.isEmpty ? nil : embeds.values.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
         var preserved: [ReaderAINoteAnswerBlock] = parents.first.map { previous in
             let answers = previous.aiAnswerBlocks ?? []
             if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return answers }
@@ -128,6 +134,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         blocks = try Self.makeBlocks(source: source, previous: base, deterministicSeed: id)
         let bindings = ReaderNoteLinkBinding.preservingAppend(from: base, in: source)
         wikiLinkBindings = bindings.isEmpty ? nil : bindings
+        let embeds = ReaderNoteEmbedBinding.preservingAppend(from: base, in: source)
+        embedBindings = embeds.isEmpty ? nil : embeds
         aiAnswerBlocks = answers
         // The same merge ID can also be computed by a client using first-page OCR anchors.
         excerpts = base.excerpts?.map(\.withoutOCRContinuation)
@@ -158,6 +166,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         aiAnswerBlocks = original.aiAnswerBlocks
         excerpts = original.excerpts
         wikiLinkBindings = original.wikiLinkBindings
+        embedBindings = original.embedBindings
         appendHistory = nil
         gitCommit = nil
         privateNote = original.privateNote
@@ -229,6 +238,21 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 end = binding.noteBytes.upperBound
             }
         }
+        if let embedBindings {
+            guard (1...Self.maximumBlocks).contains(embedBindings.count) else { throw ReaderFailure.invalidCloudData }
+            let matches = ReaderNoteEmbed.matches(in: source).compactMap { embed in
+                embed.match.sourceBytes(in: markdown).map { ($0, embed.isPDF) }
+            }
+            let ranges = Dictionary(uniqueKeysWithValues: matches)
+            var end = 0
+            for binding in embedBindings {
+                let pdf = if case .pdf = binding.target { true } else { false }
+                guard binding.noteBytes.lowerBound >= end, ranges[binding.noteBytes] == pdf, binding.target.isValid else {
+                    throw ReaderFailure.invalidCloudData
+                }
+                end = binding.noteBytes.upperBound
+            }
+        }
         switch appendHistory {
         case .append(let base, let observed):
             guard base != id, parents.count == 1, answers.last?.operation == id,
@@ -262,6 +286,13 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         guard let draftBlocks = try? Self.makeBlocks(source: draft, previous: self) else { return nil }
         return ReaderNoteLinkBinding.preserving(wikiLinkBindings, from: self, in: draft, editedBlocks: draftBlocks)
             .first { $0.noteBytes == range }
+    }
+
+    func embedBinding(at range: Range<Int>, in draft: Data) -> ReaderNoteEmbedBinding? {
+        guard let embedBindings else { return nil }
+        if draft == source { return embedBindings.first { $0.noteBytes == range } }
+        guard let blocks = try? Self.makeBlocks(source: draft, previous: self) else { return nil }
+        return ReaderNoteEmbedBinding.preserving(from: self, in: draft, editedBlocks: blocks).first { $0.noteBytes == range }
     }
 
     static func isGitCommit(_ value: String) -> Bool {

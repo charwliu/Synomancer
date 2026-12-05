@@ -31,6 +31,7 @@ enum ReaderCloudMerge {
             let book = try decoder.decode(ReaderBook.self, from: payload)
             guard isFingerprint(book.id), (1...ReaderLibrary.maximumBookSize).contains(book.bytes),
                   (book.coverPreview?.count ?? 0) <= ReaderPublicationMetadata.maximumCoverBytes,
+                  book.pdfImportName.map({ book.format == .pdf && ReaderNotebook.validName($0) }) ?? true,
                   (book.language?.utf8.count ?? 0) <= 128,
                   book.manualStatusRevision.map({ $0.sequence > 0 }) ?? true else {
                 throw ReaderFailure.invalidCloudData
@@ -462,21 +463,20 @@ enum ReaderCloudMerge {
         if equivalent(first, second) { return second }
         var left = try dictionary(first)
         var right = try dictionary(second)
-        let firstLinks = left["wikiLinkBindings"]
-        let secondLinks = right["wikiLinkBindings"]
-        let combined: Data?
-        if firstLinks == secondLinks {
-            combined = try coalescingNoteOCRContinuations(first, second)
-        } else {
-            guard firstLinks == nil || secondLinks == nil,
+        var adjusted = false
+        for key in ["wikiLinkBindings", "embedBindings"] where left[key] != right[key] {
+            guard left[key] == nil || right[key] == nil,
                   (left["appendHistory"] as? NSDictionary)?["merge"] != nil,
                   (right["appendHistory"] as? NSDictionary)?["merge"] != nil else { return nil }
-            left["wikiLinkBindings"] = firstLinks ?? secondLinks
-            right["wikiLinkBindings"] = firstLinks ?? secondLinks
-            combined = try coalescingNoteOCRContinuations(
-                JSONSerialization.data(withJSONObject: left, options: .sortedKeys),
-                JSONSerialization.data(withJSONObject: right, options: .sortedKeys))
+            let retained = left[key] ?? right[key]
+            left[key] = retained
+            right[key] = retained
+            adjusted = true
         }
+        let combined = try adjusted
+            ? coalescingNoteOCRContinuations(JSONSerialization.data(withJSONObject: left, options: .sortedKeys),
+                                            JSONSerialization.data(withJSONObject: right, options: .sortedKeys))
+            : coalescingNoteOCRContinuations(first, second)
         return combined.flatMap { $0.count <= ReaderNoteRevision.maximumPayloadBytes ? $0 : nil }
     }
 
@@ -523,7 +523,7 @@ enum ReaderCloudMerge {
         guard prior["format"] == fields["format"],
               (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0) else { return payload }
         let incoming = fields
-        for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID"] where fields[key] == nil || fields[key] is NSNull {
+        for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName"] where fields[key] == nil || fields[key] is NSNull {
             fields[key] = prior[key]
         }
         let uploadKey = "originalFileUploaded"

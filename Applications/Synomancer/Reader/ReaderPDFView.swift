@@ -314,7 +314,12 @@ struct ReaderPDFView: View {
             guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
                   handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
             handledNoteCitation = request.id
-            request.finish(openAICitation(request.reference.target))
+            let target = request.reference.target
+            if case .pdfPosition = target.anchor {
+                if !openPositionCitation(target, finished: request.finish) { request.finish(false) }
+            } else {
+                request.finish(openAICitation(target))
+            }
         }
         .onChange(of: recognitionProfile) { _, _ in
             ocrTask?.cancel()
@@ -1091,15 +1096,21 @@ struct ReaderPDFView: View {
                                  ready: isTabActive && document != nil && !locked && revision?.id == book.pdfRevisionID)
     }
 
-    private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
-        guard isTabActive, let document else { return false }
-        if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
-            navigate(recordingJump: true, recordsReading: false) {
-                if let rect = location.rect { pdfView.go(to: rect, on: location.page) }
-                else { pdfView.go(to: location.page) }
-            }
-            return true
+    private func openPositionCitation(_ target: ReaderAICitationTarget, finished: @escaping (Bool) -> Void) -> Bool {
+        guard isTabActive, let document,
+              let location = ReaderAIPDFCitation.resolvePosition(target, in: document,
+                                                                 fingerprint: documentFingerprint, pageIDs: pageIDs) else {
+            return false
         }
+        restoreVisibleTarget(.page(location.page, region: location.rect), in: document, from: currentViewport()) {
+            finished($0 != nil)
+        }
+        return true
+    }
+
+    private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
+        if case .pdfPosition = target.anchor { return openPositionCitation(target) { _ in } }
+        guard isTabActive, let document else { return false }
         guard canExtractText else { return false }
         if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
             navigate(recordingJump: true, recordsReading: false) {

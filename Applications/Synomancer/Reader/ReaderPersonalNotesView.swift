@@ -659,11 +659,25 @@ struct ReaderPersonalNotesView: View {
             error = String(localized: "The linked note changed. Open the link again.")
             return
         }
+        showLinkedNote(note, revision: revision, at: destination.id.sourceBytes)
+    }
+
+    private func openEmbeddedNote(_ destination: ReaderNoteWikiLink.Destination, from id: UUID) {
+        guard selection == id, let source = notes.first(where: { $0.id == id }),
+              let target = notes.first(where: { $0.id == destination.noteID }), target.current.id == destination.id.revision,
+              source.current.isPrivate == target.current.isPrivate else {
+            error = ReaderNoteError.versionsChanged.localizedDescription
+            return
+        }
+        showLinkedNote(target, revision: target.current, at: destination.id.sourceBytes)
+    }
+
+    private func showLinkedNote(_ note: ReaderPersonalNote, revision: ReaderNoteRevision, at range: Range<Int>?) {
         openRequestedNote(note.id)
         guard let editing = drafts.editors[note.id] else { return }
         if !editing.hasEdits, !editing.saving, editing.base.id != revision.id { editing.open(revision) }
-        let passage = ReaderCitedNote(revision: revision, sourceBytes: destination.id.sourceBytes ?? 0..<0)
-        if destination.id.sourceBytes != nil, (editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
+        let passage = ReaderCitedNote(revision: revision, sourceBytes: range ?? 0..<0)
+        if range != nil, (editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
             ReaderMarkdownDocument(revision.markdown).visibleRange(overlapping: $0)
         }) == nil) {
             savedSearchPassage = passage
@@ -810,7 +824,8 @@ struct ReaderPersonalNotesView: View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
             ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, editing: editing, versions: note.versions, searchFocus: searchFocus,
                              openNoteLink: { openNoteLink($0, markdown: $1, from: id) },
-                             previewNoteLink: { previewNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks,
+                             previewNoteLink: { previewNoteLink($0, markdown: $1, from: id) },
+                             openEmbeddedNote: { openEmbeddedNote($0, from: id) }, linkNotes: notes, notebooks: notebooks,
                              networkLibrary: library, noteLinksRevision: noteLinksRevision, openGraph: {
                                  graphRequest = .init(isPrivate: note.current.isPrivate, focus: id)
                              },
@@ -1053,6 +1068,13 @@ fileprivate final class ReaderNoteEditing {
         }
     }
 
+    func confirmEmbed(_ target: ReaderNoteEmbedBinding.Target, occurrence: Range<Int>, in source: String) async throws {
+        let current = try await savedVersionForAI()
+        _ = try await replaceCompletedLink(expecting: source, from: current) { library in
+            try await library.confirmNoteEmbed(target, occurrence: occurrence, in: current.id, noteID: current.noteID)
+        }
+    }
+
     private func replaceCompletedLink(expecting expected: String, from original: ReaderNoteRevision,
                                       save: (ReaderLibrary) async throws -> ReaderNoteRevision) async throws -> ReaderNoteRevision {
         guard original.source.elementsEqual(expected.utf8), markdown.utf8.elementsEqual(expected.utf8) else {
@@ -1208,6 +1230,7 @@ private struct ReaderNoteEditor: View {
     let searchFocus: ReaderCitedNote?
     let openNoteLink: (ReaderNoteWikiLink.Match, String) -> Void
     let previewNoteLink: (ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?
+    let openEmbeddedNote: (ReaderNoteWikiLink.Destination) -> Void
     let linkNotes: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
     let networkLibrary: ReaderLibrary?
@@ -1872,9 +1895,26 @@ private struct ReaderNoteEditor: View {
         let action: (ReaderMarkdownDocument.TaskMarker, String) -> Void = { task, source in
             toggleTask(task, displayedSource: source)
         }
+        let embeds = networkLibrary.map { library in
+            ReaderNoteEmbedEnvironment(library: library, revision: editing.base, refresh: noteLinksRevision,
+                                       openNote: openEmbeddedNote, openPDF: { reference in
+                Task {
+                    do { try await openSourceCitation?(reference) }
+                    catch { citationError = error.localizedDescription }
+                }
+            }, confirm: { target, embed, origin, source in
+                guard let occurrence = embed.match.sourceBytes(in: source) else { throw ReaderNoteError.versionsChanged }
+                if origin.noteID == editing.base.noteID {
+                    try await editing.confirmEmbed(target, occurrence: occurrence, in: source)
+                } else {
+                    _ = try await library.confirmNoteEmbed(target, occurrence: occurrence, in: origin.id, noteID: origin.noteID)
+                    ReaderNoteEditing.didSave()
+                }
+            })
+        }
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
                                      sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
-                                     openNoteLink: openNoteLink, previewNoteLink: previewNoteLink,
+                                     openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
                                      toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text
