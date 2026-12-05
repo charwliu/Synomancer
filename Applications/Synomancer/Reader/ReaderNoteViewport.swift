@@ -56,16 +56,29 @@ final class ReaderNoteViewport {
     }
 
     struct Restoration {
-        let id = UUID()
+        let id: UUID
         let source: Data
         let anchor: Anchor
+
+        init(id: UUID = UUID(), source: Data, anchor: Anchor) {
+            self.id = id
+            self.source = source
+            self.anchor = anchor
+        }
     }
 
+    private let schedule: (@escaping @MainActor () -> Void) -> Void
     var capture: (() -> (source: Data, anchor: Anchor)?)?
     var commitMarkedText: (() -> Void)?
     private var restored: UUID?
     private var pending: (id: UUID, apply: () -> Bool)?
-    private var scheduled = false
+    private var scheduled: (id: UUID, token: UUID)?
+
+    init(schedule: @escaping (@escaping @MainActor () -> Void) -> Void = { apply in
+        Task { @MainActor in apply() }
+    }) {
+        self.schedule = schedule
+    }
 
     func didRestore(_ request: Restoration) -> Bool { restored == request.id }
 
@@ -80,7 +93,7 @@ final class ReaderNoteViewport {
     @discardableResult
     func restore(_ request: Restoration?, source: Data, using apply: @escaping (Anchor) -> Bool) -> Bool {
         guard let request, request.source == source, request.id != restored else {
-            pending = nil
+            cancelPending()
             return false
         }
         pending = (request.id, { apply(request.anchor) })
@@ -89,15 +102,23 @@ final class ReaderNoteViewport {
     }
 
     func layoutChanged() {
-        guard pending != nil, !scheduled else { return }
-        scheduled = true
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            scheduled = false
-            guard let pending, pending.apply() else { return }
-            restored = pending.id
+        guard let id = pending?.id, scheduled?.id != id else { return }
+        let token = UUID()
+        scheduled = (id, token)
+        schedule { [weak self] in
+            guard let self, scheduled?.token == token, let pending, pending.id == id else { return }
+            let applied = pending.apply()
+            guard scheduled?.token == token else { return }
+            scheduled = nil
+            guard applied else { return }
+            restored = id
             self.pending = nil
         }
+    }
+
+    func cancelPending() {
+        pending = nil
+        scheduled = nil
     }
 }
 
@@ -154,29 +175,50 @@ extension ReaderNoteNativeTextView {
         #if os(macOS)
         guard let scroll = enclosingScrollView, let layoutManager, let textContainer else { return false }
         let clip = scroll.contentView
-        guard clip.bounds.height > 0 else { return false }
+        guard clip.bounds.width > 0, clip.bounds.height > 0 else { return false }
         scroll.layoutSubtreeIfNeeded()
         var desired = clip.bounds
         if atStart {
             desired.origin.y = clip.isFlipped ? 0 : frame.height - clip.bounds.height
-        } else if let y = layoutManager.noteLineY(at: anchor, in: textContainer) {
+        } else {
+            guard let y = layoutManager.noteLineY(at: anchor, in: textContainer) else { return false }
             let target = clip.convert(NSPoint(x: textContainerOrigin.x, y: y + textContainerOrigin.y), from: self).y
             desired.origin.y = clip.isFlipped ? target : target - clip.bounds.height
         }
         clip.scroll(to: clip.constrainBoundsRect(desired).origin)
         scroll.reflectScrolledClipView(clip)
         #else
-        guard bounds.height > 0 else { return false }
+        guard bounds.width > 0, bounds.height > 0 else { return false }
         // TextKit can finish laying out a long note before UITextView publishes its updated content size.
         layoutManager.ensureLayout(for: textContainer)
         layoutIfNeeded()
         let top = -adjustedContentInset.top
         let measuredHeight = layoutManager.usedRect(for: textContainer).maxY + textContainerInset.top + textContainerInset.bottom
         let bottom = max(top, max(contentSize.height, measuredHeight) - bounds.height + adjustedContentInset.bottom)
-        let y = layoutManager.noteLineY(at: anchor, in: textContainer)
-            .map { $0 + textContainerInset.top - adjustedContentInset.top } ?? top
-        setContentOffset(CGPoint(x: contentOffset.x, y: atStart ? top : min(bottom, max(top, y))), animated: false)
+        let y: CGFloat
+        if atStart { y = top }
+        else {
+            guard let line = layoutManager.noteLineY(at: anchor, in: textContainer) else { return false }
+            y = line + textContainerInset.top - adjustedContentInset.top
+        }
+        setContentOffset(CGPoint(x: contentOffset.x, y: min(bottom, max(top, y))), animated: false)
         #endif
         return true
+    }
+
+    func revealNotePassage(at anchor: ReaderNoteViewport.Anchor) -> Bool {
+        guard restoreNoteViewport(anchor) else { return false }
+        #if os(macOS)
+        guard let layoutManager, let textContainer else { return false }
+        let top = visibleRect.minY - textContainerOrigin.y
+        let height = visibleRect.height
+        #else
+        let top = contentOffset.y + adjustedContentInset.top - textContainerInset.top
+        let height = bounds.height - adjustedContentInset.top - adjustedContentInset.bottom
+        #endif
+        guard let lineTop = layoutManager.noteLineY(at: anchor, in: textContainer),
+              let lineBottom = layoutManager.noteLineY(at: .init(offset: anchor.offset, lineFraction: 1),
+                                                       in: textContainer) else { return false }
+        return height > 0 && lineTop < top + height && lineBottom > top
     }
 }

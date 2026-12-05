@@ -2138,7 +2138,7 @@ private struct ReaderNoteEditor: View {
             })
         }
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
-                                     sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
+                                     passage: searchPassage, noteImages: availableAttachments,
                                      openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
                                      aiCitationRevision: editing.base, openAICitation: { link, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8),

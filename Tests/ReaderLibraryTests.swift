@@ -5841,6 +5841,7 @@ struct ReaderLibraryTests {
         checkMarkdownProseEditing()
         checkMarkdownModeTransfer()
         checkNoteSourceReturn()
+        checkNotePassageLayoutDelivery()
         checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
         await checkMarkdownFencedCodeSyntax()
@@ -5984,6 +5985,54 @@ struct ReaderLibraryTests {
         let replaced = note.restore(in: source.replacingOccurrences(of: citedLine, with: "删去了旧引文。\r\n"))
         precondition(replaced.selection.isEmpty && replaced.viewport == nil)
         print("Returning to a note retained the source caret and viewport and rejected a replaced line")
+    }
+
+    @MainActor
+    private static func checkNotePassageLayoutDelivery() {
+        var callbacks: [@MainActor () -> Void] = []
+        let viewport = ReaderNoteViewport { callbacks.append($0) }
+        let original = Data("旧例：周五交稿。\n\n📌结论：周五交稿。".utf8)
+        let current = Data("现版：请于周五交稿。".utf8)
+        let previous = ReaderNoteViewport.Restoration(source: original, anchor: .init(offset: 17, lineFraction: 0))
+        let direct = ReaderNoteViewport.Restoration(source: current, anchor: .init(offset: 5, lineFraction: 0))
+        let reopened = ReaderNoteViewport.Restoration(source: original, anchor: previous.anchor)
+        var applied: [Int] = []
+        var layoutReady = false
+        func apply(_ anchor: ReaderNoteViewport.Anchor) -> Bool {
+            applied.append(anchor.offset)
+            return true
+        }
+
+        viewport.restore(previous, source: original, using: apply)
+        viewport.restore(direct, source: current, using: apply)
+        viewport.restore(reopened, source: original) { anchor in
+            guard layoutReady else { return false }
+            return apply(anchor)
+        }
+        precondition(callbacks.count == 3)
+        callbacks[1]()
+        callbacks[0]()
+        callbacks[2]()
+        precondition(applied.isEmpty && !viewport.didRestore(reopened))
+
+        layoutReady = true
+        viewport.layoutChanged()
+        viewport.layoutChanged()
+        precondition(callbacks.count == 4)
+        callbacks[3]()
+        callbacks[0]()
+        callbacks[2]()
+        precondition(applied == [17] && viewport.didRestore(reopened))
+
+        let returning = ReaderNoteViewport.Restoration(source: original, anchor: previous.anchor)
+        viewport.restore(returning, source: original, using: apply)
+        viewport.cancelPending()
+        viewport.restore(returning, source: original, using: apply)
+        callbacks[4]()
+        precondition(applied == [17] && !viewport.didRestore(returning))
+        callbacks[5]()
+        precondition(applied == [17, 17] && viewport.didRestore(returning))
+        print("Note passage positioning waited for layout, ignored old accesses, and applied the current request once")
     }
 
     private static func checkMarkdownNoteLinks() throws {

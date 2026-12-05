@@ -36,7 +36,8 @@ struct ReaderMarkdownPreview: View {
 
     let markdown: String
     let speechID: UUID
-    var sourceFocus: NSRange? = nil
+    var passage: ReaderCitedNote? = nil
+    var passageReady: (() -> Void)? = nil
     var noteImages: [UUID: URL] = [:]
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var previewNoteLink: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
@@ -97,8 +98,7 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
-                                       focusedSource: sourceFocus, noteImages: noteImages,
+                }, passageFocus: passageFocus, passageReady: passageReady, noteImages: noteImages,
                                        noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
                                        openAICitation: openAICitation,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
@@ -146,6 +146,12 @@ struct ReaderMarkdownPreview: View {
             }
         }
         #endif
+    }
+
+    private var passageFocus: ReaderMarkdownTextView.PassageFocus? {
+        guard let passage, passage.revision.source.elementsEqual(document.source.utf8),
+              let raw = passage.sourceRange, let visible = document.visibleRange(overlapping: raw) else { return nil }
+        return .init(access: passage.id, range: visible)
     }
 
     private func parseNote(_ source: String) -> ReaderMarkdownDocument {
@@ -359,8 +365,8 @@ struct ReaderCitedNoteView: View {
             if let span = passage.sourceRange {
                 let markdown = passage.revision.markdown
                 if ReaderMarkdownDocument(markdown).visibleRange(overlapping: span) != nil {
-                    ReaderMarkdownPreview(markdown: markdown, speechID: speechID, sourceFocus: span)
-                        .padding(16)
+                    PassagePreview(passage: passage, speechID: speechID)
+                        .id(passage.id)
                 } else {
                     ScrollView {
                         Text((markdown as NSString).substring(with: span))
@@ -375,6 +381,23 @@ struct ReaderCitedNoteView: View {
         .frame(minWidth: 520, idealWidth: 760, minHeight: 420, idealHeight: 680)
         #endif
         .onDisappear { SpeechSynthesizer.shared.stopReading(for: speechID) }
+    }
+
+    private struct PassagePreview: View {
+        let passage: ReaderCitedNote
+        let speechID: UUID
+        @State private var ready = false
+
+        var body: some View {
+            ReaderMarkdownPreview(markdown: passage.revision.markdown, speechID: speechID,
+                                  passage: passage, passageReady: { ready = true })
+                .padding(16)
+                .opacity(ready ? 1 : 0)
+                .accessibilityHidden(!ready)
+                .overlay {
+                    if !ready { ProgressView("Locating Original Passage") }
+                }
+        }
     }
 }
 
@@ -408,6 +431,11 @@ private final class ReaderMarkdownViewport {
 
 @MainActor
 private struct ReaderMarkdownTextView {
+    struct PassageFocus: Equatable {
+        let access: UUID
+        let range: NSRange
+    }
+
     struct Prose {
         let selection: Binding<[NSRange]>
         let undo: UndoManager
@@ -451,8 +479,8 @@ private struct ReaderMarkdownTextView {
     let viewport: ReaderMarkdownViewport?
     let selectionChanged: ((NSRange) -> Void)?
     let perform: ((ReaderMarkdownCommand) -> Void)?
-    var focus: NSRange? = nil
-    var focusedSource: NSRange? = nil
+    var passageFocus: PassageFocus? = nil
+    var passageReady: (() -> Void)? = nil
     var noteImages: [UUID: URL] = [:]
     var noteLinks: [ReaderNoteWikiLink.Match] = []
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
@@ -519,10 +547,25 @@ private struct ReaderMarkdownTextView {
         return anchor.at(document.sourceViewportOffset(at: anchor.offset))
     }
 
-    private func restoreNoteMode(in view: ReaderNoteNativeTextView, source: Data) -> Bool {
-        noteViewport?.restore(viewportRestoration, source: source) { [weak view, document] anchor in
+    private func restoreViewport(in view: ReaderNoteNativeTextView, source: Data,
+                                 passageViewport: ReaderNoteViewport) -> Bool {
+        let restoringMode = noteViewport?.restore(viewportRestoration, source: source) { [weak view, document] anchor in
             view?.restoreNoteViewport(anchor.at(document.displayViewportOffset(at: anchor.offset))) ?? false
         } ?? false
+        if restoringMode {
+            passageViewport.cancelPending()
+            return true
+        }
+        let request = passageFocus.map {
+            ReaderNoteViewport.Restoration(id: $0.access, source: source,
+                                           anchor: .init(offset: $0.range.location, lineFraction: 0))
+        }
+        return passageViewport.restore(request, source: source) { [weak view, text = document.text] anchor in
+            guard let view, view.noteViewportText.utf8.elementsEqual(text.utf8),
+                  view.revealNotePassage(at: anchor) else { return false }
+            passageReady?()
+            return true
+        }
     }
 
     private static let taskTag = "synomancer-note-task"
@@ -680,8 +723,8 @@ private struct ReaderMarkdownTextView {
                 }
             }
         }
-        if let focus {
-            result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: focus)
+        if let passageFocus {
+            result.addAttribute(.backgroundColor, value: PreviewColor.systemYellow.withAlphaComponent(0.34), range: passageFocus.range)
         }
         #if os(macOS)
         let linkColor = PreviewColor.linkColor
@@ -771,7 +814,7 @@ private struct ReaderMarkdownTextView {
 
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
-        return focus != previous.focus || focusedSource != previous.focusedSource
+        return passageFocus != previous.passageFocus
             || document.revealedSource != previous.document.revealedSource
             || !document.hasSameAICitations(as: previous.document)
             || (openAICitation == nil) != (previous.openAICitation == nil)
@@ -800,6 +843,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var settings: ReaderMarkdownTextView?
+        let passageViewport = ReaderNoteViewport()
         var source: Data?
         var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         var sizingContainer: NSTextContainer?
@@ -909,6 +953,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             super.layout()
             coordinator?.scheduleOverlays(in: self)
             coordinator?.settings?.noteViewport?.layoutChanged()
+            coordinator?.passageViewport.layoutChanged()
         }
 
         var perform: ((ReaderMarkdownCommand) -> Void)?
@@ -942,6 +987,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             noteLinkHover?.observeWindow(window)
+            if window != nil { coordinator?.passageViewport.layoutChanged() }
         }
 
         func configureNoteLinkPreview(enabled: Bool, changed: Bool) {
@@ -1105,12 +1151,16 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         return CGSize(width: width, height: ceil(manager.usedRect(for: container).maxY))
     }
 
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.passageViewport.cancelPending()
+    }
+
     func updateNSView(_ root: NSView, context: Context) {
         guard let view = (root as? NSScrollView)?.documentView as? TextView ?? root as? TextView else { return }
         let coordinator = context.coordinator
         let previous = coordinator.settings
         let needsRerender = needsRerender(from: previous)
-        let focusChanged = focusedSource != previous?.focusedSource
+        let passageChanged = passageFocus?.access != previous?.passageFocus?.access
         coordinator.settings = self
         view.configureNoteLinkPreview(enabled: makeNoteLinkPreview != nil && !noteLinks.isEmpty,
                                       changed: noteLinks != previous?.noteLinks || !document.source.utf8.elementsEqual(previous?.document.source.utf8 ?? "".utf8))
@@ -1157,10 +1207,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 colorCode(in: storage)
                 coordinator.codeColors = codeColors
             }
-            _ = restoreNoteMode(in: view, source: source)
+            _ = restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport)
             return
         }
-        let carried = sameSource && !focusChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
+        let carried = sameSource && !passageChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
         coordinator.source = source
         coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
@@ -1170,15 +1220,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.setSelectedRange(selection)
         view.delegate = coordinator
         coordinator.scheduleOverlays(in: view)
-        if restoreNoteMode(in: view, source: source) { return }
-        if let focus, focusChanged || !sameSource {
-            Task { @MainActor [weak view] in
-                guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
-                if !view.restoreNoteViewport(.init(offset: focus.location, lineFraction: 0)) {
-                    view.scrollRangeToVisible(focus)
-                }
-            }
-        } else if let carried {
+        if restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport) { return }
+        if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
             if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
                view.window?.firstResponder === view { view.scrollRangeToVisible(selection) }
@@ -1190,6 +1233,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var settings: ReaderMarkdownTextView?
+        let passageViewport = ReaderNoteViewport()
         var source: Data?
         var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         private var proposed: InputChange?
@@ -1339,6 +1383,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             super.layoutSubviews()
             coordinator?.scheduleOverlays(in: self)
             coordinator?.settings?.noteViewport?.layoutChanged()
+            coordinator?.passageViewport.layoutChanged()
         }
 
         var copyFormula: ((NSRange) -> String?)?
@@ -1374,6 +1419,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             if window == nil { noteLinkTouch?.invalidate() }
+            else { coordinator?.passageViewport.layoutChanged() }
         }
 
         func installWordSelection(offersLinkPreview: Bool) {
@@ -1504,11 +1550,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         return CGSize(width: width, height: ceil(size.height))
     }
 
+    static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        coordinator.passageViewport.cancelPending()
+    }
+
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
         let previous = coordinator.settings
         let needsRerender = needsRerender(from: previous)
-        let focusChanged = focusedSource != previous?.focusedSource
+        let passageChanged = passageFocus?.access != previous?.passageFocus?.access
         coordinator.settings = self
         if let view = view as? TextView {
             view.configureNoteLinkPreview(enabled: makeNoteLinkPreview != nil && !noteLinks.isEmpty,
@@ -1558,10 +1608,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 colorCode(in: view.textStorage)
                 coordinator.codeColors = codeColors
             }
-            _ = restoreNoteMode(in: view, source: source)
+            _ = restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport)
             return
         }
-        let carried = sameSource && !focusChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
+        let carried = sameSource && !passageChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
         coordinator.source = source
         coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
@@ -1571,15 +1621,8 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.selectedRange = selection
         view.delegate = coordinator
         coordinator.scheduleOverlays(in: view)
-        if restoreNoteMode(in: view, source: source) { return }
-        if let focus, focusChanged || !sameSource {
-            Task { @MainActor [weak view] in
-                guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
-                if !view.restoreNoteViewport(.init(offset: focus.location, lineFraction: 0)) {
-                    view.scrollRangeToVisible(focus)
-                }
-            }
-        } else if let carried {
+        if restoreViewport(in: view, source: source, passageViewport: coordinator.passageViewport) { return }
+        if let carried {
             _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
             if document.revealedSource != nil, document.revealedSource != previous?.document.revealedSource,
                view.isFirstResponder { view.scrollRangeToVisible(selection) }
