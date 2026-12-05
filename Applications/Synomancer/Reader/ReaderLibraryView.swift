@@ -612,7 +612,7 @@ struct ReaderLibraryView: View {
             }
         }
         ToolbarItemGroup {
-            Button("iCloud Library", systemImage: cloud.isSyncing ? "arrow.clockwise.icloud" : "icloud") {
+            Button("iCloud Library", systemImage: cloud.isSyncing ? "arrow.triangle.2.circlepath" : "icloud") {
                 showingSync.toggle()
             }
             .popover(isPresented: $showingSync) {

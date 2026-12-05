@@ -22,7 +22,7 @@ struct ReaderBackupView: View {
             List {
                 Section {
                     Button("Create Full Backup", systemImage: "externaldrive.badge.plus", action: create)
-                    Button("Open Backup for Restore", systemImage: "arrow.clockwise.icloud") { importing = true }
+                    Button("Open Backup for Restore", systemImage: "arrow.down.doc") { importing = true }
                 }
                 .disabled(operation != nil)
                 if let preview {
