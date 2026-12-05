@@ -893,11 +893,14 @@ struct ReaderPDFView: View {
 
     private func readPDF(_ requested: ReaderPDFSpeech.Origin) {
         guard isTabActive, canExtractText, let document else { return }
+        let interrupted = {
+            operationError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+        }
         var origin = requested
         if let active = pdfView.selectedOCRText {
             switch requested {
             case .selection:
-                do { try speech.read([.init(text: active.text, language: nil)], for: speechID) }
+                do { try speech.read([.init(text: active.text, language: nil)], for: speechID, onInterrupted: interrupted) }
                 catch { operationError = error.localizedDescription }
                 return
             case .fromSelection:
@@ -914,9 +917,7 @@ struct ReaderPDFView: View {
             return
         }
         do {
-            try speech.read(source.stream(), for: speechID, onEmpty: { operationError = empty }, onInterrupted: {
-                operationError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
-            })
+            try speech.read(source.stream(), for: speechID, onEmpty: { operationError = empty }, onInterrupted: interrupted)
         } catch { operationError = error.localizedDescription }
     }
 

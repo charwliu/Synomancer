@@ -56,7 +56,10 @@ parser.add_argument('--tts-continuity', action='store_true', help='Compare real 
 parser.add_argument('--tts-streaming', action='store_true', help='Benchmark batch/streaming TTS and verify streamed audio with ASR')
 parser.add_argument('--streaming', action='store_true', help='Use the public 20s Qwen3ASR fixture to verify live partial revisions')
 parser.add_argument('--playback', action='store_true', help='Test app synthesis/playback/stop using isolated settings and muted output')
+parser.add_argument('--reader-speech-control', action='store_true', help='Test reader pause and interruption callbacks without loading a voice model')
 args = parser.parse_args()
+if args.reader_speech_control:
+    args.playback = True
 if args.chat_muse or args.muse_components:
     args.chat_muse = True
     args.chat = True
@@ -219,7 +222,10 @@ elif args.image:
 elif args.chat or args.chat_store or args.chat_api or args.chat_library or args.chat_mtp or args.chat_reasoning or args.chat_moe or args.chat_tokenizer:
     subprocess.run([str(executable), str(args.cache.resolve()), *([args.model] if args.model else []), *(["--components-only"] if args.muse_components else []), *(["--remote-only"] if args.remote_api_only or args.remote_store_only else []), *([str(args.image_reference.resolve())] if args.reference_prompt and args.image_reference else [])], check=True, cwd=products)
 elif args.playback:
-    subprocess.run([str(executable), str(args.cache.resolve())], check=True, cwd=products)
+    command = [str(executable), str(args.cache.resolve())]
+    if args.reader_speech_control:
+        command.append('--reader-speech-control')
+    subprocess.run(command, check=True, cwd=products)
 elif args.tts or args.tts_streaming or args.tts_continuity:
     subprocess.run([str(executable), str(args.cache.resolve()), str(root / ".build/TTSTestAudio")], check=True, cwd=products)
 elif args.components_only:

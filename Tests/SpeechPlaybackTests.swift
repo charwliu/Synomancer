@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import AudioCommon
 
 @main
@@ -6,6 +7,8 @@ import AudioCommon
 struct SpeechPlaybackTests {
     static func main() async throws {
         setbuf(stdout, nil)
+        try await checkReaderInterruption()
+        if CommandLine.arguments.contains("--reader-speech-control") { return }
         let domain = "Synomancer.PlaybackTests.\(UUID().uuidString)"
         let preferences = UserDefaults(suiteName: domain)!
         defer { preferences.removePersistentDomain(forName: domain) }
@@ -194,5 +197,200 @@ struct SpeechPlaybackTests {
         source.requests[6].1.resume(returning: nil)
         try await wait("the replacement session to finish") { !speech.isReading(for: owner) }
         print("PASS: mute system reading retried while paused, continued once and rejected the stopped session's result")
+    }
+
+    private static func checkReaderInterruption() async throws {
+        typealias Position = SpeechReadingStream.Position
+        typealias Segment = SpeechReadingStream.Segment
+        let voice = ReaderVoiceProbe()
+        let speech = SpeechSynthesizer(preferences: .standard, playbackVolume: 0, synthesizer: voice)
+        let owner = UUID()
+        let firstText = "晨钟一响，河水向东，晚船靠岸。"
+        let secondText = "灯亮，船停。"
+        let start = Position(section: 0, offset: 0)
+        let restart = Position(section: 0, offset: 6)
+        let chapterEnd = Position(section: 0, offset: firstText.utf16.count)
+        let next = Position(section: 1, offset: 0)
+        let selectedEnd = Position(section: 1, offset: 2)
+        let documentEnd = Position(section: 1, offset: secondText.utf16.count)
+        var loads: [Position] = []
+        var interruptions = 0
+
+        func play(from position: Position, through endpoint: Position) throws {
+            let source = SpeechReadingStream(start: position) { position in
+                loads.append(position)
+                switch position {
+                case start: return Segment(text: firstText, language: nil, start: start, end: chapterEnd)
+                case restart: return Segment(text: "水向东，晚船靠岸。", language: nil, start: restart, end: chapterEnd)
+                case chapterEnd:
+                    let text = endpoint == selectedEnd ? "灯亮" : secondText
+                    return Segment(text: text, language: nil, start: next, end: endpoint)
+                default: return nil
+                }
+            }
+            try speech.read(source, for: owner, onEmpty: { preconditionFailure("The fixture has readable text") },
+                            onInterrupted: { interruptions += 1 })
+        }
+
+        func wait(_ message: String, until condition: () -> Bool) async throws {
+            for _ in 0..<250 {
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(4))
+            }
+            preconditionFailure(message)
+        }
+
+        func confirmPause(_ utterance: AVSpeechUtterance, starts: Bool = true) async throws {
+            let expected = voice.pauses + 1
+            speech.pauseReading(for: owner)
+            if starts { voice.emit(.started, utterance) }
+            try await wait("The current utterance was not asked to pause") { voice.pauses == expected }
+            voice.isPaused = true
+            voice.emit(.paused, utterance)
+            try await wait("The pause was not confirmed") { speech.isReaderPaused }
+        }
+
+        try play(from: start, through: documentEnd)
+        try await wait("The initial passage was not submitted") { voice.utterances.count == 1 }
+        let first = voice.utterances[0]
+        try await confirmPause(first)
+        speech.continueReading(for: owner)
+        speech.continueReading(for: owner)
+        precondition(voice.resumes == 1 && !speech.isReaderPaused && voice.utterances.count == 1)
+        voice.emit(.paused, first)
+        for _ in 0..<10 { await Task.yield() }
+        precondition(!speech.isReaderPaused, "A delayed pause callback overrode a successful resume")
+        voice.rejectPause = true
+        speech.pauseReading(for: owner)
+        voice.rejectPause = false
+        try await confirmPause(first, starts: false)
+        voice.isPaused = false
+        voice.isSpeaking = false
+        voice.emit(.cancelled, first)
+        try await wait("The invalidated utterance did not end its reading") { interruptions == 1 }
+        precondition(!speech.isReaderPaused && !speech.isReading(for: owner) && loads == [start])
+
+        for endpoint in [selectedEnd, documentEnd] {
+            loads.removeAll()
+            let count = voice.utterances.count
+            try play(from: restart, through: endpoint)
+            voice.emit(.finished, first)
+            voice.emit(.cancelled, first)
+            try await wait("A new reading did not start at the requested position") { voice.utterances.count == count + 1 }
+            let leading = voice.utterances[count]
+            precondition(leading.speechString == "水向东，晚船靠岸。" && loads == [restart])
+            voice.emit(.finished, leading)
+            try await wait("The next chapter was not submitted") { voice.utterances.count == count + 2 }
+            let trailing = voice.utterances[count + 1]
+            voice.emit(.finished, leading)
+            voice.emit(.cancelled, first)
+            voice.emit(.finished, trailing)
+            try await wait("The restarted reading did not finish") { !speech.isReading(for: owner) }
+            precondition(voice.utterances.count == count + 2 && loads == [restart, chapterEnd, endpoint])
+            precondition(trailing.speechString == (endpoint == selectedEnd ? "灯亮" : "灯亮，船停。") && interruptions == 1)
+        }
+
+        loads.removeAll()
+        let count = voice.utterances.count
+        try play(from: start, through: documentEnd)
+        try await wait("The resume-refusal fixture did not start") { voice.utterances.count == count + 1 }
+        let lost = voice.utterances[count]
+        try await confirmPause(lost)
+        voice.isPaused = false
+        voice.isSpeaking = false
+        let resumeCount = voice.resumes
+        speech.continueReading(for: owner)
+        speech.continueReading(for: owner)
+        voice.emit(.cancelled, lost)
+        voice.emit(.finished, lost)
+        for _ in 0..<10 { await Task.yield() }
+        precondition(interruptions == 2 && !speech.isReading(for: owner) && !speech.isReaderPaused)
+        precondition(voice.resumes == resumeCount + 1 && voice.utterances.count == count + 1 && loads == [start])
+
+        loads.removeAll()
+        let boundaryCount = voice.utterances.count
+        try play(from: start, through: documentEnd)
+        try await wait("The boundary fixture did not start") { voice.utterances.count == boundaryCount + 1 }
+        let completed = voice.utterances[boundaryCount]
+        try await confirmPause(completed)
+        voice.emit(.finished, completed)
+        for _ in 0..<10 { await Task.yield() }
+        precondition(voice.utterances.count == boundaryCount + 1 && loads == [start] && speech.isReaderPaused)
+        let beforeBoundaryResume = voice.resumes
+        speech.continueReading(for: owner)
+        try await wait("Continuing at the chapter boundary did not read the next text") { voice.utterances.count == boundaryCount + 2 }
+        precondition(voice.resumes == beforeBoundaryResume && voice.utterances.last?.speechString == secondText)
+        let stopped = voice.utterances[boundaryCount + 1]
+        speech.stopReading(for: owner)
+        voice.emit(.cancelled, stopped)
+        for _ in 0..<10 { await Task.yield() }
+        precondition(interruptions == 2 && !speech.isReading(for: owner) && loads == [start, chapterEnd])
+
+        try speech.read([.init(text: "只朗读这个 OCR 选区。", language: nil)], for: owner,
+                        onInterrupted: { interruptions += 1 })
+        let recognized = voice.utterances.last!
+        try await confirmPause(recognized)
+        voice.emit(.cancelled, recognized)
+        voice.emit(.cancelled, recognized)
+        try await wait("A cancelled OCR selection did not notify the reader") { interruptions == 3 }
+        precondition(!speech.isReading(for: owner))
+        print("PASS: delayed callbacks, both interruption routes, exact selection and continuation restarts, paused chapter boundary, and explicit stop")
+    }
+}
+
+@MainActor
+private final class ReaderVoiceProbe: SystemSpeechSynthesizing {
+    enum Event { case started, paused, finished, cancelled }
+
+    weak var delegate: AVSpeechSynthesizerDelegate?
+    var isSpeaking = false
+    var isPaused = false
+    var rejectPause = false
+    private(set) var pauses = 0
+    private(set) var resumes = 0
+    private(set) var utterances: [AVSpeechUtterance] = []
+    private let callbackSource = AVSpeechSynthesizer()
+
+    func speak(_ utterance: AVSpeechUtterance) {
+        isSpeaking = true
+        isPaused = false
+        utterances.append(utterance)
+    }
+
+    func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool {
+        pauses += 1
+        return isSpeaking && !rejectPause
+    }
+
+    func continueSpeaking() -> Bool {
+        resumes += 1
+        guard isPaused else { return false }
+        isPaused = false
+        return true
+    }
+
+    func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool {
+        isSpeaking = false
+        isPaused = false
+        return true
+    }
+
+    func emit(_ event: Event, _ utterance: AVSpeechUtterance) {
+        switch event {
+        case .started: delegate?.speechSynthesizer?(callbackSource, didStart: utterance)
+        case .paused: delegate?.speechSynthesizer?(callbackSource, didPause: utterance)
+        case .finished:
+            if utterances.last === utterance {
+                isSpeaking = false
+                isPaused = false
+            }
+            delegate?.speechSynthesizer?(callbackSource, didFinish: utterance)
+        case .cancelled:
+            if utterances.last === utterance {
+                isSpeaking = false
+                isPaused = false
+            }
+            delegate?.speechSynthesizer?(callbackSource, didCancel: utterance)
+        }
     }
 }

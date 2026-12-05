@@ -1,5 +1,6 @@
 import CoreText
 import ImageIO
+import Observation
 import SwiftUI
 import Translation
 #if os(macOS)
@@ -11,6 +12,13 @@ import UIKit
 private typealias PreviewFont = UIFont
 private typealias PreviewColor = UIColor
 #endif
+
+@MainActor
+@Observable
+final class ReaderNoteNarration {
+    let id = UUID()
+    var error: String?
+}
 
 struct ReaderMarkdownPreview: View {
     private struct MermaidRequest: Equatable {
@@ -35,7 +43,7 @@ struct ReaderMarkdownPreview: View {
     #endif
 
     let markdown: String
-    let speechID: UUID
+    let narration: ReaderNoteNarration
     var passage: ReaderCitedNote? = nil
     var passageReady: (() -> Void)? = nil
     var noteImages: [UUID: URL] = [:]
@@ -59,7 +67,6 @@ struct ReaderMarkdownPreview: View {
     @State private var viewport = ReaderMarkdownViewport()
     @State private var translationText = ""
     @State private var showingTranslation = false
-    @State private var speechError: String?
     @State private var readingRetryMessage: String?
     @State private var overlayFrames: [Int: CGRect] = [:]
     @State private var mermaidImages: [Data: CGImage] = [:]
@@ -72,6 +79,7 @@ struct ReaderMarkdownPreview: View {
     #endif
 
     var body: some View {
+        let narrationMessage = narration.error ?? readingRetryMessage
         let noteLinks = openNoteLink == nil ? [] : document.previewWikiLinks()
         let displayedSource = document.source
         VStack(alignment: .leading, spacing: 8) {
@@ -138,9 +146,9 @@ struct ReaderMarkdownPreview: View {
         .translationPresentation(isPresented: $showingTranslation, text: translationText, attachmentAnchor: .point(.top))
         .onChange(of: showingTranslation) { _, visible in if !visible { translationText = "" } }
         .onChange(of: speech.readingError(for: speechID)) { _, error in readingRetryMessage = error }
-        .alert("Read Aloud", isPresented: Binding(get: { speechError != nil || readingRetryMessage != nil }, set: { visible in
+        .alert("Read Aloud", isPresented: Binding(get: { narrationMessage != nil }, set: { visible in
             if !visible {
-                speechError = nil
+                narration.error = nil
                 readingRetryMessage = nil
             }
         })) {
@@ -148,7 +156,7 @@ struct ReaderMarkdownPreview: View {
                 Button("Try Again") { speech.retryReading(for: speechID) }
             }
             Button("OK", role: .cancel) {}
-        } message: { Text(speechError ?? readingRetryMessage ?? "") }
+        } message: { Text(narrationMessage ?? "") }
         #if os(iOS)
         .sheet(item: $tableCellEdit) { cell in
             ReaderMarkdownTableCellEditor(markdown: cell.table.cellSource(row: cell.row, column: cell.column, in: cell.source)) { value in
@@ -304,6 +312,8 @@ struct ReaderMarkdownPreview: View {
         }
     }
 
+    private var speechID: UUID { narration.id }
+
     private var readingMenu: some View {
         let reading = speech.isReading(for: speechID)
         return Menu("Read Aloud", systemImage: reading ? "speaker.wave.2.fill" : "speaker.wave.2") {
@@ -348,29 +358,29 @@ struct ReaderMarkdownPreview: View {
     private func readFromViewport() {
         guard let start = document.validRange(selection)?.lowerBound ?? viewport.firstVisible?(document) else {
             speech.stopReading(for: speechID)
-            speechError = String(localized: "There is no readable text at this position.")
+            narration.error = String(localized: "There is no readable text at this position.")
             return
         }
         read(from: start)
     }
 
     private func read(from start: Int, to end: Int? = nil) {
-        speechError = nil
+        narration.error = nil
         let empty = String(localized: "There is no readable text at this position.")
         do {
-            try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: {
-                speechError = empty
-            }, onInterrupted: {
-                speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
+            try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: { [weak narration] in
+                narration?.error = empty
+            }, onInterrupted: { [weak narration] in
+                narration?.error = String(localized: "Reading was interrupted. Choose a position and start reading again.")
             })
-        } catch { speechError = error.localizedDescription }
+        } catch { narration.error = error.localizedDescription }
     }
 }
 
 struct ReaderCitedNoteView: View {
     let passage: ReaderCitedNote
     @Environment(\.dismiss) private var dismiss
-    @State private var speechID = UUID()
+    @State private var narration = ReaderNoteNarration()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -388,7 +398,7 @@ struct ReaderCitedNoteView: View {
             if let span = passage.sourceRange {
                 let markdown = passage.revision.markdown
                 if ReaderMarkdownDocument(markdown).visibleRange(overlapping: span) != nil {
-                    PassagePreview(passage: passage, speechID: speechID)
+                    PassagePreview(passage: passage, narration: narration)
                         .id(passage.id)
                 } else {
                     ScrollView {
@@ -403,16 +413,16 @@ struct ReaderCitedNoteView: View {
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 760, minHeight: 420, idealHeight: 680)
         #endif
-        .onDisappear { SpeechSynthesizer.shared.stopReading(for: speechID) }
+        .onDisappear { SpeechSynthesizer.shared.stopReading(for: narration.id) }
     }
 
     private struct PassagePreview: View {
         let passage: ReaderCitedNote
-        let speechID: UUID
+        let narration: ReaderNoteNarration
         @State private var ready = false
 
         var body: some View {
-            ReaderMarkdownPreview(markdown: passage.revision.markdown, speechID: speechID,
+            ReaderMarkdownPreview(markdown: passage.revision.markdown, narration: narration,
                                   passage: passage, passageReady: { ready = true })
                 .padding(16)
                 .opacity(ready ? 1 : 0)

@@ -4,6 +4,19 @@ import SwiftUI
 import AudioCommon
 
 @MainActor
+protocol SystemSpeechSynthesizing: AnyObject {
+    var delegate: AVSpeechSynthesizerDelegate? { get set }
+    var isSpeaking: Bool { get }
+    var isPaused: Bool { get }
+    func speak(_ utterance: AVSpeechUtterance)
+    @discardableResult func pauseSpeaking(at boundary: AVSpeechBoundary) -> Bool
+    @discardableResult func continueSpeaking() -> Bool
+    @discardableResult func stopSpeaking(at boundary: AVSpeechBoundary) -> Bool
+}
+
+extension AVSpeechSynthesizer: SystemSpeechSynthesizing {}
+
+@MainActor
 private final class SpeechEventsDelegate: NSObject, AVSpeechSynthesizerDelegate {
     enum Kind: Sendable { case started, paused, finished, cancelled }
 
@@ -51,7 +64,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     static let shared = SpeechSynthesizer()
     private let preferences: UserDefaults
     private let playbackVolume: Float
-    private let synthesizer = AVSpeechSynthesizer()
+    private let synthesizer: any SystemSpeechSynthesizing
     private let speechDelegate = SpeechEventsDelegate()
     private let audioTeardownQueue = DispatchQueue(label: "SpeechSynthesizer.audioTeardown", qos: .userInteractive)
     private var audioEngine: AVAudioEngine?
@@ -103,19 +116,22 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         self.init(preferences: .standard)
     }
 
-    init(preferences: UserDefaults, playbackVolume: Float = 1) {
+    init(preferences: UserDefaults, playbackVolume: Float = 1,
+         synthesizer: any SystemSpeechSynthesizing = AVSpeechSynthesizer()) {
         self.preferences = preferences
         self.playbackVolume = playbackVolume
+        self.synthesizer = synthesizer
         super.init()
         synthesizer.delegate = speechDelegate
         speechDelegate.onEvent = { [weak self] identity, event in
             guard let self, self.utteranceID == identity else { return }
             switch event {
             case .started:
+                guard !self.utteranceStarted else { return }
                 self.utteranceStarted = true
-                if self.pauseRequested { self.synthesizer.pauseSpeaking(at: .word) }
+                if self.pauseRequested { self.pauseCurrentUtterance() }
             case .paused:
-                if self.owner?.isReader == true { self.isReaderPaused = true }
+                if self.pauseRequested, self.synthesizer.isPaused { self.isReaderPaused = true }
             case .finished:
                 self.utteranceID = nil
                 self.utteranceStarted = false
@@ -256,10 +272,11 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         isReading(for: sessionID) ? readingFailure : nil
     }
 
-    func read(_ segments: [ReadingSegment], for sessionID: UUID) throws {
+    func read(_ segments: [ReadingSegment], for sessionID: UUID, onInterrupted: (() -> Void)? = nil) throws {
         guard !segments.isEmpty else { return }
         try startReading(for: sessionID)
         readingSegments = segments.makeIterator()
+        onInterruptedReading = onInterrupted
         speakNextReadingSegment()
     }
 
@@ -291,7 +308,16 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         guard isReading(for: sessionID), !pauseRequested, !isReaderPaused else { return }
         pauseRequested = true
         if utteranceID == nil { isReaderPaused = true }
-        else if utteranceStarted { synthesizer.pauseSpeaking(at: .word) }
+        else if utteranceStarted { pauseCurrentUtterance() }
+    }
+
+    private func pauseCurrentUtterance() {
+        guard !synthesizer.pauseSpeaking(at: .word) else { return }
+        if synthesizer.isPaused {
+            isReaderPaused = true
+        } else if synthesizer.isSpeaking {
+            pauseRequested = false
+        }
     }
 
     func continueReading(for sessionID: UUID) {

@@ -986,7 +986,8 @@ final class ReaderNoteDrafts {
 
     func stopReading(except availableNoteIDs: Set<UUID> = []) {
         for (id, editor) in editors where !availableNoteIDs.contains(id) {
-            SpeechSynthesizer.shared.stopReading(for: editor.speechID)
+            SpeechSynthesizer.shared.stopReading(for: editor.narration.id)
+            editor.narration.error = nil
         }
     }
 }
@@ -995,7 +996,7 @@ final class ReaderNoteDrafts {
 @Observable
 fileprivate final class ReaderNoteEditing {
     let library: ReaderLibrary
-    let speechID = UUID()
+    let narration = ReaderNoteNarration()
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
@@ -1544,7 +1545,9 @@ private struct ReaderNoteEditor: View {
             if phase != .active { editing.flush() }
         }
         .onAppear {
-            if SpeechSynthesizer.shared.isReading(for: editing.speechID) { preview = true }
+            if SpeechSynthesizer.shared.isReading(for: editing.narration.id) || editing.narration.error != nil {
+                preview = true
+            }
             registerViewportCapture()
         }
         .onChange(of: returnedPosition?.id, initial: true) { _, _ in
@@ -2147,7 +2150,7 @@ private struct ReaderNoteEditor: View {
                 }
             })
         }
-        return ReaderMarkdownPreview(markdown: editing.markdown, speechID: editing.speechID,
+        return ReaderMarkdownPreview(markdown: editing.markdown, narration: editing.narration,
                                      passage: searchPassage, noteImages: availableAttachments,
                                      openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
                                      aiCitationRevision: editing.base, openAICitation: { link, source in
