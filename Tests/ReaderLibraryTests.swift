@@ -5037,6 +5037,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
+        checkMarkdownMermaidProjection()
         checkMarkdownProseEditing()
         checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
@@ -5191,6 +5192,33 @@ struct ReaderLibraryTests {
         let expected = source.replacingOccurrences(of: "let value = 1", with: "let value = 2")
         precondition(updated?.utf8.elementsEqual(expected.utf8) == true)
         print("Markdown block edits preserved CRLF, delimiters, adjacent Unicode and code indentation")
+    }
+
+    private static func checkMarkdownMermaidProjection() {
+        let flow = "```mermaid\r\nflowchart LR\r\n  A[港口] -->|送达| B\r\n```"
+        let invalid = "~~~Mermaid\r\nflowchart LR\r\nA[\r\n~~~"
+        let unfinished = "````mermaid\r\nsequenceDiagram\r\nA->>B: Hello\r\n```"
+        let source = ["前文 🙂", flow, invalid, "后文。", unfinished].joined(separator: "\r\n\r\n")
+        let waiting = ReaderMarkdownDocument(source, renderedMermaid: [])
+        let requests = waiting.blocks.compactMap(\.mermaid)
+        precondition(requests.count == 2)
+        precondition(requests.map { $0.edit.text(in: source) } == [flow, invalid])
+        precondition(waiting.text.contains("A[港口] -->|送达| B") && waiting.text.contains("A->>B: Hello"))
+
+        let document = ReaderMarkdownDocument(source, renderedMermaid: [requests[0].source])
+        let rendered = document.blocks.first { $0.mermaid?.rendered == true }!
+        let range = NSRange(rendered.range)
+        precondition(document.source.utf8.elementsEqual(source.utf8))
+        precondition(document.text.contains("前文 🙂\n\u{FFFC}") && document.text.contains("A[\n"))
+        precondition(document.editableBlock(at: range.location)?.text(in: source) == flow)
+        precondition(document.visibleRange(overlapping: requests[0].edit.sourceRange) == range)
+        precondition(document.copyWithFormulas(in: range)?.contains("A[港口] -->|送达| B") == true)
+        precondition(document.translation(in: range).contains("港口"))
+        let repaired = requests[1].edit.replacing(in: source, expecting: source,
+                                                   with: invalid.replacingOccurrences(of: "A[", with: "A --> B"))
+        let expected = source.replacingOccurrences(of: invalid, with: invalid.replacingOccurrences(of: "A[", with: "A --> B"))
+        precondition(repaired?.utf8.elementsEqual(expected.utf8) == true)
+        print("Markdown Mermaid projection preserved fence anchors, fallback source, and adjacent CRLF prose")
     }
 
     private static func checkMarkdownTasks() {

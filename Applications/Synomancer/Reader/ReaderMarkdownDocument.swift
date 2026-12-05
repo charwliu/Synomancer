@@ -33,6 +33,13 @@ struct ReaderMarkdownDocument {
         let task: TaskMarker?
         let runs: [Run]
         var table: ReaderMarkdownTable? = nil
+        var mermaid: Mermaid? = nil
+    }
+
+    struct Mermaid {
+        let source: Data
+        let edit: EditableBlock
+        let rendered: Bool
     }
 
     struct EditableBlock: Equatable {
@@ -57,7 +64,8 @@ struct ReaderMarkdownDocument {
     let hasRenderedMath: Bool
     let revealedSource: NSRange?
 
-    init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false) {
+    init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false,
+         renderedMermaid: Set<Data>? = nil) {
         self.source = source
         let original = Self.parse(source)
         let math = Self.math(in: source, parsed: original)
@@ -71,8 +79,11 @@ struct ReaderMarkdownDocument {
         }
         builder.finishBlock()
         let tables = inlineTables ? ReaderMarkdownTable.recognized(in: source, parsed: original) : []
-        let projection = tables.isEmpty ? (builder.text, builder.blocks)
+        var projection = tables.isEmpty ? (builder.text, builder.blocks)
             : Self.projectTables(tables, from: builder.text, blocks: builder.blocks)
+        if let renderedMermaid {
+            projection = Self.projectMermaid(in: source, from: projection.0, blocks: projection.1, rendered: renderedMermaid)
+        }
         text = projection.0
         blocks = projection.1
         hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
@@ -134,6 +145,51 @@ struct ReaderMarkdownDocument {
         return (projected, result)
     }
 
+    private static func projectMermaid(in source: String, from text: String, blocks: [Block],
+                                       rendered: Set<Data>) -> (String, [Block]) {
+        let display = text as NSString
+        var annotated = blocks
+        for index in annotated.indices {
+            let block = annotated[index]
+            guard let edit = editableCode(block, in: source), edit.kind == .diagram,
+                  let fenced = edit.text(in: source), isClosedFence(fenced) else { continue }
+            let body = Data(display.substring(with: NSRange(block.range)).utf8)
+            annotated[index].mermaid = Mermaid(source: body, edit: edit, rendered: rendered.contains(body))
+        }
+        guard annotated.contains(where: { $0.mermaid?.rendered == true }) else { return (text, annotated) }
+        var result = ""
+        var offset = 0
+        for index in annotated.indices {
+            let block = annotated[index]
+            if index > 0 { result += "\n"; offset += 1 }
+            if let diagram = block.mermaid, diagram.rendered {
+                let prefix = block.displayRange.lowerBound..<block.range.lowerBound
+                result += display.substring(with: NSRange(prefix)) + "\u{FFFC}"
+                let span = (offset + prefix.count)..<(offset + prefix.count + 1)
+                let run = Run(range: span, sourceRange: Range(diagram.edit.sourceRange), exact: false,
+                              style: [], link: nil, formula: nil, noteImage: nil)
+                annotated[index] = Block(range: span, displayRange: offset..<span.upperBound, kind: block.kind,
+                                         quoted: block.quoted, task: nil, runs: [run], mermaid: diagram)
+                offset = span.upperBound
+            } else {
+                annotated[index] = block.shiftingDisplay(by: offset - block.displayRange.lowerBound)
+                result += display.substring(with: NSRange(block.displayRange))
+                offset += block.displayRange.count
+            }
+        }
+        return (result, annotated)
+    }
+
+    private static func isClosedFence(_ source: String) -> Bool {
+        let lines = source.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.count > 2, let first = lines.first, let last = lines.last(where: { !$0.allSatisfy(\.isWhitespace) }),
+              let fence = first.first(where: { !$0.isWhitespace }), fence == "`" || fence == "~" else { return false }
+        let opening = first.drop(while: \.isWhitespace).prefix(while: { $0 == fence }).count
+        let close = last.drop(while: { $0.isWhitespace || $0 == ">" })
+        let closing = close.prefix(while: { $0 == fence }).count
+        return opening >= 3 && closing >= opening && close.dropFirst(closing).allSatisfy(\.isWhitespace)
+    }
+
     private static func parse(_ source: String) -> AttributedString {
         (try? AttributedString(markdown: source,
             options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
@@ -187,6 +243,10 @@ struct ReaderMarkdownDocument {
         if let formula = block.runs.first(where: { $0.range.contains(offset) })?.formula {
             return EditableBlock(kind: .formula, sourceRange: NSRange(formula.range))
         }
+        return block.mermaid?.edit ?? Self.editableCode(block, in: source)
+    }
+
+    private static func editableCode(_ block: Block, in source: String) -> EditableBlock? {
         guard case .codeBlock(let language) = block.kind else { return nil }
         let ranges = block.runs.compactMap(\.sourceRange)
         guard let first = ranges.first, let last = ranges.last else { return nil }
@@ -209,7 +269,7 @@ struct ReaderMarkdownDocument {
             let part = block.range.clamped(to: selection)
             let value: String
             if case .codeBlock = block.kind {
-                value = (text as NSString).substring(with: NSRange(part)).trimmingCharacters(in: .newlines)
+                value = readableText(in: part, blocks: CollectionOfOne(block)).trimmingCharacters(in: .newlines)
             } else {
                 let prose = readableText(in: part, blocks: CollectionOfOne(block))
                 value = ReaderTranslationText.text(prose, paragraphs: [0..<prose.utf16.count])
@@ -242,6 +302,7 @@ struct ReaderMarkdownDocument {
         guard let selection = validRange(range),
               blocks.contains(where: { block in
                   block.range.overlaps(selection) && (block.table != nil
+                      || block.mermaid?.rendered == true
                       || block.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) })
               }) else { return nil }
         return readableText(in: selection, blocks: blocks)
@@ -252,6 +313,12 @@ struct ReaderMarkdownDocument {
         var output = ""
         var offset = range.lowerBound
         for block in blocks where block.range.overlaps(range) {
+            if let diagram = block.mermaid, diagram.rendered {
+                output += string.substring(with: NSRange(offset..<block.range.lowerBound))
+                output += String(decoding: diagram.source, as: UTF8.self)
+                offset = block.range.upperBound
+                continue
+            }
             if let table = block.table {
                 output += string.substring(with: NSRange(offset..<block.range.lowerBound))
                 output += table.rows.indices.map { row in
@@ -656,6 +723,6 @@ private extension ReaderMarkdownDocument.Block {
                      runs: runs.map {
             .init(range: shift($0.range), sourceRange: $0.sourceRange, exact: $0.exact, style: $0.style,
                   link: $0.link, formula: $0.formula, noteImage: $0.noteImage)
-        }, table: table)
+        }, table: table, mermaid: mermaid)
     }
 }

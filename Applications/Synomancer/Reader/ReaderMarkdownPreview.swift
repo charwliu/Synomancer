@@ -13,6 +13,11 @@ private typealias PreviewColor = UIColor
 #endif
 
 struct ReaderMarkdownPreview: View {
+    private struct MermaidRequest: Equatable {
+        let sources: [Data]
+        let dark: Bool
+    }
+
     struct ProseEditing {
         let selection: Binding<[NSRange]>
         let undo: UndoManager
@@ -37,6 +42,9 @@ struct ReaderMarkdownPreview: View {
     @State private var showingTranslation = false
     @State private var speechError: String?
     @State private var tableFrames: [Int: CGRect] = [:]
+    @State private var mermaidImages: [Data: CGImage] = [:]
+    @State private var failedMermaid: Set<Data> = []
+    @State private var mermaidDark: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -69,7 +77,7 @@ struct ReaderMarkdownPreview: View {
                                                  editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse)
                 }, tableFramesChanged: { frames in
                     if tableFrames != frames { tableFrames = frames }
-                })
+                }, mermaidImages: mermaidImages)
                 .overlay(alignment: .topLeading) { inlineTables(in: size.size) }
                 .clipped()
             }
@@ -81,6 +89,7 @@ struct ReaderMarkdownPreview: View {
             showingTranslation = false
             translationText = ""
         }
+        .task(id: mermaidRequest) { [request = mermaidRequest] in await renderMermaid(request) }
         .translationPresentation(isPresented: $showingTranslation, text: translationText, attachmentAnchor: .point(.top))
         .onChange(of: showingTranslation) { _, visible in if !visible { translationText = "" } }
         .alert("Read Aloud", isPresented: Binding(get: { speechError != nil }, set: { if !$0 { speechError = nil } })) {
@@ -89,7 +98,46 @@ struct ReaderMarkdownPreview: View {
     }
 
     private func parseNote(_ source: String) -> ReaderMarkdownDocument {
-        ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil)
+        ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil,
+                               renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys))
+    }
+
+    private var mermaidRequest: MermaidRequest {
+        MermaidRequest(sources: document.blocks.compactMap(\.mermaid?.source), dark: colorScheme == .dark)
+    }
+
+    private func renderMermaid(_ request: MermaidRequest) async {
+        guard !Task.isCancelled else { return }
+        let sources = Set(request.sources)
+        if mermaidDark != request.dark {
+            mermaidDark = request.dark
+            let hadImages = !mermaidImages.isEmpty
+            mermaidImages = [:]
+            failedMermaid = []
+            if hadImages { refreshMermaidProjection() }
+        }
+        mermaidImages = mermaidImages.filter { sources.contains($0.key) }
+        failedMermaid.formIntersection(sources)
+        var pending = sources.subtracting(mermaidImages.keys).subtracting(failedMermaid)
+        guard !pending.isEmpty, let renderer = ReaderMermaidRenderer() else { return }
+        var images: [Data: CGImage] = [:]
+        var failures = Set<Data>()
+        for source in request.sources where pending.remove(source) != nil {
+            let image = await renderer.image(for: source, dark: request.dark)
+            guard !Task.isCancelled, request == mermaidRequest else { return }
+            if let image { images[source] = image }
+            else { failures.insert(source) }
+        }
+        failedMermaid.formUnion(failures)
+        guard !images.isEmpty else { return }
+        mermaidImages.merge(images) { _, new in new }
+        refreshMermaidProjection()
+    }
+
+    private func refreshMermaidProjection() {
+        let editedCaret = document.revealedSource.flatMap { _ in proseEditing?.selection.wrappedValue.first?.location }
+        let projection = parseNote(document.source)
+        document = editedCaret.map { projection.revealingProse(at: $0) } ?? projection
     }
 
     private func inlineTables(in size: CGSize) -> some View {
@@ -315,6 +363,7 @@ private struct ReaderMarkdownTextView {
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
     var tableFramesChanged: (([Int: CGRect]) -> Void)? = nil
+    var mermaidImages: [Data: CGImage] = [:]
 
     private var hasTables: Bool { document.blocks.contains { $0.table != nil } }
 
@@ -390,6 +439,22 @@ private struct ReaderMarkdownTextView {
             let paragraph = NSMutableParagraphStyle()
             paragraph.paragraphSpacing = 7
             if block.quoted { paragraph.headIndent = 16; paragraph.firstLineHeadIndent = 16 }
+            if let diagram = block.mermaid, diagram.rendered, let image = mermaidImages[diagram.source] {
+                let scale = min(0.5, max(1, width - 24 - paragraph.headIndent) / CGFloat(image.width))
+                let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+                let attachment = NSTextAttachment()
+                #if os(macOS)
+                attachment.image = NSImage(cgImage: image, size: size)
+                attachment.image?.accessibilityDescription = String(localized: "Mermaid Diagram")
+                #else
+                attachment.image = UIImage(cgImage: image, scale: 2, orientation: .up)
+                attachment.image?.accessibilityLabel = String(localized: "Mermaid Diagram")
+                #endif
+                attachment.bounds = CGRect(origin: .zero, size: size)
+                result.addAttribute(.attachment, value: attachment, range: NSRange(block.range))
+                result.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(block.displayRange))
+                continue
+            }
             let size: CGFloat
             let weight: PreviewFont.Weight
             let code: Bool
@@ -511,7 +576,8 @@ private struct ReaderMarkdownTextView {
         guard let previous else { return true }
         return focus != previous.focus || document.revealedSource != previous.document.revealedSource
             || (toggleTask == nil) != (previous.toggleTask == nil)
-            || noteImages != previous.noteImages || bodySize != previous.bodySize || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables)
+            || noteImages != previous.noteImages || bodySize != previous.bodySize
+            || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables || !mermaidImages.isEmpty)
             && (width.rounded(.down) != previous.width.rounded(.down) || colorScheme != previous.colorScheme))
     }
 
@@ -806,7 +872,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || needsRerender else { return }
+        guard !sameSource || needsRerender || view.string != document.text else { return }
         coordinator.source = source
         let fallback = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
         let selection = restoredSelection(fallback: fallback)
@@ -1103,7 +1169,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
-        guard !sameSource || needsRerender else { return }
+        guard !sameSource || needsRerender || view.text != document.text else { return }
         coordinator.source = source
         let fallback = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
         let selection = restoredSelection(fallback: fallback)
