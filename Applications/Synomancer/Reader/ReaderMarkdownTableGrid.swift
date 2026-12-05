@@ -10,6 +10,9 @@ struct ReaderMarkdownTableGrid: View {
     let table: ReaderMarkdownTable
     let source: String
     let bodySize: CGFloat
+    let citationCells: [NSRange: ReaderMarkdownTable.CitationCell]
+    let openCitation: (ReaderAINoteInlineCitations.Link) -> Void
+    var editCell: ((Int, Int) -> Void)? = nil
     let change: (ReaderMarkdownTable.Mutation) -> Bool
 
     @State private var selected = Cell(row: 0, column: 0)
@@ -101,12 +104,34 @@ struct ReaderMarkdownTableGrid: View {
                 .onSubmit(finishCell)
                 .padding(.horizontal, 7)
                 .accessibilityIdentifier("MarkdownTableCellEditor")
+        } else if let presentation = citationCell(cell) {
+            HStack(spacing: 3) {
+                Text(presentation.text)
+                    .font(cellFont(cell))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: alignment(cell.column))
+                    .environment(\.openURL, OpenURLAction { url in
+                        guard let link = presentation.links[url] else { return .discarded }
+                        openCitation(link)
+                        return .handled
+                    })
+                Button { beginEditing(cell) } label: {
+                    Image(systemName: "pencil")
+                        .frame(width: 28, height: rowHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Edit Cell")
+                .accessibilityIdentifier("MarkdownTableCell-\(cell.row)-\(cell.column)")
+            }
+            .padding(.horizontal, 7)
+            .background(selected == cell ? Color.accentColor.opacity(0.08) : .clear)
         } else {
             Button {
                 beginEditing(cell)
             } label: {
                 Text(ReaderMarkdownTable.displayCell(cellText(cell)))
-                    .font(.system(size: bodySize, weight: cell.row == 0 ? .semibold : .regular))
+                    .font(cellFont(cell))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment(cell.column))
                     .padding(.horizontal, 7)
@@ -122,6 +147,10 @@ struct ReaderMarkdownTableGrid: View {
     private func beginEditing(_ cell: Cell) {
         finishCell()
         selected = cell
+        if let editCell {
+            editCell(cell.row, cell.column)
+            return
+        }
         draft = cellText(cell)
         editing = cell
         Task { @MainActor in
@@ -145,6 +174,16 @@ struct ReaderMarkdownTableGrid: View {
 
     private func cellText(_ cell: Cell) -> String { table.cellSource(row: cell.row, column: cell.column, in: source) }
 
+    private func citationCell(_ cell: Cell) -> ReaderMarkdownTable.CitationCell? {
+        let contents = table.rows[cell.row].contents
+        guard contents.indices.contains(cell.column) else { return nil }
+        return citationCells[contents[cell.column]]
+    }
+
+    private func cellFont(_ cell: Cell) -> Font {
+        .system(size: bodySize, weight: cell.row == 0 ? .semibold : .regular)
+    }
+
     private func alignment(_ column: Int) -> SwiftUI.Alignment {
         switch table.alignments[column] {
         case .left: .leading
@@ -158,13 +197,64 @@ struct ReaderMarkdownTableGrid: View {
         let fontKey = NSAttributedString.Key(rawValue: kCTFontAttributeName as String)
         return (0..<table.columns).map { column in
             let widest = table.rows.indices.map { row in
-                let display = ReaderMarkdownTable.displayCell(cellText(Cell(row: row, column: column)))
+                let cell = Cell(row: row, column: column)
+                let citation = citationCell(cell)
+                let display = citation?.text ?? ReaderMarkdownTable.displayCell(cellText(cell))
                 let line = CTLineCreateWithAttributedString(
                     NSAttributedString(string: String(display.characters), attributes: [fontKey: font])
                 )
-                return CTLineGetTypographicBounds(line, nil, nil, nil)
+                return CTLineGetTypographicBounds(line, nil, nil, nil) + (citation == nil ? 0 : 31)
             }.max() ?? 0
             return max(88, ceil(widest * 1.12) + 22)
         }
     }
 }
+
+#if os(iOS)
+struct ReaderMarkdownTableCellEditor: View {
+    private let original: String
+    let commit: (String) -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var markdown: String
+    @State private var showsConflict = false
+    @FocusState private var isFocused: Bool
+
+    init(markdown: String, commit: @escaping (String) -> Bool) {
+        original = markdown
+        _markdown = State(initialValue: markdown)
+        self.commit = commit
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Cell Markdown", text: $markdown)
+                    .font(.body.monospaced())
+                    .autocorrectionDisabled()
+                    .focused($isFocused)
+                    .submitLabel(.done)
+                    .onSubmit(finish)
+                    .accessibilityIdentifier("MarkdownTableCellEditor")
+            }
+            .navigationTitle("Edit Cell")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done", action: finish) }
+            }
+            .alert("The note changed", isPresented: $showsConflict) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(ReaderNoteError.versionsChanged.localizedDescription)
+            }
+        }
+        .task { isFocused = true }
+    }
+
+    private func finish() {
+        if markdown.utf8.elementsEqual(original.utf8) || commit(markdown) { dismiss() }
+        else { showsConflict = true }
+    }
+}
+#endif

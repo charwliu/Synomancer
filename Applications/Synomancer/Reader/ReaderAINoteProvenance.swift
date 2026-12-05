@@ -138,7 +138,7 @@ struct ReaderAINoteInlineCitations: Equatable {
 
     let markers: [Marker]
     private let targets: [URL: Marker]
-    private let answerRanges: [Range<Int>]
+    let answerRanges: [Range<Int>]
 
     init(document: ReaderMarkdownDocument, revision: ReaderNoteRevision, answers: [ReaderAINoteAnswerBlock]) {
         let bytes = Data(document.source.utf8)
@@ -178,13 +178,6 @@ struct ReaderAINoteInlineCitations: Equatable {
     func target(in run: ReaderMarkdownDocument.Run) -> Link? {
         guard let url = run.link, let marker = targets[url], run.sourceRange == marker.source else { return nil }
         return marker.link
-    }
-
-    func isAnswerMarker(_ link: ReaderNoteWikiLink.Match, in document: ReaderMarkdownDocument) -> Bool {
-        guard !answerRanges.isEmpty, let range = Range(link.source, in: document.source),
-              ReaderAICitationReview.isCitationMarker(String(document.source[range])),
-              let bytes = link.sourceBytes(in: document.source) else { return false }
-        return answerRanges.contains { $0.lowerBound <= bytes.lowerBound && bytes.upperBound <= $0.upperBound }
     }
 }
 

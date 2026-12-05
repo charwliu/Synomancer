@@ -693,7 +693,8 @@ struct ReaderPersonalNotesView: View {
         }
         guard let editor = drafts.editors[link.passage.noteID], editor.base.id == link.passage.id.revision,
               !editor.hasEdits, !editor.saving,
-              let match = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(editor.markdown)).first(where: {
+              let match = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(editor.markdown),
+                                                     excludingAIAnswerRanges: editor.base.aiAnswerBlocks?.map(\.noteBytes) ?? []).first(where: {
                   $0.sourceBytes(in: editor.markdown) == link.passage.id.range
               }) else {
             error = ReaderNoteError.versionsChanged.localizedDescription

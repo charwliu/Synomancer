@@ -74,8 +74,7 @@ struct ReaderMarkdownDocument {
     private let aiCitations: ReaderAINoteInlineCitations?
 
     init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
-         renderedMermaid: Set<Data>? = nil) {
-        self.source = source
+         renderedMermaid: Set<Data>? = nil, aiCitationRevision: ReaderNoteRevision? = nil) {
         let original = Self.parse(source)
         let math = Self.math(in: source, parsed: original)
         let parsed = math.map { Self.parse($0.projected) } ?? original
@@ -87,9 +86,13 @@ struct ReaderMarkdownDocument {
                            noteImage: noteImage)
         }
         builder.finishBlock()
+        let citedProse: Self? = if let revision = aiCitationRevision, revision.aiAnswerBlocks?.isEmpty == false {
+            Self(source: source, text: builder.text, blocks: builder.blocks, revealedSource: nil)
+                .projectingAICitations(from: revision)
+        } else { nil }
+        let prose = (citedProse?.text ?? builder.text, citedProse?.blocks ?? builder.blocks)
         let tables = inlineTables ? ReaderMarkdownTable.recognized(in: source, parsed: original) : []
-        var projection = tables.isEmpty ? (builder.text, builder.blocks)
-            : Self.projectTables(tables, from: builder.text, blocks: builder.blocks)
+        var projection = tables.isEmpty ? prose : Self.projectTables(tables, from: prose.0, blocks: prose.1)
         if let renderedMermaid {
             projection = Self.projectCodeBlocks(in: source, from: projection.0, blocks: projection.1, rendered: renderedMermaid)
         }
@@ -98,11 +101,8 @@ struct ReaderMarkdownDocument {
             let embeds = ReaderNoteEmbed.matches(in: current)
             if !embeds.isEmpty { projection = Self.projectEmbeds(embeds, in: current) }
         }
-        text = projection.0
-        blocks = projection.1
-        hasRenderedMath = blocks.contains { $0.runs.contains { $0.formula?.expression != nil } }
-        revealedSource = nil
-        aiCitations = nil
+        self = Self(source: source, text: projection.0, blocks: projection.1, revealedSource: nil,
+                    aiCitations: citedProse?.aiCitations)
     }
 
     private init(source: String, text: String, blocks: [Block], revealedSource: NSRange?,
@@ -184,8 +184,14 @@ struct ReaderMarkdownDocument {
 
     func hasSameAICitations(as other: Self) -> Bool { aiCitations == other.aiCitations }
 
+    func aiCitationMarkers(in sourceRange: NSRange) -> [ReaderAINoteInlineCitations.Marker] {
+        aiCitations?.markers.filter {
+            sourceRange.location <= $0.source.lowerBound && $0.source.upperBound <= NSMaxRange(sourceRange)
+        } ?? []
+    }
+
     func previewWikiLinks() -> [ReaderNoteWikiLink.Match] {
-        ReaderNoteWikiLink.matches(in: self).filter { aiCitations?.isAnswerMarker($0, in: self) != true }
+        ReaderNoteWikiLink.matches(in: self, excludingAIAnswerRanges: aiCitations?.answerRanges ?? [])
     }
 
     private static func projectEmbeds(_ embeds: [ReaderNoteEmbed], in document: Self) -> (String, [Block]) {

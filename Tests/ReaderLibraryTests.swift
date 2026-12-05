@@ -6367,7 +6367,63 @@ struct ReaderLibraryTests {
         let rebound = ReaderMarkdownDocument(updated.markdown).projectingAICitations(from: updated)
         precondition(rebound.text == projection.text && rebound.source.utf8.elementsEqual(second.source))
         precondition(links(in: rebound).map(\.citation) == [citations[0].citation, citations[1].citation, replacement])
+        try checkAIAnswersExcludedFromNoteLinks(second)
+
+        let tableMarkdown = """
+            | 说明 | Details |
+            | --- | --- |
+            | 🧾 **[[S1]]** and `[[S1]]` end | Unknown [[S99]] |
+            """
+        let tableA = try append(tableMarkdown, to: nil, page: 0)
+        let tableB = try append(tableMarkdown.replacingOccurrences(of: "🧾", with: "第二"), to: tableA, page: 1)
+        let preface = "Moved after a preface.\r\n\r\n"
+        let tableSource = preface + tableB.markdown
+        let tableDocument = ReaderMarkdownDocument(tableSource, inlineTables: true, aiCitationRevision: tableB)
+        let tables = tableDocument.blocks.compactMap(\.table)
+        precondition(tables.count == 2 && tableDocument.source.utf8.elementsEqual(tableSource.utf8))
+        for (index, table) in tables.enumerated() {
+            let markers = tableDocument.aiCitationMarkers(in: table.sourceRange)
+            let cells = table.citationCells(in: tableSource, markers: markers)
+            let cell = cells[table.rows[1].contents[0]]!
+            let label = cell.text.runs.first { $0.link != nil }!
+            precondition(cells.count == 1 && cell.links.count == 1 && cell.links[label.link!]?.citation.target == target(page: index))
+            precondition(label.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+            precondition(String(cell.text.characters).contains("[1] and [[S1]] end"))
+            precondition(table.cellSource(row: 1, column: 0, in: tableSource).contains("**[[S1]]**"))
+        }
+
+        let table = tables[0]
+        let markers = tableDocument.aiCitationMarkers(in: table.sourceRange)
+        let marker = markers[0]
+        let forgedCellText = " [\\[1\\]](\(marker.link.url.absoluteString)) end |"
+        let forgedTableSource = tableSource.replacingOccurrences(of: " end |", with: forgedCellText)
+        let forgedTable = ReaderMarkdownDocument(forgedTableSource, inlineTables: true).blocks.compactMap(\.table)[0]
+        let forgedCell = forgedTable.citationCells(in: forgedTableSource, markers: markers)[forgedTable.rows[1].contents[0]]!
+        let linkedRuns = forgedCell.text.runs.filter { $0.link != nil }
+        precondition(linkedRuns.count == 1 && String(forgedCell.text.characters).contains("[1] end"))
         print("Live Preview rendered independent source links, guarded unknown markers and kept Markdown byte-for-byte")
+    }
+
+    private static func checkAIAnswersExcludedFromNoteLinks(_ revision: ReaderNoteRevision) throws {
+        // An old-format cache indexed answer markers in prose alongside ordinary wiki links.
+        let plain = try ReaderNoteRevision(noteID: revision.noteID, parents: [], title: revision.title, source: revision.source)
+        let legacy = ReaderNoteLinkIndex(plain)
+        precondition(legacy.links.count > 1 && legacy.links.contains { $0.target.name == "S1" })
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "Index.sqlite")
+        let database = try ReaderDatabase(url: url)
+        func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
+        let payload = try JSONEncoder().encode(legacy)
+        try runTestSQL("""
+            INSERT INTO reader_note_link_index (note, revision, digest, format, payload)
+            VALUES ('\(revision.noteID.uuidString)', '\(revision.id.uuidString)', X'\(hex(revision.sourceDigest))', 1, X'\(hex(payload))')
+            """, at: url)
+        let rebuilt = try database.noteLinkIndex(for: revision)
+        precondition(rebuilt.links.map(\.target.name) == ["S99"])
+        let reopened = try ReaderDatabase(url: url).noteLinkIndex(for: revision)
+        precondition(reopened.links.first?.range == rebuilt.links.first?.range && reopened.links.count == 1)
     }
 
     private static func checkAIAnswerCitations() {

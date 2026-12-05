@@ -73,7 +73,8 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
         }
     }
 
-    static func matches(in document: ReaderMarkdownDocument, embeds: Bool = false) -> [Match] {
+    static func matches(in document: ReaderMarkdownDocument, embeds: Bool = false,
+                        excludingAIAnswerRanges answerRanges: [Range<Int>] = []) -> [Match] {
         guard document.text.contains("[[") else { return [] }
         let source = document.source as NSString
         let display = document.text as NSString
@@ -101,7 +102,13 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
                     cursor = NSMaxRange(visible)
                     guard embedded == embeds, !isEscaped(at: span.location, in: source),
                           let target = Self((raw as NSString).substring(with: match.range(at: 1))) else { return nil }
-                    return Match(target: target, display: visible, source: span)
+                    let link = Match(target: target, display: visible, source: span)
+                    if !answerRanges.isEmpty, ReaderAICitationReview.isCitationMarker(literal),
+                       let bytes = link.sourceBytes(in: document.source),
+                       answerRanges.contains(where: { $0.lowerBound <= bytes.lowerBound && bytes.upperBound <= $0.upperBound }) {
+                        return nil
+                    }
+                    return link
                 }
             }
         }

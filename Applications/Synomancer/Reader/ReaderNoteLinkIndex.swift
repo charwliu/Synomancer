@@ -2,6 +2,8 @@ import Foundation
 
 /// Immutable, rebuildable projections of the current Markdown revision.
 struct ReaderNoteLinkIndex: Codable, Sendable {
+    static let cacheVersion = 2
+
     struct Link: Codable, Sendable {
         let range: Range<Int>
         let target: ReaderNoteWikiLink
@@ -28,10 +30,11 @@ struct ReaderNoteLinkIndex: Codable, Sendable {
         let visible = document.text as NSString
         let bodyStart = Self.bodyStart(in: markdown)
         let wiki = Self.wikiSyntax.matches(in: markdown, range: NSRange(0..<source.length)).map(\.range)
-        links = ReaderNoteWikiLink.matches(in: document).compactMap { match in
-            guard match.source.location >= bodyStart, let bytes = match.sourceBytes(in: markdown) else { return nil }
-            return Link(range: bytes, target: match.target)
-        }
+        links = ReaderNoteWikiLink.matches(in: document, excludingAIAnswerRanges: revision.aiAnswerBlocks?.map(\.noteBytes) ?? [])
+            .compactMap { match in
+                guard match.source.location >= bodyStart, let bytes = match.sourceBytes(in: markdown) else { return nil }
+                return Link(range: bytes, target: match.target)
+            }
         var prose: [Prose] = []
         var excluded = wiki[...]
         for block in document.blocks where block.code == nil && block.mermaid == nil {

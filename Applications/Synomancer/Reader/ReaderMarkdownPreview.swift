@@ -24,6 +24,16 @@ struct ReaderMarkdownPreview: View {
         let commit: (ReaderMarkdownDocument.ProseEdit) -> Bool
     }
 
+    #if os(iOS)
+    private struct TableCellEdit: Identifiable {
+        let id = UUID()
+        let table: ReaderMarkdownTable
+        let source: String
+        let row: Int
+        let column: Int
+    }
+    #endif
+
     let markdown: String
     let speechID: UUID
     var sourceFocus: NSRange? = nil
@@ -55,6 +65,9 @@ struct ReaderMarkdownPreview: View {
     @State private var mermaidDark: Bool?
     @State private var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
     @State private var proseProjectionTask: Task<Void, Never>?
+    #if os(iOS)
+    @State private var tableCellEdit: TableCellEdit?
+    #endif
 
     var body: some View {
         let noteLinks = openNoteLink == nil ? [] : document.previewWikiLinks()
@@ -126,13 +139,20 @@ struct ReaderMarkdownPreview: View {
         .alert("Read Aloud", isPresented: Binding(get: { speechError != nil }, set: { if !$0 { speechError = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(speechError ?? "") }
+        #if os(iOS)
+        .sheet(item: $tableCellEdit) { cell in
+            ReaderMarkdownTableCellEditor(markdown: cell.table.cellSource(row: cell.row, column: cell.column, in: cell.source)) { value in
+                changeTable(cell.table, .cell(row: cell.row, column: cell.column, value: value), in: cell.source)
+            }
+        }
+        #endif
     }
 
     private func parseNote(_ source: String) -> ReaderMarkdownDocument {
         ReaderMarkdownDocument(source, inlineNoteImages: true, inlineTables: proseEditing != nil,
                                inlineEmbeds: embeds != nil,
-                               renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys))
-            .projectingAICitations(from: aiCitationRevision)
+                               renderedMermaid: proseEditing == nil ? nil : Set(mermaidImages.keys),
+                               aiCitationRevision: aiCitationRevision)
     }
 
     private var mermaidRequest: MermaidRequest {
@@ -196,26 +216,44 @@ struct ReaderMarkdownPreview: View {
             ForEach(document.blocks.compactMap(\.table)) { table in
                 if let frame = overlayFrames[table.id], bounds.intersects(frame) {
                     let source = document.source
-                    ReaderMarkdownTableGrid(table: table, source: source, bodySize: bodySize) { mutation in
-                        guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
-                        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: table.id)
-                        guard proseEditing.commit(edit) else { return false }
-                        let updated = parseNote(markdown)
-                        var caret = table.id
-                        if case .cell(let row, let column, _) = mutation,
-                           let updatedTable = updated.blocks.lazy.compactMap(\.table).first(where: { $0.id == table.id }),
-                           updatedTable.rows.indices.contains(row), updatedTable.rows[row].contents.indices.contains(column) {
-                            caret = updatedTable.rows[row].contents[column].location
-                        }
-                        proseEditing.selection.wrappedValue = [NSRange(location: caret, length: 0)]
-                        document = updated
-                        return true
+                    let markers = openAICitation == nil ? [] : document.aiCitationMarkers(in: table.sourceRange)
+                    ReaderMarkdownTableGrid(table: table, source: source, bodySize: bodySize,
+                                            citationCells: table.citationCells(in: source, markers: markers),
+                                            openCitation: { openAICitation?($0, source) },
+                                            editCell: tableCellEditor(for: table, source: source)) { mutation in
+                        changeTable(table, mutation, in: source)
                     }
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
                 }
             }
         }
+    }
+
+    private func tableCellEditor(for table: ReaderMarkdownTable, source: String) -> ((Int, Int) -> Void)? {
+        #if os(iOS)
+        return { row, column in
+            tableCellEdit = .init(table: table, source: source, row: row, column: column)
+        }
+        #else
+        return nil
+        #endif
+    }
+
+    private func changeTable(_ table: ReaderMarkdownTable, _ mutation: ReaderMarkdownTable.Mutation, in source: String) -> Bool {
+        guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
+        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: table.id)
+        guard proseEditing.commit(edit) else { return false }
+        let updated = parseNote(markdown)
+        var caret = table.id
+        if case .cell(let row, let column, _) = mutation,
+           let updatedTable = updated.blocks.lazy.compactMap(\.table).first(where: { $0.id == table.id }),
+           updatedTable.rows.indices.contains(row), updatedTable.rows[row].contents.indices.contains(column) {
+            caret = updatedTable.rows[row].contents[column].location
+        }
+        proseEditing.selection.wrappedValue = [NSRange(location: caret, length: 0)]
+        document = updated
+        return true
     }
 
     private func commitProse(_ edit: ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument? {

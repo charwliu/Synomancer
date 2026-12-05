@@ -1971,7 +1971,7 @@ extension ReaderDatabase {
 
     func noteLinkIndex(for revision: ReaderNoteRevision) throws -> ReaderNoteLinkIndex {
         let saved: ReaderNoteLinkIndex? = try withStatement("""
-            SELECT payload FROM reader_note_link_index WHERE note = ?1 AND revision = ?2 AND digest = ?3 AND format = 1
+            SELECT payload FROM reader_note_link_index WHERE note = ?1 AND revision = ?2 AND digest = ?3 AND format = \(ReaderNoteLinkIndex.cacheVersion)
             """) { statement in
             try bind(revision.noteID.uuidString, at: 1, statement)
             try bind(revision.id.uuidString, at: 2, statement)
@@ -1986,7 +1986,7 @@ extension ReaderDatabase {
         let index = ReaderNoteLinkIndex(revision)
         try withStatement("""
             INSERT OR REPLACE INTO reader_note_link_index (note, revision, digest, format, payload)
-            VALUES (?1, ?2, ?3, 1, ?4)
+            VALUES (?1, ?2, ?3, \(ReaderNoteLinkIndex.cacheVersion), ?4)
             """) { statement in
             try bind(revision.noteID.uuidString, at: 1, statement)
             try bind(revision.id.uuidString, at: 2, statement)
