@@ -1306,6 +1306,31 @@ actor ReaderLibrary {
         }
     }
 
+    struct PreparedPDFReadingRevision: Sendable {
+        let book: ReaderBook
+        let revision: ReaderPDFRevision?
+        let file: URL
+    }
+
+    func preparePDFReadingRevision(_ id: String?, for scope: ReaderBookGeneration,
+                                   obtain: @Sendable (ReaderPDFRevision) async throws -> Void) async throws
+        -> PreparedPDFReadingRevision? {
+        let partition = partitionRevision
+        let selected = try offlineBook(scope, partition: partition)
+        guard selected.format == .pdf, selected.pdfRevisionID == id else { return nil }
+        guard let id else { return .init(book: selected, revision: nil, file: try file(for: selected)) }
+        guard let revision = try pdfRevision(id, for: scope.bookID) else { throw ReaderFailure.cloudFileNotReady }
+        do {
+            try await obtain(revision)
+        } catch {
+            guard try offlineBook(scope, partition: partition).pdfRevisionID == id else { return nil }
+            throw error
+        }
+        let current = try offlineBook(scope, partition: partition)
+        guard current.pdfRevisionID == id else { return nil }
+        return .init(book: current, revision: revision, file: try file(for: revision))
+    }
+
     private func offlineBook(_ scope: ReaderBookGeneration, partition: UUID) throws -> ReaderBook {
         try Task.checkCancellation()
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }

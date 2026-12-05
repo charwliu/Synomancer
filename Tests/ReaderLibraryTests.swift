@@ -10368,6 +10368,30 @@ struct ReaderLibraryTests {
         precondition(actualBytes == expectedBytes)
         try await peer.prepareOfflineReading(book.generation) { _ in preconditionFailure("A local file was downloaded twice") }
 
+        let superseded = try await peer.preparePDFReadingRevision(third.id, for: book.generation) { revision in
+            precondition(revision.id == third.id)
+            _ = try await peer.applyCloudCatalogPage([try recordSelecting(second)], account: "offline", checkpoint: Data([4]))
+        }
+        precondition(superseded == nil, "A completed download returned a revision that was no longer selected")
+        let chosen = try await peer.preparePDFReadingRevision(second.id, for: book.generation) { revision in
+            precondition(revision.id == second.id)
+        }
+        guard let chosen else { preconditionFailure("The selected, installed PDF revision was not prepared") }
+        precondition(chosen.book.pdfRevisionID == second.id && chosen.revision?.id == second.id)
+        let preparedBytes = try Data(contentsOf: chosen.file)
+        let expectedSelectedBytes = try Data(contentsOf: files[2])
+        precondition(preparedBytes == expectedSelectedBytes)
+        let delayedFailure = try await peer.preparePDFReadingRevision(second.id, for: book.generation) { _ in
+            _ = try await peer.applyCloudCatalogPage([try recordSelecting(third)], account: "offline", checkpoint: Data([5]))
+            throw ReaderFailure.cloudFileNotReady
+        }
+        precondition(delayedFailure == nil, "An error from a superseded download was reported")
+        let staleOriginal = try await peer.preparePDFReadingRevision(nil, for: book.generation) { _ in
+            preconditionFailure("A stale original-version request tried to download a revision")
+        }
+        precondition(staleOriginal == nil)
+        print("PDF reader selection rejected late results and errors from obsolete revisions")
+
         try await peer.removeDownloadedFile(book)
         let (entered, signal) = AsyncStream<Void>.makeStream()
         let pending = Task {

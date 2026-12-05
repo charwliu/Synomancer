@@ -29,6 +29,12 @@ struct ReaderPDFView: View {
     #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
+    @State private var preferredPageLocation: ReaderLocation?
+    @State private var pendingBookmarkJump: ReaderBookmark?
+    @State private var completedResume: UUID?
+    @State private var revisionLoad: UUID?
+    @State private var revisionRetry = UUID()
+    @State private var displayedAnnotationVersion: Int?
     @State private var handledNoteCitation: UUID?
     @State private var pdfView = ReaderPDFNavigationView(frame: .zero)
     #if os(iOS)
@@ -269,17 +275,18 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
-        .task(id: book.pdfRevisionID) {
+        .task {
             let opening = document == nil
-            let preferred = document == nil ? (initialLocation ?? book.location) : nil
-            if document == nil { load() }
-            if revision?.id != book.pdfRevisionID, !savingRevision {
-                await reloadRevision(book.pdfRevisionID, keeping: preferred)
-            }
+            if opening { load() }
             await refreshRevisions()
             if opening, let pendingEdit { retryPendingEdit(pendingEdit) }
             await loadMarks()
             await loadRecognition()
+        }
+        .task(id: automaticReload) {
+            guard let request = automaticReload, needsRevisionReload else { return }
+            await reloadRevision(request.revisionID)
+            if !Task.isCancelled { await refreshRevisions() }
         }
         .task(id: noteCitationLoad) {
             guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
@@ -299,13 +306,24 @@ struct ReaderPDFView: View {
         .onChange(of: mode) { _, value in
             changePageLayout(to: value)
         }
-        .onChange(of: book.nativePDFAnnotationVersion) { _, version in
-            if version == ReaderPDFAnnotations.originalVersion, !revisionIsBusy {
-                Task { await reloadRevision(book.pdfRevisionID) }
+        .onChange(of: book.pdfRevisionID) { _, selected in
+            if revision?.id != selected { pdfView.cancelReadingRestore(notify: false) }
+        }
+        .onChange(of: jump, initial: true) { _, value in
+            guard let value else { return }
+            cancelPendingPageRequest()
+            pendingBookmarkJump = value
+        }
+        .onChange(of: availableBookmark, initial: true) { _, available in
+            if let available, let bookmark = pendingBookmarkJump, bookmark.id == available.request {
+                jumpToBookmark(bookmark)
             }
         }
-        .onChange(of: jump) { _, value in
-            if let position = value?.location { go(to: position) }
+        .onChange(of: resumeRequest) { _, request in
+            if request != nil, pendingBookmarkJump != nil {
+                pendingBookmarkJump = nil
+                pdfView.cancelReadingRestore(notify: false)
+            }
         }
         .onChange(of: availableResume, initial: true) { _, available in
             if let available, let request = resumeRequest, request.id == available.request { resume(request) }
@@ -371,6 +389,7 @@ struct ReaderPDFView: View {
             if event.object as? String == book.id { Task { await loadMarks() } }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+            if needsRevisionReload, revisionLoad == nil { revisionRetry = UUID() }
             Task { await loadMarks() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFEditsChanged)) { event in
@@ -389,6 +408,7 @@ struct ReaderPDFView: View {
             recognizedWordWork = nil
             pdfView.clearOCRSelection()
             pdfView.cancelReadingRestore(notify: false)
+            revisionLoad = nil
             speech.stopReading(for: speechID)
             document?.cancelFindString()
             textIndex.stop()
@@ -1515,7 +1535,8 @@ struct ReaderPDFView: View {
         guard let value = PDFDocument(url: file) else { return }
         document = value
         locked = value.isLocked
-        if !locked { showDocument(value, source: file, revision: nil, preferred: initialLocation ?? book.location) }
+        preferredPageLocation = initialLocation ?? book.location
+        if !locked { showDocument(value, source: file, revision: nil, preferred: preferredPageLocation) }
     }
 
     private func unlock() {
@@ -1526,13 +1547,15 @@ struct ReaderPDFView: View {
         invalidPassword = !success
         if success {
             locked = false
-            showDocument(document, source: file, revision: nil, preferred: initialLocation ?? book.location,
+            showDocument(document, source: file, revision: nil, preferred: preferredPageLocation,
                          recognitionPassword: enteredPassword)
         }
     }
 
     private func showDocument(_ document: PDFDocument, source: URL, revision: ReaderPDFRevision?,
-                              preferred: ReaderLocation?, recognitionPassword: String? = nil) {
+                              preferred: ReaderLocation?, recognitionPassword: String? = nil,
+                              selectedBook: ReaderBook? = nil) {
+        let sourceBook = selectedBook ?? book
         endDrawing()
         restoring = true
         pdfView.cancelReadingRestore(notify: false)
@@ -1542,6 +1565,7 @@ struct ReaderPDFView: View {
         pdfView.clearOCRCitation()
         self.document?.cancelFindString()
         self.revision = revision
+        displayedAnnotationVersion = sourceBook.nativePDFAnnotationVersion
         self.document = document
         pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
         snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
@@ -1579,7 +1603,7 @@ struct ReaderPDFView: View {
         recognizedPages.removeAll()
         latestRecognition.removeAll()
         protection = ReaderPDFEditing.protection(for: document)
-        if book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
+        if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
            document.allowsCommenting, protection == nil {
             if revision == nil {
                 ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation)
@@ -1613,7 +1637,7 @@ struct ReaderPDFView: View {
         pdfView.restoreReadingPage(page) { result in
             guard result == .visible, pdfView.document === document else { return }
             storeCurrentPage()
-            if let index, revision?.id == book.pdfRevisionID, let displayed = pageLocation(at: index, in: document) {
+            if let index, revision?.id == sourceBook.pdfRevisionID, let displayed = pageLocation(at: index, in: document) {
                 onPositionRestored?(displayed)
             }
         }
@@ -1702,41 +1726,76 @@ struct ReaderPDFView: View {
         return index
     }
 
-    private struct AvailableResume: Equatable {
-        let request: UUID
+    private struct AvailablePageRequest<ID: Equatable>: Equatable {
+        let request: ID
         let document: ObjectIdentifier
     }
 
-    private var availableResume: AvailableResume? {
-        guard isTabActive, !locked, let request = resumeRequest, let document,
+    private func availablePageRequest<ID: Equatable>(_ request: ID?) -> AvailablePageRequest<ID>? {
+        guard isTabActive, !locked, let request, let document,
               revision?.id == book.pdfRevisionID else { return nil }
-        return .init(request: request.id, document: ObjectIdentifier(document))
+        return .init(request: request, document: ObjectIdentifier(document))
     }
 
-    private func go(to position: ReaderLocation) {
-        if let document, let index = index(for: position) { jumpToVisiblePage(index, in: document) }
+    private var availableResume: AvailablePageRequest<UUID>? {
+        guard let request = resumeRequest, request.id != completedResume else { return nil }
+        return availablePageRequest(request.id)
+    }
+
+    private var availableBookmark: AvailablePageRequest<String>? {
+        availablePageRequest(pendingBookmarkJump?.id)
+    }
+
+    private func finishResume(_ request: ReaderPositionRequest, at location: ReaderLocation?, reachedEnd: Bool = false) {
+        guard completedResume != request.id else { return }
+        completedResume = request.id
+        onResume?(request.id, location, reachedEnd)
+    }
+
+    private func cancelPendingPageRequest() {
+        pendingBookmarkJump = nil
+        if let request = resumeRequest { finishResume(request, at: nil) }
+        pdfView.cancelReadingRestore(notify: false)
     }
 
     private func readerDidNavigate() {
-        pdfView.cancelReadingRestore()
+        cancelPendingPageRequest()
         navigationInput.lastAction = .now
     }
 
     private func jumpToVisiblePage(_ index: Int, in document: PDFDocument) {
+        guard pdfView.document === document else { return }
+        cancelPendingPageRequest()
         restoreVisiblePage(index, in: document) { location in
-            guard let location else { return }
-            let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
-            onLocation(location, lastVisible + 1 == document.pageCount, true)
+            if let location { reportJump(location, at: index, in: document) }
         }
+    }
+
+    private func jumpToBookmark(_ bookmark: ReaderBookmark) {
+        guard let document, let index = index(for: bookmark.location) else {
+            pendingBookmarkJump = nil
+            return
+        }
+        restoreVisiblePage(index, in: document) { location in
+            guard pendingBookmarkJump?.id == bookmark.id else { return }
+            pendingBookmarkJump = nil
+            if let location { reportJump(location, at: index, in: document) }
+        }
+    }
+
+    private func reportJump(_ location: ReaderLocation, at index: Int, in document: PDFDocument) {
+        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+        onLocation(location, lastVisible + 1 == document.pageCount, true)
     }
 
     private func resume(_ request: ReaderPositionRequest) {
         guard let document, let index = index(for: request.location) else {
-            onResume?(request.id, nil, false)
+            finishResume(request, at: nil)
             return
         }
+        pendingBookmarkJump = nil
         restoreVisiblePage(index, in: document) { location in
-            onResume?(request.id, location, location != nil && index + 1 == document.pageCount)
+            finishResume(request, at: location, reachedEnd: location != nil && index + 1 == document.pageCount)
         }
     }
 
@@ -1759,7 +1818,9 @@ struct ReaderPDFView: View {
             if let origin, let destination = currentViewport() {
                 jumpHistory.record(from: origin, to: destination)
             }
-            finished(pageLocation(at: index, in: document))
+            let location = pageLocation(at: index, in: document)
+            if let location { preferredPageLocation = location }
+            finished(location)
         }
     }
 
@@ -1789,6 +1850,7 @@ struct ReaderPDFView: View {
         let userNavigation = !restoring && !pdfView.isRestoringReadingPage && changed
             && (navigationInput.isRecent || userMomentum)
         let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+        if userNavigation { preferredPageLocation = location }
         onLocation(location, lastVisible + 1 == document.pageCount, userNavigation)
     }
 
@@ -2431,31 +2493,55 @@ struct ReaderPDFView: View {
         catch { operationError = error.localizedDescription }
     }
 
+    private struct AutomaticReload: Equatable {
+        let revisionID: String?
+        let annotationVersion: Int?
+        let retry: UUID
+    }
+
+    private var automaticReload: AutomaticReload? {
+        guard document != nil, !locked, !savingRevision else { return nil }
+        return .init(revisionID: book.pdfRevisionID, annotationVersion: book.nativePDFAnnotationVersion, retry: revisionRetry)
+    }
+
+    private var needsRevisionReload: Bool {
+        revision?.id != book.pdfRevisionID
+            || (book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion
+                && displayedAnnotationVersion != book.nativePDFAnnotationVersion)
+    }
+
     private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil) async {
-        let initialViewport = currentLocation()
-        func positionToKeep() -> ReaderLocation {
-            let current = currentLocation()
-            return current == initialViewport ? location ?? current : current
-        }
+        let request = UUID()
+        revisionLoad = request
+        defer { if revisionLoad == request { revisionLoad = nil } }
+        let cloud = ReaderCloudController.shared
+        let account = cloud.libraryRevision
+        let library = library
         do {
-            if let id {
-                guard let item = try await library.pdfRevision(id, for: book.id) else {
-                    throw ReaderFailure.cloudFileNotReady
-                }
-                let url = try await ReaderCloudController.shared.file(for: item, library: library)
-                try Task.checkCancellation()
-                guard let source = PDFDocument(url: url), source.pageCount == item.pages.count,
-                      !source.isEncrypted else { throw ReaderFailure.invalidCloudData }
-                showDocument(source, source: url, revision: item, preferred: positionToKeep())
-            } else if let original = PDFDocument(url: file) {
-                guard !original.isLocked else { throw ReaderFailure.unsupportedPDFEdit }
-                showDocument(original, source: file, revision: nil, preferred: positionToKeep())
+            guard let source = try await library.preparePDFReadingRevision(id, for: book.generation, obtain: { revision in
+                _ = try await cloud.file(for: revision, library: library, account: account)
+            }), revisionLoad == request, cloud.libraryRevision == account else { return }
+            try Task.checkCancellation()
+            guard let document = PDFDocument(url: source.file), !document.isLocked else {
+                throw ReaderFailure.unsupportedPDFEdit
             }
+            if let revision = source.revision {
+                guard document.pageCount == revision.pages.count, !document.isEncrypted else {
+                    throw ReaderFailure.invalidCloudData
+                }
+            }
+            let preferred = preferredPageLocation ?? location ?? displayedLocation()
+            showDocument(document, source: source.file, revision: source.revision, preferred: preferred,
+                         selectedBook: source.book)
             await loadMarks()
             await loadRecognition()
         } catch is CancellationError {
             return
-        } catch { operationError = error.localizedDescription }
+        } catch {
+            if revisionLoad == request, cloud.libraryRevision == account, !Task.isCancelled {
+                operationError = error.localizedDescription
+            }
+        }
     }
 
     private func finishFormEditing() {

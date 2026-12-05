@@ -866,7 +866,7 @@ final class ReaderPDFNavigationView: PDFView {
         guard let restore = pendingRestore, restoreTask == nil else { return }
         restoreTask = Task { [weak self] in
             await Task.yield()
-            for attempt in 0..<3 {
+            for (attempt, delay) in [32, 96, 192, 384].enumerated() {
                 guard let self, self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
                 guard self.document === restore.document else {
                     self.finishReadingRestore(restore, result: .cancelled)
@@ -878,8 +878,8 @@ final class ReaderPDFNavigationView: PDFView {
                 }
                 self.layoutReadingViewport()
                 if attempt == 0 || !self.isReadingPageVisible(restore.page) { self.go(toReaderPage: restore.page) }
-                // PDFKit can update its scroll view on the next layout pass.
-                do { try await Task.sleep(for: .milliseconds(32)) }
+                // PDFKit can leave visiblePages empty for several layout passes after a document swap.
+                do { try await Task.sleep(for: .milliseconds(delay)) }
                 catch { return }
                 guard self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
                 self.layoutReadingViewport()
