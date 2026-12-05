@@ -25,6 +25,7 @@ struct ReaderEPUBPageView: View {
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
                                 _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
+    var onSelectLookupWord: ((Range<Int>) -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
@@ -165,7 +166,7 @@ struct ReaderEPUBPageView: View {
     }
 
     fileprivate func dictionaryWord(at point: CGPoint, character: Range<Int>? = nil) -> DictionaryWord? {
-        guard onDictionaryLookup != nil, let character = character ?? sourceCharacter(at: point),
+        guard onSelectLookupWord != nil, let character = character ?? sourceCharacter(at: point),
               formula(at: point) == nil, let word = word(at: point, character: character), !word.isEmpty else { return nil }
         let origin = table == nil ? viewportCrop?.origin ?? .zero : .zero
         let rects = table == nil ? layout.selectionRects(for: word, onPage: index)
@@ -330,7 +331,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
                 lookupConsumedPress = true
                 page.onDictionaryLookup?()
             }
-            page.onSelection?(word.range, nil)
+            page.onSelectLookupWord?(word.range)
             showWordDefinition(word)
         }
 
@@ -369,8 +370,8 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
             if selected || !ids.isEmpty {
                 if page.onShowContextActions?(selected, ids, event.locationInWindow, nil) == true { return nil }
             } else if let word = page.dictionaryWord(at: point, character: character),
-                      let select = page.onSelection, let showActions = page.onShowContextActions {
-                select(word.range, nil)
+                      let select = page.onSelectLookupWord, let showActions = page.onShowContextActions {
+                select(word.range)
                 if showActions(true, [], event.locationInWindow, { [weak self] in self?.showWordDefinition(word) }) {
                     return nil
                 }

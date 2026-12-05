@@ -180,6 +180,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
     var supportsSpineSelection: Bool { package != nil && !fixed }
     var draggingSpineSelection: Bool { selectionDrag != nil }
+    private var hasTextSelection: Bool { selection != nil || selectedLocation != nil }
     var hasCompletedSelection: Bool { selectedLocation != nil && selectionDrag == nil && !selectionTurning }
     var selectionBounds: ReaderEPUBSpineSelection.Bounds? {
         if let drag = selectionDrag { return .init(drag.anchor, drag.focus) }
@@ -517,7 +518,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func turnWithArrow(_ right: Bool) {
-        if selection == nil, selectionDrag == nil { turnFromEdge(right) }
+        if !hasTextSelection, selectionDrag == nil { turnFromEdge(right) }
     }
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
@@ -544,7 +545,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func previewPageTurn(right: Bool) async throws -> PageTurnPreview? {
-        guard ready, acceptsPageArrows, selection == nil, selectionDrag == nil,
+        guard ready, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               let layout, let package else { return nil }
         let source = presentation
         let advancing = right != (progress?.rightToLeft == true)
@@ -571,7 +572,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
-        guard ready, acceptsPageArrows, selection == nil, selectionDrag == nil,
+        guard ready, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               presentation == preview.source else { return false }
         cancelNavigation()
         companionTask?.cancel()
@@ -1146,7 +1147,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func tap(_ hit: ReaderEPUBLayout.Hit, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
         guard activate(page), let chapter else { return }
-        if selection != nil || rubySearchMatch != nil { clearSelection(); return }
+        if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             address?.offset = hit.logicalOffset
             address?.point = point
@@ -1162,7 +1163,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func tapLink(_ link: ReaderEPUBChapter.Link, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
         guard activate(page) else { return }
-        if selection != nil || rubySearchMatch != nil { clearSelection(); return }
+        if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             updateFixedPagePoint(point)
             publish(reading: false)
@@ -1178,13 +1179,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func tapBlank() {
-        if selection != nil || rubySearchMatch != nil { clearSelection() }
+        if hasTextSelection || rubySearchMatch != nil { clearSelection() }
         else { toggleReadingControls?() }
     }
 
     func tapImage(at point: ReaderPagePoint, on page: ReaderEPUBLayout) {
         guard activate(page) else { return }
-        if selection != nil { clearSelection(); return }
+        if hasTextSelection { clearSelection(); return }
         updateFixedPagePoint(point)
         publish(reading: false)
         tapBlank()
@@ -1241,23 +1242,54 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func select(_ range: Range<Int>?, on page: ReaderEPUBLayout, pressedOffset: Int? = nil) {
-        guard let requestedRange = range, !requestedRange.isEmpty else { if page === layout { clearSelection() }; return }
-        guard activate(page), let chapter, let package else { return }
+        guard let range, !range.isEmpty else { if page === layout { clearSelection() }; return }
+        guard activate(page) else { return }
+        setSelection(range, on: page, index: pageIndex, pressedOffset: pressedOffset, movesReadingPoint: true)
+    }
+
+    #if os(macOS)
+    func selectLookupWord(_ range: Range<Int>, on page: ReaderEPUBLayout, index: Int) {
+        guard !range.isEmpty, selectionDrag == nil, !selectionTurning,
+              page === layout || fixedSpread?.layouts[page.chapter.spineIndex] === page
+                  || continuousLayouts.contains(where: { $0 === page }) else { return }
+        setSelection(range, on: page, index: index, pressedOffset: nil, movesReadingPoint: false)
+    }
+    #endif
+
+    private func setSelection(_ requestedRange: Range<Int>, on page: ReaderEPUBLayout, index: Int,
+                              pressedOffset: Int?, movesReadingPoint: Bool) {
+        guard let package else { return }
+        let chapter = page.chapter
         let range = chapter.expandingFormulas(in: requestedRange)
         rubySearchMatch = nil
-        selectedSpine = nil
         selectionPress = pressedOffset.flatMap { range.contains($0) ? .init(section: chapter.spineIndex, offset: $0) : nil }
-        selection = range
+        if page === layout {
+            selection = range
+            selectedSpine = nil
+        } else {
+            selection = nil
+            selectedSpine = singleChapterSelection(range, in: chapter)
+        }
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
                                                       spineID: package.spine[chapter.spineIndex].resource.id,
                                                       sectionCount: package.spine.count)
-        selectedLocation?.pagePoint = layout?.fixedTextPoint(for: range.lowerBound, onPage: pageIndex)
-        if let point = selectedLocation?.pagePoint, address?.pointsToText != true {
+        selectedLocation?.pagePoint = page.fixedTextPoint(for: range.lowerBound, onPage: index)
+        if movesReadingPoint, let point = selectedLocation?.pagePoint, address?.pointsToText != true {
             address?.offset = range.lowerBound
             address?.point = point
             address?.pointsToText = true
             publish(reading: false)
         }
+    }
+
+    private func singleChapterSelection(_ range: Range<Int>, in chapter: ReaderEPUBChapter) -> ReaderEPUBSpineSelection.Resolved {
+        let value = (chapter.text.string as NSString).substring(with: NSRange(range))
+        let paragraphs = chapter.text.paragraphs(in: range).map {
+            ($0.lowerBound - range.lowerBound)..<($0.upperBound - range.lowerBound)
+        }
+        let section = chapter.spineIndex
+        return .init(start: .init(section: section, offset: range.lowerBound),
+                     fragments: [.init(section: section, range: range, text: value, language: nil, paragraphs: paragraphs)])
     }
 
     func retainSelectionForContext(at offset: Int, on page: ReaderEPUBLayout) -> Bool {
@@ -1597,12 +1629,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         } else {
             guard let range = ReaderEPUBAnchor.resolve(mark.location, in: chapter, revision: revision),
                   !range.isEmpty else { return nil }
-            let value = (chapter.text.string as NSString).substring(with: NSRange(range))
-            let paragraphs = chapter.text.paragraphs(in: range).map {
-                ($0.lowerBound - range.lowerBound)..<($0.upperBound - range.lowerBound)
-            }
-            result = .init(start: .init(section: section, offset: range.lowerBound),
-                           fragments: [.init(section: section, range: range, text: value, language: nil, paragraphs: paragraphs)])
+            result = singleChapterSelection(range, in: chapter)
         }
         guard session == sessionID, !Task.isCancelled else { return nil }
         return (chapter, result)

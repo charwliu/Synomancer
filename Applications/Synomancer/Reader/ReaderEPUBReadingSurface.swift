@@ -234,6 +234,7 @@ struct ReaderEPUBReadingSurface: View {
         if acceptsArrows {
             page.onArrowKey = session.turnWithArrow
             page.onShowContextActions = presentContextActions
+            page.onSelectLookupWord = { session.selectLookupWord($0, on: layout, index: index) }
             page.onDictionaryLookup = {
                 lookupConsumedPress = true
                 hideSelectionActions()
