@@ -3945,6 +3945,10 @@ struct ReaderLibraryTests {
         let raster = try makeFullVolumeRaster()
         try makePDF(source, pages: 2, raster: raster)
         try makePDF(incoming, pages: 3, raster: raster)
+        let downloadRoot = root.appending(path: "Cloud Download")
+        try await ReaderCloudAssetJournalTests.checkFullVolumeDownload(
+            downloadRoot, pdf: incoming, fixtures: fixtures, fillVolume: fillTestVolume(with:)
+        )
         let book = try await library.importBook(from: source)
         let collection = try await library.addCollection(name: "Saved Collection")
         let original = try await library.file(for: book)

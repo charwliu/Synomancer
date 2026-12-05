@@ -140,8 +140,8 @@ struct ReaderCloudDownloadCache: Sendable {
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try? excludedDirectory.setResourceValues(values)
-        if !files.fileExists(atPath: payload.path), !files.createFile(atPath: payload.path, contents: nil) {
-            throw CocoaError(.fileWriteUnknown)
+        if !files.fileExists(atPath: payload.path) {
+            try Data().write(to: payload, options: .withoutOverwriting)
         }
         return try FileHandle(forUpdating: payload)
     }
@@ -162,27 +162,6 @@ struct ReaderCloudDownloadCache: Sendable {
 
     func discard() {
         try? FileManager.default.removeItem(at: directory)
-    }
-
-    func deliver(to destination: URL) throws {
-        let files = FileManager.default
-        do { try files.linkItem(at: payload, to: destination) }
-        catch {
-            guard !files.fileExists(atPath: destination.path) else { throw error }
-            do { try files.copyItem(at: payload, to: destination) }
-            catch {
-                try? files.removeItem(at: destination)
-                throw error
-            }
-        }
-        do {
-            try Task.checkCancellation()
-            try files.removeItem(at: payload)
-        } catch {
-            try? files.removeItem(at: destination)
-            throw error
-        }
-        discard()
     }
 }
 
@@ -211,10 +190,9 @@ struct ReaderCloudAssetTransfer: Sendable {
         if try await hasManifest(file, id: id) { return }
         guard try await hasManifest(file, id: legacyRecordID(file, suffix: "manifest"))
         else { throw ReaderFailure.cloudFileNotReady }
-        let stage = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: stage) }
-        try await readFile(file, for: scope, source: .legacy, to: stage)
-        try await ensureFile(file, for: scope, source: stage)
+        try await withVerifiedFile(file, for: scope, source: .legacy, cache: nil) { url in
+            try await ensureFile(file, for: scope, source: url)
+        }
     }
 
     private func writeScopedFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, from handle: FileHandle,
@@ -295,6 +273,15 @@ struct ReaderCloudAssetTransfer: Sendable {
 
     func download(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration, to destination: URL,
                   cacheDirectory: URL? = nil) async throws -> DownloadSource {
+        try await withDownloadedFile(file, for: scope, cacheDirectory: cacheDirectory) { url, source in
+            try Self.publishCopy(from: url, to: destination)
+            return source
+        }
+    }
+
+    func withDownloadedFile<Result: Sendable>(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
+                                               cacheDirectory: URL?,
+                                               use: @Sendable (URL, DownloadSource) async throws -> Result) async throws -> Result {
         try validate(file)
         try await journal.ensureReadable(scope)
         let scopedID = journal.fileRecordID(file, scope: scope, suffix: "manifest")
@@ -311,21 +298,35 @@ struct ReaderCloudAssetTransfer: Sendable {
                 path: "\(file.fingerprint).\(source.rawValue)", directoryHint: .isDirectory
             ))
         }
-        try await readFile(file, for: scope, source: source, to: destination, cache: cache)
-        return source
+        return try await withVerifiedFile(file, for: scope, source: source, cache: cache) { url in
+            try await use(url, source)
+        }
     }
 
-    private func readFile(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
-                          source: DownloadSource, to destination: URL, cache: ReaderCloudDownloadCache? = nil) async throws {
-        try await readFile(file, to: destination, cache: cache,
-                           recordID: { suffix in source == .legacy ? legacyRecordID(file, suffix: suffix)
-                               : journal.fileRecordID(file, scope: scope, suffix: suffix) },
-                           confirm: { try await journal.ensureReadable(scope) })
+    private func withVerifiedFile<Result: Sendable>(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration,
+                                                    source: DownloadSource, cache: ReaderCloudDownloadCache?,
+                                                    use: @Sendable (URL) async throws -> Result) async throws -> Result {
+        try await withVerifiedFile(file, cache: cache,
+                                   recordID: { suffix in source == .legacy ? legacyRecordID(file, suffix: suffix)
+                                       : journal.fileRecordID(file, scope: scope, suffix: suffix) },
+                                   confirm: { try await journal.ensureReadable(scope) }, use: use)
     }
 
     func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
         guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
-        try await readFile(attachment.file, to: destination, recordID: { noteRecordID(attachment, suffix: $0) })
+        try await withVerifiedFile(attachment.file, cache: nil, recordID: { noteRecordID(attachment, suffix: $0) }) { url in
+            try Self.publishCopy(from: url, to: destination)
+        }
+    }
+
+    static func publishCopy(from source: URL, to destination: URL) throws {
+        let files = FileManager.default
+        let temporary = destination.deletingLastPathComponent().appending(path: ".\(UUID().uuidString).download")
+        defer { try? files.removeItem(at: temporary) }
+        try Task.checkCancellation()
+        try files.copyItem(at: source, to: temporary)
+        try Task.checkCancellation()
+        try files.moveItem(at: temporary, to: destination)
     }
 
     func hasNoteAttachmentManifest(_ attachment: ReaderNoteAttachment) async throws -> Bool {
@@ -333,51 +334,60 @@ struct ReaderCloudAssetTransfer: Sendable {
         return try await hasManifest(attachment.file, id: noteRecordID(attachment, suffix: "manifest"))
     }
 
-    private func readFile(_ file: ReaderFileIdentity, to destination: URL, cache: ReaderCloudDownloadCache? = nil,
-                          recordID: (String) -> CKRecord.ID, confirm: () async throws -> Void = {}) async throws {
+    private func withVerifiedFile<Result: Sendable>(_ file: ReaderFileIdentity, cache: ReaderCloudDownloadCache?,
+                                                    recordID: (String) -> CKRecord.ID,
+                                                    confirm: () async throws -> Void = {},
+                                                    use: @Sendable (URL) async throws -> Result) async throws -> Result {
         let claimed = cache.flatMap { $0.claim() ? $0 : nil }
-        defer { claimed?.release() }
-        let result: (verified: Bool, resumed: Bool)
+        let staging = claimed?.payload ?? FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer {
+            if let claimed { claimed.release() }
+            else { try? FileManager.default.removeItem(at: staging) }
+        }
         do {
-            result = try await assemble(file, to: destination, cache: claimed, recordID: recordID, confirm: confirm)
+            var result = try await assemble(file, at: staging, cache: claimed, resume: true, recordID: recordID)
+            if !result.verified, result.resumed {
+                // A matching checkpoint cannot replace the authoritative full-file digest.
+                result = try await assemble(file, at: staging, cache: claimed, resume: false, recordID: recordID)
+            }
+            guard result.verified else {
+                claimed?.discard()
+                throw ReaderFailure.invalidCloudData
+            }
+            try await confirm()
+            try Task.checkCancellation()
+            // Keep the verified payload intact until the caller has published its own copy.
+            let installed = try await use(staging)
+            claimed?.discard()
+            return installed
         } catch ReaderFailure.cloudBookGenerationClosed {
             claimed?.discard()
             throw ReaderFailure.cloudBookGenerationClosed
+        } catch {
+            if case .insufficientStorage? = ReaderFailure.importFailure(from: error) as? ReaderFailure {
+                throw ReaderFailure.insufficientStorage
+            }
+            throw error
         }
-        if result.verified { return }
-        claimed?.discard()
-        if result.resumed {
-            // The full-file digest is authoritative even if a saved prefix matches its local checkpoint.
-            let retry = try await assemble(file, to: destination, cache: nil, recordID: recordID, confirm: confirm)
-            if retry.verified { return }
-        }
-        throw ReaderFailure.invalidCloudData
     }
 
-    private func assemble(_ file: ReaderFileIdentity, to destination: URL, cache: ReaderCloudDownloadCache?,
-                          recordID: (String) -> CKRecord.ID, confirm: () async throws -> Void) async throws
-        -> (verified: Bool, resumed: Bool) {
+    private func assemble(_ file: ReaderFileIdentity, at staging: URL, cache: ReaderCloudDownloadCache?, resume: Bool,
+                          recordID: (String) -> CKRecord.ID) async throws -> (verified: Bool, resumed: Bool) {
         try Task.checkCancellation()
         let output: FileHandle
         if let cache {
             output = try cache.openPayload()
         } else {
-            guard FileManager.default.createFile(atPath: destination.path, contents: nil) else {
-                throw CocoaError(.fileWriteUnknown)
-            }
-            output = try FileHandle(forWritingTo: destination)
+            try Data().write(to: staging, options: .withoutOverwriting)
+            output = try FileHandle(forWritingTo: staging)
         }
-        var complete = false
-        defer {
-            try? output.close()
-            if !complete && cache == nil { try? FileManager.default.removeItem(at: destination) }
-        }
+        defer { try? output.close() }
         var aggregate = SHA256()
         var digests: [String] = []
         if let cache {
             let recorded = cache.verifiedChunks(maximum: parts(file))
             var offset: UInt64 = 0
-            for (index, fingerprint) in recorded.enumerated() {
+            for (index, fingerprint) in (resume ? recorded : []).enumerated() {
                 try Task.checkCancellation()
                 let length = expectedLength(file, index: index)
                 guard let bytes = try output.read(upToCount: length), bytes.count == length,
@@ -405,12 +415,9 @@ struct ReaderCloudAssetTransfer: Sendable {
             }
         }
         guard hex(aggregate.finalize()) == file.fingerprint else { return (false, resumed) }
-        try await confirm()
         try Task.checkCancellation()
         try output.synchronize()
         try output.close()
-        if let cache { try cache.deliver(to: destination) }
-        complete = true
         return (true, resumed)
     }
 

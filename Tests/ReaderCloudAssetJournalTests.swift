@@ -141,6 +141,72 @@ struct ReaderCloudAssetJournalTests {
         print("Book download checkpoints reused verified chunks, dropped uncommitted bytes and recovered from payload and digest corruption")
     }
 
+    #if READER_LIBRARY_TESTS
+    static func checkFullVolumeDownload(_ root: URL, pdf: URL, fixtures: URL,
+                                        fillVolume: @Sendable (URL) throws -> Void) async throws {
+        let files = FileManager.default
+        let sender = ReaderLibrary(root: fixtures.appending(path: "Sender"))
+        var imported = try await sender.importBook(from: pdf)
+        imported.originalFileUploaded = false
+        let book = imported
+        let file = ReaderFileIdentity(book)
+        let scope = book.generation
+        let server = SimulatedAssetServer(assets: fixtures)
+        let journal = ReaderCloudAssetJournal(catalogZone: .init(zoneName: "FullVolumeCatalog"),
+                                              fileZone: .init(zoneName: "FullVolumeFiles"), records: server.access)
+        let transfer = ReaderCloudAssetTransfer(journal: journal)
+        try await transfer.ensureFile(file, for: scope, source: pdf)
+
+        let peer = ReaderLibrary(root: root)
+        let record = ReaderPendingChange(kind: .book, id: book.id, version: "disk-pressure",
+                                         payload: try JSONEncoder().encode(book))
+        _ = try await peer.applyCloudCatalogPage([.init(change: record, systemFields: Data([1]))],
+                                                account: "full-volume", checkpoint: Data([1]))
+        let checkpoint = try await peer.bookDownloadCheckpoint(for: scope)
+        defer { withExtendedLifetime(checkpoint.lease) {} }
+        let cache = ReaderCloudDownloadCache(directory: checkpoint.directory.appending(path: "\(file.fingerprint).scoped"))
+        let filler = root.appending(path: "Download Space Pressure")
+        defer { try? files.removeItem(at: filler) }
+        do {
+            _ = try await transfer.withDownloadedFile(file, for: scope, cacheDirectory: checkpoint.directory) { url, _ in
+                try fillVolume(filler)
+                return try await peer.installCloudFile(url, for: book)
+            }
+            preconditionFailure("Offline installation succeeded after the volume returned ENOSPC")
+        } catch ReaderFailure.insufficientStorage {}
+
+        let expected = try Data(contentsOf: pdf)
+        let cached = try Data(contentsOf: cache.payload)
+        let chunkSize = ReaderCloudAssetJournal.chunkSize
+        let chunks = Int((file.bytes + Int64(chunkSize) - 1) / Int64(chunkSize))
+        let books = root.appending(path: "Books")
+        let filesDuringFailure = try files.contentsOfDirectory(atPath: books.path)
+        let duringFailure = try await peer.snapshot()
+        precondition(chunks > 1 && cached == expected && cache.verifiedChunks(maximum: chunks).count == chunks)
+        precondition(duringFailure.books.map(\.id) == [book.id] && duringFailure.localOriginals.isEmpty)
+        precondition(filesDuringFailure.isEmpty, "Offline installation leaked a file or staging output")
+
+        try files.removeItem(at: filler)
+        let reopened = ReaderLibrary(root: root)
+        let retry = ReaderCloudAssetTransfer(journal: journal)
+        let installed = try await retry.withDownloadedFile(file, for: scope, cacheDirectory: checkpoint.directory) { url, _ in
+            try await reopened.installCloudFile(url, for: book)
+        }
+        let after = try await reopened.snapshot()
+        let installedBytes = try Data(contentsOf: installed)
+        precondition(installedBytes == expected && after.localOriginals == [book.id]
+                     && after.books.first?.originalFileUploaded == true)
+        for part in 0..<chunks {
+            let id = journal.fileRecordID(file, scope: scope, suffix: String(part))
+            let count = await server.bodyFetchCount(id)
+            precondition(count == 1, "Verified chunk \(part) was fetched again")
+        }
+        precondition(!files.fileExists(atPath: cache.directory.path))
+        try files.removeItem(at: installed)
+        print("Full volume: offline PDF installation preserved all verified chunks and retried without fetching asset bodies again")
+    }
+    #endif
+
     private static func checkNoteAttachmentTransfer(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
         async throws {
         let bytes = Data(repeating: 0xa5, count: ReaderCloudAssetJournal.chunkSize + 1)

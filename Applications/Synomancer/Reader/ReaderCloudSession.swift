@@ -270,16 +270,15 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     func download(_ book: ReaderBook) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: book) { return existing }
-        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: staged) }
         let file = ReaderFileIdentity(book)
         let checkpoint = try await library.bookDownloadCheckpoint(for: book.generation)
         defer { withExtendedLifetime(checkpoint.lease) {} }
-        let source = try await assets.transfer.download(file, for: book.generation, to: staged,
-                                                        cacheDirectory: checkpoint.directory)
-        try await assets.validateAccount()
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        let url = try await library.installCloudFile(staged, for: book)
+        let (url, source) = try await assets.transfer.withDownloadedFile(
+            file, for: book.generation, cacheDirectory: checkpoint.directory
+        ) { [self] staged, source in
+            try await checkDownloadAccount()
+            return (try await library.installCloudFile(staged, for: book), source)
+        }
         if source == .legacy { await queueLegacyAsset(file, for: book.generation) }
         await notify(.libraryChanged)
         return url
@@ -288,30 +287,28 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     func download(_ edition: ReaderDerivedEPUB) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: edition) { return existing }
-        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: staged) }
         let checkpoint = try await library.bookDownloadCheckpoint(for: edition.generation)
         defer { withExtendedLifetime(checkpoint.lease) {} }
-        _ = try await assets.transfer.download(edition.file, for: edition.generation, to: staged,
-                                               cacheDirectory: checkpoint.directory)
-        try await assets.validateAccount()
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        return try await library.installCloudEdition(staged, for: edition)
+        return try await assets.transfer.withDownloadedFile(
+            edition.file, for: edition.generation, cacheDirectory: checkpoint.directory
+        ) { [self] staged, _ in
+            try await checkDownloadAccount()
+            return try await library.installCloudEdition(staged, for: edition)
+        }
     }
 
     func download(_ revision: ReaderPDFRevision) async throws -> URL {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let existing = try? await library.file(for: revision) { return existing }
-        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: staged) }
         let scope = ReaderBookGeneration(bookID: revision.bookID, number: revision.libraryGeneration ?? 0)
         let checkpoint = try await library.bookDownloadCheckpoint(for: scope)
         defer { withExtendedLifetime(checkpoint.lease) {} }
-        let source = try await assets.transfer.download(revision.file, for: scope, to: staged,
-                                                        cacheDirectory: checkpoint.directory)
-        try await assets.validateAccount()
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        let url = try await library.installCloudRevision(staged, for: revision)
+        let (url, source) = try await assets.transfer.withDownloadedFile(
+            revision.file, for: scope, cacheDirectory: checkpoint.directory
+        ) { [self] staged, source in
+            try await checkDownloadAccount()
+            return (try await library.installCloudRevision(staged, for: revision), source)
+        }
         if source == .legacy { await queueLegacyAsset(revision.file, for: scope) }
         return url
     }
@@ -324,10 +321,13 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             do {
                 let checkpoint = try await library.bookDownloadCheckpoint(for: scope)
                 defer { withExtendedLifetime(checkpoint.lease) {} }
-                let source = try await assets.transfer.download(identity, for: scope, to: destination,
-                                                                cacheDirectory: checkpoint.directory)
-                try await assets.validateAccount()
-                guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+                let source = try await assets.transfer.withDownloadedFile(
+                    identity, for: scope, cacheDirectory: checkpoint.directory
+                ) { [self] staged, source in
+                    try await checkDownloadAccount()
+                    try ReaderCloudAssetTransfer.publishCopy(from: staged, to: destination)
+                    return source
+                }
                 if source == .legacy { await queueLegacyAsset(identity, for: scope) }
                 return
             } catch ReaderFailure.cloudFileNotReady {
@@ -337,6 +337,11 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             }
         }
         throw ReaderFailure.cloudFileNotReady
+    }
+
+    private func checkDownloadAccount() async throws {
+        try await assets.validateAccount()
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
     }
 
     func download(_ attachment: ReaderNoteAttachment) async throws -> URL {

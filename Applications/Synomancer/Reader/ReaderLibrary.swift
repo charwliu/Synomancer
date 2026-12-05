@@ -1184,8 +1184,8 @@ actor ReaderLibrary {
             throw ReaderFailure.invalidCloudData
         }
         try Task.checkCancellation()
-        try FileManager.default.moveItem(at: stage, to: target)
         try confirmCloudOriginal(book.generation)
+        try FileManager.default.moveItem(at: stage, to: target)
         return target
     }
 
