@@ -912,6 +912,9 @@ private struct ReaderNoteEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
     @State private var sourceSelection: [NSRange] = []
+    @State private var sourceViewport = ReaderNoteViewport()
+    @State private var previewViewport = ReaderNoteViewport()
+    @State private var viewportRestoration: ReaderNoteViewport.Restoration?
     @State private var blockEdit: BlockEdit?
     @State private var blockDraft = ""
     @State private var linkSelection: SourceSelection?
@@ -1127,7 +1130,10 @@ private struct ReaderNoteEditor: View {
             Text(exportError ?? "")
         }
         .onChange(of: searchFocus?.id, initial: true) { _, id in
-            if id != nil { preview = true }
+            if id != nil {
+                viewportRestoration = nil
+                preview = true
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { editing.flush() }
@@ -1334,13 +1340,28 @@ private struct ReaderNoteEditor: View {
     }
 
     private var editMode: some View {
-        Picker("Note View", selection: $preview) {
+        Picker("Note View", selection: Binding(get: { preview }, set: switchPreview)) {
             Text("Markdown").tag(false)
             Text("Preview").tag(true)
         }
         .pickerStyle(.segmented)
         .labelsHidden()
         .frame(maxWidth: 235)
+    }
+
+    private func switchPreview(_ enabled: Bool) {
+        guard enabled != preview else { return }
+        let outgoing = preview ? previewViewport : sourceViewport
+        outgoing.commitMarkedText?()
+        let source = Data(editing.markdown.utf8)
+        // A rapid switch back can arrive before the incoming text view has laid out its first frame.
+        let pending = viewportRestoration.flatMap { request in
+            request.source == source && !outgoing.didRestore(request) ? request.anchor : nil
+        }
+        let snapshot = outgoing.capture?()
+        let visible = snapshot.flatMap { $0.source == source ? $0.anchor : nil }
+        viewportRestoration = (pending ?? visible).map { ReaderNoteViewport.Restoration(source: source, anchor: $0) }
+        preview = enabled
     }
 
     private var actions: some View {
@@ -1416,7 +1437,8 @@ private struct ReaderNoteEditor: View {
                 editing.replaceMarkdown(value, expecting: editing.markdown, undoManager: undoManager ?? noteUndoManager)
             }), identifier: "MarkdownSource", selection: $sourceSelection, undo: undoManager ?? noteUndoManager,
                                     editable: !attaching && !preview, visible: !preview,
-                                    accessibilityName: String(localized: "Markdown Source"))
+                                    accessibilityName: String(localized: "Markdown Source"),
+                                    viewport: sourceViewport, viewportRestoration: preview ? nil : viewportRestoration)
                 .opacity(preview ? 0 : 1)
                 .allowsHitTesting(!preview)
                 .accessibilityHidden(preview)
@@ -1438,7 +1460,7 @@ private struct ReaderNoteEditor: View {
             guard !attaching, editing.markdown.utf8.elementsEqual(edit.original.utf8) else { return false }
             editing.replaceMarkdown(edit.markdown, expecting: edit.original, undoManager: undoManager ?? noteUndoManager)
             return true
-        })
+        }, noteViewport: previewViewport, viewportRestoration: viewportRestoration)
         .id(searchPassage?.id)
     }
 

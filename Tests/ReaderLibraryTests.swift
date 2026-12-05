@@ -5039,6 +5039,7 @@ struct ReaderLibraryTests {
         checkMarkdownBlockEditing()
         checkMarkdownMermaidProjection()
         checkMarkdownProseEditing()
+        checkMarkdownModeTransfer()
         checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
         await checkMarkdownFencedCodeSyntax()
@@ -5105,7 +5106,7 @@ struct ReaderLibraryTests {
         precondition(colored.contains { $0 == ("def", .keyword) } && colored.contains { $0 == ("return", .keyword) })
         precondition(colored.filter { $0 == ("71", .number) }.count == 2)
         precondition(!colored.contains { $0.0.contains("unknown") || $0.0 == "91" || $0.0.contains("~~~") })
-        precondition(rawColors.codeRanges.contains { raw.substring(with: NSRange($0)) == "    return a + 71" })
+        precondition(rawColors.codeRanges.contains { raw.substring(with: NSRange($0)) == "    return a + 71\r\n" })
         precondition(document.source.utf8.elementsEqual(note.utf8))
 
         let extra = [
@@ -5117,6 +5118,44 @@ struct ReaderLibraryTests {
         let extraColors = await highlighter.colors(for: extra)
         precondition(extra.allSatisfy { extraColors[$0]?.contains { $0.kind == .number } == true })
         print("Offline fenced code colors use language grammars and preserve Unicode, indentation, CRLF, and unfinished code")
+    }
+
+    private static func checkMarkdownModeTransfer() {
+        let source = "# 首段\r\n\r\n同文 🙂\r\n\r\n```mermaid\r\nflowchart LR\r\nA --> B\r\n```\r\n\r\n"
+            + "# **同文 🙂**\r\n\r\n> ```swift\r\n>     let name = \"杭州🙂\"\r\n>     print(name)\r\n> ```\r\n\r\n"
+            + "尾段 $E=mc^2$。\r\n"
+        let raw = source as NSString
+        let fallback = ReaderMarkdownDocument(source, renderedMermaid: [])
+        let diagram = fallback.blocks.compactMap(\.mermaid).first!
+        let rendered = ReaderMarkdownDocument(source, renderedMermaid: [diagram.source])
+        let before = fallback.text as NSString
+        let after = rendered.text as NSString
+
+        let heading = raw.range(of: "# **同文")
+        let sameTitle = after.range(of: "同文 🙂", options: .backwards)
+        precondition(rendered.displayViewportOffset(at: heading.location) == sameTitle.location)
+        let oldVisible = before.range(of: "同文 🙂", options: .backwards)
+        let captured = fallback.sourceViewportOffset(at: oldVisible.location)
+        precondition(captured == raw.range(of: "同文 🙂", options: .backwards).location)
+        precondition(rendered.displayViewportOffset(at: captured) == sameTitle.location)
+
+        let selected = after.range(of: "杭州🙂")
+        let selectedSource = raw.range(of: "杭州🙂")
+        precondition(rendered.sourceSelectionForModeSwitch(selected) == selectedSource)
+        precondition(rendered.displaySelectionForModeSwitch(selectedSource) == selected)
+        let codeLine = after.range(of: "print(name)")
+        precondition(rendered.sourceViewportOffset(at: codeLine.location) == raw.range(of: "print(name)").location)
+        let code = rendered.blocks.first { $0.code?.language == "swift" }!
+        let rawCode = rendered.sourceSelectionForModeSwitch(NSRange(code.range))!
+        precondition(raw.substring(with: rawCode).hasSuffix("    print(name)\r\n"))
+        precondition(rendered.displaySelectionForModeSwitch(rawCode) == NSRange(code.range))
+
+        let formula = raw.range(of: "$E=mc^2$")
+        let formulaDisplay = rendered.displaySelectionForModeSwitch(formula)!
+        precondition(after.substring(with: formulaDisplay) == "\u{FFFC}")
+        precondition(rendered.sourceSelectionForModeSwitch(formulaDisplay) == formula)
+        precondition(rendered.source.utf8.elementsEqual(source.utf8))
+        print("Markdown mode transfer retained duplicate-heading, reflow, code, and formula anchors in the unchanged source")
     }
 
     private static func checkMarkdownProseEditing() {

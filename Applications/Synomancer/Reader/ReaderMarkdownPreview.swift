@@ -31,6 +31,8 @@ struct ReaderMarkdownPreview: View {
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
+    var noteViewport: ReaderNoteViewport? = nil
+    var viewportRestoration: ReaderNoteViewport.Restoration? = nil
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -68,7 +70,8 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) }, noteImages: noteImages,
+                }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
+                                       focusedSource: sourceFocus, noteImages: noteImages,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
                     guard let block = document.editableBlock(at: offset), let editBlock else { return false }
                     editBlock(block, document.source)
@@ -78,7 +81,8 @@ struct ReaderMarkdownPreview: View {
                                                  editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse)
                 }, tableFramesChanged: { frames in
                     if tableFrames != frames { tableFrames = frames }
-                }, mermaidImages: mermaidImages, codeColors: codeColors)
+                }, mermaidImages: mermaidImages, codeColors: codeColors,
+                                       noteViewport: noteViewport, viewportRestoration: viewportRestoration)
                 .overlay(alignment: .topLeading) { inlineTables(in: size.size) }
                 .clipped()
             }
@@ -86,7 +90,8 @@ struct ReaderMarkdownPreview: View {
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
             guard !markdown.utf8.elementsEqual(document.source.utf8) else { return }
             document = parseNote(markdown)
-            selection = NSRange(location: 0, length: 0)
+            selection = proseEditing?.selection.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch)
+                ?? NSRange(location: 0, length: 0)
             showingTranslation = false
             translationText = ""
         }
@@ -148,6 +153,9 @@ struct ReaderMarkdownPreview: View {
         let editedCaret = document.revealedSource.flatMap { _ in proseEditing?.selection.wrappedValue.first?.location }
         let projection = parseNote(document.source)
         document = editedCaret.map { projection.revealingProse(at: $0) } ?? projection
+        if let range = proseEditing?.selection.wrappedValue.first.flatMap(document.displaySelectionForModeSwitch) {
+            selection = range
+        }
     }
 
     private func inlineTables(in size: CGSize) -> some View {
@@ -368,6 +376,7 @@ private struct ReaderMarkdownTextView {
     let selectionChanged: ((NSRange) -> Void)?
     let perform: ((ReaderMarkdownCommand) -> Void)?
     var focus: NSRange? = nil
+    var focusedSource: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
@@ -375,6 +384,8 @@ private struct ReaderMarkdownTextView {
     var tableFramesChanged: (([Int: CGRect]) -> Void)? = nil
     var mermaidImages: [Data: CGImage] = [:]
     var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
+    var noteViewport: ReaderNoteViewport? = nil
+    var viewportRestoration: ReaderNoteViewport.Restoration? = nil
 
     private var hasTables: Bool { document.blocks.contains { $0.table != nil } }
 
@@ -402,18 +413,28 @@ private struct ReaderMarkdownTextView {
 
     private func reportSelection(_ range: NSRange) {
         selectionChanged?(range)
-        guard let prose, let mapped = document.sourceSelection(for: range),
+        guard let prose, let mapped = document.sourceSelectionForModeSwitch(range),
               prose.selection.wrappedValue != [mapped] else { return }
         prose.selection.wrappedValue = [mapped]
-        if mapped.length == 0 { prose.moveCaret(mapped.location) }
+        if mapped.length == 0, document.sourceSelection(for: range) == mapped { prose.moveCaret(mapped.location) }
     }
 
     private func restoredSelection(fallback: NSRange) -> NSRange {
         guard let target = prose?.selection.wrappedValue.first,
-              let range = target.length == 0
-                  ? document.displayCaret(for: target.location).map({ NSRange(location: $0, length: 0) })
-                  : document.visibleRange(overlapping: target) else { return fallback }
+              let range = document.displaySelectionForModeSwitch(target) else { return fallback }
         return range
+    }
+
+    private func noteSourceAnchor(in view: ReaderNoteNativeTextView) -> ReaderNoteViewport.Anchor? {
+        guard view.noteViewportText.utf8.elementsEqual(document.text.utf8),
+              let anchor = view.captureNoteViewport() else { return nil }
+        return anchor.at(document.sourceViewportOffset(at: anchor.offset))
+    }
+
+    private func restoreNoteMode(in view: ReaderNoteNativeTextView, source: Data) -> Bool {
+        noteViewport?.restore(viewportRestoration, source: source) { [weak view, document] anchor in
+            view?.restoreNoteViewport(anchor.at(document.displayViewportOffset(at: anchor.offset))) ?? false
+        } ?? false
     }
 
     private static let taskTag = "synomancer-note-task"
@@ -616,7 +637,8 @@ private struct ReaderMarkdownTextView {
 
     private func needsRerender(from previous: ReaderMarkdownTextView?) -> Bool {
         guard let previous else { return true }
-        return focus != previous.focus || document.revealedSource != previous.document.revealedSource
+        return focus != previous.focus || focusedSource != previous.focusedSource
+            || document.revealedSource != previous.document.revealedSource
             || (toggleTask == nil) != (previous.toggleTask == nil)
             || noteImages != previous.noteImages || bodySize != previous.bodySize
             || ((document.hasRenderedMath || !noteImages.isEmpty || hasTables || !mermaidImages.isEmpty)
@@ -732,6 +754,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func layout() {
             super.layout()
             coordinator?.scheduleTables(in: self)
+            coordinator?.settings?.noteViewport?.layoutChanged()
         }
 
         var perform: ((ReaderMarkdownCommand) -> Void)?
@@ -884,8 +907,9 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
     func updateNSView(_ root: NSView, context: Context) {
         guard let view = (root as? NSScrollView)?.documentView as? TextView ?? root as? TextView else { return }
         let coordinator = context.coordinator
-        let needsRerender = needsRerender(from: coordinator.settings)
-        let focusChanged = focus != coordinator.settings?.focus
+        let previous = coordinator.settings
+        let needsRerender = needsRerender(from: previous)
+        let focusChanged = focusedSource != previous?.focusedSource
         coordinator.settings = self
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
@@ -906,6 +930,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             let rect = view.visibleRect
             return view.characterIndexForInsertion(at: CGPoint(x: rect.minX, y: rect.minY + view.textContainerInset.height))
         }
+        noteViewport?.capture = { [weak view, weak coordinator] in
+            guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
+            else { return nil }
+            return (Data(settings.document.source.utf8), anchor)
+        }
+        noteViewport?.commitMarkedText = { [weak view] in
+            if let view, view.hasMarkedText() { view.unmarkText() }
+        }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
         if sameSource, !needsRerender, view.string == document.text {
@@ -913,8 +945,10 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 colorCode(in: storage)
                 coordinator.codeColors = codeColors
             }
+            _ = restoreNoteMode(in: view, source: source)
             return
         }
+        let carried = sameSource && !focusChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
         coordinator.source = source
         coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange() : NSRange(location: 0, length: 0)
@@ -924,11 +958,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.setSelectedRange(selection)
         view.delegate = coordinator
         coordinator.scheduleTables(in: view)
+        if restoreNoteMode(in: view, source: source) { return }
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
                 guard coordinator.source == source, coordinator.settings?.focus == focus else { return }
                 view?.scrollRangeToVisible(focus)
             }
+        } else if let carried {
+            _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
         }
     }
 }
@@ -1056,6 +1093,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             coordinator?.scheduleTables(in: self)
+            coordinator?.settings?.noteViewport?.layoutChanged()
         }
 
         var copyFormula: ((NSRange) -> String?)?
@@ -1187,8 +1225,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
     func updateUIView(_ view: UITextView, context: Context) {
         let coordinator = context.coordinator
-        let needsRerender = needsRerender(from: coordinator.settings)
-        let focusChanged = focus != coordinator.settings?.focus
+        let previous = coordinator.settings
+        let needsRerender = needsRerender(from: previous)
+        let focusChanged = focusedSource != previous?.focusedSource
         coordinator.settings = self
         if let view = view as? TextView {
             view.copyFormula = document.copyWithFormulas(in:)
@@ -1212,6 +1251,14 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             guard let position = view.closestPosition(to: point) else { return nil }
             return view.offset(from: view.beginningOfDocument, to: position)
         }
+        noteViewport?.capture = { [weak view, weak coordinator] in
+            guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
+            else { return nil }
+            return (Data(settings.document.source.utf8), anchor)
+        }
+        noteViewport?.commitMarkedText = { [weak view] in
+            if let view, view.markedTextRange != nil { view.unmarkText() }
+        }
         let source = Data(document.source.utf8)
         let sameSource = coordinator.source == source
         if sameSource, !needsRerender, view.text == document.text {
@@ -1219,8 +1266,10 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 colorCode(in: view.textStorage)
                 coordinator.codeColors = codeColors
             }
+            _ = restoreNoteMode(in: view, source: source)
             return
         }
+        let carried = sameSource && !focusChanged && noteViewport != nil ? previous?.noteSourceAnchor(in: view) : nil
         coordinator.source = source
         coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
@@ -1230,12 +1279,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         view.selectedRange = selection
         view.delegate = coordinator
         coordinator.scheduleTables(in: view)
+        if restoreNoteMode(in: view, source: source) { return }
         if let focus, focusChanged || !sameSource {
             Task { @MainActor [weak view] in
                 guard let view, coordinator.source == source, coordinator.settings?.focus == focus else { return }
                 view.layoutIfNeeded()
                 view.scrollRangeToVisible(focus)
             }
+        } else if let carried {
+            _ = view.restoreNoteViewport(carried.at(document.displayViewportOffset(at: carried.offset)))
         }
     }
 }

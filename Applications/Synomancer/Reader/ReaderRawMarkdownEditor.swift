@@ -20,6 +20,8 @@ struct ReaderRawMarkdownEditor {
     var visible = true
     var accessibilityName: String? = nil
     var highlightsMarkdown = false
+    var viewport: ReaderNoteViewport? = nil
+    var viewportRestoration: ReaderNoteViewport.Restoration? = nil
 
     private var usesHighlighting: Bool { selection != nil || highlightsMarkdown }
 
@@ -146,6 +148,11 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         weak var noteUndo: UndoManager?
         weak var sourceCoordinator: Coordinator?
 
+        override func layout() {
+            super.layout()
+            sourceCoordinator?.parent.viewport?.layoutChanged()
+        }
+
         override func unmarkText() {
             super.unmarkText()
             sourceCoordinator?.commit(self)
@@ -224,6 +231,18 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
             context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         }
         if editor.selectedRanges != ranges { editor.selectedRanges = ranges }
+        if let viewport {
+            viewport.capture = { [weak editor] in
+                guard let editor, let anchor = editor.captureNoteViewport() else { return nil }
+                return (Data(editor.string.utf8), anchor)
+            }
+            viewport.commitMarkedText = { [weak editor] in
+                if let editor, editor.hasMarkedText() { editor.unmarkText() }
+            }
+            viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
+                editor?.restoreNoteViewport(anchor) ?? false
+            }
+        }
     }
 }
 #else
@@ -273,6 +292,11 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
     private final class TextView: UITextView {
         weak var noteUndo: UndoManager?
         weak var sourceCoordinator: Coordinator?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            sourceCoordinator?.parent.viewport?.layoutChanged()
+        }
 
         override func unmarkText() {
             super.unmarkText()
@@ -349,6 +373,18 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
             context.coordinator.highlighting.update(editor, text: text, enabled: usesHighlighting)
         }
         if editor.selectedRange != range { editor.selectedRange = range }
+        if let viewport {
+            viewport.capture = { [weak editor] in
+                guard let editor, let anchor = editor.captureNoteViewport() else { return nil }
+                return (Data(editor.text.utf8), anchor)
+            }
+            viewport.commitMarkedText = { [weak editor] in
+                if let editor, editor.markedTextRange != nil { editor.unmarkText() }
+            }
+            viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
+                editor?.restoreNoteViewport(anchor) ?? false
+            }
+        }
     }
 }
 #endif

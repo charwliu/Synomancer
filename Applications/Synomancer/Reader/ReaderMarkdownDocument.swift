@@ -747,6 +747,79 @@ extension ReaderMarkdownDocument {
         return nearest?.position ?? (text.isEmpty ? 0 : nil)
     }
 
+    /// The first visible glyph follows the source, including across collapsed Markdown syntax and attachments.
+    func sourceViewportOffset(at display: Int) -> Int {
+        Self.transferOffset(display, in: modeSegments, from: \.display, to: \.source, following: true)
+    }
+
+    func displayViewportOffset(at source: Int) -> Int {
+        Self.transferOffset(source, in: modeSegments, from: \.source, to: \.display, following: true)
+    }
+
+    func sourceSelectionForModeSwitch(_ range: NSRange) -> NSRange? {
+        guard Range(range, in: text) != nil else { return nil }
+        if range.length == 0, let editable = sourceSelection(for: range) { return editable }
+        return transferSelection(range, from: \.display, to: \.source)
+    }
+
+    func displaySelectionForModeSwitch(_ range: NSRange) -> NSRange? {
+        guard Range(range, in: source) != nil else { return nil }
+        return transferSelection(range, from: \.source, to: \.display)
+    }
+
+    private struct ModeSegment {
+        let display: Range<Int>
+        let source: Range<Int>
+        let exact: Bool
+    }
+
+    private var modeSegments: [ModeSegment] {
+        blocks.flatMap { block in
+            if let code = block.code, !code.lines.isEmpty {
+                let start = block.range.lowerBound
+                return code.lines.map { line in
+                    ModeSegment(display: (start + line.body.lowerBound)..<(start + line.body.upperBound),
+                                source: line.source, exact: true)
+                }
+            }
+            return block.runs.compactMap { run in
+                run.sourceRange.map { ModeSegment(display: run.range, source: $0, exact: run.exact) }
+            }
+        }
+    }
+
+    private func transferSelection(_ range: NSRange, from: KeyPath<ModeSegment, Range<Int>>,
+                                   to: KeyPath<ModeSegment, Range<Int>>) -> NSRange {
+        let segments = modeSegments
+        let start = Self.transferOffset(range.location, in: segments, from: from, to: to, following: true)
+        let end = range.length == 0 ? start
+            : Self.transferOffset(NSMaxRange(range), in: segments, from: from, to: to, following: false)
+        return NSRange(start..<max(start, end))
+    }
+
+    private static func transferOffset(_ offset: Int, in segments: [ModeSegment],
+                                       from: KeyPath<ModeSegment, Range<Int>>, to: KeyPath<ModeSegment, Range<Int>>,
+                                       following: Bool) -> Int {
+        var previous: (input: Int, output: Int)?
+        var next: (input: Int, output: Int)?
+        for segment in segments {
+            let input = segment[keyPath: from]
+            let output = segment[keyPath: to]
+            if input.contains(offset), following || offset > input.lowerBound {
+                if segment.exact { return output.lowerBound + offset - input.lowerBound }
+                return following ? output.lowerBound : output.upperBound
+            }
+            if input.upperBound <= offset, previous.map({ $0.input <= input.upperBound }) ?? true {
+                previous = (input.upperBound, output.upperBound)
+            }
+            if input.lowerBound >= offset, next.map({ $0.input > input.lowerBound }) ?? true {
+                next = (input.lowerBound, output.lowerBound)
+            }
+        }
+        if following { return next?.output ?? previous?.output ?? 0 }
+        return previous?.output ?? next?.output ?? 0
+    }
+
     func editingProse(in display: NSRange, replacement: String) -> ProseEdit? {
         guard let sourceRange = sourceSelection(for: display), let range = Range(sourceRange, in: source) else { return nil }
         let rendered = text as NSString

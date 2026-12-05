@@ -56,21 +56,23 @@ struct ReaderMarkdownCode {
             let line = String(parsedLine)
             let count = line.utf16.count
             let stripped = String(line.drop(while: { $0 == " " || $0 == "\t" }))
+            let ending = source.substring(with: NSRange(raw.contents.upperBound..<raw.end))
+            let length = count + ending.utf16.count
             // A partially consumed tab can appear as spaces after Markdown de-indents a line.
             // All remaining code characters still have a one-to-one source mapping.
-            for suffix in [line, stripped] where !suffix.isEmpty {
+            for suffix in [line, stripped] {
                 let size = suffix.utf16.count
                 let start = raw.contents.upperBound - size
                 guard start >= raw.contents.lowerBound,
                       source.substring(with: NSRange(start..<raw.contents.upperBound)).utf8.elementsEqual(suffix.utf8)
                 else { continue }
-                mapping.append(Line(body: (offset + count - size)..<(offset + count),
-                                    source: start..<raw.contents.upperBound))
+                if start < raw.end {
+                    mapping.append(Line(body: (offset + count - size)..<(offset + length), source: start..<raw.end))
+                }
                 break
             }
-            let ending = source.substring(with: NSRange(raw.contents.upperBound..<raw.end))
             restored += line + ending
-            offset += count + ending.utf16.count
+            offset += length
             cursor = raw.end
         }
         self.init(text: restored, language: language, lines: mapping)
