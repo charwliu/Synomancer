@@ -1075,7 +1075,7 @@ final class ReaderDatabase {
                 try ReaderCloudMerge.decode(change)
                 if change.kind == .noteRevision, let payload = change.payload {
                     if let prior = notePayloads[change.id] {
-                        guard let combined = try ReaderCloudMerge.coalescingNoteOCRContinuations(prior, payload)
+                        guard let combined = try ReaderCloudMerge.coalescingNoteRevisions(prior, payload)
                         else { throw ReaderNoteError.operationConflict(change.id) }
                         notePayloads[change.id] = combined
                     } else {
@@ -1235,7 +1235,7 @@ final class ReaderDatabase {
             guard let incoming = change.payload else { return }
             if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
                !ReaderCloudMerge.equivalent(existing, incoming) {
-                guard let combined = try ReaderCloudMerge.coalescingNoteOCRContinuations(existing, incoming)
+                guard let combined = try ReaderCloudMerge.coalescingNoteRevisions(existing, incoming)
                 else { throw ReaderNoteError.operationConflict(id) }
                 try writePayload(combined, kind: kind, id: id)
                 // Remember the server receipt without republishing a payload older devices cannot retain.

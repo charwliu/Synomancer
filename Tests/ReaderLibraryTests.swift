@@ -126,6 +126,7 @@ struct ReaderLibraryTests {
         try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
         try await checkPersonalNotes(in: temporary)
+        try await checkStableNoteLinks(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3917,6 +3918,98 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkStableNoteLinks(in root: URL) async throws {
+        let mac = ReaderLibrary(root: root.appending(path: "Stable Links Mac"))
+        let pad = ReaderLibrary(root: root.appending(path: "Stable Links iPad"))
+        let restored = ReaderLibrary(root: root.appending(path: "Stable Links Restore"))
+        let shelf = try await mac.createNotebook("Dock")
+        let movedShelf = try await mac.createNotebook("Archive")
+        let heading = "# Arrival 🐚"
+        let target = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Harbor",
+                                                    source: Data("Before.\r\n\r\n\(heading)".utf8), notebookID: shelf.id)
+        let impostor = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Harbor",
+                                                      source: Data(heading.utf8))
+        let literal = "[[Harbor#Arrival 🐚]]"
+        let first = "Bind \(literal)."
+        let second = "Leave \(literal) unbound."
+        let origin = try await mac.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Links",
+                                                    source: Data("\(first)\r\n\r\n\(second)".utf8))
+        let before = try await mac.personalNoteShelf()
+        let match = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(origin.markdown))[0]
+        let originNote = before.notes.first { $0.id == origin.noteID }!
+        let destinations = match.target.destinations(from: originNote, notes: before.notes, notebooks: before.notebooks)
+        precondition(Set(destinations.map(\.noteID)) == [target.noteID, impostor.noteID])
+        let destination = destinations.first { $0.noteID == target.noteID }!
+        let binding = ReaderNoteLinkBinding(source: match.sourceBytes(in: origin.markdown)!, destination: destination,
+                                            revision: target)!
+        let saved = try await mac.confirmPersonalNoteLink(binding, noteID: origin.noteID, baseID: origin.id,
+                                                          targetRevision: target.id)
+        let retry = try await mac.confirmPersonalNoteLink(binding, noteID: origin.noteID, baseID: saved.id,
+                                                          targetRevision: target.id)
+        precondition(saved == retry && saved.source == origin.source && saved.wikiLinkBindings == [binding])
+        let oldTargetBlock = target.blocks.last!.id
+        precondition(binding.targetBlock?.id == oldTargetBlock)
+        let renamed = try await mac.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: target.id,
+                                                     title: "North Wharf", source: Data("\(heading)\r\n\r\nBefore.".utf8))
+        try await mac.moveNote(target.noteID, to: movedShelf.id)
+        precondition(renamed.blocks.first?.id == oldTargetBlock)
+        let reordered = try await mac.savePersonalNote(noteID: origin.noteID, revisionID: UUID(), baseID: saved.id,
+                                                       title: saved.title, source: Data("\(second)\r\n\r\n\(first)".utf8))
+        let reorderedMatches = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(reordered.markdown))
+        let unboundBytes = reorderedMatches[0].sourceBytes(in: reordered.markdown)!
+        let boundBytes = reorderedMatches[1].sourceBytes(in: reordered.markdown)!
+        precondition(reordered.linkBinding(at: unboundBytes, in: reordered.source) == nil)
+        let movedBinding = reordered.linkBinding(at: boundBytes, in: reordered.source)!
+        precondition(movedBinding.targetNoteID == target.noteID && movedBinding.targetBlock?.id == oldTargetBlock)
+
+        func assertTarget(on library: ReaderLibrary) async throws {
+            let nearby = try await library.personalNoteShelf()
+            let current = nearby.notes.first { $0.id == origin.noteID }!.current
+            let bound = current.wikiLinkBindings!.first!
+            let found = bound.destination(from: current, notes: nearby.notes, notebooks: nearby.notebooks)!
+            precondition(current.source == reordered.source && bound.noteBytes == boundBytes)
+            precondition(found.noteID == target.noteID && found.title == "North Wharf")
+            precondition(found.id.revision == renamed.id)
+            precondition(found.id.sourceBytes.map { String(decoding: renamed.source[$0], as: UTF8.self) } == "Arrival 🐚")
+        }
+        try await assertTarget(on: mac)
+        let records = try await mac.pendingCloudChanges(limit: 100).reversed().map {
+            ReaderRemoteRecord(change: $0, systemFields: Data([1]))
+        }
+        _ = try await pad.applyCloudCatalogPage(records, account: "wiki-bindings", checkpoint: Data([1]))
+        try await assertTarget(on: pad)
+        let packed = try await ReaderBackupArchive.create(from: mac.freezeBackup())
+        let restore = try await restored.previewRestore(ReaderBackupArchive.read(packed.url))
+        try await restored.restoreBackup(restore, replaceConflicts: false)
+        try await assertTarget(on: restored)
+
+        let answer = ReaderAINoteDraft(answer: ReaderAIAnswer(formalMarkdown: "Saved answer.", question: "Question")!, source: nil)
+        let left = try await mac.appendAIAnswer(answer, to: origin.noteID, baseID: reordered.id, operation: UUID()).revision
+        let right = try await pad.appendAIAnswer(answer, to: origin.noteID, baseID: reordered.id, operation: UUID()).revision
+        let incoming = try remote(right, kind: .noteRevision, id: right.id.uuidString, version: right.id.uuidString)
+        _ = try await mac.applyCloudCatalogPage([incoming], account: "wiki-bindings", checkpoint: Data([2]))
+        let merged = try await mac.personalNotes().first { $0.id == origin.noteID }!.current
+        precondition(merged.wikiLinkBindings == [movedBinding] && Set(merged.parents) == [left.id, right.id])
+        let modernBytes = try JSONEncoder().encode(merged)
+        var object = try JSONSerialization.jsonObject(with: modernBytes) as! [String: Any]
+        object.removeValue(forKey: "wikiLinkBindings")
+        let legacyBytes = try JSONSerialization.data(withJSONObject: object)
+        for (earlier, later) in [(modernBytes, legacyBytes), (legacyBytes, modernBytes)] {
+            let combined = try ReaderCloudMerge.coalescingNoteRevisions(earlier, later)!
+            let decoded = try JSONDecoder().decode(ReaderNoteRevision.self, from: combined)
+            precondition(decoded == merged)
+        }
+
+        try await mac.trashPersonalNote(target.noteID)
+        let active = try await mac.personalNoteShelf()
+        precondition(active.notes.contains { $0.id == impostor.noteID })
+        precondition(movedBinding.destination(from: merged, notes: active.notes, notebooks: active.notebooks) == nil)
+        let rewritten = try ReaderNoteRevision(noteID: origin.noteID, parents: [reordered], title: reordered.title,
+                                                source: Data("\(second)\r\n\r\n`\(literal)`".utf8))
+        precondition(rewritten.wikiLinkBindings == nil)
+        print("Confirmed wiki links retained occurrence and target identity through rename, moves, CloudKit replay, backup, and older merge snapshots")
     }
 
     private static func checkConcurrentNoteAppends(in root: URL) async throws {

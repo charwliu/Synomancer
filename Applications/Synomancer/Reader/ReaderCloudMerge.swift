@@ -457,9 +457,30 @@ enum ReaderCloudMerge {
         return lhs == rhs
     }
 
-    // A deterministic merge can be emitted by both generations of the reader.
-    // Compare the complete payload, accepting only the loss of the optional OCR field.
-    static func coalescingNoteOCRContinuations(_ first: Data, _ second: Data) throws -> Data? {
+    // An older client can publish the same deterministic merge ID without optional link metadata.
+    static func coalescingNoteRevisions(_ first: Data, _ second: Data) throws -> Data? {
+        if equivalent(first, second) { return second }
+        var left = try dictionary(first)
+        var right = try dictionary(second)
+        let firstLinks = left["wikiLinkBindings"]
+        let secondLinks = right["wikiLinkBindings"]
+        let combined: Data?
+        if firstLinks == secondLinks {
+            combined = try coalescingNoteOCRContinuations(first, second)
+        } else {
+            guard firstLinks == nil || secondLinks == nil,
+                  (left["appendHistory"] as? NSDictionary)?["merge"] != nil,
+                  (right["appendHistory"] as? NSDictionary)?["merge"] != nil else { return nil }
+            left["wikiLinkBindings"] = firstLinks ?? secondLinks
+            right["wikiLinkBindings"] = firstLinks ?? secondLinks
+            combined = try coalescingNoteOCRContinuations(
+                JSONSerialization.data(withJSONObject: left, options: .sortedKeys),
+                JSONSerialization.data(withJSONObject: right, options: .sortedKeys))
+        }
+        return combined.flatMap { $0.count <= ReaderNoteRevision.maximumPayloadBytes ? $0 : nil }
+    }
+
+    private static func coalescingNoteOCRContinuations(_ first: Data, _ second: Data) throws -> Data? {
         if equivalent(first, second) { return second }
         var left = try dictionary(first)
         var right = try dictionary(second)

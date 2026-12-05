@@ -70,9 +70,15 @@ struct ReaderPersonalNotesView: View {
         var failure: String?
     }
 
-    private struct NoteLinkChoice {
+    private struct NoteLinkRequest {
         let sourceID: UUID
         let account: UUID
+        let markdown: String
+        let sourceBytes: Range<Int>
+    }
+
+    private struct NoteLinkChoice {
+        let request: NoteLinkRequest
         let destinations: [ReaderNoteWikiLink.Destination]
     }
 
@@ -145,7 +151,7 @@ struct ReaderPersonalNotesView: View {
         ), titleVisibility: .visible, presenting: noteLinkChoice) { choice in
             ForEach(choice.destinations) { destination in
                 Button {
-                    followNoteLink(destination, from: choice.sourceID, account: choice.account)
+                    confirmNoteLink(destination, request: choice.request)
                 } label: {
                     if let line = destination.line {
                         Text("\(destination.title) · \(destination.notebook) · Line \(line)")
@@ -555,34 +561,70 @@ struct ReaderPersonalNotesView: View {
         compactColumn = .detail
     }
 
-    private func openNoteLink(_ link: ReaderNoteWikiLink, from sourceID: UUID) {
-        guard selection == sourceID, let source = notes.first(where: { $0.id == sourceID }) else { return }
-        let account = cloud.libraryRevision
-        let destinations = link.destinations(from: source, notes: notes, notebooks: notebooks)
+    private func openNoteLink(_ link: ReaderNoteWikiLink.Match, markdown: String, from sourceID: UUID) {
+        guard selection == sourceID, let source = notes.first(where: { $0.id == sourceID }),
+              let editing = drafts.editors[sourceID], editing.markdown.utf8.elementsEqual(markdown.utf8),
+              let sourceBytes = link.sourceBytes(in: markdown) else { return }
+        let request = NoteLinkRequest(sourceID: sourceID, account: cloud.libraryRevision, markdown: markdown, sourceBytes: sourceBytes)
+        if let binding = editing.base.linkBinding(at: sourceBytes, in: Data(markdown.utf8)) {
+            if let destination = binding.destination(from: editing.base, notes: notes, notebooks: notebooks) {
+                followNoteLink(destination, request: request)
+            } else {
+                error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
+            }
+            return
+        }
+        let destinations = link.target.destinations(from: source, notes: notes, notebooks: notebooks)
         switch destinations.count {
         case 0:
             error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
         case 1:
-            followNoteLink(destinations[0], from: sourceID, account: account)
+            confirmNoteLink(destinations[0], request: request)
         default:
-            noteLinkChoice = NoteLinkChoice(sourceID: sourceID, account: account, destinations: destinations)
+            noteLinkChoice = NoteLinkChoice(request: request, destinations: destinations)
         }
     }
 
-    private func followNoteLink(_ destination: ReaderNoteWikiLink.Destination, from sourceID: UUID, account: UUID) {
-        guard account == cloud.libraryRevision, selection == sourceID,
-              let source = notes.first(where: { $0.id == sourceID }),
+    private func confirmNoteLink(_ destination: ReaderNoteWikiLink.Destination, request: NoteLinkRequest) {
+        guard request.account == cloud.libraryRevision, selection == request.sourceID,
+              let editing = drafts.editors[request.sourceID],
+              let target = notes.first(where: { $0.id == destination.noteID }),
+              let binding = ReaderNoteLinkBinding(source: request.sourceBytes, destination: destination, revision: target.current) else {
+            error = String(localized: "The linked note changed. Open the link again.")
+            return
+        }
+        Task {
+            do {
+                let confirmed = try await editing.confirmLink(binding, in: request.markdown, targetRevision: destination.id.revision)
+                guard request.account == cloud.libraryRevision, selection == request.sourceID else { return }
+                followNoteLink(destination, request: request, confirmedSource: confirmed)
+            } catch {
+                if request.account == cloud.libraryRevision, selection == request.sourceID { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func followNoteLink(_ destination: ReaderNoteWikiLink.Destination, request: NoteLinkRequest,
+                                confirmedSource: ReaderNoteRevision? = nil) {
+        guard request.account == cloud.libraryRevision, selection == request.sourceID,
+              let source = notes.first(where: { $0.id == request.sourceID }),
               let note = notes.first(where: { $0.id == destination.noteID }),
-              note.current.isPrivate == source.current.isPrivate, note.current.id == destination.id.revision else {
+              note.current.isPrivate == source.current.isPrivate else {
+            error = String(localized: "The linked note changed. Open the link again.")
+            return
+        }
+        let revision = note.id == request.sourceID ? confirmedSource ?? note.current : note.current
+        guard revision.id == destination.id.revision || (confirmedSource?.id == revision.id
+            && revision.parents.contains(destination.id.revision)) else {
             error = String(localized: "The linked note changed. Open the link again.")
             return
         }
         openRequestedNote(note.id)
         guard let editing = drafts.editors[note.id] else { return }
-        if !editing.hasEdits, !editing.saving, editing.base.id != note.current.id { editing.open(note.current) }
-        let passage = ReaderCitedNote(revision: note.current, sourceBytes: destination.id.sourceBytes ?? 0..<0)
+        if !editing.hasEdits, !editing.saving, editing.base.id != revision.id { editing.open(revision) }
+        let passage = ReaderCitedNote(revision: revision, sourceBytes: destination.id.sourceBytes ?? 0..<0)
         if destination.id.sourceBytes != nil, (editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
-            ReaderMarkdownDocument(note.current.markdown).visibleRange(overlapping: $0)
+            ReaderMarkdownDocument(revision.markdown).visibleRange(overlapping: $0)
         }) == nil) {
             savedSearchPassage = passage
         } else {
@@ -681,7 +723,7 @@ struct ReaderPersonalNotesView: View {
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
             ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus,
-                             openNoteLink: { openNoteLink($0, from: id) })
+                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) })
             .id(id)
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
@@ -877,6 +919,22 @@ fileprivate final class ReaderNoteEditing {
         Self.didSave()
     }
 
+    func confirmLink(_ binding: ReaderNoteLinkBinding, in expected: String, targetRevision: UUID) async throws -> ReaderNoteRevision {
+        let revision = try await savedVersionForAI()
+        guard revision.source.elementsEqual(expected.utf8), markdown.utf8.elementsEqual(expected.utf8) else {
+            throw ReaderNoteError.versionsChanged
+        }
+        saving = true
+        defer {
+            saving = false
+            if hasEdits { scheduleSave() }
+        }
+        base = try await library.confirmPersonalNoteLink(binding, noteID: revision.noteID, baseID: revision.id,
+                                                         targetRevision: targetRevision)
+        Self.didSave()
+        return base
+    }
+
     func flushForSync() async throws {
         flush()
         if let writer { await writer.value }
@@ -1008,7 +1066,7 @@ private struct ReaderNoteEditor: View {
     let editing: ReaderNoteEditing
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
-    let openNoteLink: (ReaderNoteWikiLink) -> Void
+    let openNoteLink: (ReaderNoteWikiLink.Match, String) -> Void
 
     private var searchPassage: ReaderCitedNote? {
         guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }

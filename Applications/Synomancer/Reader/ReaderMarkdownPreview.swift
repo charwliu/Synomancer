@@ -28,7 +28,7 @@ struct ReaderMarkdownPreview: View {
     let speechID: UUID
     var sourceFocus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
-    var openNoteLink: ((ReaderNoteWikiLink) -> Void)? = nil
+    var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
@@ -53,13 +53,17 @@ struct ReaderMarkdownPreview: View {
 
     var body: some View {
         let noteLinks = openNoteLink == nil ? [] : ReaderNoteWikiLink.matches(in: document)
+        let displayedSource = document.source
+        let followNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = openNoteLink.map { action in
+            { action($0, displayedSource) }
+        }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
                     .disabled(document.validRange(selection) == nil)
                 readingMenu
-                if let openNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
-                    Button("Open Linked Note", systemImage: "link") { openNoteLink(link.target) }
+                if let followNoteLink, let link = noteLinks.first(where: { NSLocationInRange(selection.location, $0.display) }) {
+                    Button("Open Linked Note", systemImage: "link") { followNoteLink(link) }
                 }
                 if let editBlock {
                     Button("Edit Block Source", systemImage: "chevron.left.forwardslash.chevron.right") {
@@ -78,7 +82,7 @@ struct ReaderMarkdownPreview: View {
                     perform(command)
                 }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
                                        focusedSource: sourceFocus, noteImages: noteImages,
-                                       noteLinks: noteLinks, openNoteLink: openNoteLink,
+                                       noteLinks: noteLinks, openNoteLink: followNoteLink,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
                     guard let block = document.editableBlock(at: offset), let editBlock else { return false }
                     editBlock(block, document.source)
@@ -393,7 +397,7 @@ private struct ReaderMarkdownTextView {
     var focusedSource: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var noteLinks: [ReaderNoteWikiLink.Match] = []
-    var openNoteLink: ((ReaderNoteWikiLink) -> Void)? = nil
+    var openNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
@@ -468,7 +472,7 @@ private struct ReaderMarkdownTextView {
 
     private func tapNoteLink(at offset: Int) -> Bool {
         guard let target = noteLinks.first(where: { NSLocationInRange(offset, $0.display) }), let openNoteLink else { return false }
-        openNoteLink(target.target)
+        openNoteLink(target)
         return true
     }
 

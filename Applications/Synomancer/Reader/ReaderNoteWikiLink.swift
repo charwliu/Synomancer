@@ -10,6 +10,14 @@ struct ReaderNoteWikiLink: Equatable, Sendable {
         let target: ReaderNoteWikiLink
         let display: NSRange
         let source: NSRange
+
+        func sourceBytes(in markdown: String) -> Range<Int>? {
+            guard let range = Range(source, in: markdown) else { return nil }
+            let utf8 = markdown.utf8
+            let lower = utf8.distance(from: utf8.startIndex, to: range.lowerBound)
+            let upper = utf8.distance(from: utf8.startIndex, to: range.upperBound)
+            return lower..<upper
+        }
     }
 
     struct Destination: Identifiable, Equatable {
@@ -143,5 +151,87 @@ struct ReaderNoteWikiLink: Equatable, Sendable {
         if normalized.hasPrefix("./") { normalized.removeFirst(2) }
         if normalized.hasSuffix(".md") { normalized.removeLast(3) }
         return normalized
+    }
+}
+
+struct ReaderNoteLinkBinding: Codable, Equatable, Sendable {
+    struct Block: Codable, Equatable, Sendable {
+        let id: UUID
+        let selection: Range<Int>?
+    }
+
+    var noteBytes: Range<Int>
+    let targetNoteID: UUID
+    let targetBlock: Block?
+
+    init?(source: Range<Int>, destination: ReaderNoteWikiLink.Destination, revision: ReaderNoteRevision) {
+        guard revision.id == destination.id.revision, revision.noteID == destination.noteID else { return nil }
+        noteBytes = source
+        targetNoteID = destination.noteID
+        if let selection = destination.id.sourceBytes {
+            guard let block = revision.blocks.first(where: { $0.start <= selection.lowerBound && selection.upperBound <= $0.end }) else { return nil }
+            let relative = selection == block.start..<block.end ? nil
+                : (selection.lowerBound - block.start)..<(selection.upperBound - block.start)
+            targetBlock = Block(id: block.id, selection: relative)
+        } else {
+            targetBlock = nil
+        }
+    }
+
+    func destination(from origin: ReaderNoteRevision, notes: [ReaderPersonalNote],
+                     notebooks: [ReaderNotebook]) -> ReaderNoteWikiLink.Destination? {
+        guard let note = notes.first(where: { $0.id == targetNoteID && $0.current.isPrivate == origin.isPrivate }) else { return nil }
+        let revision = note.current
+        var bytes: Range<Int>?
+        if let targetBlock {
+            guard let block = revision.blocks.first(where: { $0.id == targetBlock.id }) else { return nil }
+            let relative = targetBlock.selection ?? 0..<(block.end - block.start)
+            guard relative.lowerBound >= 0, !relative.isEmpty, relative.upperBound <= block.end - block.start else { return nil }
+            let range = (block.start + relative.lowerBound)..<(block.start + relative.upperBound)
+            guard String(data: revision.source.subdata(in: range), encoding: .utf8) != nil else { return nil }
+            bytes = range
+        }
+        let notebook = notebooks.first(where: { $0.id == note.notebookID })?.name ?? ReaderNotebook.defaultNotebook.name
+        return .init(id: .init(revision: revision.id, sourceBytes: bytes), noteID: note.id,
+                     title: note.displayTitle, notebook: notebook, line: nil)
+    }
+
+    static func validLinkRanges(in source: Data) -> Set<Range<Int>> {
+        let markdown = String(decoding: source, as: UTF8.self)
+        let matches = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(markdown))
+        return Set(matches.compactMap { $0.sourceBytes(in: markdown) })
+    }
+
+    static func preservingAppend(from original: ReaderNoteRevision, in edited: Data) -> [Self] {
+        guard let bindings = original.wikiLinkBindings, edited.starts(with: original.source) else { return [] }
+        let valid = validLinkRanges(in: edited)
+        return bindings.filter { valid.contains($0.noteBytes) }
+    }
+
+    static func preserving(_ bindings: [Self], from original: ReaderNoteRevision, in edited: Data,
+                           editedBlocks: [ReaderNoteRevision.Block]) -> [Self] {
+        guard !bindings.isEmpty, edited != original.source else { return bindings }
+        let valid = validLinkRanges(in: edited)
+        let edit = ReaderNoteByteEdit(original: original.source, edited: edited)
+        let blocks = Dictionary(uniqueKeysWithValues: editedBlocks.map { ($0.id, $0) })
+        let candidates = bindings.compactMap { binding -> Self? in
+            let previous = binding.noteBytes
+            let oldBlock = original.blocks.first { $0.start <= previous.lowerBound && previous.upperBound <= $0.end }
+            let unchangedBlock = oldBlock.flatMap { old in blocks[old.id].map { new in (old, new) } }
+            let relocated: Range<Int>?
+            if let (old, new) = unchangedBlock {
+                let shift = new.start - old.start
+                relocated = (previous.lowerBound + shift)..<(previous.upperBound + shift)
+            } else {
+                relocated = edit.relocated(previous)
+            }
+            guard let relocated, valid.contains(relocated), original.source[previous].elementsEqual(edited[relocated]) else { return nil }
+            var updated = binding
+            updated.noteBytes = relocated
+            return updated
+        }
+        // Two source occurrences must never claim the same surviving occurrence.
+        let occurrences = Dictionary(grouping: candidates, by: \.noteBytes)
+        return candidates.filter { occurrences[$0.noteBytes]?.count == 1 }.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
     }
 }

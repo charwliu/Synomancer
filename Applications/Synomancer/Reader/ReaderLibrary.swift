@@ -2133,7 +2133,7 @@ actor ReaderLibrary {
         let updated = try database.transaction {
             guard try database.notePhase(base.noteID) == .active else { throw ReaderNoteError.unavailable }
             guard let saved = try database.read(.noteRevision, id: base.id.uuidString, as: ReaderNoteRevision.self),
-                  try saved.matchesAcrossOCRVersions(base) else { throw ReaderNoteError.versionsChanged }
+                  try saved.matchesCompatibleRevision(base) else { throw ReaderNoteError.versionsChanged }
             var markdown = saved.source
             if !markdown.isEmpty { markdown.append(contentsOf: "\n\n".utf8) }
             markdown.append(contentsOf: attachment.markdown.utf8)
@@ -2586,6 +2586,26 @@ actor ReaderLibrary {
                     try setNoteTagLink(tagID, on: noteID, attached: true, in: database)
                 }
             }
+            return revision
+        }
+    }
+
+    func confirmPersonalNoteLink(_ binding: ReaderNoteLinkBinding, noteID: UUID, baseID: UUID,
+                                 targetRevision: UUID) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            let notes = try personalNotes()
+            guard let note = notes.first(where: { $0.id == noteID }),
+                  let base = note.versions.first(where: { $0.id == baseID }),
+                  let destination = binding.destination(from: base, notes: notes, notebooks: []),
+                  destination.id.revision == targetRevision else { throw ReaderNoteError.versionsChanged }
+            if let existing = base.wikiLinkBindings?.first(where: { $0.noteBytes == binding.noteBytes }) {
+                guard existing == binding else { throw ReaderNoteError.versionsChanged }
+                return base
+            }
+            let revision = try ReaderNoteRevision(noteID: noteID, parents: [base], title: base.title,
+                                                  source: base.source, confirming: binding)
+            try saveNoteRevision(revision, in: database)
             return revision
         }
     }

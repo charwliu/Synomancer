@@ -37,6 +37,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
     let excerpts: [ReaderNoteExcerpt]?
+    let wikiLinkBindings: [ReaderNoteLinkBinding]?
     let appendHistory: ReaderNoteAppendHistory?
     let gitCommit: String?
     let privateNote: Bool?
@@ -47,7 +48,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 
     init(id: UUID = UUID(), noteID: UUID, parents: [ReaderNoteRevision], title: String, source: Data,
          gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
-         appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil) throws {
+         appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
+         confirming wikiLink: ReaderNoteLinkBinding? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -70,7 +72,20 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         }
         sourceLength = source.count
         sourceDigest = Data(SHA256.hash(data: source))
-        blocks = try Self.makeBlocks(source: source, previous: parents.first)
+        let blockMap = try Self.makeBlocks(source: source, previous: parents.first)
+        blocks = blockMap
+        var bindings: [ReaderNoteLinkBinding] = parents.first.map {
+            if appendedParent != nil { return ReaderNoteLinkBinding.preservingAppend(from: $0, in: source) }
+            return ReaderNoteLinkBinding.preserving($0.wikiLinkBindings ?? [], from: $0, in: source, editedBlocks: blockMap)
+        } ?? []
+        if let wikiLink {
+            if let existing = bindings.first(where: { $0.noteBytes == wikiLink.noteBytes }) {
+                guard existing == wikiLink else { throw ReaderNoteError.versionsChanged }
+            } else {
+                bindings.append(wikiLink)
+            }
+        }
+        wikiLinkBindings = bindings.isEmpty ? nil : bindings.sorted { $0.noteBytes.lowerBound < $1.noteBytes.lowerBound }
         var preserved: [ReaderAINoteAnswerBlock] = parents.first.map { previous in
             let answers = previous.aiAnswerBlocks ?? []
             if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return answers }
@@ -103,6 +118,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         sourceLength = source.count
         sourceDigest = Data(SHA256.hash(data: source))
         blocks = try Self.makeBlocks(source: source, previous: base, deterministicSeed: id)
+        let bindings = ReaderNoteLinkBinding.preservingAppend(from: base, in: source)
+        wikiLinkBindings = bindings.isEmpty ? nil : bindings
         aiAnswerBlocks = answers
         // The same merge ID can also be computed by a client using first-page OCR anchors.
         excerpts = base.excerpts?.map(\.withoutOCRContinuation)
@@ -132,6 +149,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         blocks = original.blocks
         aiAnswerBlocks = original.aiAnswerBlocks
         excerpts = original.excerpts
+        wikiLinkBindings = original.wikiLinkBindings
         appendHistory = nil
         gitCommit = nil
         privateNote = original.privateNote
@@ -190,6 +208,19 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 end = excerpt.noteBytes.upperBound
             }
         }
+        if let wikiLinkBindings {
+            guard (1...Self.maximumBlocks).contains(wikiLinkBindings.count) else { throw ReaderFailure.invalidCloudData }
+            let ranges = ReaderNoteLinkBinding.validLinkRanges(in: source)
+            var end = 0
+            for binding in wikiLinkBindings {
+                let selection = binding.targetBlock?.selection
+                guard binding.noteBytes.lowerBound >= end, ranges.contains(binding.noteBytes),
+                      selection.map({
+                          !$0.isEmpty && $0.lowerBound >= 0 && $0.upperBound <= Self.maximumBodyBytes
+                      }) ?? true else { throw ReaderFailure.invalidCloudData }
+                end = binding.noteBytes.upperBound
+            }
+        }
         switch appendHistory {
         case .append(let base, let observed):
             guard base != id, parents.count == 1, answers.last?.operation == id,
@@ -211,10 +242,18 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
-    func matchesAcrossOCRVersions(_ other: Self) throws -> Bool {
+    func matchesCompatibleRevision(_ other: Self) throws -> Bool {
         if self == other { return true }
         let encoder = JSONEncoder()
-        return try ReaderCloudMerge.coalescingNoteOCRContinuations(encoder.encode(self), encoder.encode(other)) != nil
+        return try ReaderCloudMerge.coalescingNoteRevisions(encoder.encode(self), encoder.encode(other)) != nil
+    }
+
+    func linkBinding(at range: Range<Int>, in draft: Data) -> ReaderNoteLinkBinding? {
+        guard let wikiLinkBindings else { return nil }
+        if draft == source { return wikiLinkBindings.first { $0.noteBytes == range } }
+        guard let draftBlocks = try? Self.makeBlocks(source: draft, previous: self) else { return nil }
+        return ReaderNoteLinkBinding.preserving(wikiLinkBindings, from: self, in: draft, editedBlocks: draftBlocks)
+            .first { $0.noteBytes == range }
     }
 
     static func isGitCommit(_ value: String) -> Bool {
@@ -263,13 +302,33 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 known[previous.source.subdata(in: block.start..<block.end), default: []].append(block.id)
             }
         }
-        return ranges.map { range in
-            let bytes = source.subdata(in: range)
-            let id = known[bytes]?.popLast() ?? deterministicSeed.map {
+        let bytes = ranges.map { source.subdata(in: $0) }
+        var identities = bytes.map { known[$0]?.popLast() }
+        // The final paragraph can gain or lose its line terminator when moved.
+        // Keep exact matches first, and reuse the remaining identity only for a unique match in both versions.
+        // Deterministic append snapshots retain the historical block ID algorithm for older clients.
+        if deterministicSeed == nil, let previous {
+            let reused = Set(identities.compactMap { $0 })
+            let old = Dictionary(grouping: previous.blocks.filter { !reused.contains($0.id) }) {
+                withoutFinalLineBreak(previous.source.subdata(in: $0.start..<$0.end))
+            }
+            let new = Dictionary(grouping: ranges.indices.filter { identities[$0] == nil }) { withoutFinalLineBreak(bytes[$0]) }
+            for (body, indices) in new where indices.count == 1 {
+                if let matches = old[body], matches.count == 1 { identities[indices[0]] = matches[0].id }
+            }
+        }
+        return zip(ranges, identities).map { range, existing in
+            let id = existing ?? deterministicSeed.map {
                 deterministicUUID(Data("reader-note-merge-block/1/\($0.uuidString)/\(range.lowerBound)".utf8))
             } ?? UUID()
             return Block(id: id, start: range.lowerBound, end: range.upperBound)
         }
+    }
+
+    private static func withoutFinalLineBreak(_ bytes: Data) -> Data {
+        if bytes.suffix(2).elementsEqual([13, 10]) { return Data(bytes.dropLast(2)) }
+        if bytes.last == 10 || bytes.last == 13 { return Data(bytes.dropLast()) }
+        return bytes
     }
 }
 

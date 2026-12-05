@@ -50,14 +50,14 @@ struct ReaderNoteAppendGraph {
                         throw ReaderFailure.invalidCloudData
                     }
                     guard (parent.appendHistory?.baseID ?? parent.id) == base.id else { throw ReaderFailure.invalidCloudData }
-                    chunks[revision.id] = try Self.chunk(revision, following: parent)
+                    chunks[revision.id] = try Self.chunk(revision, following: parent, bindingBase: base)
                 case .merge:
                     guard revision.parents.allSatisfy({ chunks[$0] != nil }) else {
                         waiting.append(revision)
                         continue
                     }
                     guard let expected = try Self.merge(base: base, heads: revision.parents, chunks: chunks),
-                          try expected.matchesAcrossOCRVersions(revision) else { throw ReaderFailure.invalidCloudData }
+                          try expected.matchesCompatibleRevision(revision) else { throw ReaderFailure.invalidCloudData }
                 }
                 ready[revision.id] = revision
             }
@@ -91,7 +91,8 @@ struct ReaderNoteAppendGraph {
         newSnapshots = Array(snapshots.values)
     }
 
-    private static func chunk(_ revision: ReaderNoteRevision, following parent: ReaderNoteRevision) throws -> Chunk {
+    private static func chunk(_ revision: ReaderNoteRevision, following parent: ReaderNoteRevision,
+                              bindingBase: ReaderNoteRevision) throws -> Chunk {
         guard revision.noteID == parent.noteID, revision.title == parent.title,
               revision.createdAt == parent.createdAt, revision.isPrivate == parent.isPrivate,
               revision.gitCommit == nil, ReaderNoteExcerpt.matchesAcrossOCRVersions(revision.excerpts, parent.excerpts),
@@ -99,6 +100,11 @@ struct ReaderNoteAppendGraph {
               var answer = revision.aiAnswerBlocks?.last, answer.operation == revision.id,
               Array(revision.aiAnswerBlocks?.dropLast() ?? []) == (parent.aiAnswerBlocks ?? []),
               answer.noteBytes.lowerBound > parent.source.count else { throw ReaderFailure.invalidCloudData }
+        if let bindings = revision.wikiLinkBindings {
+            guard bindings == ReaderNoteLinkBinding.preservingAppend(from: bindingBase, in: revision.source) else {
+                throw ReaderFailure.invalidCloudData
+            }
+        }
         let bytes = Data(revision.source.dropFirst(parent.source.count))
         guard bytes.starts(with: "\n\n### ".utf8) else { throw ReaderFailure.invalidCloudData }
         let offset = parent.source.count
