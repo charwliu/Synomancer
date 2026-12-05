@@ -1112,7 +1112,21 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: first)
         let oldFile = try await library.file(for: book)
         let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let markdown = "![[\(first.lastPathComponent)#page=2]]"
+        let originalHost = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                              title: "Original page", source: Data(markdown.utf8))
         let parent = try await library.savePDFRevision(from: second, bookID: book.id, expectedParent: nil, pages: pages)
+        let historicalHost = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                                title: "Historical page", source: Data(markdown.utf8))
+        guard case .pdf(let originalAnchor)? = originalHost.embedBindings?.first?.target,
+              case .pdf(let historicalAnchor)? = historicalHost.embedBindings?.first?.target else {
+            preconditionFailure("The test note did not bind the original and historical PDF editions")
+        }
+        let originalCitation = originalAnchor.citation(label: "Original page")
+        let historicalCitation = historicalAnchor.citation(label: "Historical page")
+        let excerpt = ReaderNoteExcerptDraft(book: book, revision: parent.id, target: historicalCitation.target, quote: "")
+        let excerptNote = try await library.saveExcerpt(excerpt, comment: "Archive the position.", to: nil,
+                                                         title: "Historic position citation", operation: UUID())
         let latest = try await library.savePDFRevision(from: second, bookID: book.id, expectedParent: parent.id,
                                                        pages: [pages[1], pages[2], pages[0]])
         let location = ReaderLocation(pageIndex: 1, pdfPageID: pages[2], progression: 0.5)
@@ -1153,6 +1167,26 @@ struct ReaderLibraryTests {
         }
         precondition(revision.id != latest.id && revision.pages == latest.pages && revision.file == latest.file)
         precondition(restoredParent.id != parent.id && restoredParent.pages == parent.pages)
+        let originalEdition = try await library.citedBookEdition(for: originalCitation)
+        let historicalEdition = try await library.citedBookEdition(for: excerpt.citation)
+        precondition(originalEdition.book.generation == restored.generation && originalEdition.file.fingerprint == book.id)
+        precondition(historicalEdition.source == .book(restored.generation, revision: restoredParent.id.lowercased()))
+        precondition(historicalEdition.content == .pdf(restoredParent) && !historicalEdition.isCurrent)
+        let embed = ReaderNoteEmbed.matches(in: historicalHost.source)[0]
+        guard case .pdf(_, 2, let bound, _) = try await library.contentForNoteEmbed(
+            embed, from: historicalHost, source: markdown, trail: [historicalHost.noteID]
+        ), bound == historicalAnchor else { preconditionFailure("Restored embed lost the archived page") }
+        let restoredHistoryFile = try await library.file(for: restoredParent)
+        let archivedFile = restoredHistoryFile.appendingPathExtension("fixture")
+        try FileManager.default.moveItem(at: restoredHistoryFile, to: archivedFile)
+        guard case .pdfNeedsDownload(_, 2, let download) = try await library.contentForNoteEmbed(
+            embed, from: historicalHost, source: markdown, trail: [historicalHost.noteID]
+        ), download == historicalAnchor else { preconditionFailure("Restored embed no longer requested the exact archive") }
+        try await library.downloadPDFForNoteEmbed(download) { request in
+            guard case .pdf(let selected) = request, selected == restoredParent
+            else { preconditionFailure("An old citation tried to download the closed generation") }
+            _ = try await library.installCloudRevision(archivedFile, for: selected)
+        }
         let notes = try await library.pdfMarks(for: book.id)
         precondition(notes.count == 1 && notes[0].id != mark.id && notes[0].pageID == mark.pageID)
         precondition(notes[0].contents == mark.contents && notes[0].libraryGeneration == 1)
@@ -1181,11 +1215,34 @@ struct ReaderLibraryTests {
         let peerRevisions = try await peer.pdfRevisions(for: book.id)
         precondition(peerState.books == [restored] && peerState.entries == state.entries && peerState.bookmarks == state.bookmarks)
         precondition(peerNotes == notes && Set(peerRevisions.map(\.id)) == [revision.id, restoredParent.id])
+        let peerOriginal = try await peer.citedBookEdition(for: originalCitation)
+        let peerHistorical = try await peer.citedBookEdition(for: historicalCitation)
+        precondition(peerOriginal.source == originalEdition.source && peerHistorical.source == historicalEdition.source)
+        let legacyRecords = try newChanges.filter { $0.kind == .book || $0.kind.isFileRevision }.map { change in
+            let data = try JSONSerialization.jsonObject(with: change.payload!) as! [String: Any]
+            let known = data.filter { $0.key != ReaderRestoredBookSource.field }
+            return ReaderRemoteRecord(change: .init(kind: change.kind, id: change.id, version: "legacy-\(change.version)",
+                                                     payload: try JSONSerialization.data(withJSONObject: known)),
+                                      systemFields: Data([3]))
+        }
+        try await peer.stageCloudChanges(legacyRecords)
+        _ = try await peer.advanceCloudCheckpoint("test", to: Data([3]))
+        let peerOriginalAfterReplay = try await peer.citedBookEdition(for: originalCitation)
+        let peerHistoryAfterReplay = try await peer.citedBookEdition(for: historicalCitation)
+        precondition(peerOriginalAfterReplay.source == originalEdition.source && peerHistoryAfterReplay.source == historicalEdition.source)
+        let restoredArchive = try await ReaderBackupArchive.create(from: library.freezeBackup())
+        let restoredContents = try ReaderBackupArchive.read(restoredArchive.url)
 
         // An older backup can also be merged into a copy the reader has already reimported.
         try await library.setRemoved(true, for: book.id)
         try await library.closeDeletedBook(restored.generation)
         let reimported = try await library.importBook(from: first)
+        for citation in [originalCitation, historicalCitation] {
+            do {
+                _ = try await library.citedBookEdition(for: citation)
+                preconditionFailure("A new import reopened a citation from the deleted generation")
+            } catch ReaderAINoteCitationError.sourceUnavailable {}
+        }
         try await library.updateMetadata(book.id, title: "Current Title", author: "")
         let merge = try await library.previewRestore(contents)
         precondition(merge.destinationGenerations == [book.id: 2] && merge.conflicts.map(\.id) == [book.id])
@@ -1199,6 +1256,22 @@ struct ReaderLibraryTests {
         precondition(chosen.books[0].generation == reimported.generation && chosen.books[0].title == book.title)
         precondition(chosen.books[0].pdfRevisionID != restored.pdfRevisionID && chosen.books[0].pdfRevisionID != latest.id)
         precondition(chosen.localBooks == [book.id])
+        let mergedSource = try await library.citedBookEdition(for: originalCitation)
+        precondition(mergedSource.book.generation == reimported.generation)
+
+        try await library.setRemoved(true, for: book.id)
+        try await library.closeDeletedBook(reimported.generation)
+        let chain = try await library.previewRestore(restoredContents)
+        try await library.restoreBackup(chain, replaceConflicts: false)
+        let archivedReference = ReaderSourceCitation(source: historicalEdition.source, target: historicalCitation.target)
+        let chainedHistory = try await library.citedBookEdition(for: historicalCitation)
+        let intermediateHistory = try await library.citedBookEdition(for: archivedReference)
+        let chainedOriginal = try await library.citedBookEdition(for: originalCitation)
+        precondition(chainedHistory == intermediateHistory && chainedHistory.book.generation.number == 3
+                     && chainedHistory.file == historicalEdition.file && chainedOriginal.file == originalEdition.file)
+        let saved = try await library.personalNotes().map(\.current)
+        precondition(saved.contains(originalHost) && saved.contains(historicalHost) && saved.contains(excerptNote))
+        print("Backup restore preserved exact PDF embed and excerpt origins through two generations and older-client replay")
     }
 
     @MainActor
@@ -9667,6 +9740,18 @@ struct ReaderLibraryTests {
         try await restored.closeDeletedBook(kindle.generation)
         try await restored.drainClosedFileCleanup()
         precondition(!FileManager.default.fileExists(atPath: restoredURL.path))
+        let newGeneration = try await restored.previewRestore(ReaderBackupArchive.read(published))
+        try await restored.restoreBackup(newGeneration, replaceConflicts: false)
+        let reopened = try await restored.citedBookEdition(for: reference)
+        guard case .epub(let newEdition) = reopened.content else { preconditionFailure("The restored EPUB edition was lost") }
+        precondition(newEdition.id != edition.id && newEdition.file == edition.file && reopened.isCurrent)
+        precondition(reopened.source == .book(newEdition.generation, revision: newEdition.id.lowercased()))
+        let reopenedFile = try await restored.file(for: newEdition)
+        try await ReaderLibrary.verifyCitedBookFile(reopenedFile, identity: historical.file)
+        let reopenedPackage = try ReaderEPUBPackage(file: reopenedFile)
+        let reopenedChapter = try reopenedPackage.chapter(at: 0)
+        precondition(reference.target.reflowRange(in: reopenedChapter, revision: newEdition.file.fingerprint,
+                                                 requiringExactAnchor: true) != nil)
         print("AZW3 derived EPUB validation, edition-bound navigation, backup and deletion passed")
     }
 

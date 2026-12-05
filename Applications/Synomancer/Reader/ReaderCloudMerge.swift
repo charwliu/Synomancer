@@ -33,6 +33,7 @@ enum ReaderCloudMerge {
                   (book.coverPreview?.count ?? 0) <= ReaderPublicationMetadata.maximumCoverBytes,
                   book.pdfImportName.map({ book.format == .pdf && ReaderNotebook.validName($0) }) ?? true,
                   (book.language?.utf8.count ?? 0) <= 128,
+                  ReaderRestoredBookSource.valid(book.restoredCitationSources, original: true),
                   book.manualStatusRevision.map({ $0.sequence > 0 }) ?? true else {
                 throw ReaderFailure.invalidCloudData
             }
@@ -77,12 +78,14 @@ enum ReaderCloudMerge {
         case .epubRevision:
             let edition = try decoder.decode(ReaderDerivedEPUB.self, from: payload)
             guard UUID(uuidString: edition.id) != nil, edition.generation.isValid, edition.file.isValid,
+                  ReaderRestoredBookSource.valid(edition.restoredCitationSources, original: false),
                   !edition.converter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   edition.converter.utf8.count <= 256 else { throw ReaderFailure.invalidCloudData }
             id = edition.id
         case .pdfRevision:
             let revision = try decoder.decode(ReaderPDFRevision.self, from: payload)
             guard UUID(uuidString: revision.id) != nil, isFingerprint(revision.bookID), revision.file.isValid,
+                  ReaderRestoredBookSource.valid(revision.restoredCitationSources, original: false),
                   revision.parentID.map({ UUID(uuidString: $0) != nil }) ?? true,
                   revision.parentID != revision.id, !revision.pages.isEmpty,
                   revision.pages.count <= ReaderPDFRevision.maximumPages,
@@ -520,9 +523,10 @@ enum ReaderCloudMerge {
         guard let payload, let previous else { return payload }
         let prior = try dictionary(previous)
         var fields = try dictionary(payload)
-        guard prior["format"] == fields["format"],
+        guard prior["id"] == fields["id"], prior["format"] == fields["format"],
               (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0) else { return payload }
         let incoming = fields
+        try retainCitationSources(in: &fields, from: prior)
         for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName"] where fields[key] == nil || fields[key] is NSNull {
             fields[key] = prior[key]
         }
@@ -538,6 +542,30 @@ enum ReaderCloudMerge {
         }
         guard fields != incoming else { return payload }
         return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    static func keepingRevisionCitationSources(in payload: Data?, from previous: Data?,
+                                               kind: ReaderRecordKind) throws -> Data? {
+        guard let payload, let previous else { return payload }
+        let prior = try dictionary(previous)
+        var fields = try dictionary(payload)
+        guard prior["id"] == fields["id"], prior["bookID"] == fields["bookID"], prior["file"] == fields["file"],
+              (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0),
+              kind != .pdfRevision || prior["pages"] == fields["pages"] else { return payload }
+        let incoming = fields
+        try retainCitationSources(in: &fields, from: prior)
+        guard fields != incoming else { return payload }
+        return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+    }
+
+    private static func retainCitationSources(in fields: inout [String: NSObject], from prior: [String: NSObject]) throws {
+        let key = ReaderRestoredBookSource.field
+        guard let previous = prior[key] else { return }
+        let known = try Set(ReaderRestoredBookSource.read(fields[key]))
+        let merged = try known.union(ReaderRestoredBookSource.read(previous))
+        if merged != known {
+            fields[key] = ReaderRestoredBookSource.fields(merged) as NSArray
+        }
     }
 
     static func isFingerprint(_ id: String) -> Bool {

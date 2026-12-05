@@ -224,6 +224,7 @@ struct ReaderBackupCatalog: Sendable {
             switch record.kind {
             case .book:
                 id = record.id
+                try Self.rememberRestoredSource(.init(generation: scope.number, revision: nil), in: &fields)
                 if let edition = fields["preferredEditionID"] as? String, edition != id {
                     fields["preferredEditionID"] = Self.restoredID(edition, kind: .epubRevision, into: destination)
                 }
@@ -241,6 +242,9 @@ struct ReaderBackupCatalog: Sendable {
                     id = Self.restoredID(record.id, kind: record.kind, into: destination)
                 }
                 fields["id"] = id
+                if record.kind.isFileRevision {
+                    try Self.rememberRestoredSource(.init(generation: scope.number, revision: record.id.lowercased()), in: &fields)
+                }
                 if record.kind == .pdfRevision, let parent = fields["parentID"] as? String {
                     fields["parentID"] = Self.restoredID(parent, kind: .pdfRevision, into: destination)
                 }
@@ -264,6 +268,13 @@ struct ReaderBackupCatalog: Sendable {
                                       annotationVersion: record.annotationVersion, annotationDeleted: record.annotationDeleted)
         }
         return try Self(records: remapped)
+    }
+
+    private static func rememberRestoredSource(_ source: ReaderRestoredBookSource, in fields: inout [String: Any]) throws {
+        let key = ReaderRestoredBookSource.field
+        var sources = try Set(ReaderRestoredBookSource.read(fields[key]))
+        sources.insert(source)
+        fields[key] = ReaderRestoredBookSource.fields(sources)
     }
 
     private static func restoredID(_ original: String, kind: ReaderRecordKind, into scope: ReaderBookGeneration) -> String {

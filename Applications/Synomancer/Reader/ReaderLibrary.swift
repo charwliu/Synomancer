@@ -453,6 +453,9 @@ actor ReaderLibrary {
                         selected = try ReaderCloudMerge.keepingBookDetails(
                             in: selected, from: replace ? current : record.payload)
                         if replace { selected = try ReaderCloudMerge.restoringReadingStatus(in: selected, over: current) }
+                    } else if record.kind.isFileRevision {
+                        selected = try ReaderCloudMerge.keepingRevisionCitationSources(in: selected, from: record.payload,
+                                                                                       kind: record.kind)
                     } else if record.kind == .membership {
                         selected = try ReaderCloudMerge.keepingCollectionOrderKey(in: selected, from: replace ? current : record.payload)
                     } else if record.kind.isNoteOrganization {
@@ -771,24 +774,46 @@ actor ReaderLibrary {
     }
 
     func citedBookEdition(for reference: ReaderSourceCitation) throws -> ReaderCitedBookEdition {
+        let database = try store()
         guard case .book(let scope, let revisionID) = reference.source, reference.source.isValid,
-              let book = try store().read(.book, id: scope.bookID, as: ReaderBook.self),
-              book.generation == scope, book.removedAt == nil, try !store().isClosed(scope)
+              let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.removedAt == nil, try !database.isClosed(book.generation)
         else { throw ReaderAINoteCitationError.sourceUnavailable }
+        let sameGeneration = book.generation == scope
+        let archived = ReaderRestoredBookSource(generation: scope.number, revision: revisionID)
+        let missing: ReaderAINoteCitationError = sameGeneration ? .editionUnavailable : .sourceUnavailable
         let content: ReaderCitedBookEdition.Content
         if let revisionID {
             if book.format == .pdf {
-                let matches = try pdfRevisions(for: book.id).filter { $0.id.lowercased() == revisionID }
-                guard matches.count == 1, let revision = matches.first else { throw ReaderAINoteCitationError.editionUnavailable }
-                content = .pdf(revision)
+                let revisions = try pdfRevisions(for: book.id)
+                let direct = sameGeneration ? revisions.filter { $0.id.lowercased() == revisionID } : []
+                guard direct.count <= 1 else { throw missing }
+                if let exact = direct.first {
+                    content = .pdf(exact)
+                } else {
+                    let copies = revisions.filter { $0.restoredCitationSources?.contains(archived) == true }
+                    guard let copy = copies.min(by: { $0.id < $1.id }),
+                          copies.allSatisfy({ $0.file == copy.file && $0.pages == copy.pages }) else { throw missing }
+                    content = .pdf(copy)
+                }
             } else if book.format == .azw3 {
-                let matches = try derivedEPUBs(for: scope).filter { $0.id.lowercased() == revisionID }
-                guard matches.count == 1, let edition = matches.first else { throw ReaderAINoteCitationError.editionUnavailable }
-                content = .epub(edition)
+                let editions = try derivedEPUBs(for: book.generation)
+                let direct = sameGeneration ? editions.filter { $0.id.lowercased() == revisionID } : []
+                guard direct.count <= 1 else { throw missing }
+                if let exact = direct.first {
+                    content = .epub(exact)
+                } else {
+                    let copies = editions.filter { $0.restoredCitationSources?.contains(archived) == true }
+                    guard let copy = copies.min(by: { $0.id < $1.id }),
+                          copies.allSatisfy({ $0.file == copy.file }) else { throw missing }
+                    content = .epub(copy)
+                }
             } else {
-                throw ReaderAINoteCitationError.editionUnavailable
+                throw missing
             }
         } else {
+            guard sameGeneration || book.restoredCitationSources?.contains(archived) == true
+            else { throw ReaderAINoteCitationError.sourceUnavailable }
             content = .original
         }
         let edition = ReaderCitedBookEdition(book: book, content: content)
@@ -2362,7 +2387,7 @@ actor ReaderLibrary {
         guard let edition = try pdfEditionForNoteEmbed(page), pdfEmbedIndex(page, edition: edition) != nil
         else { throw ReaderAINoteCitationError.editionUnavailable }
         guard !edition.book.requiresPassword else { throw ReaderAINoteCitationError.protectedPDF }
-        let lease = try acquireReadingLease(for: page.book)
+        let lease = try acquireReadingLease(for: edition.book.generation)
         defer { withExtendedLifetime(lease) {} }
         let request: OfflineFile = if case .pdf(let revision) = edition.content { .pdf(revision) }
         else { .original(edition.book) }

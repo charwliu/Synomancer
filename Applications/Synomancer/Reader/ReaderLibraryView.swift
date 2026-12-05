@@ -1080,7 +1080,8 @@ struct ReaderLibraryView: View {
             return
         }
         let id = UUID()
-        noteCitationRequest = ReaderAINoteCitationRequest(id: id, reference: reference) { opened in
+        let resolved = ReaderSourceCitation(source: edition.source, target: reference.target)
+        noteCitationRequest = ReaderAINoteCitationRequest(id: id, reference: resolved) { opened in
             guard noteCitationRequest?.id == id, account == cloud.libraryRevision else { return }
             noteCitationRequest = nil
             if !opened { error = ReaderAINoteCitationError.passageUnavailable.localizedDescription }

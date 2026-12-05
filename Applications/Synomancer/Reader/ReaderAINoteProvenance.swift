@@ -122,6 +122,10 @@ struct ReaderCitedBookEdition: Equatable, Sendable {
         let current = book.format == .pdf ? book.pdfRevisionID : book.epubRevisionID
         return current?.lowercased() == revisionID?.lowercased()
     }
+
+    var source: ReaderAIConversationSource {
+        .book(book.generation, revision: revisionID?.lowercased())
+    }
 }
 
 enum ReaderAINoteCitationError: LocalizedError {

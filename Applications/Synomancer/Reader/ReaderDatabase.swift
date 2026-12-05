@@ -1321,6 +1321,8 @@ final class ReaderDatabase {
                 if kind == .book {
                     payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: local.payload)
                     payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: change.payload)
+                } else if kind.isFileRevision {
+                    payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: local.payload, kind: kind)
                 }
                 try writePayload(payload, kind: kind, id: id)
                 if ReaderCloudMerge.equivalent(payload, change.payload) {
@@ -1345,6 +1347,9 @@ final class ReaderDatabase {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
                 payload = try ReaderCloudMerge.keepingBookDetails(in: payload, from: previous)
                 payload = try ReaderCloudMerge.reconcilingReadingState(in: payload, with: previous)
+            } else if kind.isFileRevision {
+                let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
+                payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: previous, kind: kind)
             } else if kind == .membership {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
                 payload = try ReaderCloudMerge.keepingCollectionOrderKey(in: payload, from: previous)

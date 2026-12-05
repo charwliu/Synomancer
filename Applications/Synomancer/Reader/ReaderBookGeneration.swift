@@ -14,6 +14,37 @@ struct ReaderBookGeneration: Codable, Equatable, Hashable, Sendable {
     var originalFilenameStem: String { number == 0 ? bookID : "\(bookID).\(number)" }
 }
 
+/// An edition identity explicitly copied by a library backup restore.
+/// The owning book or revision also supplies the book ID and file fingerprint.
+struct ReaderRestoredBookSource: Codable, Hashable, Sendable {
+    let generation: Int
+    let revision: String?
+
+    static func valid(_ sources: [Self]?, original: Bool) -> Bool {
+        guard let sources else { return true }
+        return Set(sources).count == sources.count && sources.allSatisfy { source in
+            guard (0...Int(Int32.max)).contains(source.generation) else { return false }
+            if original { return source.revision == nil }
+            return source.revision.map { UUID(uuidString: $0) != nil && $0 == $0.lowercased() } ?? false
+        }
+    }
+
+    static let field = "restoredCitationSources"
+
+    static func read(_ value: Any?) throws -> [Self] {
+        guard let value, !(value is NSNull) else { return [] }
+        return try JSONDecoder().decode([Self].self, from: JSONSerialization.data(withJSONObject: value))
+    }
+
+    static func fields(_ sources: Set<Self>) -> [[String: Any]] {
+        sources.sorted { ($0.generation, $0.revision ?? "") < ($1.generation, $1.revision ?? "") }.map { source in
+            var fields: [String: Any] = ["generation": source.generation]
+            fields["revision"] = source.revision
+            return fields
+        }
+    }
+}
+
 struct ReaderBookClosure: Codable, Equatable, Sendable {
     let scope: ReaderBookGeneration
     let format: ReaderFormat

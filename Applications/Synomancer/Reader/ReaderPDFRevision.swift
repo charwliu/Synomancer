@@ -9,6 +9,7 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     let createdAt: Date
     var libraryGeneration: Int?
     var embeddedAnnotations: [ReaderPDFEmbeddedAnnotation]?
+    var restoredCitationSources: [ReaderRestoredBookSource]?
 
     static let maximumPages = 12_000
 }

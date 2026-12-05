@@ -286,6 +286,7 @@ struct ReaderDerivedEPUB: Codable, Equatable, Identifiable, Sendable {
     let converter: String
     let createdAt: Date
     let libraryGeneration: Int?
+    var restoredCitationSources: [ReaderRestoredBookSource]? = nil
     var generation: ReaderBookGeneration { .init(bookID: bookID, number: libraryGeneration ?? 0) }
 }
 
@@ -319,6 +320,7 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var preferredEditionID: String?
     var epubRevisionID: String? { preferredEditionID == id ? nil : preferredEditionID }
     var libraryGeneration: Int?
+    var restoredCitationSources: [ReaderRestoredBookSource]?
     var nativePDFAnnotationVersion: Int?
 
     mutating func markStatus(_ status: ReaderStatus, after previous: ReaderManualStatusRevision? = nil) throws {
