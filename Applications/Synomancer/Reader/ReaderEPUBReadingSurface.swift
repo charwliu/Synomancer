@@ -759,6 +759,8 @@ struct ReaderEPUBReadingSurface: View {
             if current.chapter.isFixedPage, let point = session.fixedPagePoint {
                 let center = (horizontal ? surfaceSize.width : surfaceSize.height) / 2
                 leading = current.continuousLeadingOffset(forFixedPoint: point, onPage: page.page, mode: mode).map { $0 - center }
+            } else if let rubyMatch = session.rubySearchMatch {
+                leading = current.continuousLeadingOffset(forRubyMatch: rubyMatch, onPage: page.page, mode: mode)
             } else {
                 leading = session.readingOffset.flatMap {
                     current.continuousLeadingOffset(forLogicalOffset: $0, onPage: page.page, mode: mode)

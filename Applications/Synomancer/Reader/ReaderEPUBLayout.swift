@@ -451,6 +451,16 @@ final class ReaderEPUBLayout {
     func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat? {
         guard let range = logicalRange(onPage: index), offset > range.lowerBound,
               let target = readingAnchorRects(at: offset, onPage: index).first else { return nil }
+        return continuousLeadingOffset(of: target, onPage: index, mode: mode)
+    }
+
+    func continuousLeadingOffset(forRubyMatch match: ReaderEPUBChapter.RubySearchMatch, onPage index: Int,
+                                 mode: ReaderEPUBWritingMode) -> CGFloat? {
+        guard let target = searchTargetRects(.ruby(match), onPage: index).first else { return nil }
+        return continuousLeadingOffset(of: target, onPage: index, mode: mode)
+    }
+
+    private func continuousLeadingOffset(of target: CGRect, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat {
         let frame = continuousFrame(onPage: index, mode: mode)
         switch mode {
         case .horizontal: return target.minY - frame.minY
@@ -461,7 +471,33 @@ final class ReaderEPUBLayout {
 
     func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
                                  tableOffset: CGFloat? = nil) -> Bool? {
-        let rectangles = readingAnchorRects(at: offset, onPage: index)
+        exposed(readingAnchorRects(at: offset, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
+    }
+
+    func searchTargetVisibility(_ target: ReaderEPUBChapter.SearchTarget, onPage index: Int, in visible: CGRect,
+                                tableOffset: CGFloat? = nil) -> Bool? {
+        exposed(searchTargetRects(target, onPage: index), onPage: index, in: visible, tableOffset: tableOffset)
+    }
+
+    private func searchTargetRects(_ target: ReaderEPUBChapter.SearchTarget, onPage index: Int) -> [CGRect] {
+        guard pages.indices.contains(index) else { return [] }
+        let table = pages[index].table
+        let rectangles: [CGRect]
+        switch target {
+        case .body(let range):
+            rectangles = table == nil ? selectionRects(for: range, onPage: index) : tableSelectionRects(for: range, onPage: index)
+            if rectangles.isEmpty, table == nil, pages[index].fixedDrawing == nil,
+               text.alternative(at: text.layoutOffset(forSource: range.lowerBound, affinity: .after)) != nil {
+                return readingAnchorRects(at: range.lowerBound, onPage: index)
+            }
+        case .ruby(let match):
+            rectangles = rubySearchRects(for: match, onPage: index)
+        }
+        guard let table else { return rectangles }
+        return rectangles.map { $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY) }
+    }
+
+    private func exposed(_ rectangles: [CGRect], onPage index: Int, in visible: CGRect, tableOffset: CGFloat?) -> Bool? {
         guard !rectangles.isEmpty else { return nil }
         guard !visible.isEmpty else { return false }
         guard pages.indices.contains(index), let table = pages[index].table else {
@@ -668,9 +704,11 @@ final class ReaderEPUBLayout {
         return cell.lines.lazy.flatMap(formulaPlacements).first { $0.rect.contains(point) }?.item
     }
 
-    func tableScrollOffset(for offset: Int, onPage index: Int) -> CGFloat? {
-        guard pages.indices.contains(index), let table = pages[index].table,
-              let anchor = readingAnchorRects(at: offset, onPage: index).first else { return nil }
+    func tableScrollOffset(for offset: Int, onPage index: Int, rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) -> CGFloat? {
+        guard pages.indices.contains(index), let table = pages[index].table else { return nil }
+        let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
+            ?? readingAnchorRects(at: offset, onPage: index)
+        guard let anchor = rectangles.first else { return nil }
         return min(max(0, anchor.midX - table.frame.midX), max(0, table.fragment.width - table.frame.width))
     }
 
@@ -1008,12 +1046,17 @@ final class ReaderEPUBLayout {
                 .map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
         } ?? page.columns
         return columns.flatMap { column in
-            column.lines.flatMap { line in
+            let fixed = page.fixedDrawing?.transform ?? .identity
+            let transform = column.transform.concatenating(fixed)
+            let clip = column.clipInPage.map { $0.applying(fixed) } ?? page.fixedDrawing?.rect
+            return column.lines.flatMap { line in
                 rubyPlacements(on: line).filter { $0.group.source.path == match.path }.flatMap { note in
                     rubySearchRects(for: match.range, in: note, mode: line.mode)
                         .map { $0.intersection(column.bounds) }
                         .filter { !$0.isEmpty }
-                        .map { rect in page.fixedDrawing.map { rect.applying($0.transform) } ?? rect }
+                        .map { $0.applying(transform) }
+                        .map { rect in clip.map { rect.intersection($0) } ?? rect }
+                        .filter { !$0.isEmpty }
                 }
             }
         }

@@ -133,8 +133,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
+    @ObservationIgnored private var searchNavigation: (id: UUID, origin: Address?, restoration: UUID)?
     @ObservationIgnored private var restorationID = UUID()
-    @ObservationIgnored private var pendingRestoration: (address: Address, opening: Bool, finish: (Bool) -> Void)?
+    @ObservationIgnored private var pendingRestoration:
+        (address: Address, opening: Bool, search: ReaderEPUBChapter.SearchTarget?, finish: (Bool) -> Void)?
     @ObservationIgnored private var pageExposure: (presentation: UUID, visible: CGRect, tableOffset: CGFloat?)?
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
@@ -290,7 +292,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if opens {
                 ready = true
                 if exactOpeningPosition, let restored = didRestorePosition {
-                    pendingRestoration = (address, true, { visible in if visible { restored() } })
+                    pendingRestoration = (address, true, nil, { visible in if visible { restored() } })
                 }
                 exactOpeningPosition = false
                 didRestorePosition = nil
@@ -677,12 +679,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         navigationTask?.cancel()
         navigationTask = nil
         navigationID = UUID()
+        searchNavigation = nil
         history.cancelRequests()
     }
 
     @discardableResult
     private func move(to destination: Address, chapter loaded: ReaderEPUBChapter? = nil, token: UUID, recordHistory: Bool, reading: Bool,
                       right: Bool? = nil, preservingSelection: Bool = false,
+                      restoration: UUID? = nil,
                       rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) async throws -> ReaderLocation? {
         guard let package else { throw CancellationError() }
         let chapter: ReaderEPUBChapter
@@ -693,11 +697,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let partner = desired?.sections.first(where: { $0 != chapter.spineIndex }), retainedChapter(for: partner) == nil {
             let loaded = try? await Self.readChapter(partner, package, lease: readingLease)
             try Task.checkCancellation()
-            guard navigationID == token else { throw CancellationError() }
+            guard navigationID == token, restoration == nil || restoration == restorationID else { throw CancellationError() }
             companionChapter = loaded
         }
         try Task.checkCancellation()
-        guard navigationID == token else { throw CancellationError() }
+        guard navigationID == token, restoration == nil || restoration == restorationID else { throw CancellationError() }
         var resolved = destination
         resolved.offset = min(destination.offset, chapter.text.length)
         let currentPlan = spreadPlan(for: chapter)
@@ -971,7 +975,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 loaded = chapter
             }
             let previous = address
-            guard try await move(to: anchor, chapter: loaded, token: token, recordHistory: false, reading: false) != nil,
+            guard try await move(to: anchor, chapter: loaded, token: token, recordHistory: false, reading: false,
+                                 restoration: restoreID) != nil,
                   !Task.isCancelled, restorationID == restoreID else { return nil }
             if let selectedRange, !selectedRange.isEmpty { selection = selectedRange }
             guard await awaitPositionRestoration(at: anchor, id: restoreID),
@@ -1237,35 +1242,41 @@ final class ReaderEPUBSession: ReaderReflowSession {
         restorationID = UUID()
         let restore = pendingRestoration
         pendingRestoration = nil
+        if searchNavigation != nil { rubySearchMatch = nil }
         restore?.finish(false)
     }
 
     private func confirmPositionRestoration() {
         guard let restore = pendingRestoration, address == restore.address, let exposure = pageExposure,
               exposure.presentation == presentation, let layout else { return }
-        let visible: Bool
-        if fixed {
-            visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) } ?? false
+        let visible: Bool?
+        if let search = restore.search {
+            visible = layout.searchTargetVisibility(search, onPage: pageIndex, in: exposure.visible,
+                                                    tableOffset: exposure.tableOffset)
+        } else if fixed {
+            visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) }
         } else {
-            guard let anchorVisible = layout.readingAnchorVisibility(at: restore.address.offset, onPage: pageIndex,
-                                                                      in: exposure.visible, tableOffset: exposure.tableOffset) else {
-                if !layout.imageDimensions.values.contains(.pending) {
-                    pendingRestoration = nil
-                    if !restore.opening { showMissingPosition() }
-                    restore.finish(false)
-                }
-                return
+            visible = layout.readingAnchorVisibility(at: restore.address.offset, onPage: pageIndex,
+                                                     in: exposure.visible, tableOffset: exposure.tableOffset)
+        }
+        guard let visible else {
+            if !layout.imageDimensions.values.contains(.pending) {
+                pendingRestoration = nil
+                if restore.search != nil { showMissingSearchHit() }
+                else if !restore.opening { showMissingPosition() }
+                restore.finish(false)
             }
-            visible = anchorVisible
+            return
         }
         guard visible else { return }
         pendingRestoration = nil
         restore.finish(true)
     }
 
-    private func awaitPositionRestoration(at address: Address, id: UUID) async -> Bool {
-        guard self.address == address, !fixed || fixedPagePoint != nil else {
-            showMissingPosition()
+    private func awaitPositionRestoration(at address: Address, id: UUID,
+                                          search: ReaderEPUBChapter.SearchTarget? = nil) async -> Bool {
+        guard self.address == address, search != nil || !fixed || fixedPagePoint != nil else {
+            if search == nil { showMissingPosition() } else { showMissingSearchHit() }
             return false
         }
         return await withTaskCancellationHandler {
@@ -1274,7 +1285,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                     continuation.resume(returning: false)
                     return
                 }
-                pendingRestoration = (address, false, { continuation.resume(returning: $0) })
+                pendingRestoration = (address, false, search, { continuation.resume(returning: $0) })
                 confirmPositionRestoration()
             }
         } onCancel: {
@@ -1631,6 +1642,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func stopReading() { SpeechSynthesizer.shared.stopReading(for: speechID) }
     func search(_ query: String) {
+        if searchNavigation != nil { cancelNavigation() }
         clearSelection()
         textIndex.search(query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -1646,22 +1658,42 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func openSearchHit(_ hit: ReaderSearchHit) {
+        if selectionTurning { cancelSpineSelection() }
+        let origin = searchNavigation?.origin ?? address
+        let searchID = UUID()
         enqueue { session, token in
+            defer {
+                if session.searchNavigation?.id == searchID { session.searchNavigation = nil }
+            }
+            guard let request = session.searchNavigation, request.id == searchID,
+                  request.restoration == session.restorationID else { return }
+            let restoreID = request.restoration
             let chapter = try await session.chapter(for: hit.unit)
+            try Task.checkCancellation()
+            guard session.navigationID == token, session.restorationID == restoreID else { return }
             guard let target = chapter.searchTarget(for: hit) else {
                 session.showMissingSearchHit()
                 return
             }
+            let destination: Address
+            let ruby: ReaderEPUBChapter.RubySearchMatch?
             switch target {
             case .body(let selection):
-                try await session.move(to: Address(section: hit.unit, offset: selection.lowerBound), chapter: chapter,
-                                       token: token, recordHistory: true, reading: true)
-                session.selection = selection
+                destination = Address(section: hit.unit, offset: selection.lowerBound)
+                ruby = nil
             case .ruby(let match):
-                try await session.move(to: Address(section: hit.unit, offset: match.base.lowerBound), chapter: chapter,
-                                       token: token, recordHistory: true, reading: true, rubyMatch: match)
+                destination = Address(section: hit.unit, offset: match.base.lowerBound)
+                ruby = match
             }
+            guard try await session.move(to: destination, chapter: chapter, token: token, recordHistory: false, reading: false,
+                                         restoration: restoreID, rubyMatch: ruby) != nil,
+                  await session.awaitPositionRestoration(at: destination, id: restoreID, search: target),
+                  !Task.isCancelled, session.restorationID == restoreID, session.address == destination else { return }
+            if let origin, origin != destination { session.history.recordJump(from: origin) }
+            if case .body(let range) = target { session.selection = range }
+            session.publish(reading: true)
         }
+        searchNavigation = (searchID, origin, restorationID)
     }
 
     private func showMissingSearchHit() {

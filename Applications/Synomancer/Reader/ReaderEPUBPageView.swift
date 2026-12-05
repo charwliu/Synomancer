@@ -121,7 +121,7 @@ struct ReaderEPUBPageView: View {
     }
 
     private func scrollTableToFocus() {
-        if let tableFocus, let x = layout.tableScrollOffset(for: tableFocus, onPage: index) {
+        if let tableFocus, let x = layout.tableScrollOffset(for: tableFocus, onPage: index, rubyMatch: rubyMatch) {
             tableScroll.scrollTo(x: x)
         }
     }

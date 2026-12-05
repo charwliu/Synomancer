@@ -6243,6 +6243,10 @@ struct ReaderLibraryTests {
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: 0) != true)
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: offset) == true)
             precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: firstPage, in: viewport, tableOffset: offset) != true)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport) == false)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: 0) == false)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: secondPage, in: viewport, tableOffset: offset) == true)
+            precondition(layout.searchTargetVisibility(.body(second), onPage: firstPage, in: viewport, tableOffset: offset) == nil)
             let item = page.fragment.cells.first { $0.source.id == "second" }!
             precondition(layout.tableCellText(item) == "Remarks, Batch A, 42")
             let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
@@ -6311,6 +6315,9 @@ struct ReaderLibraryTests {
                 preconditionFailure("Text hit was lost after zoom")
             }
             precondition(range.contains(hit.logicalOffset))
+            precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: frame) == true)
+            let away = CGRect(x: marker.x - 4, y: marker.y - 4, width: 8, height: 8)
+            precondition(layout.searchTargetVisibility(.body(range), onPage: 0, in: away) == false)
             let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
             precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
             appearance.restorePublicationTypography()
@@ -8904,6 +8911,13 @@ struct ReaderLibraryTests {
                     precondition(mode == "horizontal-tb" ? matchRect.width < fullRect.width : matchRect.height < fullRect.height)
                     let hit = layout.hit(at: CGPoint(x: matchRect.midX, y: matchRect.midY), onPage: page)
                     precondition(hit?.isRuby == true && hit?.source.path.starts(with: match.path) == true)
+                    precondition(layout.searchTargetVisibility(.ruby(match), onPage: page, in: matchRect) == true)
+                    guard let body = layout.selectionRects(for: bodyRange, onPage: page).first else {
+                        preconditionFailure("Missing ruby base rectangles")
+                    }
+                    let baseViewport = CGRect(x: body.midX - 0.25, y: body.midY - 0.25, width: 0.5, height: 0.5)
+                    precondition(layout.searchTargetVisibility(.body(bodyRange), onPage: page, in: baseViewport) == true)
+                    precondition(layout.searchTargetVisibility(.ruby(match), onPage: page, in: baseViewport) == false)
                 }
             }
         }
