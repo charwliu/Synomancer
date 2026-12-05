@@ -120,8 +120,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var countingPages = false
     private var chapterPageStarts: [Int] = []
     private var pageEntries: [Entry] = []
-    private var back: [Address] = []
-    private var forward: [Address] = []
+    private var history = ReaderEbookHistory<Address>()
     private var navigationID = UUID()
     private var sessionID = UUID()
     private var markReloadID = UUID()
@@ -169,8 +168,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    var canGoBack: Bool { !back.isEmpty }
-    var canGoForward: Bool { !forward.isEmpty }
+    var canGoBack: Bool { history.canMove(.back) }
+    var canGoForward: Bool { history.canMove(.forward) }
     var readingOffset: Int? { address?.offset }
     var canGoToPreviousPage: Bool { pageIndex > 0 || neighbor(forward: false) != nil }
     var canGoToNextPage: Bool { pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil }
@@ -328,8 +327,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         didRestorePosition = nil
         openExternal = nil
         toggleReadingControls = nil
-        back.removeAll()
-        forward.removeAll()
+        history = .init()
         spineByPath.removeAll()
         spineByID.removeAll()
         sectionTitleEntries.removeAll()
@@ -667,6 +665,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         navigationTask?.cancel()
         navigationTask = nil
         navigationID = UUID()
+        history.cancelRequests()
     }
 
     @discardableResult
@@ -699,9 +698,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
         }
         if recordHistory, let previous = address, previous != resolved {
-            back.append(previous)
-            if back.count > 100 { back.removeFirst() }
-            forward.removeAll()
+            history.recordJump(from: previous)
         }
         if !preservingSelection { clearSelection() }
         companionTask?.cancel()
@@ -765,14 +762,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
             } ?? [.init(number: address.section + 1, center: 0.5)]
             let chapterStarts = sectionTitleEntries.keys.sorted()
             let end = range.upperBound
-            return .init(pages: slots, count: count, previousPage: back.last.map { $0.section + 1 },
-                         nextPage: forward.last.map { $0.section + 1 },
+            return .init(pages: slots, count: count, previousPage: history.back.last.map { $0.section + 1 },
+                         nextPage: history.forward.last.map { $0.section + 1 },
                          pagesRemaining: ReaderEbookPosition.remainingPages(after: end + 1, count: count,
                                                               starts: chapterStarts.map { $0 + 1 }))
         }
         var footer = ReaderEbookFooterPosition(placeholder: position.description,
-                                              previousPage: back.last.flatMap(ebookPage),
-                                              nextPage: forward.last.flatMap(ebookPage))
+                                              previousPage: history.back.last.flatMap(ebookPage),
+                                              nextPage: history.forward.last.flatMap(ebookPage))
         guard let section = package.spine.lastIndex(where: \.isLinear), let last = indexedPages[section],
               let chapter = indexedPages[address.section], chapter.chapter.pageLeaves.indices.contains(pageIndex) else { return footer }
         let count = last.firstPage + last.chapter.leafCount - 1
@@ -884,22 +881,44 @@ final class ReaderEPUBSession: ReaderReflowSession {
         switch direction {
         case "previous": turn(forward: false)
         case "next": turn(forward: true)
-        case "back": moveInHistory(forward: false)
-        case "forward": moveInHistory(forward: true)
+        case "back": moveInHistory(.back)
+        case "forward": moveInHistory(.forward)
         case "location":
             if let target = destinations[value] { open(target) }
         default: break
         }
     }
 
-    private func moveInHistory(forward advance: Bool) {
-        let target = advance ? forward.last : back.last
-        guard let target, let previous = address else { return }
-        enqueue { session, token in
-            try await session.move(to: target, token: token, recordHistory: false, reading: true)
-            if advance { session.forward.removeLast(); session.back.append(previous) }
-            else { session.back.removeLast(); session.forward.append(previous) }
+    private func moveInHistory(_ direction: ReaderEbookHistory<Address>.Direction) {
+        guard history.canMove(direction), address != nil else { return }
+        let startsQueue = history.nextRequest == nil
+        if startsQueue {
+            if selectionTurning { cancelSpineSelection() }
+            cancelNavigation()
         }
+        history.enqueue(direction)
+        guard startsQueue else { return }
+        let id = navigationID
+        navigationTask = Task { [weak self] in await self?.finishHistoryMoves(token: id) }
+    }
+
+    private func finishHistoryMoves(token: UUID) async {
+        while navigationID == token, !Task.isCancelled, history.nextRequest != nil {
+            var previous: Address?
+            if let target = history.destination, let origin = address {
+                do {
+                    try await move(to: target, token: token, recordHistory: false, reading: true)
+                    previous = origin
+                } catch is CancellationError {
+                    // An interrupted load leaves the current page and both history stacks intact.
+                } catch {
+                    if navigationID == token, !Task.isCancelled { positionError = error.localizedDescription }
+                }
+            }
+            guard navigationID == token, !Task.isCancelled else { return }
+            history.finishRequest(from: previous)
+        }
+        if navigationID == token { navigationTask = nil }
     }
 
     private func open(_ target: ReaderEPUBReference) {

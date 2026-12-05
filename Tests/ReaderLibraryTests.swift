@@ -4224,6 +4224,7 @@ struct ReaderLibraryTests {
         try await checkViewportResume(in: root)
         try await checkVerticalPublicationLayout(in: root)
         checkEbookPositionBarTargets()
+        checkEbookHistoryRequests()
         try checkContinuousChapterFrames(in: root)
         try await checkFootnoteHistory(in: root)
         try await checkWebExcerptCitation(in: root, fixedLayout: false)
@@ -8300,6 +8301,40 @@ struct ReaderLibraryTests {
         precondition(ReaderEbookPosition.remainingPages(after: 5, count: 12, starts: [3, 5, 8]) == 2)
         precondition(ReaderEbookPosition.remainingPages(after: 8, count: 12, starts: [3, 5, 8]) == 4)
         print("Ebook progress mapped linear source ranges, Unicode boundaries, physical pages and web section fractions")
+    }
+
+    private static func checkEbookHistoryRequests() {
+        var history = ReaderEbookHistory<Int>()
+        history.recordJump(from: 10)
+        history.recordJump(from: 20)
+        history.enqueue(.back)
+        history.enqueue(.back)
+        precondition(history.destination == 20 && !history.canMove(.back) && history.canMove(.forward))
+        history.enqueue(.forward)
+
+        // Resolve each destination only after the previous page has been installed.
+        history.finishRequest(from: 30)
+        precondition(history.destination == 10)
+        history.finishRequest(from: 20)
+        precondition(history.destination == 20)
+        history.finishRequest(from: 10)
+        precondition(history.nextRequest == nil && history.back == [10] && history.forward == [30])
+
+        var missingChapter = ReaderEbookHistory<Int>()
+        missingChapter.recordJump(from: 10)
+        missingChapter.enqueue(.back)
+        missingChapter.enqueue(.forward)
+        missingChapter.finishRequest(from: nil)
+        precondition(missingChapter.destination == nil && missingChapter.back == [10] && missingChapter.forward.isEmpty)
+        missingChapter.finishRequest(from: nil)
+        precondition(missingChapter.canMove(.back) && !missingChapter.canMove(.forward))
+
+        history.enqueue(.back)
+        history.cancelRequests()
+        precondition(history.nextRequest == nil && history.back == [10] && history.forward == [30])
+        history.recordJump(from: 20)
+        precondition(history.back == [10, 20] && history.forward.isEmpty)
+        print("Ebook history kept the order of queued requests and preserved both stacks after failed or interrupted loads")
     }
 
     private static func checkContinuousChapterFrames(in root: URL) throws {

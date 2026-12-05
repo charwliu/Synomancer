@@ -153,3 +153,65 @@ struct ReaderEbookPosition: Equatable {
         return low == 0 ? nil : low - 1
     }
 }
+
+struct ReaderEbookHistory<Address> {
+    enum Direction { case back, forward }
+
+    private(set) var back: [Address] = []
+    private(set) var forward: [Address] = []
+    private var requests: [Direction] = []
+
+    var nextRequest: Direction? { requests.first }
+
+    var destination: Address? {
+        switch nextRequest {
+        case .back: back.last
+        case .forward: forward.last
+        case nil: nil
+        }
+    }
+
+    func canMove(_ direction: Direction) -> Bool {
+        var remainingBack = back.count
+        var remainingForward = forward.count
+        for request in requests {
+            switch request {
+            case .back where remainingBack > 0:
+                remainingBack -= 1
+                remainingForward += 1
+            case .forward where remainingForward > 0:
+                remainingBack += 1
+                remainingForward -= 1
+            default:
+                break
+            }
+        }
+        return direction == .back ? remainingBack > 0 : remainingForward > 0
+    }
+
+    mutating func enqueue(_ direction: Direction) {
+        requests.append(direction)
+    }
+
+    mutating func finishRequest(from previous: Address?) {
+        guard let direction = nextRequest else { return }
+        requests.removeFirst()
+        guard let previous else { return }
+        switch direction {
+        case .back:
+            if back.popLast() != nil { forward.append(previous) }
+        case .forward:
+            if forward.popLast() != nil { back.append(previous) }
+        }
+    }
+
+    mutating func cancelRequests() {
+        requests.removeAll()
+    }
+
+    mutating func recordJump(from previous: Address) {
+        back.append(previous)
+        if back.count > 100 { back.removeFirst() }
+        forward.removeAll()
+    }
+}
