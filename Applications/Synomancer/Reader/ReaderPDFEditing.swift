@@ -7,6 +7,7 @@ enum ReaderPDFEditing {
         case rotate(Set<String>, Int)
         case delete(Set<String>)
         case move(Set<String>, Direction)
+        case reorder([String])
         case blank(after: String)
         case insert(PDFDocument, after: String)
         case retain(Set<String>)
@@ -46,6 +47,7 @@ enum ReaderPDFEditing {
         case rotate(Set<String>, Int)
         case delete(Set<String>)
         case move(Set<String>, Direction)
+        case reorder([String])
         case blank(after: String)
         case insert(after: String)
         case retain(Set<String>)
@@ -62,6 +64,7 @@ enum ReaderPDFEditing {
         case .rotate(let pages, let degrees): (.rotate(pages, degrees), nil)
         case .delete(let pages): (.delete(pages), nil)
         case .move(let pages, let direction): (.move(pages, direction), nil)
+        case .reorder(let pages): (.reorder(pages), nil)
         case .blank(let page): (.blank(after: page), nil)
         case .insert(let document, let page): (.insert(after: page), document)
         case .retain(let pages): (.retain(pages), nil)
@@ -79,6 +82,7 @@ enum ReaderPDFEditing {
         case .rotate(let pages, let degrees): change = .rotate(pages, degrees)
         case .delete(let pages): change = .delete(pages)
         case .move(let pages, let direction): change = .move(pages, direction)
+        case .reorder(let pages): change = .reorder(pages)
         case .blank(let page): change = .blank(after: page)
         case .insert(let page):
             guard let inserted else { throw ReaderFailure.unsupportedPDFEdit }
@@ -86,6 +90,19 @@ enum ReaderPDFEditing {
         case .retain(let pages): change = .retain(pages)
         }
         return try apply(change, document: document, pageIDs: pageIDs)
+    }
+
+    static func orderAfterDrop(in pages: [String], dragged: String, selected: Set<String>,
+                               onto target: String) -> [String]? {
+        let moving: Set<String> = selected.contains(dragged) ? selected : [dragged]
+        guard !moving.contains(target), moving.isSubset(of: Set(pages)),
+              let sourceIndex = pages.firstIndex(of: dragged),
+              let targetIndex = pages.firstIndex(of: target) else { return nil }
+        let group = pages.filter(moving.contains)
+        var order = pages.filter { !moving.contains($0) }
+        guard let targetInOrder = order.firstIndex(of: target) else { return nil }
+        order.insert(contentsOf: group, at: sourceIndex < targetIndex ? targetInOrder + 1 : targetInOrder)
+        return order == pages ? nil : order
     }
 
     static func isProtected(_ document: PDFDocument) -> Bool {
@@ -303,6 +320,20 @@ enum ReaderPDFEditing {
                     document.exchangePage(at: index, withPageAt: index + 1)
                     updated.swapAt(index, index + 1)
                 }
+            }
+        case .reorder(let order):
+            let current = Set(pageIDs)
+            guard current.count == pageIDs.count, order.count == pageIDs.count, Set(order) == current else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            var positions = Dictionary(uniqueKeysWithValues: updated.enumerated().map { ($0.element, $0.offset) })
+            for (index, id) in order.enumerated() where updated[index] != id {
+                try Task.checkCancellation()
+                guard let previous = positions[id] else { throw ReaderFailure.unsupportedPDFEdit }
+                document.exchangePage(at: index, withPageAt: previous)
+                positions[updated[index]] = previous
+                positions[id] = index
+                updated.swapAt(index, previous)
             }
         case .blank(let following):
             guard let index = pageIDs.firstIndex(of: following), let page = document.page(at: index),

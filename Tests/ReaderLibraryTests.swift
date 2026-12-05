@@ -215,6 +215,7 @@ struct ReaderLibraryTests {
         try await checkCatalogBeforeOriginalUpload(in: temporary.appending(path: "Catalog Before Assets"), source: first)
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
+        try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
         try checkSearchablePDF(second)
@@ -9938,6 +9939,74 @@ struct ReaderLibraryTests {
         precondition(saved.selected && merged.pageCount == 5 && explicit?.page === thirdCopy
                      && explicit?.point == CGPoint(x: 24, y: 52) && explicit?.zoom == 1.5)
         precondition(implicit?.page === secondCopy && website?.url?.absoluteString == "https://example.com/")
+    }
+
+    @MainActor
+    private static func checkPDFThumbnailReorder(in root: URL) async throws {
+        let display = ["a", "b", "c", "d", "e", "f"]
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "b", selected: ["b", "d"], onto: "f")
+                     == ["a", "c", "e", "f", "b", "d"])
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "d", selected: ["b", "d"], onto: "a")
+                     == ["b", "d", "a", "c", "e", "f"])
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "f", selected: ["b", "d"], onto: "b")
+                     == ["a", "f", "b", "c", "d", "e"])
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "b", selected: ["b", "c"], onto: "c") == nil)
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "b", selected: ["b", "c"], onto: "a")
+                     == ["b", "c", "a", "d", "e", "f"])
+        precondition(ReaderPDFEditing.orderAfterDrop(in: display, dragged: "b", selected: ["b", "stale"], onto: "a") == nil)
+
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let input = root.appending(path: "Original.pdf")
+        let original = makeLinkedPDF()
+        try original.write(to: input)
+        let home = root.appending(path: "Library")
+        let library = ReaderLibrary(root: home)
+        let book = try await library.importBook(from: input)
+        let pages = ReaderPDFAnchor.originalPages(count: 3)
+        let selection = Set([pages[0], pages[2]])
+        guard let order = ReaderPDFEditing.orderAfterDrop(in: pages, dragged: pages[0], selected: selection, onto: pages[1])
+        else { preconditionFailure("The selected thumbnail group did not move") }
+        guard let malformed = PDFDocument(data: original) else { preconditionFailure("Cannot read the source PDF") }
+        do {
+            _ = try ReaderPDFEditing.apply(.reorder([pages[2], pages[2], pages[0]]), document: malformed, pageIDs: pages)
+            preconditionFailure("A duplicate page was accepted")
+        } catch ReaderFailure.unsupportedPDFEdit {}
+        precondition(malformed.page(at: 0)?.label == "iv")
+
+        let mark = ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: pages[0],
+                                 bounds: CGRect(x: 80, y: 100, width: 20, height: 20),
+                                 kind: .note, contents: "Keep with the first page")
+        try await library.addPDFMarks([mark])
+        let bookmark = ReaderBookmark(bookID: book.id, location: .init(pageIndex: 0, pdfPageID: pages[0]), title: "Original page")
+        try await library.addBookmark(bookmark)
+        let command = ReaderPDFEditing.command(for: .reorder(order)).operation
+        let queued = try await library.queuePDFEdit(command, input: input, inserted: nil, scope: book.generation,
+                                                    expectedParent: nil, pages: pages)
+        let reopened = ReaderLibrary(root: home)
+        let pending = try await reopened.pendingPDFEdits(for: book.id)
+        guard let recovered = pending.first, recovered.id == queued.id, case .reorder(let recoveredOrder) = recovered.command
+        else { preconditionFailure("The page order did not survive reopening the library") }
+        precondition(recoveredOrder == order)
+        let saved = try await reopened.commitPDFEdit(recovered)
+        let output = try await reopened.file(for: saved.revision)
+        let source = try await reopened.file(for: book)
+        let restored = try await reopened.readingState(for: book.id)
+        guard let reordered = PDFDocument(url: output), let first = reordered.page(at: 0),
+              let moved = reordered.page(at: 1), let last = reordered.page(at: 2) else {
+            preconditionFailure("The reordered PDF could not be read")
+        }
+        precondition(saved.selected && saved.revision.pages == [pages[1], pages[0], pages[2]])
+        precondition([first.label, moved.label, last.label] == ["v", "iv", "附A"])
+        precondition(moved.annotations.first { $0.bounds.minY == 45 }?.destination?.page === first)
+        precondition(moved.annotations.first { $0.bounds.minY == 20 }?.destination?.page === last)
+        precondition(moved.annotations.filter { $0.contents == mark.contents }.count == 1)
+        precondition(restored?.bookmarks == [bookmark])
+        precondition(ReaderPDFAnchor.index(in: saved.revision.pages, id: bookmark.location.pdfPageID, legacyIndex: 0) == 1)
+        let sourceBytes = try Data(contentsOf: source)
+        precondition(sourceBytes == original)
+        try await reopened.choosePDFRevision(nil, for: book.id, expected: saved.revision.id)
+        try await reopened.choosePDFRevision(saved.revision.id, for: book.id, expected: nil)
+        print("Thumbnail reorder journal recovered with unchanged original, stable PDF links, labels, annotation and bookmark")
     }
 
     private static func checkPDFLibraryMerge(root: URL) async throws {

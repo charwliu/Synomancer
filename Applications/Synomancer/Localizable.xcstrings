@@ -1375,6 +1375,22 @@
     "Drag to place the signature" : {
 
     },
+    "Drag to reorder pages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖动以调整页面顺序"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "拖動以調整頁面順序"
+          }
+        }
+      }
+    },
     "Draw with Apple Pencil" : {
 
     },
