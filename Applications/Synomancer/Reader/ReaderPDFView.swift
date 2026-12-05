@@ -40,6 +40,9 @@ struct ReaderPDFView: View {
     #if os(macOS)
     @State private var positionBadgeSize = CGSize.zero
     @State private var pageArrowsVisible = false
+    @State private var slideIdentity = UUID()
+    @AppStorage("reader.pdf.animateTrackpadTurns") private var animateTrackpadTurns = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var viewportWidth: CGFloat = 0
     @State private var hoveringPositionEdge = false
     #endif
@@ -345,11 +348,17 @@ struct ReaderPDFView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewPageChanged, object: pdfView)) { _ in
             guard !pdfView.isFitting else { return }
+            #if os(macOS)
+            slideIdentity = UUID()
+            #endif
             storeCurrentPage()
             pdfView.updateOCRCitation()
             pdfView.requestFitUpdate()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
+            #if os(macOS)
+            slideIdentity = UUID()
+            #endif
             pdfView.updateOCRCitation()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
@@ -418,13 +427,8 @@ struct ReaderPDFView: View {
                 platformPDFView
                     #if os(macOS)
                     .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, turn: turnWithArrow))
-                    .background {
-                        ReaderTrackpadPageInput(enabled: canUsePageArrows && (mode == .singlePage || mode == .twoUp),
-                                               canTurn: canTurnWithTrackpad) { right in
-                            pane?.activate()
-                            turnWithArrow(right)
-                        }
-                    }
+                    .overlay { trackpadPageSlide }
+                    .onChange(of: mode) { _, _ in slideIdentity = UUID() }
                     #endif
                     .overlay { editingOverlay }
                     .overlay {
@@ -630,11 +634,55 @@ struct ReaderPDFView: View {
     }
 
     #if os(macOS)
+    private var trackpadPageSlide: some View {
+        GeometryReader { geometry in
+            let viewport = geometry.size
+            let scene = trackpadScene(viewport: viewport)
+            ReaderSlidingPageTurn(scene: scene, animate: animateTrackpadTurns && !reduceMotion,
+                                  canTurn: { trackpadTarget(onRight: $0) != nil },
+                                  directTurn: { right in
+                if let page = trackpadTarget(onRight: right) { turnWithTrackpad(to: page) }
+            }) { right in
+                guard let source = pdfView.currentPage,
+                      let target = trackpadTarget(onRight: right),
+                      let document = pdfView.document,
+                      let pages = pageStops(for: document).pages(containing: document.index(for: target)),
+                      let next = pdfView.slideScene(identity: UUID(), viewport: viewport, pages: pages, visible: false)
+                else { return nil }
+                return ReaderPageTurnDestination(scene: next) {
+                    guard pdfView.currentPage === source, trackpadTarget(onRight: right) === target else { return false }
+                    turnWithTrackpad(to: target)
+                    return true
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func trackpadScene(viewport: CGSize) -> ReaderPageTurnScene? {
+        guard canUsePageArrows, canTurnWithTrackpad(), let document = pdfView.document,
+              let current = pdfView.currentPage,
+              let pages = pageStops(for: document).pages(containing: document.index(for: current)) else { return nil }
+        return pdfView.slideScene(identity: slideIdentity, viewport: viewport, pages: pages, visible: true)
+    }
+
+    private func trackpadTarget(onRight: Bool) -> PDFPage? {
+        guard canUsePageArrows, canTurnWithTrackpad(), let document = pdfView.document,
+              let page = pdfView.currentPage,
+              let target = pageStops(for: document).nextPage(from: document.index(for: page),
+                                                             forward: onRight != pdfView.displaysRTL) else { return nil }
+        return document.page(at: target)
+    }
+
     private func canTurnWithTrackpad() -> Bool {
-        guard let page = pdfView.currentPage else { return false }
-        if mode == .twoUp { return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1 }
-        let width = pdfView.convert(page.bounds(for: pdfView.displayBox), from: page).width
-        return width <= pdfView.bounds.width + 1
+        guard (mode == .singlePage || mode == .twoUp), let page = pdfView.currentPage else { return false }
+        return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1
+    }
+
+    private func turnWithTrackpad(to page: PDFPage) {
+        pane?.activate()
+        navigate(preservesOCRCitation: true) { pdfView.go(toReaderPage: page) }
     }
     #endif
 
@@ -1079,6 +1127,12 @@ struct ReaderPDFView: View {
             }
             Button("Fit Page") { changeZoom { pdfView.fit(.page) } }
             Button("Fit Width") { changeZoom { pdfView.fit(.width) } }
+            #if os(macOS)
+            Picker("Page Turn Effect", selection: $animateTrackpadTurns) {
+                Text("Slide").tag(true)
+                Text("Instant").tag(false)
+            }
+            #endif
             Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
             Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
         }

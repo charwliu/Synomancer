@@ -870,7 +870,7 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    private func fittedScale(for page: PDFPage) -> CGFloat? {
+    func fittedScale(for page: PDFPage) -> CGFloat? {
         guard let factor = fitMode?.factor(current: scaleFactor, row: rowSize(for: page), viewport: fitViewportSize)
         else { return nil }
         return min(maxScaleFactor, max(minScaleFactor, factor))

@@ -4,16 +4,17 @@ import SwiftUI
 
 struct ReaderSlidingPageTurn: NSViewRepresentable {
     let scene: ReaderPageTurnScene?
-    let session: ReaderEPUBSession
     let animate: Bool
     let canTurn: (Bool) -> Bool
+    let directTurn: (Bool) -> Void
+    var configureCommands: (((Bool) -> Bool)?) -> Void = { _ in }
     let destination: (Bool) async -> ReaderPageTurnDestination?
 
     func makeNSView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateNSView(_ surface: Surface, context: Context) {
-        surface.configure(scene, animate: animate, canTurn: canTurn, directTurn: session.turnFromEdge, destination: destination)
-        session.animatePageTurn = scene == nil || !animate ? nil : { [weak surface] right in surface?.turn(right: right) ?? false }
+        surface.configure(scene, animate: animate, canTurn: canTurn, directTurn: directTurn, destination: destination)
+        configureCommands(scene == nil || !animate ? nil : { [weak surface] right in surface?.turn(right: right) ?? false })
     }
 
     static func dismantleNSView(_ surface: Surface, coordinator: ()) { surface.stop() }
@@ -122,15 +123,17 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             if event.window === window { location = event.locationInWindow }
             else if event.windowNumber == 0, window.isKeyWindow { location = window.convertPoint(fromScreen: event.locationInWindow) }
             else { return event }
-            guard lockedGesture || right != nil || bounds.contains(convert(location, from: nil)) else { return event }
+            let inside = bounds.contains(convert(location, from: nil))
             if !event.momentumPhase.isEmpty { return lockedGesture || tracking.axis == .horizontal ? nil : event }
             guard !event.phase.isEmpty else { return event }
             if event.phase.contains(.began) || event.phase.contains(.mayBegin) {
-                if right != nil { return nil }
+                if right != nil { return inside ? nil : event }
                 lockedGesture = false
                 tracking = Translation()
+                guard inside else { return event }
                 if scene == nil { stop(); return event }
             }
+            guard lockedGesture || right != nil || inside else { return event }
             if lockedGesture { return nil }
             if event.phase.contains(.cancelled) {
                 let captured = tracking.axis == .horizontal

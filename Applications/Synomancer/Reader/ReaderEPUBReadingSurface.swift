@@ -78,8 +78,9 @@ struct ReaderEPUBReadingSurface: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 #elseif os(macOS)
-                ReaderSlidingPageTurn(scene: scene, session: session, animate: session.curlsPages && !reduceMotion,
-                                      canTurn: canStartPageTurn) { right in
+                ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion,
+                                      canTurn: canStartPageTurn, directTurn: session.turnFromEdge,
+                                      configureCommands: { session.animatePageTurn = $0 }) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
                 }
                 .allowsHitTesting(false)
