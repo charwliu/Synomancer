@@ -2305,6 +2305,67 @@ actor ReaderLibrary {
         return .init(source: revision.source, workspace: workspace)
     }
 
+    func personalNoteLinks(for noteID: UUID) throws -> ReaderNoteLinks {
+        let shelf = try personalNoteShelf()
+        guard let note = shelf.notes.first(where: { $0.id == noteID }) else { throw ReaderNoteError.unavailable }
+        let space = ReaderNoteLinks.Space(notes: shelf.notes.filter { $0.current.isPrivate == note.current.isPrivate },
+                                          notebooks: shelf.notebooks)
+        let database = try store()
+        return try database.transaction {
+            var outgoing: [ReaderNoteLinks.Outgoing] = []
+            var backlinks: [ReaderNoteLinks.Passage] = []
+            var mentions: [ReaderNoteLinks.Mention] = []
+            for source in space.notes {
+                try Task.checkCancellation()
+                let revision = source.current
+                let index = try database.noteLinkIndex(for: revision)
+                let bindings = Dictionary(uniqueKeysWithValues: (revision.wikiLinkBindings ?? []).map { ($0.noteBytes, $0) })
+                for link in index.links {
+                    let destinations = space.destinations(for: link, from: source, binding: bindings[link.range])
+                    guard source.id == noteID || (destinations.count == 1 && destinations[0].noteID == noteID) else { continue }
+                    let literal = String(decoding: revision.source[link.range], as: UTF8.self)
+                    let passage = ReaderNoteLinks.Passage(revision: revision, range: link.range, label: literal)
+                    if source.id == noteID { outgoing.append(.init(passage: passage, destinations: destinations)) }
+                    if destinations.count == 1, destinations[0].noteID == noteID { backlinks.append(passage) }
+                }
+                if source.id != noteID { mentions += space.mentions(for: noteID, from: revision, in: index) }
+            }
+            return .init(outgoing: outgoing, backlinks: backlinks, mentions: mentions)
+        }
+    }
+
+    func linkPersonalNoteMention(_ passage: ReaderNoteLinks.Passage,
+                                 to destination: ReaderNoteWikiLink.Destination) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            let shelf = try personalNoteShelf()
+            guard let source = shelf.notes.first(where: { $0.id == passage.noteID }), source.current.id == passage.id.revision,
+                  let target = shelf.notes.first(where: { $0.id == destination.noteID }),
+                  target.current.id == destination.id.revision, target.current.isPrivate == source.current.isPrivate else {
+                throw ReaderNoteError.versionsChanged
+            }
+            let revision = source.current
+            let space = ReaderNoteLinks.Space(notes: shelf.notes.filter { $0.current.isPrivate == revision.isPrivate },
+                                              notebooks: shelf.notebooks)
+            let index = try database.noteLinkIndex(for: revision)
+            guard space.mentions(for: target.id, from: revision, in: index).contains(where: {
+                $0.passage == passage && $0.candidates.contains(destination)
+            }) else { throw ReaderNoteError.versionsChanged }
+            let reference = "[[" + space.reference(for: target, mention: passage.label) + "]]"
+            let range = passage.id.range
+            let insertion = range.lowerBound..<(range.lowerBound + reference.utf8.count)
+            var markdown = revision.source
+            markdown.replaceSubrange(range, with: reference.utf8)
+            guard let binding = ReaderNoteLinkBinding(source: insertion, destination: destination, revision: target.current) else {
+                throw ReaderNoteError.versionsChanged
+            }
+            let linked = try ReaderNoteRevision(noteID: revision.noteID, parents: [revision], title: revision.title,
+                                                source: markdown, confirming: binding)
+            try saveNoteRevision(linked, in: database)
+            return linked
+        }
+    }
+
     func searchPersonalNotes(_ query: String, visibleRevisions: Set<UUID>) throws -> [ReaderNoteSearchHit] {
         try Task.checkCancellation()
         let query = ReaderSearchText.normalize(query)

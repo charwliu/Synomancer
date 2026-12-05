@@ -128,6 +128,7 @@ struct ReaderLibraryTests {
         try await checkPersonalNotes(in: temporary)
         try await checkStableNoteLinks(in: temporary)
         try await checkWikiLinkCompletion(in: temporary)
+        try await checkNoteLinks(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3919,6 +3920,75 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkNoteLinks(in root: URL) async throws {
+        let path = root.appending(path: "Note Link Index")
+        let library = ReaderLibrary(root: path)
+        let dock = try await library.createNotebook("Dock")
+        let target = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Harbor",
+                                                        source: Data("---\r\naliases: [港口, \"North Wharf\"]\r\n---\r\n\r\n# Arrivals".utf8),
+                                                        notebookID: dock.id)
+        let other = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Harbor",
+                                                       source: Data("# Arrivals".utf8))
+        let raw = """
+        ---\r
+        title: Harbor\r
+        ---\r
+        \r
+        🐚 Harbor and 港口船期 and **North Wharf**. Harbors and **Harbor**s are different words.\r
+        \r
+        Use [[Dock/Harbor#Arrivals]], [[Unknown]], and [[Harbor]].\r
+        \r
+        Code `Harbor`, formula $Harbor$, [Harbor](https://example.org), or ![[Harbor]].\r
+        \r
+        ```text\r
+        Harbor 港口\r
+        ```\r
+        """
+        let source = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Passage",
+                                                        source: Data(raw.utf8))
+        let secretSource = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "Hidden Passage",
+                                                              source: Data("Harbor and [[Dock/Harbor#Arrivals]]".utf8), privateNote: true)
+        let initial = try await library.personalNoteLinks(for: source.noteID)
+        precondition(initial.outgoing.count == 3)
+        precondition(initial.outgoing[0].destinations.map(\.noteID) == [target.noteID])
+        precondition(initial.outgoing[1].destinations.isEmpty)
+        precondition(Set(initial.outgoing[2].destinations.map(\.noteID)) == [target.noteID, other.noteID])
+        let incoming = try await library.personalNoteLinks(for: target.noteID)
+        precondition(incoming.backlinks.map(\.noteID) == [source.noteID])
+        precondition(incoming.mentions.map(\.passage.label) == ["Harbor", "港口", "North Wharf"],
+                     "Unexpected suggestions: \(incoming.mentions.map(\.passage.label))")
+        let ambiguous = incoming.mentions[0]
+        precondition(Set(ambiguous.candidates.map(\.noteID)) == [target.noteID, other.noteID])
+        for mention in incoming.mentions {
+            precondition(String(decoding: source.source[mention.id.range], as: UTF8.self) == mention.passage.label)
+            precondition(mention.passage.context.hasPrefix("🐚 Harbor"))
+        }
+        let hidden = try await library.personalNoteLinks(for: secretSource.noteID)
+        precondition(hidden.outgoing.first?.destinations.isEmpty == true)
+        let reopened = ReaderLibrary(root: path)
+        let reloaded = try await reopened.personalNoteLinks(for: target.noteID)
+        precondition(reloaded.mentions == incoming.mentions)
+        let destination = ambiguous.candidates.first(where: { $0.noteID == target.noteID })!
+        let updated = try await library.linkPersonalNoteMention(ambiguous.passage, to: destination)
+        precondition(updated.source == Data(raw.replacingOccurrences(of: "🐚 Harbor", with: "🐚 [[Dock/Harbor]]").utf8))
+        precondition(updated.wikiLinkBindings?.map(\.targetNoteID) == [target.noteID])
+        let converted = try await library.personalNoteLinks(for: target.noteID)
+        precondition(converted.backlinks.count == 2 && converted.mentions.map(\.passage.label) == ["港口", "North Wharf"])
+        do {
+            _ = try await library.linkPersonalNoteMention(ambiguous.passage, to: destination)
+            preconditionFailure("An old result may not convert another occurrence")
+        } catch ReaderNoteError.versionsChanged {}
+        _ = try await library.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: target.id,
+                                               title: "Renamed Harbor", source: target.source)
+        let renamed = try await library.personalNoteLinks(for: target.noteID)
+        precondition(renamed.backlinks.count == 1 && renamed.backlinks[0].label == "[[Dock/Harbor]]")
+        try await library.trashPersonalNote(source.noteID)
+        try await library.retirePersonalNote(source.noteID)
+        let retired = try await library.personalNoteLinks(for: target.noteID)
+        precondition(retired.backlinks.isEmpty && retired.mentions.isEmpty)
+        print("Note links indexed exact occurrences, excluded literal and private text, and converted a selected homonym atomically")
     }
 
     private static func checkWikiLinkCompletion(in root: URL) async throws {

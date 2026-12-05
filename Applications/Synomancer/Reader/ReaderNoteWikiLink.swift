@@ -1,7 +1,7 @@
 import Foundation
 
-struct ReaderNoteWikiLink: Equatable, Sendable {
-    enum Anchor: Equatable, Sendable {
+struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
+    enum Anchor: Codable, Equatable, Sendable {
         case heading(String)
         case block(String)
     }
@@ -20,8 +20,8 @@ struct ReaderNoteWikiLink: Equatable, Sendable {
         }
     }
 
-    struct Destination: Identifiable, Equatable {
-        struct ID: Hashable {
+    struct Destination: Identifiable, Equatable, Sendable {
+        struct ID: Hashable, Sendable {
             let revision: UUID
             let sourceBytes: Range<Int>?
         }

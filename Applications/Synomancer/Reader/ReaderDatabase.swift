@@ -58,6 +58,15 @@ final class ReaderDatabase {
             )
             """)
         try execute("""
+            CREATE TABLE IF NOT EXISTS reader_note_link_index (
+                note TEXT PRIMARY KEY NOT NULL,
+                revision TEXT NOT NULL,
+                digest BLOB NOT NULL,
+                format INTEGER NOT NULL,
+                payload BLOB NOT NULL
+            )
+            """)
+        try execute("""
             CREATE TABLE IF NOT EXISTS reader_outbox (
                 kind TEXT NOT NULL,
                 id TEXT NOT NULL,
@@ -1930,6 +1939,12 @@ extension ReaderDatabase {
 
     private func discardRetiredNoteSearchRows(_ ids: [String]) throws {
         guard !ids.isEmpty else { return }
+        try withStatement("DELETE FROM reader_note_link_index WHERE revision = ?1") { statement in
+            for id in ids {
+                try bind(id, at: 1, statement)
+                guard sqlite3_step(statement) == SQLITE_DONE, sqlite3_reset(statement) == SQLITE_OK else { throw failure }
+            }
+        }
         let prepared = try withStatement("SELECT 1 FROM sqlite_master WHERE name = 'reader_note_search_revisions'") {
             sqlite3_step($0) == SQLITE_ROW
         }
@@ -1947,6 +1962,34 @@ extension ReaderDatabase {
                 }
             }
         }
+    }
+
+    func noteLinkIndex(for revision: ReaderNoteRevision) throws -> ReaderNoteLinkIndex {
+        let saved: ReaderNoteLinkIndex? = try withStatement("""
+            SELECT payload FROM reader_note_link_index WHERE note = ?1 AND revision = ?2 AND digest = ?3 AND format = 1
+            """) { statement in
+            try bind(revision.noteID.uuidString, at: 1, statement)
+            try bind(revision.id.uuidString, at: 2, statement)
+            try bind(revision.sourceDigest, at: 3, statement)
+            switch sqlite3_step(statement) {
+            case SQLITE_ROW: return data(statement, 0).flatMap { try? JSONDecoder().decode(ReaderNoteLinkIndex.self, from: $0) }
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+        if let saved { return saved }
+        let index = ReaderNoteLinkIndex(revision)
+        try withStatement("""
+            INSERT OR REPLACE INTO reader_note_link_index (note, revision, digest, format, payload)
+            VALUES (?1, ?2, ?3, 1, ?4)
+            """) { statement in
+            try bind(revision.noteID.uuidString, at: 1, statement)
+            try bind(revision.id.uuidString, at: 2, statement)
+            try bind(revision.sourceDigest, at: 3, statement)
+            try bind(JSONEncoder().encode(index), at: 4, statement)
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+        return index
     }
 
     private func clearClosedSearchIndex(_ scope: ReaderBookGeneration, format: ReaderFormat) throws {

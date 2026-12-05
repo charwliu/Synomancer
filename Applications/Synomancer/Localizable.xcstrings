@@ -68,6 +68,22 @@
         }
       }
     },
+    "Backlinks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "反向链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "反向連結"
+          }
+        }
+      }
+    },
     "Cell Markdown" : {
       "localizations" : {
         "zh-Hans" : {
@@ -84,6 +100,22 @@
         }
       }
     },
+    "Close Note Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭笔记链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉筆記連結"
+          }
+        }
+      }
+    },
     "Column Alignment" : {
       "localizations" : {
         "zh-Hans" : {
@@ -96,6 +128,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "欄對齊"
+          }
+        }
+      }
+    },
+    "Could Not Link Mention" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法建立提及链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法建立提及連結"
+          }
+        }
+      }
+    },
+    "Could Not Load Note Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法加载笔记链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法載入筆記連結"
           }
         }
       }
@@ -180,6 +244,22 @@
         }
       }
     },
+    "Link Mention" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将提及转为链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "將提及轉為連結"
+          }
+        }
+      }
+    },
     "New Note" : {
       "localizations" : {
         "zh-Hans" : {
@@ -196,6 +276,22 @@
         }
       }
     },
+    "No Backlinks" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有反向链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有反向連結"
+          }
+        }
+      }
+    },
     "No Notes" : {
       "localizations" : {
         "zh-Hans" : {
@@ -208,6 +304,70 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "沒有筆記"
+          }
+        }
+      }
+    },
+    "No Outgoing Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有出链"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有出鏈"
+          }
+        }
+      }
+    },
+    "No Unlinked Mentions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "没有未链接提及"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "沒有未連結提及"
+          }
+        }
+      }
+    },
+    "Note Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "笔记链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "筆記連結"
+          }
+        }
+      }
+    },
+    "Outgoing Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出链"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "出鏈"
           }
         }
       }
@@ -390,6 +550,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "閱讀版本已更改，請重新開啟版本列表再試。"
+          }
+        }
+      }
+    },
+    "Unlinked Mentions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未链接提及"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未連結提及"
           }
         }
       }

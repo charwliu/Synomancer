@@ -78,18 +78,23 @@ struct ReaderNoteLinkCompletion {
 
         var choices: [Choice] = []
         for entry in ranked {
-            let title = entry.note.displayTitle
-            let titleKey = ReaderNoteWikiLink.pathKey(title)
-            let path = entry.shelf + "/" + title
-            let duplicates = named.filter { $0.keys.contains(where: { ReaderNoteWikiLink.pathKey($0) == titleKey }) }
-            let qualified = duplicates.count > 1 ? path : title
-            let pathCount = named.filter { $0.keys.contains(where: { ReaderNoteWikiLink.pathKey($0) == ReaderNoteWikiLink.pathKey(path) }) }.count
-            let noteReference = qualified.rangeOfCharacter(from: CharacterSet(charactersIn: "#^[]").union(.newlines)) == nil
-                && (duplicates.count <= 1 || pathCount == 1) ? qualified : entry.note.id.uuidString + ".md"
+            let noteReference = Self.referenceName(title: entry.note.displayTitle, shelf: entry.shelf, id: entry.note.id) { name in
+                let key = ReaderNoteWikiLink.pathKey(name)
+                return named.count(where: { $0.keys.contains { ReaderNoteWikiLink.pathKey($0) == key } }) == 1
+            }
             choices += self.choices(in: entry.note, shelf: entry.shelf, reference: noteReference, limit: 40 - choices.count)
             if choices.count == 40 { break }
         }
         return choices
+    }
+
+    static func referenceName(title: String, shelf: String, id: UUID, unique: (String) -> Bool) -> String {
+        let invalid = CharacterSet(charactersIn: "#^[]").union(.newlines)
+        let path = shelf + "/" + title
+        for name in [title, path] where name.rangeOfCharacter(from: invalid) == nil && unique(name) {
+            return name
+        }
+        return id.uuidString + ".md"
     }
 
     private func choices(in note: ReaderPersonalNote, shelf: String, reference: String, limit: Int) -> [Choice] {
@@ -141,6 +146,7 @@ struct ReaderNoteLinkCompletion {
 extension ReaderNoteRevision {
     /// Accept the common Markdown front matter scalar, inline list, and indented list forms.
     var linkAliases: [String] {
+        guard source.starts(with: "---".utf8) else { return [] }
         var lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.first.map(ReaderNoteWikiLink.trim) == "---" else { return [] }
         lines.removeFirst()

@@ -50,6 +50,8 @@ struct ReaderPersonalNotesView: View {
     @State private var noteLinkChoice: NoteLinkChoice?
     @State private var savedSearchPassage: ReaderCitedNote?
     @State private var showsAI = false
+    @State private var showsLinks = false
+    @State private var noteLinksRevision = UUID()
     let drafts: ReaderNoteDrafts
     @Binding var requestedNote: UUID?
     let returnToLibrary: () -> Void
@@ -110,7 +112,10 @@ struct ReaderPersonalNotesView: View {
             if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
             }
-            if scope == .recentlyDeleted || scope == .recoveredDrafts { showsAI = false }
+            if scope == .recentlyDeleted || scope == .recoveredDrafts {
+                showsAI = false
+                showsLinks = false
+            }
         }
         .onChange(of: selectedTagID) { _, _ in
             if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
@@ -632,6 +637,52 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
+    private func openIndexedLink(_ link: ReaderNoteLinks.Outgoing) {
+        if link.destinations.isEmpty {
+            openLinkPassage(link.passage)
+            return
+        }
+        guard let editor = drafts.editors[link.passage.noteID], editor.base.id == link.passage.id.revision,
+              !editor.hasEdits, !editor.saving,
+              let match = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(editor.markdown)).first(where: {
+                  $0.sourceBytes(in: editor.markdown) == link.passage.id.range
+              }) else {
+            error = ReaderNoteError.versionsChanged.localizedDescription
+            return
+        }
+        if horizontalSizeClass == .compact { showsLinks = false }
+        openNoteLink(match, markdown: editor.markdown, from: link.passage.noteID)
+    }
+
+    private func openLinkPassage(_ link: ReaderNoteLinks.Passage) {
+        guard let note = notes.first(where: { $0.id == link.noteID }), note.current.id == link.id.revision else {
+            error = ReaderNoteError.versionsChanged.localizedDescription
+            return
+        }
+        openRequestedNote(note.id)
+        guard let editing = drafts.editors[note.id] else { return }
+        if horizontalSizeClass == .compact { showsLinks = false }
+        let passage = ReaderCitedNote(revision: note.current, sourceBytes: link.id.range)
+        if editing.hasEdits || editing.saving || passage.sourceRange.flatMap({
+            ReaderMarkdownDocument(note.current.markdown).visibleRange(overlapping: $0)
+        }) == nil {
+            savedSearchPassage = passage
+        } else {
+            if editing.base.id != note.current.id { editing.open(note.current) }
+            searchFocus = passage
+        }
+    }
+
+    private func linkMention(_ mention: ReaderNoteLinks.Mention, to destination: ReaderNoteWikiLink.Destination) async throws {
+        guard let library, let source = notes.first(where: { $0.id == mention.passage.noteID }),
+              source.current.id == mention.passage.id.revision else { throw ReaderNoteError.versionsChanged }
+        let account = cloud.libraryRevision
+        let editor = drafts.editors[source.id] ?? ReaderNoteEditing(source.current, library: library)
+        drafts.editors[source.id] = editor
+        try await editor.linkMention(mention.passage, to: destination)
+        if account == cloud.libraryRevision { await refresh() }
+    }
+
     private var selectedNotebook: UUID? {
         if case .notebook(let id) = scope { return id }
         return nil
@@ -722,8 +773,10 @@ struct ReaderPersonalNotesView: View {
     @ViewBuilder
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
-            ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus,
-                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks)
+            ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, editing: editing, versions: note.versions, searchFocus: searchFocus,
+                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks,
+                             networkLibrary: library, noteLinksRevision: noteLinksRevision,
+                             openIndexedLink: openIndexedLink, openLinkPassage: openLinkPassage, linkMention: linkMention)
             .id(id)
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
@@ -758,6 +811,7 @@ struct ReaderPersonalNotesView: View {
             notebooks = shelf.notebooks
             tags = shelf.tags
             attachmentSearchRevisions = shelf.attachmentRevisions
+            noteLinksRevision = UUID()
             if let selectedNotebook, !notebooks.contains(where: { $0.id == selectedNotebook }) { scope = .all }
             if let selectedTagID, !tags.contains(where: { $0.id == selectedTagID }) { self.selectedTagID = nil }
             pendingSync = pending
@@ -765,6 +819,7 @@ struct ReaderPersonalNotesView: View {
             if let selection, !notes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
                 showsAI = false
+                showsLinks = false
                 compactColumn = .content
             }
             if let requestedNote { openRequestedNote(requestedNote) }
@@ -952,6 +1007,14 @@ fileprivate final class ReaderNoteEditing {
         }
     }
 
+    func linkMention(_ passage: ReaderNoteLinks.Passage, to destination: ReaderNoteWikiLink.Destination) async throws {
+        let current = try await savedVersionForAI()
+        guard current.id == passage.id.revision else { throw ReaderNoteError.versionsChanged }
+        _ = try await replaceCompletedLink(expecting: current.markdown, from: current) { library in
+            try await library.linkPersonalNoteMention(passage, to: destination)
+        }
+    }
+
     private func replaceCompletedLink(expecting expected: String, from original: ReaderNoteRevision,
                                       save: (ReaderLibrary) async throws -> ReaderNoteRevision) async throws -> ReaderNoteRevision {
         guard original.source.elementsEqual(expected.utf8), markdown.utf8.elementsEqual(expected.utf8) else {
@@ -1094,6 +1157,7 @@ private struct ReaderNoteEditor: View {
     #endif
     @State private var speechID = UUID()
     @Binding var showsAI: Bool
+    @Binding var showsLinks: Bool
     @Environment(\.undoManager) private var undoManager
     @State private var noteUndoManager = UndoManager()
     @Environment(\.openReaderAINoteCitation) private var openCitation
@@ -1107,6 +1171,11 @@ private struct ReaderNoteEditor: View {
     let openNoteLink: (ReaderNoteWikiLink.Match, String) -> Void
     let linkNotes: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
+    let networkLibrary: ReaderLibrary?
+    let noteLinksRevision: UUID
+    let openIndexedLink: (ReaderNoteLinks.Outgoing) -> Void
+    let openLinkPassage: (ReaderNoteLinks.Passage) -> Void
+    let linkMention: (ReaderNoteLinks.Mention, ReaderNoteWikiLink.Destination) async throws -> Void
 
     private var searchPassage: ReaderCitedNote? {
         guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }
@@ -1250,36 +1319,20 @@ private struct ReaderNoteEditor: View {
         } message: {
             Text(citationError ?? "")
         }
-        .inspector(isPresented: $showsAI) {
-            VStack(spacing: 0) {
-                HStack {
-                    Label("Note AI", systemImage: "sparkles").font(.headline)
-                    Spacer()
-                    Button("Close Note AI", systemImage: "xmark") { showsAI = false }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
+        .inspector(isPresented: Binding(get: { showsAI || showsLinks }, set: { presented in
+            if !presented {
+                showsAI = false
+                showsLinks = false
+            }
+        })) {
+            Group {
+                if showsLinks, let networkLibrary {
+                    ReaderNoteLinksPanel(noteID: editing.base.noteID, revision: noteLinksRevision, library: networkLibrary,
+                                         close: { showsLinks = false }, openLink: openIndexedLink,
+                                         openPassage: openLinkPassage, linkMention: linkMention)
+                } else {
+                    noteAIInspector
                 }
-                .padding(12)
-                Divider()
-                ReaderSourceAIPanel(
-                    key: .note(editing.base.noteID),
-                    source: .init(title: editing.title.isEmpty ? String(localized: "Untitled Note") : editing.title,
-                                  noteMarkdown: editing.markdown),
-                    readNote: { try await editing.savedVersionForAI() },
-                    openCitation: { target in
-                        guard let openNotePassage else { return false }
-                        do {
-                            try await openNotePassage(target)
-                            return true
-                        } catch {
-                            if !Task.isCancelled { citationError = error.localizedDescription }
-                            return false
-                        }
-                    },
-                    appendToNote: { draft, operation in
-                        try await editing.appendAIAnswer(draft, operation: operation)
-                    }
-                )
             }
             .inspectorColumnWidth(min: 250, ideal: 350, max: 540)
         }
@@ -1330,6 +1383,39 @@ private struct ReaderNoteEditor: View {
             } catch {
                 if account == ReaderCloudController.shared.libraryRevision { attachmentError = error.localizedDescription }
             }
+        }
+    }
+
+    private var noteAIInspector: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Label("Note AI", systemImage: "sparkles").font(.headline)
+                Spacer()
+                Button("Close Note AI", systemImage: "xmark") { showsAI = false }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+            }
+            .padding(12)
+            Divider()
+            ReaderSourceAIPanel(
+                key: .note(editing.base.noteID),
+                source: .init(title: editing.title.isEmpty ? String(localized: "Untitled Note") : editing.title,
+                              noteMarkdown: editing.markdown),
+                readNote: { try await editing.savedVersionForAI() },
+                openCitation: { target in
+                    guard let openNotePassage else { return false }
+                    do {
+                        try await openNotePassage(target)
+                        return true
+                    } catch {
+                        if !Task.isCancelled { citationError = error.localizedDescription }
+                        return false
+                    }
+                },
+                appendToNote: { draft, operation in
+                    try await editing.appendAIAnswer(draft, operation: operation)
+                }
+            )
         }
     }
 
@@ -1557,7 +1643,16 @@ private struct ReaderNoteEditor: View {
             }
             .labelStyle(.iconOnly)
             .disabled(attaching)
-            Button("AI", systemImage: "sparkles") { showsAI.toggle() }
+            Button("Note Links", systemImage: "link") {
+                showsLinks.toggle()
+                if showsLinks { showsAI = false }
+            }
+            .accessibilityIdentifier("OpenNoteLinks")
+            .accessibilityValue(showsLinks ? "Shown" : "Hidden")
+            Button("AI", systemImage: "sparkles") {
+                showsAI.toggle()
+                if showsAI { showsLinks = false }
+            }
                 .accessibilityValue(showsAI ? "Shown" : "Hidden")
         }
     }
