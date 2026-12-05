@@ -512,17 +512,20 @@ struct ReaderPDFView: View {
                     .overlay { editingOverlay }
                     .overlay {
                         if showsPageEdgeControls {
+                            #if os(macOS)
+                            let arrowVisibility: Binding<Bool>? = $pageArrowsVisible
+                            #else
+                            let arrowVisibility: Binding<Bool>? = nil
+                            #endif
                             ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
                                                    canGoToNext: canTurnPage(true),
-                                                   trailingInset: positionRailInset) { right in
+                                                   trailingInset: positionRailInset,
+                                                   reportedVisibility: arrowVisibility) { right in
                                 #if os(macOS)
                                 pane?.activate()
                                 #endif
                                 turnWithArrow(right)
                             }
-                            #if os(macOS)
-                            .environment(\.readerPageArrowsVisibilityChanged) { pageArrowsVisible = $0 }
-                            #endif
                         }
                     }
                     .overlay(alignment: .trailing) {

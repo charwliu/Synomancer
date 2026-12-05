@@ -11,11 +11,37 @@ struct ReaderAINoteCitationLoad: Hashable {
     let ready: Bool
 }
 
+// The owner identifies one mounted reader. Its action reads the reader's live state when invoked.
+struct ReaderAction<Input>: Equatable {
+    let owner: UUID
+    let perform: @MainActor (Input) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
+
+    @MainActor
+    func callAsFunction(_ input: Input) { perform(input) }
+}
+
+extension ReaderAction where Input == Void {
+    @MainActor
+    func callAsFunction() { perform(()) }
+}
+
+struct ReaderAsyncAction<Input>: Equatable {
+    let owner: UUID
+    let perform: @MainActor (Input) async throws -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.owner == rhs.owner }
+
+    @MainActor
+    func callAsFunction(_ input: Input) async throws { try await perform(input) }
+}
+
 extension EnvironmentValues {
     @Entry var readerAINoteCitationRequest: ReaderAINoteCitationRequest? = nil
-    @Entry var openReaderAINoteCitation: (@MainActor (ReaderAINoteReference) async throws -> Void)? = nil
-    @Entry var openReaderSourceCitation: (@MainActor (ReaderSourceCitation) async throws -> Void)? = nil
-    @Entry var saveReaderNoteExcerpt: (@MainActor (ReaderNoteExcerptDraft) -> Void)? = nil
-    @Entry var addEbookSelectionToNote: (@MainActor () -> Void)? = nil
-    @Entry var openReaderNotePassage: (@MainActor (ReaderAICitationTarget) async throws -> Void)? = nil
+    @Entry var openReaderAINoteCitation: ReaderAsyncAction<ReaderAINoteReference>? = nil
+    @Entry var openReaderSourceCitation: ReaderAsyncAction<ReaderSourceCitation>? = nil
+    @Entry var saveReaderNoteExcerpt: ReaderAction<ReaderNoteExcerptDraft>? = nil
+    @Entry var addEbookSelectionToNote: ReaderAction<Void>? = nil
+    @Entry var openReaderNotePassage: ReaderAsyncAction<ReaderAICitationTarget>? = nil
 }

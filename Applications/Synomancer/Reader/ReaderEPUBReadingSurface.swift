@@ -4,7 +4,7 @@ import Translation
 import AppKit
 
 extension EnvironmentValues {
-    @Entry var readerEditEPUBHighlightNote: (@MainActor (ReaderTextMark) -> Void)? = nil
+    @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
 }
 #endif
 
@@ -131,7 +131,7 @@ struct ReaderEPUBReadingSurface: View {
                 HStack {
                     Button("Translate Selection", systemImage: "translate", action: translateSelection)
                     if let addSelectionToNote {
-                        Button("Add to Note", systemImage: "note.text", action: addSelectionToNote)
+                        Button("Add to Note", systemImage: "note.text") { addSelectionToNote() }
                     }
                     Menu("Read Aloud", systemImage: "speaker.wave.2") {
                         Button("Read from Here") { session.readAloudFromSelectionContext() }
@@ -215,7 +215,7 @@ struct ReaderEPUBReadingSurface: View {
         page.selection = session.selectionRange(in: layout)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
             page.onTranslateSelection = translateSelection
-            page.onAddSelectionToNote = addSelectionToNote
+            page.onAddSelectionToNote = addSelectionToNote.map { action in { action() } }
             page.onReadSelection = { if session.acceptsPageArrows { session.readAloud(selection: selector) } }
         }
         if layout === session.layout {

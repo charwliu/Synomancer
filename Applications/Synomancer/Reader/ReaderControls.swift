@@ -23,7 +23,6 @@ extension EnvironmentValues {
 #if os(macOS)
 extension EnvironmentValues {
     @Entry var readerPageArrowInk: Color? = nil
-    @Entry var readerPageArrowsVisibilityChanged: (Bool) -> Void = { _ in }
 }
 #endif
 
@@ -35,12 +34,12 @@ struct ReaderPageEdgeControls: View {
     var canGoToPrevious = true
     var canGoToNext = true
     var trailingInset: CGFloat = 0
+    var reportedVisibility: Binding<Bool>? = nil
     let turnRight: (Bool) -> Void
 
     #if os(macOS)
     private enum Side: Hashable { case left, right }
     @Environment(\.readerPageArrowInk) private var arrowInk
-    @Environment(\.readerPageArrowsVisibilityChanged) private var visibilityChanged
     @Environment(\.appearsActive) private var windowAppearsActive
     @FocusState private var buttonFocus: Side?
     @State private var pointerAtEdge = false
@@ -75,7 +74,7 @@ struct ReaderPageEdgeControls: View {
                 revealDuringDelay = false
             }
         }
-        .onChange(of: arrowsVisible, initial: true) { _, visible in visibilityChanged(visible) }
+        .onChange(of: arrowsVisible, initial: true) { _, visible in reportedVisibility?.wrappedValue = visible }
         .onChange(of: windowAppearsActive) { _, active in
             if !active {
                 pointerAtEdge = false

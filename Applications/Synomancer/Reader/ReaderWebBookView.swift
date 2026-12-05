@@ -160,7 +160,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                                    pageMode: appearance.flow == .paginated)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
-                .environment(\.readerEditEPUBHighlightNote, { edit($0, existing: true) })
+                .environment(\.readerEditEPUBHighlightNote, ReaderAction(owner: commandOwner) {
+                    edit($0, existing: true)
+                })
                 #else
                 .environment(\.readerEbookProgressOverlayVisible, position != nil && showsProgressBar)
                 #endif
@@ -655,9 +657,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         }.frame(minWidth: 270, minHeight: 200)
     }
 
-    private var excerptSelectionAction: (@MainActor () -> Void)? {
+    private var excerptSelectionAction: ReaderAction<Void>? {
         guard isTabActive, saveReaderNoteExcerpt != nil, session is ReaderEPUBSession else { return nil }
-        return { saveExcerpt() }
+        return ReaderAction(owner: commandOwner) { _ in saveExcerpt() }
     }
 
     private func saveExcerpt(mark: ReaderTextMark? = nil) {

@@ -161,6 +161,7 @@ struct ReaderLibraryView: View {
     @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var noteDrafts = ReaderNoteDrafts()
+    @State private var noteActionOwner = UUID()
     @State private var bookAI = ReaderBookAIWorkspace()
     @State private var requestedNote: UUID?
     @State private var noteCitationRequest: ReaderAINoteCitationRequest?
@@ -341,12 +342,12 @@ struct ReaderLibraryView: View {
         .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
                                                                            open: openSavedNote))
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
-        .environment(\.openReaderAINoteCitation, openNoteCitation)
-        .environment(\.openReaderSourceCitation, openSourceCitation)
-        .environment(\.saveReaderNoteExcerpt) { draft in
+        .environment(\.openReaderAINoteCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openNoteCitation))
+        .environment(\.openReaderSourceCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openSourceCitation))
+        .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { draft in
             excerptToSave = ReaderExcerptSaveRequest(draft: draft, account: cloud.libraryRevision)
-        }
-        .environment(\.openReaderNotePassage, openNotePassage)
+        })
+        .environment(\.openReaderNotePassage, ReaderAsyncAction(owner: noteActionOwner, perform: openNotePassage))
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
