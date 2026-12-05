@@ -60,6 +60,7 @@ struct ReaderMarkdownPreview: View {
     @State private var translationText = ""
     @State private var showingTranslation = false
     @State private var speechError: String?
+    @State private var readingRetryMessage: String?
     @State private var overlayFrames: [Int: CGRect] = [:]
     @State private var mermaidImages: [Data: CGImage] = [:]
     @State private var failedMermaid: Set<Data> = []
@@ -136,9 +137,18 @@ struct ReaderMarkdownPreview: View {
         }
         .translationPresentation(isPresented: $showingTranslation, text: translationText, attachmentAnchor: .point(.top))
         .onChange(of: showingTranslation) { _, visible in if !visible { translationText = "" } }
-        .alert("Read Aloud", isPresented: Binding(get: { speechError != nil }, set: { if !$0 { speechError = nil } })) {
+        .onChange(of: speech.readingError(for: speechID)) { _, error in readingRetryMessage = error }
+        .alert("Read Aloud", isPresented: Binding(get: { speechError != nil || readingRetryMessage != nil }, set: { visible in
+            if !visible {
+                speechError = nil
+                readingRetryMessage = nil
+            }
+        })) {
+            if readingRetryMessage != nil {
+                Button("Try Again") { speech.retryReading(for: speechID) }
+            }
             Button("OK", role: .cancel) {}
-        } message: { Text(speechError ?? "") }
+        } message: { Text(speechError ?? readingRetryMessage ?? "") }
         #if os(iOS)
         .sheet(item: $tableCellEdit) { cell in
             ReaderMarkdownTableCellEditor(markdown: cell.table.cellSource(row: cell.row, column: cell.column, in: cell.source)) { value in
@@ -302,6 +312,9 @@ struct ReaderMarkdownPreview: View {
                 .disabled(document.validRange(selection) == nil)
             if reading {
                 Divider()
+                if speech.readingError(for: speechID) != nil {
+                    Button("Try Again") { speech.retryReading(for: speechID) }
+                }
                 if speech.isReaderPaused {
                     Button("Resume") { speech.continueReading(for: speechID) }
                 } else {

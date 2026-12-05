@@ -377,7 +377,10 @@ struct ReaderLibraryView: View {
             saveReadingPositionsBeforeSuspension()
         }
         #endif
-        .onDisappear { Task { await positionWriter.flush() } }
+        .onDisappear {
+            noteDrafts.stopReading()
+            Task { await positionWriter.flush() }
+        }
         .environment(\.readerPDFRevisionWrites, revisionWrites)
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             perform(sync: false) {}
@@ -392,6 +395,7 @@ struct ReaderLibraryView: View {
             #endif
             positionWriter.cancelPending()
             revisionWrites = ReaderPDFRevisionWrites()
+            noteDrafts.stopReading()
             noteDrafts = ReaderNoteDrafts()
             bookAI.stop()
             bookAI = ReaderBookAIWorkspace()

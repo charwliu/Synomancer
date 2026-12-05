@@ -154,6 +154,8 @@ PDF 按活动视口内的可见页及裁剪区域确定朗读起点。跨页或�
 
 笔记预览按当前文本布局和可见区域定位首个可朗读字素。滚动后跳过已离开视口的文字、空白和水平分隔线。iPad 长按所扩出的词仍可整词朗读，从这里朗读使用命中的字素。调整选区后按新选区的起点朗读。
 
+笔记的朗读会话归属该笔记。暂停后浏览另一篇笔记或打开一本书，切回原笔记时可继续原会话。另一篇笔记开始朗读会结束旧会话。笔记移入「最近删除」或切换 iCloud 账户时，结束受影响的笔记朗读。
+
 ## 3. 应用结构与渲染
 
 在现有 SwiftUI 应用中增加 macOS 与 iPadOS 的书库和阅读入口。两端共享导入验证、文件仓库、位置模型、索引、PDF 编辑事务和同步协议。渲染视图分别通过 `NSViewRepresentable` 与 `UIViewRepresentable` 接入 SwiftUI，文件选择、分享、笔迹采集和窗口命令留在各平台。阅读数据和全文索引使用独立的 SQLite 事务型存储。现有聊天及补全使用 SwiftData。现有 target 已包含 iPad，实施时补上阅读入口、云端签名配置和双平台构建验证。 [应用场景](../Applications/Synomancer/SynomancerApp.swift) · [Mac 菜单](../Applications/Synomancer/UI/macOS/Menus.swift) · [Xcode 配置](../Synomancer.xcodeproj/project.pbxproj) · [现有数据服务](../Applications/Synomancer/Services/DataService/SwiftDataService.swift)

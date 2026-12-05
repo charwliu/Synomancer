@@ -879,7 +879,9 @@ struct ReaderPersonalNotesView: View {
             if let selectedTagID, !tags.contains(where: { $0.id == selectedTagID }) { self.selectedTagID = nil }
             pendingSync = pending
             for note in notes { drafts.editors[note.id]?.receive(note) }
-            if let selection, !notes.contains(where: { $0.id == selection }) {
+            let availableNoteIDs = Set(notes.map(\.id))
+            drafts.stopReading(except: availableNoteIDs)
+            if let selection, !availableNoteIDs.contains(selection) {
                 changeSelection(nil)
                 showsAI = false
                 showsLinks = false
@@ -981,12 +983,19 @@ final class ReaderNoteDrafts {
     }
 
     func didSaveNote() { ReaderNoteEditing.didSave() }
+
+    func stopReading(except availableNoteIDs: Set<UUID> = []) {
+        for (id, editor) in editors where !availableNoteIDs.contains(id) {
+            SpeechSynthesizer.shared.stopReading(for: editor.speechID)
+        }
+    }
 }
 
 @MainActor
 @Observable
 fileprivate final class ReaderNoteEditing {
     let library: ReaderLibrary
+    let speechID = UUID()
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
@@ -1278,7 +1287,6 @@ private struct ReaderNoteEditor: View {
     @State private var choosingPhoto = false
     @State private var photo: PhotosPickerItem?
     #endif
-    @State private var speechID = UUID()
     @Binding var showsAI: Bool
     @Binding var showsLinks: Bool
     @Environment(\.undoManager) private var undoManager
@@ -1535,7 +1543,10 @@ private struct ReaderNoteEditor: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { editing.flush() }
         }
-        .onAppear { registerViewportCapture() }
+        .onAppear {
+            if SpeechSynthesizer.shared.isReading(for: editing.speechID) { preview = true }
+            registerViewportCapture()
+        }
         .onChange(of: returnedPosition?.id, initial: true) { _, _ in
             guard let position = returnedPosition, position.noteID == editing.base.noteID else { return }
             let restored = position.restore(in: editing.markdown)
@@ -1547,7 +1558,6 @@ private struct ReaderNoteEditor: View {
         .onDisappear {
             drafts.unregisterViewportCapture(owner: viewportOwner)
             cancelCitationOpening()
-            SpeechSynthesizer.shared.stopReading(for: speechID)
             editing.flush()
         }
     }
@@ -2137,7 +2147,7 @@ private struct ReaderNoteEditor: View {
                 }
             })
         }
-        return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
+        return ReaderMarkdownPreview(markdown: editing.markdown, speechID: editing.speechID,
                                      passage: searchPassage, noteImages: availableAttachments,
                                      openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
                                      aiCitationRevision: editing.base, openAICitation: { link, source in
