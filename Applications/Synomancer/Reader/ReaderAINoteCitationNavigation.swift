@@ -48,5 +48,4 @@ extension EnvironmentValues {
     @Entry var openReaderSourceCitation: ReaderAsyncAction<ReaderSourceCitation>? = nil
     @Entry var saveReaderNoteExcerpt: ReaderAction<ReaderNoteExcerptDraft>? = nil
     @Entry var addEbookSelectionToNote: ReaderAction<Void>? = nil
-    @Entry var openReaderNotePassage: ReaderAsyncAction<ReaderAICitationTarget>? = nil
 }

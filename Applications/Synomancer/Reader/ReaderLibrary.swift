@@ -831,9 +831,14 @@ actor ReaderLibrary {
     }
 
     func prepareCitedBookEdition(for reference: ReaderSourceCitation,
+                                 refreshCatalog: @Sendable () async throws -> Void = {},
                                  download: @Sendable (OfflineFile) async throws -> Void) async throws -> ReaderPreparedBookCitation {
         let partition = partitionRevision
-        let expected = try citedBookEdition(for: reference)
+        guard reference.source.bookScope != nil, reference.source.isValid, reference.target.isValid,
+              reference.target.belongs(to: reference.source) else { throw ReaderAINoteCitationError.passageUnavailable }
+        let expected = try await resolveCitation(refreshCatalog: refreshCatalog) {
+            try citedBookEdition(for: reference)
+        }
         let lease = try acquireReadingLease(for: expected.book.generation)
         let file: URL
         do {
@@ -864,13 +869,44 @@ actor ReaderLibrary {
         guard fingerprint == identity.fingerprint, size == identity.bytes else { throw ReaderAINoteCitationError.invalidFile }
     }
 
+    func prepareCitedNote(for target: ReaderAICitationTarget,
+                          refreshCatalog: @Sendable () async throws -> Void) async throws -> ReaderCitedNote {
+        try await resolveCitation(refreshCatalog: refreshCatalog) { try citedNote(for: target) }
+    }
+
+    private func resolveCitation<Value>(refreshCatalog: @Sendable () async throws -> Void,
+                                        read: () throws -> Value) async throws -> Value {
+        try Task.checkCancellation()
+        do {
+            return try read()
+        } catch let error as ReaderAINoteCitationError {
+            switch error {
+            case .sourceUnavailable, .editionUnavailable, .noteUnavailable: break
+            default: throw error
+            }
+            let partition = partitionRevision
+            do {
+                try await refreshCatalog()
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch ReaderFailure.cloudAccountChanged {
+                throw ReaderFailure.cloudAccountChanged
+            } catch {
+                // Even a partial catalog pull can commit the page containing this revision.
+            }
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+            return try read()
+        }
+    }
+
     func citedNote(for target: ReaderAICitationTarget) throws -> ReaderCitedNote {
         guard target.isValid, case .note(let anchor) = target.anchor else {
             throw ReaderAINoteCitationError.passageUnavailable
         }
         let database = try store()
-        guard try database.notePhase(anchor.noteID) != .retired,
-              let revision = try database.read(.noteRevision, id: anchor.revisionID.uuidString, as: ReaderNoteRevision.self) else {
+        guard try database.notePhase(anchor.noteID) != .retired else { throw ReaderAINoteCitationError.noteDeleted }
+        guard let revision = try database.read(.noteRevision, id: anchor.revisionID.uuidString, as: ReaderNoteRevision.self) else {
             throw ReaderAINoteCitationError.noteUnavailable
         }
         try revision.validate()

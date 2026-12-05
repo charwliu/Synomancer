@@ -3222,9 +3222,11 @@ struct ReaderLibraryTests {
         let recovery = try await iPad.personalNoteShelf()
         precondition(recovery.notes.isEmpty && recovery.trashed.isEmpty && recovery.recoveries.first?.versions == [draft])
         do {
-            _ = try await iPad.citedNote(for: citation)
+            _ = try await iPad.prepareCitedNote(for: citation) {
+                preconditionFailure("A permanently deleted note requested a catalog refresh")
+            }
             preconditionFailure("A citation reopened a permanently deleted note")
-        } catch ReaderAINoteCitationError.noteUnavailable {}
+        } catch ReaderAINoteCitationError.noteDeleted {}
         let staleArchive = try await iPad.previewRestore(ReaderBackupArchive.read(oldArchive.url))
         try await iPad.restoreBackup(staleArchive, replaceConflicts: true)
         let stillRetired = try await iPad.personalNoteShelf()
@@ -3983,7 +3985,8 @@ struct ReaderLibraryTests {
 
     private static func checkHistoricalNoteCitation(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Cited Note Mac"))
-        let peer = ReaderLibrary(root: root.appending(path: "Cited Note iPad"))
+        let peerRoot = root.appending(path: "Cited Note iPad")
+        let peer = ReaderLibrary(root: peerRoot)
         let noteID = UUID()
         let filler = String(repeating: "Unrelated material appears in the opening of the note.\r\n\r\n", count: 230)
         let paragraph = "Confirmed deadline: **Wednesday** 🧾.\r\n"
@@ -4029,17 +4032,32 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("Editing the cited note lost the saved answer's source.")
         }
         precondition(saved.target == target && saved.source == source)
-        func deliver(_ revisions: [ReaderNoteRevision], at cursor: UInt8) async throws {
+        @Sendable func deliver(_ revisions: [ReaderNoteRevision], at cursor: UInt8) async throws {
             let page = try revisions.map { try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString) }
             _ = try await peer.applyCloudCatalogPage(page, account: "cited-notes", checkpoint: Data([cursor]))
         }
         try await deliver([edited], at: 1)
         do {
-            _ = try await peer.citedNote(for: saved.target)
+            _ = try await peer.prepareCitedNote(for: saved.target) { throw CKError(.networkUnavailable) }
             preconditionFailure("A citation silently opened the current note while its saved revision was missing")
         } catch ReaderAINoteCitationError.noteUnavailable {}
-        try await deliver([appended, revision], at: 2)
-        let restored = try await peer.citedNote(for: saved.target)
+        do {
+            _ = try await peer.prepareCitedNote(for: saved.target) { try await deliver([appended], at: 2) }
+            preconditionFailure("A citation accepted a different revision containing the same passage")
+        } catch ReaderAINoteCitationError.noteUnavailable {}
+        let canceled = Task {
+            try await peer.prepareCitedNote(for: saved.target) {
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        do {
+            _ = try await canceled.value
+            preconditionFailure("A canceled catalog pull completed navigation")
+        } catch is CancellationError {}
+        let restored = try await peer.prepareCitedNote(for: saved.target) {
+            try await deliver([revision], at: 3)
+            throw CKError(.networkUnavailable)
+        }
         let current = try await peer.personalNotes().first!.current
         precondition(current.id == edited.id && restored.revision.id == revision.id)
         let rawSpan = restored.sourceRange!
@@ -4047,7 +4065,11 @@ struct ReaderLibraryTests {
         let projection = ReaderMarkdownDocument(restored.revision.markdown)
         let highlight = projection.visibleRange(overlapping: rawSpan)!
         precondition((projection.text as NSString).substring(with: highlight) == "Confirmed deadline: Wednesday 🧾.")
-        print("Historical note citations retrieved late paragraphs and retained exact revision anchors after editing, sync, and clearing chat")
+        let restarted = try await ReaderLibrary(root: peerRoot).prepareCitedNote(for: saved.target) {
+            preconditionFailure("An already verified revision requested a catalog refresh after reopening")
+        }
+        precondition(restarted.revision.id == restored.revision.id && restarted.sourceBytes == restored.sourceBytes)
+        print("Historical note citations refreshed the catalog, rejected a same-text revision, and reopened the exact passage offline")
     }
 
     @MainActor
@@ -4123,13 +4145,23 @@ struct ReaderLibraryTests {
         selected.pdfRevisionID = old.id
         let initial = try [
             remote(selected, kind: .book, id: book.id, version: "selected-old"),
-            remote(old, kind: .pdfRevision, id: old.id, version: "old-edition"),
             remote(current, kind: .pdfRevision, id: current.id, version: "new-edition"),
         ]
         _ = try await peer.applyCloudCatalogPage(initial, account: "citation-download", checkpoint: Data([1]))
-
         do {
-            _ = try await peer.prepareCitedBookEdition(for: reference) { request in
+            _ = try await peer.prepareCitedBookEdition(for: reference, refreshCatalog: {
+                throw CKError(.networkUnavailable)
+            }) { _ in
+                preconditionFailure("A missing revision requested a different file")
+            }
+            preconditionFailure("An unavailable revision was substituted with a catalogued edition")
+        } catch ReaderAINoteCitationError.editionUnavailable {}
+
+        let oldRecord = try remote(old, kind: .pdfRevision, id: old.id, version: "old-edition")
+        do {
+            _ = try await peer.prepareCitedBookEdition(for: reference, refreshCatalog: {
+                _ = try await peer.applyCloudCatalogPage([oldRecord], account: "citation-download", checkpoint: Data([2]))
+            }) { request in
                 guard case .pdf(let revision) = request, revision == old else {
                     preconditionFailure("The offline citation requested a different edition")
                 }
@@ -4146,7 +4178,7 @@ struct ReaderLibraryTests {
                 preconditionFailure("Retry did not download the cited historical revision")
             }
             _ = try await peer.installCloudRevision(archivedFile, for: revision)
-            _ = try await peer.applyCloudCatalogPage([update], account: "citation-download", checkpoint: Data([2]))
+            _ = try await peer.applyCloudCatalogPage([update], account: "citation-download", checkpoint: Data([3]))
         }
         defer { withExtendedLifetime(downloaded.lease) {} }
         precondition(downloaded.edition.content == .pdf(old) && !downloaded.edition.isCurrent)

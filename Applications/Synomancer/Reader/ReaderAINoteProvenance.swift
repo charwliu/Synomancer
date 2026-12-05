@@ -230,7 +230,7 @@ struct ReaderPreparedBookCitation: Sendable {
 }
 
 enum ReaderAINoteCitationError: LocalizedError {
-    case sourceUnavailable, editionUnavailable, fileUnavailable, invalidFile, protectedPDF, passageUnavailable, noteUnavailable
+    case sourceUnavailable, editionUnavailable, fileUnavailable, invalidFile, protectedPDF, passageUnavailable, noteUnavailable, noteDeleted
 
     var errorDescription: String? {
         switch self {
@@ -241,6 +241,7 @@ enum ReaderAINoteCitationError: LocalizedError {
         case .protectedPDF: String(localized: "PDF permissions prevent verifying the cited text.")
         case .passageUnavailable: String(localized: "The original passage could not be verified in this version.")
         case .noteUnavailable: String(localized: "The cited note revision is unavailable. Sync the library and try again.")
+        case .noteDeleted: String(localized: "The cited note was permanently deleted.")
         }
     }
 }

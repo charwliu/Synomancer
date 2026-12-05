@@ -1284,7 +1284,6 @@ private struct ReaderNoteEditor: View {
     @Environment(\.undoManager) private var undoManager
     @State private var noteUndoManager = UndoManager()
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
-    @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationFailure: CitationFailure?
     @State private var openingCitation: CitationTask?
@@ -1609,14 +1608,7 @@ private struct ReaderNoteEditor: View {
                               noteMarkdown: editing.markdown),
                 readNote: { try await editing.savedVersionForAI() },
                 openCitation: { target in
-                    guard let openNotePassage else { return false }
-                    do {
-                        try await openNotePassage(target)
-                        return true
-                    } catch {
-                        if !Task.isCancelled { citationFailure = .init(message: error.localizedDescription) }
-                        return false
-                    }
+                    beginCitationOpening(.source(.init(source: .note(editing.base.noteID), target: target)))
                 },
                 appendToNote: { draft, operation in
                     try await editing.appendAIAnswer(draft, operation: operation)
@@ -1855,8 +1847,9 @@ private struct ReaderNoteEditor: View {
         beginCitationOpening(.source(citation))
     }
 
-    private func beginCitationOpening(_ request: CitationOpening) {
-        guard openingCitation == nil, let openSourceCitation else { return }
+    @discardableResult
+    private func beginCitationOpening(_ request: CitationOpening) -> Bool {
+        guard openingCitation == nil, !Task.isCancelled, let openSourceCitation else { return false }
         let id = UUID()
         let task = Task {
             defer { if openingCitation?.id == id { openingCitation = nil } }
@@ -1875,13 +1868,14 @@ private struct ReaderNoteEditor: View {
                 guard !Task.isCancelled, openingCitation?.id == id else { return }
                 let retry: CitationOpening? = switch error {
                 case ReaderAINoteCitationError.fileUnavailable, ReaderAINoteCitationError.editionUnavailable,
-                     ReaderAINoteCitationError.noteUnavailable: request
+                     ReaderAINoteCitationError.noteUnavailable, ReaderAINoteCitationError.sourceUnavailable: request
                 default: nil
                 }
                 citationFailure = .init(message: error.localizedDescription, retry: retry)
             }
         }
         openingCitation = CitationTask(id: id, task: task)
+        return true
     }
 
     private func cancelCitationOpening() {

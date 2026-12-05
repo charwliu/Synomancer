@@ -354,7 +354,6 @@ struct ReaderLibraryView: View {
         .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { draft in
             excerptToSave = ReaderExcerptSaveRequest(draft: draft, account: cloud.libraryRevision)
         })
-        .environment(\.openReaderNotePassage, ReaderAsyncAction(owner: noteActionOwner, perform: openNotePassage))
         .environment(\.readerControls, controls)
         .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
@@ -1086,7 +1085,9 @@ struct ReaderLibraryView: View {
         guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderAINoteCitationError.sourceUnavailable
         }
-        let prepared = try await snapshotLibrary.prepareCitedBookEdition(for: reference) { [cloud] request in
+        let prepared = try await snapshotLibrary.prepareCitedBookEdition(for: reference, refreshCatalog: { [cloud] in
+            try await cloud.refreshCitationCatalog(account: account)
+        }) { [cloud] request in
             try await cloud.download(request, library: snapshotLibrary, account: account)
         }
         try Task.checkCancellation()
@@ -1119,9 +1120,12 @@ struct ReaderLibraryView: View {
         guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderFailure.cloudAccountChanged
         }
-        let passage = try await snapshotLibrary.citedNote(for: target)
+        let passage = try await snapshotLibrary.prepareCitedNote(for: target) { [cloud] in
+            try await cloud.refreshCitationCatalog(account: account)
+        }
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard selection == .library, filter == .notes else { throw CancellationError() }
         citedNote = passage
     }
 

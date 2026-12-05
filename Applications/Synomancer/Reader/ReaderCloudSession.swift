@@ -38,6 +38,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     private let assets: ReaderCloudAssets
     private let notify: @Sendable (ReaderCloudEvent) async -> Void
     private var engine: CKSyncEngine?
+    private var engineConnection: Task<CKSyncEngine, Error>?
     private var catalogPull: (id: UUID, task: Task<Void, Error>)?
     private var readyToSend: [CKRecord.ID: ReaderPendingChange] = [:]
     // The engine can deliver individual save failures to its delegate during a send.
@@ -182,7 +183,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                 try await library.confirmCloudOriginal(book.generation)
             } catch ReaderFailure.cloudBookGenerationClosed {
                 try check(engine)
-                try await fetchCatalogChanges(using: engine, followingNotification: true)
+                try await fetchCatalogChanges(using: engine, afterInFlightPull: true)
             } catch {
                 try check(engine)
                 if error is CancellationError { throw error }
@@ -202,10 +203,17 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         }
     }
 
-    private func fetchCatalogChanges(using engine: CKSyncEngine, followingNotification: Bool = false) async throws {
+    func refreshCitationCatalog() async throws {
+        try Task.checkCancellation()
+        let engine = try await connect()
+        try await fetchCatalogChanges(using: engine, afterInFlightPull: true)
         try check(engine)
-        if followingNotification, let current = catalogPull {
-            // The in-flight request may already have read the cursor before this notification arrived.
+    }
+
+    private func fetchCatalogChanges(using engine: CKSyncEngine, afterInFlightPull: Bool = false) async throws {
+        try check(engine)
+        if afterInFlightPull, let current = catalogPull {
+            // The in-flight request may have started before the new request or notification.
             try await current.task.value
             try check(engine)
         }
@@ -393,6 +401,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     func stop() async {
         stopped = true
+        engineConnection?.cancel()
         cancelCatalogPull()
         readyToSend = [:]
         if let engine {
@@ -402,7 +411,16 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     }
 
     private func connect() async throws -> CKSyncEngine {
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         if let engine { return engine }
+        if let engineConnection { return try await engineConnection.value }
+        let connection = Task { try await openEngine() }
+        engineConnection = connection
+        defer { engineConnection = nil }
+        return try await connection.value
+    }
+
+    private func openEngine() async throws -> CKSyncEngine {
         try await assets.validateAccount()
         let database = assets.container.privateCloudDatabase
         let ids = [Self.catalogZone, ReaderCloudAssets.zone]
@@ -417,8 +435,9 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
             }
             guard zone.capabilities.contains(.atomic) else { throw ReaderFailure.invalidCloudData }
         }
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
         let serialization = try await library.cloudEngineState(account)
+        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        try Task.checkCancellation()
         let configuration = CKSyncEngine.Configuration(database: database, stateSerialization: serialization, delegate: self)
         let engine = CKSyncEngine(configuration)
         self.engine = engine
@@ -569,7 +588,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
                     || changes.deletions.contains(where: { Self.decodeID($0.recordID) != nil }) {
                     // Commit within the engine's background wake, before returning to the system.
                     do {
-                        try await fetchCatalogChanges(using: syncEngine, followingNotification: true)
+                        try await fetchCatalogChanges(using: syncEngine, afterInFlightPull: true)
                     } catch {
                         guard !stopped, engine === syncEngine, !Task.isCancelled else { return }
                         await notify(.report(error.localizedDescription))

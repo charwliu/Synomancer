@@ -205,6 +205,16 @@ final class ReaderCloudController {
         }
     }
 
+    func refreshCitationCatalog(account: UUID) async throws {
+        guard account == libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard enabled else { return }
+        let token = generation
+        let session = try await sessionForAccount(token)
+        try checkDownload(token, account: account)
+        try await session.refreshCitationCatalog()
+        try checkDownload(token, account: account)
+    }
+
     private func readingFile(_ fileID: DownloadKey.File, account: UUID, local: () async throws -> URL,
                              download: @escaping @MainActor (ReaderCloudSession) async throws -> URL) async throws -> URL {
         let token = generation
