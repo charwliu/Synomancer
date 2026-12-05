@@ -9354,6 +9354,21 @@ struct ReaderLibraryTests {
         let textCopy = try ReaderPDFExportData.representation(of: textDocument)
         checkFormTree(textCopy, expectedWidgets: 1)
         precondition(PDFDocument(data: textCopy)?.page(at: 0)?.annotations.first?.widgetStringValue == "After")
+        let joinedText = PDFDocument(data: textCopy)!
+        let incomingText = try ReaderPDFExportData.isolatingForms(in: PDFDocument(data: textOnly)!, from: joinedText)
+        let textFields = ReaderPDFInsertedFields(document: incomingText, startingAt: 1)
+        _ = try ReaderPDFEditing.apply(.insert(incomingText, after: "text"), document: joinedText, pageIDs: ["text"])
+        let joinedBytes = try withExtendedLifetime(incomingText) {
+            try ReaderPDFExportData.representation(of: joinedText, insertedFields: textFields)
+        }
+        checkFormTree(joinedBytes, expectedWidgets: 2)
+        let joined = PDFDocument(data: joinedBytes)!
+        let observer = joined.page(at: 0)!.annotations[0]
+        let importedObserver = joined.page(at: 1)!.annotations[0]
+        precondition(observer.fieldName == "Observer" && observer.widgetStringValue == "After")
+        precondition(importedObserver.fieldName == "Imported Form Observer" && importedObserver.widgetStringValue == "Before")
+        importedObserver.widgetStringValue = "Changed independently"
+        precondition(observer.widgetStringValue == "After")
         let source = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /P (App.) >>] >> /AcroForm << /Fields [5 0 R 6 0 R] >> >>",
             "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << >> >>",
@@ -9434,6 +9449,59 @@ struct ReaderLibraryTests {
         precondition(reorderedFields.map(\.buttonWidgetStateString) == ["Second", "Accepted", "First"])
         precondition(reorderedFields.map(\.buttonWidgetState) == [.onState, .onState, .offState])
         precondition(reorderedFields.first?.widgetStringValue == "Second")
+        let extracted = PDFDocument(url: revisionURL)!
+        _ = try ReaderPDFEditing.apply(.retain([pages[0]]), document: extracted, pageIDs: pages)
+        let extractedBytes = try ReaderPDFExportData.representation(of: extracted)
+        let extractedForm = PDFDocument(data: extractedBytes)!
+        let extractedButtons = buttons(in: extractedForm)
+        checkFormTree(extractedBytes, expectedWidgets: 2)
+        precondition(extractedButtons.last?.buttonWidgetState == .offState)
+        precondition(extractedButtons.last?.widgetStringValue == "Off",
+                     "Extracting the other page must clear a radio choice whose widget was removed")
+
+        let insertion = try await library.queuePDFEdit(.insert(after: reordered.pages.last!), input: reorderedURL,
+                                                        inserted: original, scope: book.generation,
+                                                        expectedParent: reordered.id, pages: reordered.pages)
+        let merged = try await library.commitPDFEdit(insertion).revision
+        let mergedURL = try await library.file(for: merged)
+        let mergedBytes = try Data(contentsOf: mergedURL)
+        checkFormTree(mergedBytes, expectedWidgets: 6)
+        let mergedForm = PDFDocument(data: mergedBytes)!
+        let mergedFields = buttons(in: mergedForm)
+        let insertedRadio = mergedFields.filter { $0.fieldName == "Imported Form Route" }
+        let residentRadio = mergedFields.filter { $0.fieldName == "Route" }
+        precondition(residentRadio.count == 2 && residentRadio.allSatisfy { $0.widgetStringValue == "Second" })
+        precondition(insertedRadio.count == 2 && insertedRadio.allSatisfy { $0.widgetStringValue == "First" })
+        precondition(residentRadio.map(\.buttonWidgetState) == [.onState, .offState])
+        precondition(insertedRadio.map(\.buttonWidgetState) == [.onState, .offState])
+        let checkboxes = mergedFields.filter { $0.widgetControlType == .checkBoxControl }
+        precondition(checkboxes.map(\.fieldName) == ["Consent", "Imported Form Consent"])
+        precondition(checkboxes.map(\.buttonWidgetState) == [.onState, .offState])
+
+        insertedRadio[0].buttonWidgetState = .offState
+        insertedRadio[1].buttonWidgetState = .onState
+        let editedCopy = try ReaderPDFExportData.representation(of: mergedForm, formSource: mergedURL)
+        checkFormTree(editedCopy, expectedWidgets: 6)
+        let independent = buttons(in: PDFDocument(data: editedCopy)!)
+        precondition(independent.filter { $0.fieldName == "Route" }.map(\.buttonWidgetState) == [.onState, .offState])
+        precondition(independent.filter { $0.fieldName == "Imported Form Route" }.map(\.buttonWidgetState) == [.offState, .onState])
+        precondition(independent.filter { $0.widgetControlType == .checkBoxControl }.map(\.buttonWidgetState) == [.onState, .offState])
+
+        let blank = PDFDocument(data: textOnly)!
+        blank.page(at: 0)!.removeAnnotation(blank.page(at: 0)!.annotations[0])
+        let blankIDs = ReaderPDFAnchor.originalPages(count: 1)
+        let sourceForm = PDFDocument(data: source)!
+        let insertedFields = ReaderPDFInsertedFields(document: sourceForm, startingAt: 1)
+        _ = try ReaderPDFEditing.apply(.insert(sourceForm, after: blankIDs[0]), document: blank, pageIDs: blankIDs)
+        let firstForm = try withExtendedLifetime(sourceForm) {
+            try ReaderPDFExportData.representation(of: blank, insertedFields: insertedFields)
+        }
+        checkFormTree(firstForm, expectedWidgets: 3)
+        let addedFields = buttons(in: PDFDocument(data: firstForm)!)
+        precondition(addedFields.map(\.fieldName) == ["Consent", "Route", "Route"])
+        precondition(addedFields.map(\.buttonWidgetState) == [.offState, .onState, .offState])
+        print("Inserted PDF forms kept independent checkbox and radio groups across reopen and export")
+
         let finalOriginal = try Data(contentsOf: original)
         precondition(finalOriginal == source)
     }
