@@ -50,7 +50,7 @@ protocol ReaderReflowSession: AnyObject {
     var selectedLocation: ReaderLocation? { get }
     var marks: [ReaderTextMark] { get }
     var error: String? { get }
-    var appearanceError: String? { get }
+    var appearanceStore: ReaderWebAppearanceStore { get }
     var positionError: String? { get }
     var speechError: String? { get }
     var markError: String? { get }
@@ -68,7 +68,6 @@ protocol ReaderReflowSession: AnyObject {
     func prepareEbookPreview(_ fraction: Double?)
     func navigate(_ direction: String, _ value: String)
     @discardableResult func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation?
-    func loadAppearance(for bookID: String) async -> ReaderWebAppearance
     func applyAppearance(_ settings: ReaderWebAppearance)
     func resetMagnification()
     func readAloud(selection: String?)
@@ -89,7 +88,6 @@ protocol ReaderReflowSession: AnyObject {
     func aiSummarySource() -> ReaderAIBookSummary.Source?
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool
     func exportNotes(title: String) async throws -> ReaderMarkdownNotes
-    func clearAppearanceError()
     func clearPositionError()
     func clearSpeechError()
     func clearMarkError()

@@ -167,6 +167,10 @@ actor ReaderLibrary {
         try store().webAppearance(for: bookID)
     }
 
+    func webAppearanceDirectory() throws -> URL {
+        try root().standardizedFileURL
+    }
+
     func saveWebAppearance(_ appearance: ReaderWebAppearance, for bookID: String,
                            expectedGeneration: Int = 0) throws {
         try Task.checkCancellation()

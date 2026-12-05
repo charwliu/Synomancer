@@ -326,9 +326,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var appearanceMenu: some View {
-        ReaderWebAppearanceView(appearance: $appearance, fixed: session.fixed,
-                                showsFixedSpreads: session.supportsFixedSpreads,
-                                resetMagnification: session.resetMagnification)
+        let settings = Binding(get: { appearance }, set: { settings in
+            guard session.ready, appearance != settings else { return }
+            appearance = settings
+            session.applyAppearance(settings)
+        })
+        return ReaderWebAppearanceView(appearance: settings, fixed: session.fixed,
+                                       showsFixedSpreads: session.supportsFixedSpreads,
+                                       resetMagnification: session.resetMagnification)
     }
 
     private func toggleSearch() {
@@ -340,8 +345,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         readerAndSidebar
         .environment(\.addEbookSelectionToNote, excerptSelectionAction)
         .task {
-            appearance = await session.loadAppearance(for: book.id)
+            let settings = await session.appearanceStore.load(for: book.generation)
             guard !Task.isCancelled else { return }
+            appearance = settings
             let restored = initialPosition == nil || initialPosition == book.location ? onPositionRestored : nil
             await session.open(file: file, book: book, edition: edition, initialPosition: initialPosition,
                                appearance: appearance, location: onLocation, restored: restored) { url in openURL(url) }
@@ -363,9 +369,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         #if os(macOS)
         .onChange(of: controls?.hidden) { _, _ in showingAppearance = false }
         #endif
-        .onChange(of: appearance) { _, settings in
-            if session.ready { session.applyAppearance(settings) }
-        }
         .onChange(of: jump) { _, value in
             if let target = value?.location { Task { await session.goToAnchor(target, recordsReading: true) } }
         }
@@ -433,10 +436,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         } message: {
             Text(session.markError ?? "")
         }
-        .alert("Reading Preferences", isPresented: Binding(get: { session.appearanceError != nil },
-            set: { if !$0 { session.clearAppearanceError() } })) {
-            Button("OK", role: .cancel) { session.clearAppearanceError() }
-        } message: { Text(session.appearanceError ?? "") }
+        .alert("Reading Preferences", isPresented: Binding(get: { session.appearanceStore.error != nil },
+            set: { if !$0 { session.appearanceStore.error = nil } })) {
+            Button("OK", role: .cancel) { session.appearanceStore.error = nil }
+        } message: { Text(session.appearanceStore.error ?? "") }
         .alert("Reading Position", isPresented: Binding(get: { session.positionError != nil },
             set: { if !$0 { session.clearPositionError() } })) {
             Button("OK", role: .cancel) { session.clearPositionError() }
@@ -813,14 +816,13 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private(set) var error: String?
     private(set) var markError: String?
     private(set) var positionError: String?
-    private(set) var appearanceError: String?
+    let appearanceStore: ReaderWebAppearanceStore
     private(set) var speechError: String?
     private(set) var selectedLocation: ReaderLocation?
     private(set) var marks: [ReaderTextMark] = []
     private var book: ReaderBook?
     private var initialPosition: ReaderLocation?
     private var appearance = ReaderWebAppearance()
-    private var savingAppearance: Task<Void, Never>?
     private var preparingSpeech: Task<Void, Never>?
     #if os(iOS)
     private var pageTurnTask: Task<Void, Never>?
@@ -836,6 +838,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
 
     init(library: ReaderLibrary = .shared, readingLease: ReaderReadingLease? = nil, readOnly: Bool = false) {
         self.library = library
+        self.appearanceStore = ReaderWebAppearanceStore(library: library)
         self.readingLease = readingLease
         self.readOnly = readOnly
     }
@@ -1110,15 +1113,6 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
     #endif
 
-    func loadAppearance(for bookID: String) async -> ReaderWebAppearance {
-        do {
-            return try await library.webAppearance(for: bookID)
-        } catch {
-            if !Task.isCancelled { appearanceError = error.localizedDescription }
-            return .init()
-        }
-    }
-
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book, appearance != settings else { return }
         #if os(iOS)
@@ -1129,21 +1123,11 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             appearance = settings
             invoke("await window.reader.style(options)", ["options": options])
         } catch {
-            appearanceError = error.localizedDescription
+            appearanceStore.error = error.localizedDescription
             return
         }
-        savingAppearance?.cancel()
-        savingAppearance = Task { [weak self, library] in
-            do {
-                try await library.saveWebAppearance(settings, for: book.id,
-                                                    expectedGeneration: book.generation.number)
-            } catch {
-                if !Task.isCancelled { self?.appearanceError = error.localizedDescription }
-            }
-        }
+        appearanceStore.save(settings, for: book.generation)
     }
-
-    func clearAppearanceError() { appearanceError = nil }
 
     func resetMagnification() {
         guard ready, fixed else { return }

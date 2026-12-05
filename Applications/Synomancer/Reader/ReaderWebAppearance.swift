@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 struct ReaderWebAppearance: Codable, Equatable, Sendable {
     enum Theme: String, Codable, Sendable { case light, paper, dark }
@@ -31,5 +32,62 @@ struct ReaderWebAppearance: Codable, Equatable, Sendable {
         letterSpacing = .publication
         margins = .publication
         columns = .automatic
+    }
+}
+
+@MainActor
+@Observable
+final class ReaderWebAppearanceStore {
+    private struct Key: Hashable {
+        let directory: URL
+        let book: ReaderBookGeneration
+    }
+
+    private struct Write {
+        let id: UUID
+        let task: Task<Void, Never>
+    }
+
+    // New tabs and edition switches can open the same SQLite library through different actors.
+    private static var writes: [Key: Write] = [:]
+    private let library: ReaderLibrary
+    @ObservationIgnored private var key: Key?
+    var error: String?
+
+    init(library: ReaderLibrary) {
+        self.library = library
+    }
+
+    func load(for book: ReaderBookGeneration) async -> ReaderWebAppearance {
+        do {
+            let key = Key(directory: try await library.webAppearanceDirectory(), book: book)
+            try Task.checkCancellation()
+            self.key = key
+            while let write = Self.writes[key] {
+                await write.task.value
+                try Task.checkCancellation()
+            }
+            return try await library.webAppearance(for: book.bookID)
+        } catch {
+            if !Task.isCancelled { self.error = error.localizedDescription }
+            return .init()
+        }
+    }
+
+    func save(_ appearance: ReaderWebAppearance, for book: ReaderBookGeneration) {
+        guard let key, key.book == book else { return }
+        let previous = Self.writes[key]?.task
+        let id = UUID()
+        let task = Task { [weak self, library] in
+            await previous?.value
+            guard Self.writes[key]?.id == id else { return }
+            defer { if Self.writes[key]?.id == id { Self.writes[key] = nil } }
+            do {
+                try await library.saveWebAppearance(appearance, for: book.bookID, expectedGeneration: book.number)
+            } catch {
+                if Self.writes[key]?.id == id, self?.key == key { self?.error = error.localizedDescription }
+            }
+        }
+        Self.writes[key] = Write(id: id, task: task)
     }
 }

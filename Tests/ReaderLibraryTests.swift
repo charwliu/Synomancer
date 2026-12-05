@@ -142,7 +142,7 @@ struct ReaderLibraryTests {
         try await checkManualReadingStatusSync(root: temporary.appending(path: "Status Sync"), source: first)
         try await checkConcurrentCollectionMoves(root: temporary.appending(path: "Collection Sync"))
         try await checkOfflineReadingTracksSelectedRevision(in: temporary.appending(path: "Offline Revision Download"))
-        try await checkWebAppearance(library, root: home, first: one, second: two)
+        try await checkWebAppearance(in: temporary.appending(path: "Book Appearance"))
         let original = try Data(contentsOf: first)
         let stored = try await library.file(for: one)
         let managedCopy = try Data(contentsOf: stored)
@@ -1193,24 +1193,49 @@ struct ReaderLibraryTests {
         precondition(chosen.localBooks == [book.id])
     }
 
-    private static func checkWebAppearance(_ library: ReaderLibrary, root: URL,
-                                           first: ReaderBook, second: ReaderBook) async throws {
-        let initial = try await library.webAppearance(for: first.id)
+    @MainActor
+    private static func checkWebAppearance(in root: URL) async throws {
+        let original = try makeSpineSelectionEPUB(in: root)
+        let secondSource = try makeSpineSelectionEPUB(in: root, changed: true)
+        let home = root.appending(path: "Library")
+        let library = ReaderLibrary(root: home)
+        let first = try await library.importBook(from: original)
+        let second = try await library.importBook(from: secondSource)
+        var reader: ReaderWebAppearanceStore? = ReaderWebAppearanceStore(library: library)
+        let otherReader = ReaderWebAppearanceStore(library: ReaderLibrary(root: home))
+        let initial = await reader?.load(for: first.generation)
         precondition(initial == ReaderWebAppearance())
+        _ = await otherReader.load(for: first.generation)
+        let differentLibrary = ReaderLibrary(root: root.appending(path: "Other Library"))
+        let sameBook = try await differentLibrary.importBook(from: original)
+        precondition(sameBook.generation == first.generation)
+        let differentReader = ReaderWebAppearanceStore(library: differentLibrary)
+        _ = await differentReader.load(for: sameBook.generation)
         let pending = try await library.pendingCloudChanges()
         let appearance = ReaderWebAppearance(theme: .dark, flow: .scrolled, font: .serif, textSize: 140,
                                              lineSpacing: .relaxed, letterSpacing: .wide, margins: .narrow,
                                              columns: .single, fixedZoom: .fitWidth)
-        try await library.saveWebAppearance(appearance, for: first.id)
-        let reopened = ReaderLibrary(root: root)
-        let persisted = try await reopened.webAppearance(for: first.id)
-        let other = try await reopened.webAppearance(for: second.id)
-        let updatedPending = try await reopened.pendingCloudChanges()
-        precondition(persisted == appearance && other == initial)
-        precondition(pending == updatedPending)
+        reader?.save(.init(theme: .paper, textSize: 120), for: first.generation)
+        otherReader.save(.init(theme: .paper, textSize: 130), for: first.generation)
+        reader?.save(appearance, for: first.generation)
+        differentReader.save(.init(theme: .paper, textSize: 150), for: sameBook.generation)
+        reader = nil
+
+        let reopenedLibrary = ReaderLibrary(root: home)
+        let reopened = ReaderWebAppearanceStore(library: reopenedLibrary)
+        let persisted = await reopened.load(for: first.generation)
+        let other = try await reopenedLibrary.webAppearance(for: second.id)
+        let different = await ReaderWebAppearanceStore(library: differentLibrary).load(for: sameBook.generation)
+        precondition(persisted == appearance && other == initial && reopened.error == nil)
+        precondition(different == .init(theme: .paper, textSize: 150))
+
         var reset = persisted
         reset.restorePublicationTypography()
         precondition(reset == ReaderWebAppearance(theme: .dark, flow: .scrolled, fixedZoom: .fitWidth))
+        reopened.save(reset, for: first.generation)
+        let restored = await ReaderWebAppearanceStore(library: ReaderLibrary(root: home)).load(for: first.generation)
+        let updatedPending = try await reopenedLibrary.pendingCloudChanges()
+        precondition(restored == reset && pending == updatedPending)
     }
 
     private static func checkReaderTabs(first: ReaderBook, second: ReaderBook) {

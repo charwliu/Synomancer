@@ -90,7 +90,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private(set) var selection: Range<Int>?
     private(set) var rubySearchMatch: ReaderEPUBChapter.RubySearchMatch?
     private(set) var error: String?
-    private(set) var appearanceError: String?
+    let appearanceStore: ReaderWebAppearanceStore
     private(set) var positionError: String?
     private(set) var speechError: String?
     private(set) var markError: String?
@@ -144,7 +144,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var pendingRestoration:
         (address: Address, opening: Bool, search: ReaderEPUBChapter.SearchTarget?, finish: (Bool) -> Void)?
     @ObservationIgnored private var pageExposure: (presentation: UUID, visible: CGRect, tableOffset: CGFloat?)?
-    @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
     @ObservationIgnored private var progressPagination: (id: UUID, configuration: ReaderEPUBLayout.Configuration,
@@ -156,6 +155,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
         self.library = library
+        self.appearanceStore = ReaderWebAppearanceStore(library: library)
         self.readingLease = readingLease
         self.readOnly = readOnly
     }
@@ -325,7 +325,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelNavigation()
         textIndex.stop()
         sessionID = UUID()
-        savingAppearance = nil
         companionTask?.cancel()
         companionTask = nil
         imageProbe?.task.cancel()
@@ -1626,29 +1625,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         selectedLocation = nil
     }
 
-    func loadAppearance(for bookID: String) async -> ReaderWebAppearance {
-        do { return try await library.webAppearance(for: bookID) }
-        catch {
-            if !Task.isCancelled { appearanceError = error.localizedDescription }
-            return .init()
-        }
-    }
-
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book, appearance != settings else { return }
         if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
         zoomFocus = nil
         appearance = settings
         cancelNavigation(preservingRestoration: true)
+        appearanceStore.save(settings, for: book.generation)
         rebuild()
-        savingAppearance?.cancel()
-        savingAppearance = Task { [weak self, library] in
-            do {
-                try await library.saveWebAppearance(settings, for: book.id, expectedGeneration: book.generation.number)
-            } catch {
-                if !Task.isCancelled { self?.appearanceError = error.localizedDescription }
-            }
-        }
     }
 
     func resetMagnification() {
@@ -2047,7 +2031,6 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return ReaderMarkdownNotes(title: title, entries: entries)
     }
 
-    func clearAppearanceError() { appearanceError = nil }
     func clearPositionError() { positionError = nil }
     func clearSpeechError() { speechError = nil }
     func clearMarkError() { markError = nil }
