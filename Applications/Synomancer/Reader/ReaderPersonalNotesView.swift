@@ -1345,7 +1345,7 @@ private struct ReaderNoteEditor: View {
 
     private var actions: some View {
         HStack {
-            if !preview { formatMenu }
+            formatMenu
             Button("Undo", systemImage: "arrow.uturn.backward") { (undoManager ?? noteUndoManager).undo() }
                 .labelStyle(.iconOnly)
                 .disabled(attaching)
@@ -1404,7 +1404,7 @@ private struct ReaderNoteEditor: View {
     }
 
     private func applyFormat(_ format: ReaderMarkdownFormatting, to selection: SourceSelection) {
-        guard !preview, !attaching, selection.source.utf8.elementsEqual(editing.markdown.utf8),
+        guard !attaching, selection.source.utf8.elementsEqual(editing.markdown.utf8),
               let result = format.apply(to: selection.source, selections: selection.ranges) else { return }
         editing.replaceMarkdown(result.source, expecting: selection.source, undoManager: undoManager ?? noteUndoManager)
         sourceSelection = result.selections
@@ -1434,8 +1434,12 @@ private struct ReaderNoteEditor: View {
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text
             blockEdit = BlockEdit(block: block, source: source)
+        }, proseEditing: attaching ? nil : .init(selection: $sourceSelection, undo: undoManager ?? noteUndoManager) { edit in
+            guard !attaching, editing.markdown.utf8.elementsEqual(edit.original.utf8) else { return false }
+            editing.replaceMarkdown(edit.markdown, expecting: edit.original, undoManager: undoManager ?? noteUndoManager)
+            return true
         })
-            .id(searchPassage?.id)
+        .id(searchPassage?.id)
     }
 
     private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {

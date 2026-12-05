@@ -5037,6 +5037,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
+        checkMarkdownProseEditing()
         checkMarkdownSourceSyntax()
         checkMarkdownTasks()
         checkMarkdownFormatting()
@@ -5069,6 +5070,43 @@ struct ReaderLibraryTests {
         precondition(tokens(.code) == ["`$literal$`", #"  let price = "$x$""#, "flowchart TD", "A --> B"])
         precondition(spans.allSatisfy { Range($0.range, in: source) != nil } && Data(source.utf8) == bytes)
         print("Markdown source highlighting preserved UTF-8, CRLF, and code and math boundaries")
+    }
+
+    private static func checkMarkdownProseEditing() {
+        let raw = "# Title\r\n\r\n前文 **bold** 后文\r\n\r\n$E=mc^2$\r\n\r\n```swift\r\n    let value = 1\r\n```"
+        let parsed = ReaderMarkdownDocument(raw)
+        let bold = (parsed.text as NSString).range(of: "bold")
+        let edit = parsed.editingProse(in: bold, replacement: "粗体")!
+        precondition(edit.markdown.utf8.elementsEqual(raw.replacingOccurrences(of: "bold", with: "粗体").utf8))
+        let active = ReaderMarkdownDocument(edit.markdown).revealingProse(at: edit.caret)
+        precondition(active.text.contains("前文 **粗体** 后文"))
+        precondition(active.text.hasPrefix("Title\n"))
+        precondition(active.hasRenderedMath)
+        let native = active.displayCaret(for: edit.caret)!
+        precondition(active.sourceSelection(for: NSRange(location: native, length: 0))?.location == edit.caret)
+        let punctuation = active.editingProse(in: NSRange(location: native, length: 0), replacement: "🙂")!
+        precondition(punctuation.markdown.contains("**粗体🙂**"))
+        let atom = (active.text as NSString).range(of: "\u{FFFC}")
+        precondition(active.editingProse(in: atom, replacement: "overwritten") == nil)
+        let fenced = (active.text as NSString).range(of: "let value")
+        precondition(active.editingProse(in: fenced, replacement: "let changed") == nil)
+
+        var document = ReaderMarkdownDocument("")
+        var caret = 0
+        for character in ["#", " ", "标", "题", " ", "\n", "\n", "-", " ", "要", "点"] {
+            let rendered = document.displayCaret(for: caret)!
+            let edit = document.editingProse(in: NSRange(location: rendered, length: 0), replacement: character)!
+            caret = edit.caret
+            document = ReaderMarkdownDocument(edit.markdown).revealingProse(at: caret)
+            precondition(document.displayCaret(for: caret) != nil)
+        }
+        precondition(document.source == "# 标题 \n\n- 要点")
+        precondition(document.text == "标题\n- 要点")
+        let joined = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 1, length: 1), replacement: "")!
+        precondition(joined.markdown == "甲乙")
+        let newLine = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 0, length: 0), replacement: "丙\n")!
+        precondition(newLine.markdown.utf8.elementsEqual("丙\r\n甲\r\n\r\n乙".utf8))
+        print("Live Markdown prose edits preserved inline syntax, CRLF, CJK, caret positions, formulas and fenced blocks")
     }
 
     private static func checkMarkdownBlockEditing() {
