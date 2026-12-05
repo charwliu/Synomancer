@@ -26,6 +26,7 @@ struct ReaderPageEdgeControls: View {
     var rightToLeft = false
     var canGoToPrevious = true
     var canGoToNext = true
+    var trailingInset: CGFloat = 0
     let turnRight: (Bool) -> Void
 
     var body: some View {
@@ -35,6 +36,7 @@ struct ReaderPageEdgeControls: View {
             arrow(onRight: true)
         }
         .padding(.horizontal, Self.edgePadding)
+        .padding(.trailing, trailingInset)
         .frame(maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
     }
@@ -62,10 +64,11 @@ struct ReaderPageEdgeControls: View {
     }
 
     #if os(macOS)
-    static func contains(_ point: CGPoint, in bounds: CGRect) -> Bool {
+    static func contains(_ point: CGPoint, in bounds: CGRect, trailingInset: CGFloat = 0) -> Bool {
         let radius = buttonSize / 2
         let inset = edgePadding + radius
-        let horizontalDistance = min(abs(point.x - bounds.minX - inset), abs(point.x - bounds.maxX + inset))
+        let horizontalDistance = min(abs(point.x - bounds.minX - inset),
+                                     abs(point.x - bounds.maxX + inset + trailingInset))
         return hypot(horizontalDistance, point.y - bounds.midY) <= radius
     }
     #endif
@@ -254,5 +257,70 @@ struct ReaderTrackpadPageInput: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.stop() }
+}
+#endif
+
+#if os(macOS)
+struct ReaderPositionDragInput: NSViewRepresentable {
+    let vertical: Bool
+    let begin: (CGFloat) -> Void
+    let update: (CGFloat) -> Void
+    let finish: (CGFloat) -> Void
+    let cancel: () -> Void
+    let seek: (Double) -> Void
+    let step: (Bool) -> Void
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.input = self
+    }
+
+    final class Surface: NSView {
+        var input: ReaderPositionDragInput?
+        private var dragging = false
+
+        override var acceptsFirstResponder: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
+            dragging = true
+            input?.begin(trackPosition(event))
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            if dragging { input?.update(trackPosition(event)) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard dragging else { return }
+            dragging = false
+            input?.finish(trackPosition(event))
+        }
+
+        private func trackPosition(_ event: NSEvent) -> CGFloat {
+            let point = convert(event.locationInWindow, from: nil)
+            return input?.vertical == true ? bounds.maxY - point.y : point.x
+        }
+
+        override func cancelOperation(_ sender: Any?) {
+            guard dragging else { return }
+            dragging = false
+            input?.cancel()
+        }
+
+        override func keyDown(with event: NSEvent) {
+            guard let input, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
+            else { super.keyDown(with: event); return }
+            switch event.keyCode {
+            case 53 where dragging: cancelOperation(nil)
+            case 115: input.seek(0)
+            case 119: input.seek(1)
+            case 123 where !input.vertical, 124 where !input.vertical: input.step(event.keyCode == 124)
+            case 125 where input.vertical, 126 where input.vertical: input.step(event.keyCode == 125)
+            default: super.keyDown(with: event)
+            }
+        }
+    }
 }
 #endif

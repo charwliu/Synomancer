@@ -85,8 +85,10 @@ struct ReaderPDFJumpHistory {
 
 #if os(macOS)
 private typealias ReaderPDFOCRHighlightHost = NSView
+private typealias ReaderPDFNativeScrollView = NSScrollView
 #else
 private typealias ReaderPDFOCRHighlightHost = UIView
+private typealias ReaderPDFNativeScrollView = UIScrollView
 #endif
 
 @MainActor
@@ -172,6 +174,13 @@ final class ReaderPDFNavigationView: PDFView {
     private var isAppNavigation = false
     private var pendingRestore: (() -> Void)?
     private var restoreScheduled = false
+    private var positionScrollChanged: (() -> Void)?
+    private var positionUpdateScheduled = false
+    private weak var positionScrollView: ReaderPDFNativeScrollView?
+    private var nativeVerticalIndicator = false
+    #if os(iOS)
+    private var positionScrollObservations: [NSKeyValueObservation] = []
+    #endif
     private var ocrCitation: [ReaderAIPDFCitation.ResolvedOCRPage] = []
     private struct OCRDrag {
         let id = UUID()
@@ -918,8 +927,113 @@ final class ReaderPDFNavigationView: PDFView {
         openExternalLink?(url)
     }
 
+    func observePositionScroll(_ changed: (() -> Void)?) {
+        positionScrollChanged = changed
+        bindPositionScroll()
+    }
+
+    private func bindPositionScroll() {
+        let next = positionScrollChanged == nil ? nil : scrollView
+        if positionScrollView !== next {
+            #if os(macOS)
+            if let previous = positionScrollView {
+                NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: previous.contentView)
+                previous.hasVerticalScroller = nativeVerticalIndicator
+            }
+            #else
+            positionScrollObservations.removeAll()
+            positionScrollView?.showsVerticalScrollIndicator = nativeVerticalIndicator
+            #endif
+            positionScrollView = next
+            if let next {
+                #if os(macOS)
+                nativeVerticalIndicator = next.hasVerticalScroller
+                next.hasVerticalScroller = false
+                next.contentView.postsBoundsChangedNotifications = true
+                NotificationCenter.default.addObserver(self, selector: #selector(positionBoundsChanged),
+                                                       name: NSView.boundsDidChangeNotification, object: next.contentView)
+                #else
+                nativeVerticalIndicator = next.showsVerticalScrollIndicator
+                next.showsVerticalScrollIndicator = false
+                positionScrollObservations = [
+                    next.observe(\.contentOffset) { [weak self] _, _ in self?.positionScrollChangedFromUIKit() },
+                    next.observe(\.contentSize) { [weak self] _, _ in self?.positionScrollChangedFromUIKit() }
+                ]
+                #endif
+            }
+        }
+        schedulePositionUpdate()
+    }
+
+    #if os(macOS)
+    @objc private func positionBoundsChanged() { schedulePositionUpdate() }
+    #else
+    private nonisolated func positionScrollChangedFromUIKit() {
+        if Thread.isMainThread { MainActor.assumeIsolated { schedulePositionUpdate() } }
+        else { Task { @MainActor [weak self] in self?.schedulePositionUpdate() } }
+    }
+    #endif
+
+    private func schedulePositionUpdate() {
+        guard positionScrollChanged != nil, !positionUpdateScheduled else { return }
+        positionUpdateScheduled = true
+        Task { [weak self] in
+            guard let self else { return }
+            positionUpdateScheduled = false
+            positionScrollChanged?()
+        }
+    }
+
+    var positionScrollMetrics: ReaderPDFScrollMetrics? {
+        guard displayMode.readerIsContinuous, let scrollView else { return nil }
+        let axis = positionScrollAxis(in: scrollView)
+        guard axis.hasTravel else { return nil }
+        #if os(macOS)
+        let offset = scrollView.contentView.bounds.minY
+        #else
+        let offset = scrollView.contentOffset.y
+        #endif
+        return .init(fraction: axis.position(from: offset), visibleFraction: axis.visibleFraction)
+    }
+
+    func scrollToPositionFraction(_ fraction: Double) {
+        guard displayMode.readerIsContinuous, let scrollView,
+              let y = positionScrollAxis(in: scrollView).offset(at: fraction) else { return }
+        #if os(macOS)
+        let clip = scrollView.contentView
+        guard abs(clip.bounds.minY - y) > 0.25 else { return }
+        let target = CGPoint(x: clip.bounds.minX, y: y)
+        clip.scroll(to: target)
+        scrollView.reflectScrolledClipView(clip)
+        #else
+        guard abs(scrollView.contentOffset.y - y) > 0.25 else { return }
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: y), animated: false)
+        #endif
+        schedulePositionUpdate()
+    }
+
+    private func positionScrollAxis(in scrollView: ReaderPDFNativeScrollView) -> ReaderPDFScrollAxis {
+        #if os(macOS)
+        let clip = scrollView.contentView
+        let bounds = clip.bounds
+        let document = clip.documentRect
+        var low = bounds
+        var high = bounds
+        low.origin.y = document.minY
+        high.origin.y = max(document.minY, document.maxY - bounds.height)
+        let lower = clip.constrainBoundsRect(low).minY
+        let upper = clip.constrainBoundsRect(high).minY
+        return .init(start: clip.isFlipped ? lower : upper, end: clip.isFlipped ? upper : lower, viewport: bounds.height)
+        #else
+        let inset = scrollView.adjustedContentInset
+        let viewport = scrollView.bounds.height
+        return .init(start: -inset.top, end: max(-inset.top, scrollView.contentSize.height - viewport + inset.bottom),
+                     viewport: viewport)
+        #endif
+    }
+
     func scrollPosition(fingerprint: String) -> ReaderPDFJumpHistory.Viewport.ScrollPosition? {
-        guard displayMode == .singlePageContinuous || displayMode == .twoUpContinuous, let scrollView else { return nil }
+        guard displayMode.readerIsContinuous, let scrollView else { return nil }
         #if os(macOS)
         let viewport = scrollView.contentView.bounds
         let offset = viewport.origin
@@ -948,6 +1062,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layout() {
         super.layout()
+        bindPositionScroll()
         updateOCRCitation()
         scheduleRestoreIfLaidOut()
         requestFitUpdate()
@@ -957,6 +1072,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        bindPositionScroll()
         updateOCRCitation()
         scheduleRestoreIfLaidOut()
         requestFitUpdate()

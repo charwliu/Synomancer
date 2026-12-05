@@ -63,10 +63,11 @@ struct ReaderEbookProgressBar: View {
                 .contentShape(Rectangle())
                 #if os(macOS)
                 .overlay {
-                    ReaderEbookProgressInput(begin: { cancelled = false; draft = fraction(at: $0, width: width) },
-                                             update: { if !cancelled { draft = fraction(at: $0, width: width) } },
-                                             finish: { completeDrag(at: $0, width: width) },
-                                             cancel: cancel, seek: seek, step: step, rightToLeft: rightToLeft)
+                    ReaderPositionDragInput(vertical: false,
+                                            begin: { cancelled = false; draft = fraction(at: $0, width: width) },
+                                            update: { if !cancelled { draft = fraction(at: $0, width: width) } },
+                                            finish: { completeDrag(at: $0, width: width) },
+                                            cancel: cancel, seek: seek, step: { step($0 != rightToLeft) })
                 }
                 #else
                 .gesture(drag(width: width))
@@ -187,62 +188,3 @@ struct ReaderEbookProgressBar: View {
         draft = nil
     }
 }
-
-#if os(macOS)
-private struct ReaderEbookProgressInput: NSViewRepresentable {
-    let begin: (CGFloat) -> Void
-    let update: (CGFloat) -> Void
-    let finish: (CGFloat) -> Void
-    let cancel: () -> Void
-    let seek: (Double) -> Void
-    let step: (Bool) -> Void
-    let rightToLeft: Bool
-
-    func makeNSView(context: Context) -> Surface { Surface() }
-
-    func updateNSView(_ view: Surface, context: Context) {
-        view.input = self
-    }
-
-    final class Surface: NSView {
-        var input: ReaderEbookProgressInput?
-        private var dragging = false
-
-        override var acceptsFirstResponder: Bool { true }
-
-        override func mouseDown(with event: NSEvent) {
-            if window?.firstResponder !== self { window?.makeFirstResponder(self) }
-            dragging = true
-            input?.begin(convert(event.locationInWindow, from: nil).x)
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            if dragging { input?.update(convert(event.locationInWindow, from: nil).x) }
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            guard dragging else { return }
-            dragging = false
-            input?.finish(convert(event.locationInWindow, from: nil).x)
-        }
-
-        override func cancelOperation(_ sender: Any?) {
-            guard dragging else { return }
-            dragging = false
-            input?.cancel()
-        }
-
-        override func keyDown(with event: NSEvent) {
-            guard let input, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
-            else { super.keyDown(with: event); return }
-            switch event.keyCode {
-            case 53 where dragging: cancelOperation(nil)
-            case 115: input.seek(0)
-            case 119: input.seek(1)
-            case 123, 124: input.step((event.keyCode == 124) != input.rightToLeft)
-            default: super.keyDown(with: event)
-            }
-        }
-    }
-}
-#endif

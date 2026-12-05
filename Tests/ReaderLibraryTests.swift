@@ -1722,6 +1722,15 @@ struct ReaderLibraryTests {
             view.autoScales = true
         }
         precondition(view.autoScales && view.scaleFactor.isFinite && view.scaleFactor > 0)
+        view.applyReaderPageLayout(.singlePageContinuous)
+        view.layoutDocumentView()
+        view.observePositionScroll {}
+        precondition(view.positionScrollMetrics?.visibleFraction ?? 1 < 1)
+        view.scrollToPositionFraction(1)
+        precondition(abs((view.positionScrollMetrics?.fraction ?? 0) - 1) < 0.01)
+        view.scrollToPositionFraction(0)
+        precondition(abs(view.positionScrollMetrics?.fraction ?? 1) < 0.01)
+        view.observePositionScroll(nil)
         guard let didClickLink = view.delegate?.pdfViewWillClick(onLink:with:) else {
             preconditionFailure("The PDF view must handle URL link clicks")
         }
@@ -1759,6 +1768,26 @@ struct ReaderLibraryTests {
         let wideSpread = CGSize(width: 1_600, height: 400)
         precondition(ReaderPDFFitMode.page.factor(current: 2, row: wideSpread, viewport: viewport) == 1)
         precondition(ReaderPDFFitMode.width.factor(current: 1, row: .zero, viewport: viewport) == nil)
+
+        let single = ReaderPDFPageStops(pageCount: 7, spread: false, cover: false)
+        precondition(single.pages(at: 0.5) == 3...3 && single.pages(at: 1) == 6...6)
+        let double = ReaderPDFPageStops(pageCount: 7, spread: true, cover: false)
+        precondition(double.count == 4 && double.pages(containing: 3) == 2...3 && double.pages(at: 1) == 6...6)
+        precondition(double.nextPage(from: 3, forward: true) == 4 && double.nextPage(from: 6, forward: true) == nil)
+        let book = ReaderPDFPageStops(pageCount: 8, spread: true, cover: true)
+        precondition(book.pages(at: 0) == 0...0 && book.pages(containing: 4) == 3...4)
+        precondition(book.pages(at: book.fraction(for: 4)) == 3...4 && book.pages(at: 1) == 7...7)
+        precondition(book.pages(at: .nan) == nil)
+        let oriented = ReaderPDFScrollAxis(start: 1000, end: 0, viewport: 250)
+        precondition(oriented.visibleFraction == 0.2 && oriented.position(from: 250) == 0.75)
+        precondition(oriented.offset(at: 0.25) == 750 && oriented.position(from: 1050) == 0)
+        let inset = ReaderPDFScrollAxis(start: -12, end: 888, viewport: 300)
+        precondition(inset.offset(at: 0.5) == 438 && inset.position(from: 888) == 1)
+        precondition(ReaderPDFScrollAxis(start: 0, end: 0, viewport: 300).offset(at: 1) == nil)
+        let track = ReaderPDFPositionTrack(height: 400, visibleFraction: 0.25)
+        let grab = track.grab(at: 164, fraction: 0.5)
+        precondition(track.thumb == 100 && grab == 14 && track.fraction(at: 164, grabOffset: grab) == 0.5)
+        precondition(track.fraction(at: 550, grabOffset: grab) == 1 && track.grab(at: 20, fraction: 0.5) == 50)
 
         let labels: [String?] = ["cover", "1", "iv", "1", nil]
         precondition(ReaderPDFPageLookup.resolve(" iv ", labels: labels) == .page(2))

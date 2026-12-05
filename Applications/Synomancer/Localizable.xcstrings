@@ -2884,6 +2884,22 @@
     "Pause" : {
 
     },
+    "PDF position" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 阅读位置"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "PDF 閱讀位置"
+          }
+        }
+      }
+    },
     "PDF" : {
 
     },

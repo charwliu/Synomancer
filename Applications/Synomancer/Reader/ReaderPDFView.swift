@@ -36,6 +36,12 @@ struct ReaderPDFView: View {
     #endif
     @State private var document: PDFDocument?
     @State private var pageIndex = 0
+    @State private var positionScrollMetrics: ReaderPDFScrollMetrics?
+    #if os(macOS)
+    @State private var positionBadgeSize = CGSize.zero
+    @State private var viewportWidth: CGFloat = 0
+    @State private var hoveringPositionEdge = false
+    #endif
     @State private var password = ""
     @State private var locked = false
     @State private var invalidPassword = false
@@ -167,7 +173,7 @@ struct ReaderPDFView: View {
         var actions = ReaderCommandActions(owner: commandOwner,
                                            exportTitle: exportOriginalOnly ? "Export Original PDF" : "Export PDF Copy")
         actions.find = showSearch
-        actions.goToPage = { showingPageJump = true }
+        actions.goToPage = openPageJump
         if jumpHistory.canGoBack { actions.back = { goThroughHistory(back: true) } }
         if jumpHistory.canGoForward { actions.forward = { goThroughHistory(back: false) } }
         if canAnnotate && selectedText && !writingMarks { actions.highlight = { addMark(.highlight) } }
@@ -423,7 +429,8 @@ struct ReaderPDFView: View {
                     .overlay {
                         if showsPageEdgeControls {
                             ReaderPageEdgeControls(canGoToPrevious: canTurnPage(false),
-                                                   canGoToNext: canTurnPage(true)) { right in
+                                                   canGoToNext: canTurnPage(true),
+                                                   trailingInset: positionRailInset) { right in
                                 #if os(macOS)
                                 pane?.activate()
                                 #endif
@@ -431,9 +438,146 @@ struct ReaderPDFView: View {
                             }
                         }
                     }
-
+                    .overlay(alignment: .trailing) {
+                        if showsPageEdgeControls, let document {
+                            positionRail(for: document)
+                        }
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if showsPageEdgeControls, let document, document.pageCount > 0 {
+                            positionBadge(for: document)
+                        }
+                    }
+                    .onAppear {
+                        let metrics = $positionScrollMetrics
+                        pdfView.observePositionScroll { [weak pdfView] in metrics.wrappedValue = pdfView?.positionScrollMetrics }
+                    }
+                    .onDisappear { pdfView.observePositionScroll(nil) }
+                    #if os(macOS)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active(let location): hoveringPositionEdge = location.x >= viewportWidth - ReaderPDFPositionRail.width
+                        case .ended: hoveringPositionEdge = false
+                        }
+                    }
+                    #endif
             }
         }
+    }
+
+    private var positionRailInset: CGFloat {
+        guard let document, !locked else { return 0 }
+        let available = mode.readerIsContinuous
+            ? positionScrollMetrics != nil : pageStops(for: document).count > 1
+        return available ? ReaderPDFPositionRail.width : 0
+    }
+
+    private var positionRailVisible: Bool {
+        #if os(macOS)
+        return controls?.hidden != true || hoveringPositionEdge
+        #else
+        return controls?.hidden != true
+        #endif
+    }
+
+    private func pageStops(for document: PDFDocument) -> ReaderPDFPageStops {
+        .init(pageCount: document.pageCount, spread: !mode.readerIsContinuous && mode.readerShowsSpread,
+              cover: pdfView.displaysAsBook)
+    }
+
+    @ViewBuilder
+    private func positionRail(for document: PDFDocument) -> some View {
+        let stops = pageStops(for: document)
+        let scroll = mode.readerIsContinuous ? positionScrollMetrics : nil
+        if positionRailInset > 0 {
+            ReaderPDFPositionRail(fraction: scroll?.fraction ?? stops.fraction(for: pageIndex),
+                                  visibleFraction: scroll?.visibleFraction,
+                                  pageLabel: { fraction in
+                                      let range = fraction.flatMap { stops.pages(at: $0) } ?? stops.pages(containing: pageIndex)
+                                      return positionDescription(range, in: document)
+                                  },
+                                  seek: { seekPositionRail($0, stops: stops) },
+                                  step: { forward in
+                                      if let page = stops.nextPage(from: pageIndex, forward: forward) {
+                                          activatePositionPane()
+                                          go(to: page)
+                                      }
+                                  },
+                                  visible: positionRailVisible)
+                .padding(.top, ReaderPDFPositionRail.topInset)
+                .padding(.bottom, ReaderPDFPositionRail.bottomInset)
+                .id(PositionRailIdentity(fingerprint: documentFingerprint, mode: mode))
+        }
+    }
+
+    private struct PositionRailIdentity: Hashable {
+        let fingerprint: String
+        let mode: PDFDisplayMode
+    }
+
+    private func seekPositionRail(_ fraction: Double, stops: ReaderPDFPageStops) {
+        if mode.readerIsContinuous {
+            activatePositionPane()
+            navigationInput.lastAction = .now
+            pdfView.clearOCRSelection()
+            pdfView.clearOCRCitation()
+            pdfView.scrollToPositionFraction(fraction)
+            storeCurrentPage()
+        } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
+            activatePositionPane()
+            go(to: target.lowerBound)
+        }
+    }
+
+    private func positionBadge(for document: PDFDocument) -> some View {
+        let range = pageStops(for: document).pages(containing: pageIndex)
+        let description = positionDescription(range, in: document)
+        return Button(action: openPageJump) {
+            Group {
+                if let range, range.lowerBound < range.upperBound {
+                    Text("\(range.lowerBound + 1)–\(range.upperBound + 1) / \(document.pageCount)")
+                } else {
+                    Text("\(pageIndex + 1) / \(document.pageCount)")
+                }
+            }
+            .font(.caption.monospacedDigit())
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .background(.regularMaterial, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help(description)
+        .accessibilityLabel("Go to page")
+        .accessibilityValue(description)
+        .accessibilityIdentifier("ReaderPDFPagePosition")
+        #if os(macOS)
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { positionBadgeSize = $0 }
+        #endif
+        .padding(8)
+    }
+
+    private func positionDescription(_ range: ClosedRange<Int>?, in document: PDFDocument) -> Text {
+        guard let range else { return Text("Page \(pageIndex + 1) of \(document.pageCount)") }
+        if range.lowerBound < range.upperBound {
+            return Text("Pages \(range.lowerBound + 1)–\(range.upperBound + 1) of \(document.pageCount)")
+        }
+        let number = range.lowerBound + 1
+        if let label = document.page(at: range.lowerBound)?.label, label != String(number) {
+            return Text("Page label \(label), page \(number) of \(document.pageCount)")
+        }
+        return Text("Page \(number) of \(document.pageCount)")
+    }
+
+    private func activatePositionPane() {
+        #if os(macOS)
+        pane?.activate()
+        #endif
+    }
+
+    private func openPageJump() {
+        activatePositionPane()
+        showingPageJump = true
     }
 
     private var canUsePageArrows: Bool {
@@ -518,7 +662,10 @@ struct ReaderPDFView: View {
                                      highlightRecognizedWord: highlightWord,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false, toggleControls: toggleControls,
-                                     pane: pane, showsPageEdgeControls: showsPageEdgeControls, turnWithArrow: keyboardTurn) {
+                                     pane: pane, showsPageEdgeControls: showsPageEdgeControls,
+                                     positionBadgeSize: positionBadgeSize, positionRailInset: positionRailInset,
+                                     showsPositionRail: positionRailVisible,
+                                     turnWithArrow: keyboardTurn) {
             navigationInput.lastAction = .now
         }
         #else
@@ -905,17 +1052,6 @@ struct ReaderPDFView: View {
             case .export:
                 exportMenu
             }
-            let pageLabel = document.page(at: pageIndex)?.label ?? String(pageIndex + 1)
-            Button {
-                showingPageJump = true
-            } label: {
-                Text("\(pageLabel) / \(document.pageCount)")
-                    .monospacedDigit()
-            }
-            .accessibilityLabel("Go to page")
-            .accessibilityValue(pageLabel == String(pageIndex + 1)
-                ? Text("Page \(pageIndex + 1) of \(document.pageCount)")
-                : Text("Page label \(pageLabel), page \(pageIndex + 1) of \(document.pageCount)"))
         }
     }
 
@@ -1558,7 +1694,8 @@ struct ReaderPDFView: View {
         let userMomentum = false
         #endif
         let userNavigation = !restoring && changed && (navigationInput.isRecent || userMomentum)
-        onLocation(location, index + 1 == document.pageCount, userNavigation)
+        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+        onLocation(location, lastVisible + 1 == document.pageCount, userNavigation)
     }
 
     private func search() {
@@ -2537,6 +2674,9 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let toggleControls: (() -> Void)?
     let pane: ReaderPDFPaneContext?
     let showsPageEdgeControls: Bool
+    let positionBadgeSize: CGSize
+    let positionRailInset: CGFloat
+    let showsPositionRail: Bool
     let turnWithArrow: ((Bool) -> Void)?
     let didNavigate: () -> Void
 
@@ -2548,6 +2688,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         var toggleControls: (() -> Void)?
         var turnWithArrow: ((Bool) -> Void)?
         private var showsPageEdgeControls = false
+        private var positionBadgeSize = CGSize.zero
+        private var positionRailInset: CGFloat = 0
+        private var showsPositionRail = false
+        private var positionMouseDown = false
         private var monitor: Any?
         private var clickOrigin: CGPoint?
         private var clickTime: TimeInterval?
@@ -2555,13 +2699,17 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var ocrMouseDown: (point: CGPoint, anchor: ReaderPDFOCRSelection.Endpoint)?
 
         func update(view: ReaderPDFNavigationView, pane: ReaderPDFPaneContext?, didNavigate: @escaping () -> Void,
-                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool, turnWithArrow: ((Bool) -> Void)?) {
+                    toggleControls: (() -> Void)?, showsPageEdgeControls: Bool, positionBadgeSize: CGSize,
+                    positionRailInset: CGFloat, showsPositionRail: Bool, turnWithArrow: ((Bool) -> Void)?) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
             self.toggleControls = toggleControls
             self.turnWithArrow = turnWithArrow
             self.showsPageEdgeControls = showsPageEdgeControls
+            self.positionBadgeSize = positionBadgeSize
+            self.positionRailInset = positionRailInset
+            self.showsPositionRail = showsPositionRail
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords {
                 stop()
             } else if monitor == nil {
@@ -2593,7 +2741,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                   let window = view.window, event.window === window, !view.isHiddenOrHasHiddenAncestor else { return nil }
             let point = view.convert(event.locationInWindow, from: nil)
             guard view.bounds.contains(point),
-                  !showsPageEdgeControls || !ReaderPageEdgeControls.contains(point, in: view.bounds),
+                  !showsPageEdgeControls || !ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset),
+                  !isPositionControl(at: point, in: view),
                   let parent = view.superview, let hit = view.hitTest(parent.convert(event.locationInWindow, from: nil)),
                   !(hit is NSTextView), !(hit is NSControl), !(hit is NSScroller) else { return nil }
             return point
@@ -2660,6 +2809,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             pendingToggle = nil
             clickOrigin = nil
             clickTime = nil
+            positionMouseDown = false
             if let monitor {
                 NSEvent.removeMonitor(monitor)
                 self.monitor = nil
@@ -2668,8 +2818,18 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
 
         private func canToggleReadingControls(at point: CGPoint, in view: PDFView) -> Bool {
             // The window monitor also sees clicks on the SwiftUI buttons over this PDFView.
-            if showsPageEdgeControls && ReaderPageEdgeControls.contains(point, in: view.bounds) { return false }
-            return view.canToggleReadingControls(at: point)
+            if showsPageEdgeControls && ReaderPageEdgeControls.contains(point, in: view.bounds, trailingInset: positionRailInset) { return false }
+            return !isPositionControl(at: point, in: view) && view.canToggleReadingControls(at: point)
+        }
+
+        private func isPositionControl(at point: CGPoint, in view: PDFView) -> Bool {
+            guard showsPageEdgeControls, view.document?.isLocked == false else { return false }
+            let right = view.bounds.maxX - point.x
+            let bottom = view.isFlipped ? view.bounds.maxY - point.y : point.y - view.bounds.minY
+            let top = view.bounds.height - bottom
+            let badge = (8...(8 + positionBadgeSize.width)).contains(right) && (8...(8 + positionBadgeSize.height)).contains(bottom)
+            return badge || (showsPositionRail && positionRailInset > 0 && right <= positionRailInset
+                && top >= ReaderPDFPositionRail.topInset && bottom >= ReaderPDFPositionRail.bottomInset)
         }
 
         private func receive(_ event: NSEvent) {
@@ -2683,6 +2843,11 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 didNavigate?()
                 return
             }
+            if positionMouseDown && event.type == .leftMouseDragged { return }
+            if event.type == .leftMouseUp && positionMouseDown {
+                positionMouseDown = false
+                return
+            }
             let point = view.convert(event.locationInWindow, from: nil)
             guard view.bounds.contains(point) else {
                 if event.type == .leftMouseUp { clickOrigin = nil; clickTime = nil }
@@ -2691,6 +2856,12 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             switch event.type {
             case .leftMouseDown:
                 pendingToggle?.cancel()
+                positionMouseDown = isPositionControl(at: point, in: view)
+                if positionMouseDown {
+                    clickOrigin = nil
+                    clickTime = nil
+                    return
+                }
                 let plainClick = event.clickCount == 1 && event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty
                 let clearsWord = plainClick && (view.selectedOCRText != nil || view.isSelectingOCR)
                 if plainClick { view.clearOCRSelection() }
@@ -2741,6 +2912,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         view.selectsReaderWords = selectsReaderWords
         context.coordinator.update(view: view, pane: pane, didNavigate: didNavigate,
                                    toggleControls: toggleControls, showsPageEdgeControls: showsPageEdgeControls,
+                                   positionBadgeSize: positionBadgeSize, positionRailInset: positionRailInset,
+                                   showsPositionRail: showsPositionRail,
                                    turnWithArrow: turnWithArrow)
     }
 

@@ -34,3 +34,104 @@ extension PDFView {
         if let page { go(to: page) }
     }
 }
+
+extension PDFDisplayMode {
+    var readerIsContinuous: Bool { self == .singlePageContinuous || self == .twoUpContinuous }
+    var readerShowsSpread: Bool { self == .twoUp || self == .twoUpContinuous }
+}
+
+struct ReaderPDFPageStops {
+    let pageCount: Int
+    let spread: Bool
+    let cover: Bool
+
+    private var firstRowCount: Int { spread && !cover ? 2 : 1 }
+    private var rowSize: Int { spread ? 2 : 1 }
+
+    var count: Int {
+        guard pageCount > 0 else { return 0 }
+        return 1 + (max(0, pageCount - firstRowCount) + rowSize - 1) / rowSize
+    }
+
+    func pages(containing page: Int) -> ClosedRange<Int>? {
+        guard (0..<pageCount).contains(page) else { return nil }
+        return pages(atStop: stop(for: page))
+    }
+
+    func fraction(for page: Int) -> Double {
+        Double(stop(for: page)) / Double(max(1, count - 1))
+    }
+
+    func pages(at fraction: Double) -> ClosedRange<Int>? {
+        guard count > 0, fraction.isFinite else { return nil }
+        let index = Int((min(1, max(0, fraction)) * Double(count - 1)).rounded())
+        return pages(atStop: index)
+    }
+
+    func nextPage(from page: Int, forward: Bool) -> Int? {
+        let target = stop(for: page) + (forward ? 1 : -1)
+        guard (0..<count).contains(target) else { return nil }
+        return pages(atStop: target).lowerBound
+    }
+
+    private func stop(for page: Int) -> Int {
+        page < firstRowCount ? 0 : 1 + (page - firstRowCount) / rowSize
+    }
+
+    private func pages(atStop stop: Int) -> ClosedRange<Int> {
+        let first = stop == 0 ? 0 : firstRowCount + (stop - 1) * rowSize
+        let size = stop == 0 ? firstRowCount : rowSize
+        return first...min(first + size - 1, pageCount - 1)
+    }
+}
+
+struct ReaderPDFScrollAxis {
+    let start: CGFloat
+    let end: CGFloat
+    let viewport: CGFloat
+
+    var hasTravel: Bool { start.isFinite && end.isFinite && abs(end - start) > 0.5 }
+    var visibleFraction: Double {
+        guard hasTravel, viewport.isFinite, viewport > 0 else { return 1 }
+        return Double(viewport / (viewport + abs(end - start)))
+    }
+
+    func position(from offset: CGFloat) -> Double {
+        guard hasTravel, offset.isFinite else { return 0 }
+        return min(1, max(0, Double((offset - start) / (end - start))))
+    }
+
+    func offset(at position: Double) -> CGFloat? {
+        guard hasTravel, position.isFinite else { return nil }
+        return start + (end - start) * CGFloat(min(1, max(0, position)))
+    }
+}
+
+struct ReaderPDFScrollMetrics: Equatable {
+    let fraction: Double
+    let visibleFraction: Double
+}
+
+struct ReaderPDFPositionTrack {
+    let height: CGFloat
+    let thumb: CGFloat
+
+    init(height: CGFloat, visibleFraction: Double?) {
+        self.height = max(0, height)
+        thumb = min(self.height, max(28, self.height * CGFloat(visibleFraction ?? 0)))
+    }
+
+    func top(at fraction: Double) -> CGFloat {
+        (height - thumb) * CGFloat(min(1, max(0, fraction)))
+    }
+
+    func grab(at y: CGFloat, fraction: Double) -> CGFloat {
+        let offset = y - top(at: fraction)
+        return (0...thumb).contains(offset) ? offset : thumb / 2
+    }
+
+    func fraction(at y: CGFloat, grabOffset: CGFloat) -> Double {
+        guard height > thumb else { return 0 }
+        return Double(min(1, max(0, (y - grabOffset) / (height - thumb))))
+    }
+}
