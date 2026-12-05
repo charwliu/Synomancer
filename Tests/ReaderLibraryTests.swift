@@ -5739,6 +5739,7 @@ struct ReaderLibraryTests {
         try checkMarkdownNoteLinks()
         checkMarkdownProseEditing()
         checkMarkdownModeTransfer()
+        checkNoteSourceReturn()
         checkMarkdownTableEditing()
         checkMarkdownSourceSyntax()
         await checkMarkdownFencedCodeSyntax()
@@ -5855,6 +5856,33 @@ struct ReaderLibraryTests {
         precondition(rendered.sourceSelectionForModeSwitch(formulaDisplay) == formula)
         precondition(rendered.source.utf8.elementsEqual(source.utf8))
         print("Markdown mode transfer retained duplicate-heading, reflow, code, and formula anchors in the unchanged source")
+    }
+
+    private static func checkNoteSourceReturn() {
+        let start = "# 海岸笔记\r\n\r\n第一处 同文 🙂。\r\n\r\n"
+        let citedLine = "🧭 第二处 同文 🙂。\r\n"
+        let source = start + citedLine + "\r\n末段。"
+        let selected = (source as NSString).range(of: "同文 🙂", options: .backwards)
+        let caret = NSRange(location: NSMaxRange(selected), length: 0)
+        let note = ReaderNoteReturnPosition(noteID: UUID(), preview: true, source: source, selection: [selected, caret],
+                                            anchor: .init(offset: start.utf16.count, lineFraction: 0.375))
+
+        let same = note.restore(in: source)
+        precondition(same.selection == [selected, caret])
+        precondition(same.viewport?.anchor.offset == start.utf16.count && same.viewport?.anchor.lineFraction == 0.375)
+        precondition(same.viewport?.source == Data(source.utf8))
+
+        let prefix = "同步插入 🌊\r\n\r\n"
+        let changed = prefix + source
+        let moved = note.restore(in: changed)
+        let movedRange = (changed as NSString).range(of: "同文 🙂", options: .backwards)
+        precondition(moved.selection == [movedRange, NSRange(location: NSMaxRange(movedRange), length: 0)])
+        precondition(moved.viewport?.anchor.offset == start.utf16.count + prefix.utf16.count)
+        precondition(moved.viewport?.anchor.lineFraction == 0.375 && moved.viewport?.source == Data(changed.utf8))
+
+        let replaced = note.restore(in: source.replacingOccurrences(of: citedLine, with: "删去了旧引文。\r\n"))
+        precondition(replaced.selection.isEmpty && replaced.viewport == nil)
+        print("Returning to a note retained the source caret and viewport and rejected a replaced line")
     }
 
     private static func checkMarkdownNoteLinks() throws {

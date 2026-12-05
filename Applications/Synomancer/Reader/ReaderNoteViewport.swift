@@ -7,6 +7,45 @@ import UIKit
 typealias ReaderNoteNativeTextView = UITextView
 #endif
 
+struct ReaderNoteReturnPosition: Identifiable {
+    let id = UUID()
+    let noteID: UUID
+    let preview: Bool
+    let source: String
+    let selection: [NSRange]
+    let anchor: ReaderNoteViewport.Anchor?
+
+    func restore(in markdown: String) -> (selection: [NSRange], viewport: ReaderNoteViewport.Restoration?) {
+        let current = Data(markdown.utf8)
+        let previous = Data(source.utf8)
+        let edit = previous == current ? nil : ReaderNoteByteEdit(original: previous, edited: current)
+        func relocate(_ range: NSRange) -> NSRange? {
+            guard Range(range, in: source) != nil else { return nil }
+            guard let edit else { return range }
+            let original = source as NSString
+            guard original.length > 0 else { return nil }
+            // Keep the line as context so an edited or ambiguously repeated passage cannot move the caret.
+            let context = original.lineRange(for: range)
+            guard context.length > 0, let span = Range(context, in: source) else { return nil }
+            let utf8 = source.utf8
+            let lower = utf8.distance(from: utf8.startIndex, to: span.lowerBound)
+            let upper = utf8.distance(from: utf8.startIndex, to: span.upperBound)
+            guard let relocated = edit.relocated(lower..<upper) else { return nil }
+            let start = markdown.utf8.index(markdown.utf8.startIndex, offsetBy: relocated.lowerBound)
+            guard let position = String.Index(start, within: markdown) else { return nil }
+            let location = position.utf16Offset(in: markdown) + range.location - context.location
+            let result = NSRange(location: location, length: range.length)
+            return Range(result, in: markdown) == nil ? nil : result
+        }
+        let viewport = anchor.flatMap { anchor in
+            relocate(NSRange(location: anchor.offset, length: 0)).map {
+                ReaderNoteViewport.Restoration(source: current, anchor: anchor.at($0.location))
+            }
+        }
+        return (selection.compactMap(relocate), viewport)
+    }
+}
+
 @MainActor
 final class ReaderNoteViewport {
     struct Anchor {
@@ -29,6 +68,13 @@ final class ReaderNoteViewport {
     private var scheduled = false
 
     func didRestore(_ request: Restoration) -> Bool { restored == request.id }
+
+    func currentAnchor(in source: Data, pending: Restoration?) -> Anchor? {
+        // A view being mounted may still owe the position captured by the preceding mode.
+        if let pending, pending.source == source, !didRestore(pending) { return pending.anchor }
+        guard let snapshot = capture?(), snapshot.source == source else { return nil }
+        return snapshot.anchor
+    }
 
     /// Returns true while this mode change owns the next scroll adjustment.
     @discardableResult

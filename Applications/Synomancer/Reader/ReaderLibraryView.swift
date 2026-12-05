@@ -231,6 +231,10 @@ struct ReaderLibraryView: View {
         get { tabState }
         nonmutating set {
             let previous = selection
+            if previous == .library, newValue.selection != .library, filter == .notes,
+               snapshotRevision == cloud.libraryRevision {
+                noteDrafts.captureOpenNote()
+            }
             guard previous != .library, previous != newValue.selection else {
                 tabState = newValue
                 return
