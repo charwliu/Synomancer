@@ -30,10 +30,11 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
 
 struct ReaderSidebarToggle: View {
     @Binding var section: ReaderSidebarSection?
+    var defaultSection: ReaderSidebarSection = .contents
 
     var body: some View {
         Button("Reader Sidebar", systemImage: "sidebar.trailing") {
-            section = section == nil ? .contents : nil
+            section = section == nil ? defaultSection : nil
         }
         .accessibilityValue(section?.title ?? String(localized: "Hidden"))
         .help(section == nil ? "Show Reader Sidebar" : "Hide Reader Sidebar")
@@ -232,22 +233,55 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 @MainActor
 struct ReaderBookmarkPanel {
     let bookmarks: [ReaderBookmark]
-    let select: (ReaderBookmark) -> Void
-    let remove: (ReaderBookmark) -> Void
+    var select: ((ReaderBookmark) -> Void)?
+    var remove: ((ReaderBookmark) -> Void)?
 
     @ViewBuilder
-    func content(afterSelection: @escaping () -> Void) -> some View {
+    func content(afterSelection: @escaping () -> Void = {}, interactive: Bool = true) -> some View {
         if bookmarks.isEmpty {
             ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
         } else {
             List(bookmarks.sorted { $0.createdAt > $1.createdAt }) { bookmark in
-                Button(bookmark.title) {
-                    select(bookmark)
-                    afterSelection()
+                if interactive, let select {
+                    Button(bookmark.title) {
+                        select(bookmark)
+                        afterSelection()
+                    }
+                    .contextMenu {
+                        if let remove {
+                            Button("Remove Bookmark", role: .destructive) { remove(bookmark) }
+                        }
+                    }
+                } else {
+                    Text(bookmark.title)
                 }
-                .contextMenu {
-                    Button("Remove Bookmark", role: .destructive) { remove(bookmark) }
-                }
+            }
+        }
+    }
+}
+
+struct ReaderBookMarkLabel: View {
+    let mark: ReaderTextMark
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(mark.location.quote ?? String(localized: "Highlighted Text")).lineLimit(3)
+            if !mark.note.isEmpty {
+                Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(3)
+            }
+        }
+    }
+}
+
+struct ReaderBookHighlightsPreview: View {
+    let marks: [ReaderTextMark]
+
+    var body: some View {
+        if marks.isEmpty {
+            ContentUnavailableView("No Highlights or Notes", systemImage: "highlighter")
+        } else {
+            List(marks.sorted { $0.createdAt > $1.createdAt }) { mark in
+                ReaderBookMarkLabel(mark: mark)
             }
         }
     }

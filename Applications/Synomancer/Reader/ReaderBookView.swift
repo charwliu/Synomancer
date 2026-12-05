@@ -17,6 +17,9 @@ struct ReaderBookView: View {
     @State private var book: ReaderBook?
     @State private var edition: ReaderDerivedEPUB?
     @State private var file: URL?
+    @State private var catalogPreview: ReaderLibrary.ReadingPreview?
+    @State private var catalogUpdate = UUID()
+    @State private var reflowSidebar: ReaderSidebarSection?
     @State private var bookmarks: [ReaderBookmark] = []
     @State private var lastPosition: ReaderLocation?
     @State private var positionBasis = ReaderPositionBasis()
@@ -36,8 +39,7 @@ struct ReaderBookView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if (book == nil || file == nil), let tabBar { tabBar }
-            if let book, let file {
+            if loadedRevision == cloud.libraryRevision, let book, let file {
                 if book.format == .pdf {
                     ReaderPDFView(
                         file: file, book: book, jump: jump, library: library,
@@ -58,18 +60,11 @@ struct ReaderBookView: View {
                         }
                     }.id(editionID ?? book.generation.key)
                 }
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Could Not Open Book", systemImage: "book.closed")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { Task { await load() } }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loadedRevision == cloud.libraryRevision, let catalogPreview {
+                catalogReader(catalogPreview)
             } else {
-                ProgressView("Opening Book")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let tabBar { tabBar }
+                openingBook
             }
         }
         .environment(\.readerBookToolbar, bookToolbar)
@@ -86,7 +81,7 @@ struct ReaderBookView: View {
         }
         .onDisappear { closeReader() }
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
-            if loadedRevision == nil, error != nil {
+            if file == nil, error != nil {
                 Task { await load() }
                 return
             }
@@ -94,6 +89,10 @@ struct ReaderBookView: View {
             let expected = cloud.libraryRevision
             let request = loadID
             Task {
+                if file == nil {
+                    await refreshCatalogPreview(account: expected, request: request)
+                    return
+                }
                 do {
                     let state = try await library.readingState(for: bookID)
                     guard expected == cloud.libraryRevision, request == loadID else { return }
@@ -115,8 +114,51 @@ struct ReaderBookView: View {
         }
     }
 
+    private var openingBook: some View {
+        Group {
+            if let error {
+                ContentUnavailableView {
+                    Label("Could Not Open Book", systemImage: "book.closed")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try Again") { Task { await load() } }
+                }
+            } else {
+                ProgressView("Opening Book")
+            }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func catalogReader(_ preview: ReaderLibrary.ReadingPreview) -> some View {
+        ReaderSidebarLayout(section: $reflowSidebar, sections: [.bookmarks, .annotations]) {
+            openingBook
+        } panel: { section, _ in
+            VStack(spacing: 0) {
+                if section == .annotations {
+                    ReaderBookHighlightsPreview(marks: preview.marks)
+                } else {
+                    ReaderBookmarkPanel(bookmarks: preview.bookmarks).content()
+                }
+                Text("Open the book to go to a saved location.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(10)
+            }
+        } tools: {
+            ReaderSidebarToggle(section: $reflowSidebar, defaultSection: .bookmarks)
+        }
+    }
+
     private func reflow<Session: ReaderReflowSession>(file: URL, book: ReaderBook, editionID: String?, session: Session) -> some View {
-        ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
+        let previewMarks: [ReaderTextMark]
+        if let catalogPreview, catalogPreview.book.generation == book.generation {
+            previewMarks = catalogPreview.marks
+        } else {
+            previewMarks = []
+        }
+        return ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
+                             sidebarSection: $reflowSidebar, previewMarks: previewMarks,
                              initialPosition: initialLocation, onLocation: { location, end, read in
             guard self.book?.generation == book.generation, self.edition?.id == editionID else { return }
             updateLocation(location, end, read)
@@ -188,7 +230,16 @@ struct ReaderBookView: View {
     private func load(keepingEdition: Bool = false) async {
         let expected = cloud.libraryRevision
         let keepOpen = keepingEdition && loadedRevision == expected && book?.format == .azw3
-        if !keepOpen { closeReader() }
+        if !keepOpen {
+            let retryingSameBook = loadedRevision == expected && file == nil
+            let previousSidebar = reflowSidebar
+            let previousPreview = catalogPreview
+            closeReader()
+            if retryingSameBook {
+                reflowSidebar = previousSidebar
+                catalogPreview = previousPreview
+            }
+        }
         let request = UUID()
         loadID = request
         error = nil
@@ -204,6 +255,13 @@ struct ReaderBookView: View {
             await positionWriter.flush(bookID: bookID)
             guard isCurrentLoad() else { return }
             let resolvedLibrary = try await ReaderLibrary.shared.currentLibrary()
+            guard isCurrentLoad() else { return }
+            library = resolvedLibrary
+            loadedRevision = expected
+            if !keepOpen {
+                await refreshCatalogPreview(account: expected, request: request)
+                guard isCurrentLoad() else { return }
+            }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
@@ -218,8 +276,6 @@ struct ReaderBookView: View {
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
             }
-            library = resolvedLibrary
-            loadedRevision = expected
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file
@@ -232,11 +288,27 @@ struct ReaderBookView: View {
         }
     }
 
+    private func refreshCatalogPreview(account: UUID, request: UUID) async {
+        guard loadID == request, loadedRevision == account, cloud.libraryRevision == account, file == nil else { return }
+        let update = UUID()
+        catalogUpdate = update
+        do {
+            let preview = try await library.readingPreview(for: bookID)
+            guard !Task.isCancelled, catalogUpdate == update, loadID == request,
+                  cloud.libraryRevision == account, file == nil else { return }
+            catalogPreview = preview
+        } catch {
+            // Opening the publication reports failures from the same catalog.
+        }
+    }
+
     private func closeReader() {
         loadID = UUID()
         book = nil
         file = nil
         edition = nil
+        catalogPreview = nil
+        reflowSidebar = nil
         loadedRevision = nil
         readingLease = nil
         nativeReflow = false

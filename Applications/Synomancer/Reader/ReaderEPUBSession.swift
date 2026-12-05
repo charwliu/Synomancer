@@ -85,6 +85,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private(set) var fixed = false
     private(set) var ready = false
     private(set) var marks: [ReaderTextMark] = []
+    private(set) var hasLoadedMarks = false
     private(set) var highlights: [ReaderEPUBLayout.Highlight] = []
     private(set) var selectedLocation: ReaderLocation?
     private(set) var selection: Range<Int>?
@@ -357,6 +358,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         spreadPlansCache = nil
         highlights.removeAll()
         marks.removeAll()
+        hasLoadedMarks = false
         verifiedSpineMarks.removeAll()
         clearSelection()
     }
@@ -1747,8 +1749,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let ticket = UUID()
         markReloadID = ticket
         do {
-            let updated = try await library.textMarks(for: book.id).sorted { $0.id < $1.id }
-            guard id == sessionID, ticket == markReloadID, marks != updated else { return }
+            let updated = try await library.textMarks(for: book.generation).sorted { $0.id < $1.id }
+            guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
+            guard marks != updated else {
+                hasLoadedMarks = true
+                return
+            }
             var verified: [String: VerifiedSpineMark] = [:]
             for mark in updated where mark.location.epubRangeEnd != nil {
                 if let cached = verifiedSpineMarks[mark.id], cached.location == mark.location { verified[mark.id] = cached }
@@ -1760,6 +1766,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             marks = updated
             verifiedSpineMarks = verified
+            hasLoadedMarks = true
             updateHighlights()
         } catch {
             if id == sessionID { markError = error.localizedDescription }

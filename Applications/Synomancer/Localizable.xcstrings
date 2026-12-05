@@ -2857,6 +2857,22 @@
     "Open Settings" : {
 
     },
+    "Open the book to go to a saved location." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开书籍后即可跳转到已保存的位置。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "開啟書籍後即可跳至已儲存的位置。"
+          }
+        }
+      }
+    },
     "OpenAI" : {
 
     },

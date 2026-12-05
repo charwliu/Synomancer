@@ -49,6 +49,7 @@ protocol ReaderReflowSession: AnyObject {
     var textIndex: ReaderSearchSession { get }
     var selectedLocation: ReaderLocation? { get }
     var marks: [ReaderTextMark] { get }
+    var hasLoadedMarks: Bool { get }
     var error: String? { get }
     var appearanceStore: ReaderWebAppearanceStore { get }
     var positionError: String? { get }

@@ -11125,10 +11125,21 @@ struct ReaderLibraryTests {
         let latest = try position(in: 1)
         let originalPosition = try await origin.savePosition(first, for: book.id, reachedEnd: false)
         precondition(originalPosition?.location == first)
+        let existingBookmark = ReaderBookmark(bookID: book.id, location: first, title: "Visible before downloading")
+        try await origin.addBookmark(existingBookmark)
+        let firstChapter = try publication.chapter(at: 0)
+        let highlight = ReaderEPUBAnchor.location(in: firstChapter, range: 4..<12, revision: book.id,
+                                                   spineID: publication.spine[0].resource.id,
+                                                   sectionCount: publication.spine.count)!
+        var note = ReaderTextMark(bookID: book.id, location: highlight, color: .green, note: "Catalog note")
+        try await origin.saveTextMark(note)
         let initial = try await origin.pendingCloudChanges()
         _ = try await origin.savePosition(latest, for: book.id, reachedEnd: false, from: .init(current: originalPosition))
         let bookmark = ReaderBookmark(bookID: book.id, location: latest, title: "Arrived during rendering probe")
         try await origin.addBookmark(bookmark)
+        note.note = "Edited while downloading"
+        try await origin.saveTextMark(note)
+        let updatedNote = note
         let incoming = try await origin.pendingCloudChanges().map {
             ReaderRemoteRecord(change: $0, systemFields: Data([2]))
         }
@@ -11136,8 +11147,21 @@ struct ReaderLibraryTests {
         let peer = ReaderLibrary(root: root.appending(path: "Receiver"))
         _ = try await peer.applyCloudCatalogPage(initial.map { .init(change: $0, systemFields: Data([1])) },
                                                 account: "opening", checkpoint: Data([1]))
+        guard let preview = try await peer.readingPreview(for: book.id) else {
+            preconditionFailure("Cloud-only records could not be previewed")
+        }
+        precondition(preview.book.generation == book.generation && preview.bookmarks == [existingBookmark])
+        precondition(preview.marks.count == 1 && preview.marks.first?.id == note.id
+                     && preview.marks.first?.note == "Catalog note")
+        do {
+            _ = try await peer.file(for: preview.book)
+            preconditionFailure("Preview unexpectedly downloaded the book")
+        } catch ReaderFailure.missingBook {}
+
         let prepared = try await peer.prepareReading(book.id) { target, edition in
             precondition(target.location == first && edition == nil)
+            let whileWaiting = try await peer.readingPreview(for: target.id)
+            precondition(whileWaiting?.bookmarks == [existingBookmark] && whileWaiting?.marks == preview.marks)
             return try await peer.installCloudFile(file, for: target)
         } supportsNativeReflow: { downloaded, format in
             precondition(format == .epub && downloaded != file)
@@ -11148,7 +11172,10 @@ struct ReaderLibraryTests {
             }
             return true
         }
-        precondition(prepared.book.primaryPosition?.location == latest && prepared.bookmarks == [bookmark])
+        precondition(prepared.book.primaryPosition?.location == latest && Set(prepared.bookmarks.map(\.id))
+                     == [existingBookmark.id, bookmark.id])
+        let afterOpening = try await peer.readingPreview(for: book.id)
+        precondition(afterOpening?.marks == [updatedNote])
         precondition(prepared.edition == nil && prepared.nativeReflow)
         let receivedPublication = try ReaderEPUBPackage(file: prepared.file)
         let receivedChapter = try receivedPublication.chapter(at: 1)
@@ -11164,6 +11191,29 @@ struct ReaderLibraryTests {
             }
             preconditionFailure("A book removed during preparation was opened")
         } catch ReaderFailure.missingBook {}
+        let removedPreview = try await peer.readingPreview(for: book.id)
+        precondition(removedPreview == nil)
+
+        for format in [ReaderFormat.azw3, .mobi] {
+            let id = SHA256.hash(data: Data(format.rawValue.utf8)).map { String(format: "%02x", $0) }.joined()
+            let cloudBook = ReaderBook(id: id, format: format, bytes: 1024, addedAt: .now, title: "Cloud Kindle", author: "")
+            let kindleAnchor = ReaderLocation(selector: "kindle:pos:fid:0000:off:0000", quote: "Catalog Kindle text")
+            let cloudBookmark = ReaderBookmark(bookID: id, location: kindleAnchor, title: "Kindle bookmark")
+            let cloudMark = ReaderTextMark(bookID: id, location: kindleAnchor, color: .blue, note: "Kindle note")
+            let other = ReaderLibrary(root: root.appending(path: format.rawValue))
+            let records = try [
+                remote(cloudBook, kind: .book, id: id, version: "catalog-book"),
+                remote(cloudBookmark, kind: .bookmark, id: cloudBookmark.id, version: "catalog-bookmark"),
+                remote(cloudMark, kind: .textMark, id: cloudMark.id, version: "catalog-note"),
+            ]
+            _ = try await other.applyCloudCatalogPage(records, account: "kindle-preview", checkpoint: Data([1]))
+            let kindlePreview = try await other.readingPreview(for: id)
+            precondition(kindlePreview?.book.format == format && kindlePreview?.bookmarks == [cloudBookmark]
+                         && kindlePreview?.marks == [cloudMark])
+            let snapshot = try await other.snapshot()
+            precondition(snapshot.localBooks.isEmpty)
+        }
+        print("Cloud-only EPUB, AZW3 and MOBI exposed scoped bookmarks and notes without opening the original")
         print("Reader opening used the latest CloudKit catalog position and bookmark after probing the downloaded EPUB")
         if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
             let kindleURL = try kindleFixture(file, converter: converter)

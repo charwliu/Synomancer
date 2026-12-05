@@ -16,9 +16,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     let resumeRequest: ReaderPositionRequest?
     let onPositionRestored: (() -> Void)?
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
+    let previewMarks: [ReaderTextMark]
     @State private var session: Session
     @ObservedObject private var speech = SpeechSynthesizer.shared
-    @State private var sidebarSection: ReaderSidebarSection?
+    @Binding var sidebarSection: ReaderSidebarSection?
     @State private var query = ""
     @State private var appearance = ReaderWebAppearance()
     @State private var showingAppearance = false
@@ -51,6 +52,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     #endif
 
     init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: Session, edition: ReaderDerivedEPUB? = nil,
+         sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
          onLocation: @escaping (ReaderLocation, Bool, Bool) -> Void, bookmarkPanel: ReaderBookmarkPanel? = nil,
          resumeRequest: ReaderPositionRequest? = nil,
@@ -65,6 +67,8 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         self.resumeRequest = resumeRequest
         self.onPositionRestored = onPositionRestored
         self.onResume = onResume
+        self.previewMarks = previewMarks
+        _sidebarSection = sidebarSection
         _session = State(initialValue: session)
     }
 
@@ -114,7 +118,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         } panel: { section, didNavigate in
             switch section {
             case .contents: contents(didNavigate: didNavigate)
-            case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate)
+            case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate, interactive: session.ready)
             case .annotations: notes(didNavigate: didNavigate)
             case .search: searchPanel(didNavigate: didNavigate)
             case .ai: aiPanel
@@ -611,19 +615,16 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private func notes(didNavigate: @escaping () -> Void) -> some View {
         Group {
-            if session.marks.isEmpty {
+            if !session.hasLoadedMarks {
+                ReaderBookHighlightsPreview(marks: previewMarks)
+            } else if session.marks.isEmpty {
                 ContentUnavailableView("No Highlights or Notes", systemImage: "highlighter")
             } else {
                 List(session.marks.sorted { $0.createdAt > $1.createdAt }) { mark in
                     Button {
                         Task { if await session.goToAnchor(mark.location, recordsReading: true) != nil { didNavigate() } }
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(mark.location.quote ?? String(localized: "Highlighted Text")).lineLimit(3)
-                            if !mark.note.isEmpty {
-                                Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                            }
-                        }
+                        ReaderBookMarkLabel(mark: mark)
                     }
                     .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
                     .contextMenu {
@@ -820,6 +821,8 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private(set) var speechError: String?
     private(set) var selectedLocation: ReaderLocation?
     private(set) var marks: [ReaderTextMark] = []
+    private(set) var hasLoadedMarks = false
+    private var markReloadID = UUID()
     private var book: ReaderBook?
     private var initialPosition: ReaderLocation?
     private var appearance = ReaderWebAppearance()
@@ -928,6 +931,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         canGoBack = false
         canGoForward = false
         marks = []
+        hasLoadedMarks = false
         selectedLocation = nil
         progressStarts = []
         progressTitles = []
@@ -1270,15 +1274,21 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     func reloadMarks() async {
-        guard ready, let book else { return }
+        guard ready, let book, let browser else { return }
+        let ticket = UUID()
+        markReloadID = ticket
         do {
-            let updated = try await library.textMarks(for: book.id).sorted { $0.id < $1.id }
-            guard ready, updated != marks else { return }
+            let updated = try await library.textMarks(for: book.generation).sorted { $0.id < $1.id }
+            guard self.browser === browser, ready, ticket == markReloadID, !Task.isCancelled else { return }
+            hasLoadedMarks = true
+            guard updated != marks else { return }
             marks = updated
             let data = try JSONEncoder().encode(updated)
             let json = try JSONSerialization.jsonObject(with: data)
             invoke("await window.reader.setMarks(marks)", ["marks": json])
-        } catch { markError = error.localizedDescription }
+        } catch {
+            if self.browser === browser, ticket == markReloadID { markError = error.localizedDescription }
+        }
     }
 
     private func updateTextMarks(_ action: @escaping @MainActor () async throws -> Void) {

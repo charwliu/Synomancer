@@ -279,6 +279,18 @@ actor ReaderLibrary {
         return (book, bookmarks)
     }
 
+    struct ReadingPreview: Sendable {
+        let book: ReaderBook
+        let bookmarks: [ReaderBookmark]
+        let marks: [ReaderTextMark]
+    }
+
+    func readingPreview(for bookID: String) throws -> ReadingPreview? {
+        guard let state = try readingState(for: bookID), state.book.format != .pdf else { return nil }
+        let marks = try textMarks(for: state.book.generation, database: store())
+        return ReadingPreview(book: state.book, bookmarks: state.bookmarks, marks: marks)
+    }
+
     struct PreparedReading: Sendable {
         let book: ReaderBook
         let bookmarks: [ReaderBookmark]
@@ -1992,8 +2004,16 @@ actor ReaderLibrary {
     func textMarks(for bookID: String) throws -> [ReaderTextMark] {
         let database = try store()
         guard let book = try database.read(.book, id: bookID, as: ReaderBook.self) else { return [] }
+        return try textMarks(for: book.generation, database: database)
+    }
+
+    func textMarks(for scope: ReaderBookGeneration) throws -> [ReaderTextMark] {
+        try textMarks(for: scope, database: store())
+    }
+
+    private func textMarks(for scope: ReaderBookGeneration, database: ReaderDatabase) throws -> [ReaderTextMark] {
         return try database.read(.textMark, as: ReaderTextMark.self).filter {
-            $0.bookID == bookID && ($0.libraryGeneration ?? 0) == book.generation.number
+            $0.bookID == scope.bookID && ($0.libraryGeneration ?? 0) == scope.number
         }
     }
 
