@@ -73,6 +73,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private var watchdog: Task<Void, Never>?
     private var lastActivity = Date()
     private var generationTask: Task<Void, Never>?
+    private var voiceRefresh: Task<Void, Never>?
     private var requestID: UUID?
     private var utteranceID: ObjectIdentifier?
     private var completion: (() -> Void)?
@@ -128,7 +129,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
         fetchVoices()
     }
 
-    func getVoiceIdentifier() -> String? {
+    private func getVoiceIdentifier() -> String? {
         let selected = preferences.string(forKey: "voiceIdentifier")
         return voices.first(where: { $0.identifier == selected })?.identifier ?? voices.first?.identifier
     }
@@ -219,6 +220,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
                 }
             }
         } else {
+            if voices.isEmpty { await voiceRefresh?.value }
+            guard requestID == request else { return }
+            if Task.isCancelled { finish(); return }
             guard let identifier = getVoiceIdentifier() else {
                 errorMessage = "No system voice is available."
                 finish()
@@ -534,7 +538,17 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     }
 
     func fetchVoices() {
-        let fetched = AVSpeechSynthesisVoice.speechVoices().sorted { $0.quality.rawValue > $1.quality.rawValue }
-        if !voices.elementsEqual(fetched, by: { $0.identifier == $1.identifier }) { voices = fetched }
+        guard voiceRefresh == nil else { return }
+        voiceRefresh = Task { [weak self] in
+            let fetched = await Self.loadSystemVoices()
+            guard let self else { return }
+            if !voices.elementsEqual(fetched, by: { $0.identifier == $1.identifier }) { voices = fetched }
+            voiceRefresh = nil
+        }
+    }
+
+    @concurrent
+    private static func loadSystemVoices() async -> [AVSpeechSynthesisVoice] {
+        AVSpeechSynthesisVoice.speechVoices().sorted { $0.quality.rawValue > $1.quality.rawValue }
     }
 }
