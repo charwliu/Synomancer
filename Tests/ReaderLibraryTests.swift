@@ -130,6 +130,7 @@ struct ReaderLibraryTests {
         try await checkWikiLinkCompletion(in: temporary)
         try await checkNoteLinks(in: temporary)
         try await checkNoteGraph(in: temporary)
+        try await checkNoteLinkPreviews(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3921,6 +3922,66 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkNoteLinkPreviews(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Note Link Previews"))
+        func note(_ title: String, _ text: String, secret: Bool = false) async throws -> ReaderNoteRevision {
+            try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: title,
+                                               source: Data(text.utf8), privateNote: secret)
+        }
+        let metadata = "---\r\npath: Research/Harbor.md\r\n---\r\n\r\n"
+        let first = "## 靠岸 🐚\r\n同名标题的第一节。\r\n\r\n第一个段落。\r\n\r\n### 海风\r\n\r\n保留子标题。\r\n\r\n"
+        let second = "## 靠岸 🐚\r\n同名标题的第二节。\r\n\r\n第二个段落。\r\n\r\n"
+        let target = try await note("Harbor", metadata + first + second + "# 后记\r\n\r\n不应出现在章节预览。")
+        let secret = try await note("Harbor", "## 靠岸 🐚\n\n私密内容", secret: true)
+        let paragraph = target.blocks.first { String(decoding: target.source[$0.start..<$0.end], as: UTF8.self) == "第一个段落。\r\n" }!
+        let raw = "[[Research/Harbor.md#靠岸 🐚]] then [[Harbor^\(paragraph.id.uuidString)]] then [[Harbor]]."
+        let source = try await note("Preview Origin", raw)
+        let shelf = try await library.personalNoteShelf()
+        let sourceNote = shelf.notes.first { $0.id == source.noteID }!
+        let links = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(raw))
+        precondition(links.count == 3)
+        func resolve(_ link: ReaderNoteWikiLink.Match, revision: ReaderNoteRevision, notes: [ReaderPersonalNote]) -> ReaderNoteWikiLink.Resolution {
+            link.resolve(from: sourceNote, revision: revision, markdown: raw, notes: notes, notebooks: shelf.notebooks)!
+        }
+        let heading = resolve(links[0], revision: source, notes: shelf.notes)
+        precondition(!heading.alreadyBound && heading.destinations.count == 2)
+        let previews = ReaderNoteLinkPreview(resolution: heading, anchor: links[0].target.anchor, notes: shelf.notes, isPrivate: false)
+        precondition(previews.targets.allSatisfy { $0.revision.noteID == target.noteID && $0.revision.noteID != secret.noteID })
+        let sections = previews.targets.map { $0.excerpt().markdown }
+        guard sections == [first, second] else { fatalError("Incorrect heading preview ranges: \(sections.debugDescription)") }
+        let block = ReaderNoteLinkPreview(resolution: resolve(links[1], revision: source, notes: shelf.notes),
+                                          anchor: links[1].target.anchor, notes: shelf.notes, isPrivate: false)
+        precondition(block.targets.map { $0.excerpt().markdown.trimmingCharacters(in: .newlines) } == ["第一个段落。"])
+        let whole = ReaderNoteLinkPreview(resolution: resolve(links[2], revision: source, notes: shelf.notes),
+                                          anchor: nil, notes: shelf.notes, isPrivate: false)
+        precondition(whole.targets.count == 1 && whole.targets[0].excerpt().markdown.hasPrefix("\r\n" + first))
+        let afterPreview = try await library.personalNotes()
+        precondition(afterPreview.first(where: { $0.id == source.noteID })?.current == source)
+
+        let binding = ReaderNoteLinkBinding(source: heading.source, destination: heading.destinations[0], revision: target)!
+        let bound = try await library.confirmPersonalNoteLink(binding, noteID: source.noteID, baseID: source.id, targetRevision: target.id)
+        _ = try await library.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: target.id,
+                                               title: "Renamed Harbor", source: Data((metadata + second + first).utf8))
+        let reloaded = try await library.personalNotes()
+        let retained = resolve(links[0], revision: bound, notes: reloaded)
+        let moved = ReaderNoteLinkPreview(resolution: retained, anchor: links[0].target.anchor, notes: reloaded, isPrivate: false)
+        precondition(retained.alreadyBound && moved.targets.count == 1)
+        guard moved.targets[0].destination.title == "Renamed Harbor" && moved.targets[0].excerpt().markdown == first else {
+            fatalError("A saved link no longer previews its original heading after moving it")
+        }
+        try await library.trashPersonalNote(target.noteID)
+        let final = try await library.personalNotes()
+        let unavailable = resolve(links[0], revision: bound, notes: final)
+        precondition(unavailable.alreadyBound && unavailable.destinations.isEmpty)
+
+        let long = try await note("Long Preview", String(repeating: "🇨🇳", count: 2_401))
+        let destination = ReaderNoteWikiLink.Destination(id: .init(revision: long.id, sourceBytes: nil),
+                                                        noteID: long.noteID, title: long.title, notebook: "Default", line: nil)
+        let excerpt = ReaderNoteLinkPreview.Target(destination: destination, revision: long, anchor: nil).excerpt()
+        precondition(excerpt.truncated && excerpt.markdown.count == 2_400)
+        print("Note link previews preserved duplicated headings, paragraph bytes and privacy without binding a previewed link")
     }
 
     private static func checkNoteGraph(in root: URL) async throws {

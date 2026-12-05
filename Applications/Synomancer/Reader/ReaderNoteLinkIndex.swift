@@ -107,7 +107,7 @@ struct ReaderNoteLinkIndex: Codable, Sendable {
         return matches
     }
 
-    private static func bodyStart(in markdown: String) -> Int {
+    static func bodyStart(in markdown: String) -> Int {
         guard markdown.hasPrefix("---") else { return 0 }
         let lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard lines.first.map(ReaderNoteWikiLink.trim) == "---",

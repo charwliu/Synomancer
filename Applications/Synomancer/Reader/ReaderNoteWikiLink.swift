@@ -18,6 +18,24 @@ struct ReaderNoteWikiLink: Codable, Equatable, Sendable {
             let upper = utf8.distance(from: utf8.startIndex, to: range.upperBound)
             return lower..<upper
         }
+
+        func resolve(from source: ReaderPersonalNote, revision: ReaderNoteRevision, markdown: String,
+                     notes: [ReaderPersonalNote], notebooks: [ReaderNotebook]) -> Resolution? {
+            guard source.id == revision.noteID, source.current.isPrivate == revision.isPrivate,
+                  let span = sourceBytes(in: markdown) else { return nil }
+            if let binding = revision.linkBinding(at: span, in: Data(markdown.utf8)) {
+                let destination = binding.destination(from: revision, notes: notes, notebooks: notebooks)
+                return .init(alreadyBound: true, destinations: destination.map { [$0] } ?? [], source: span)
+            }
+            return .init(alreadyBound: false, destinations: target.destinations(from: source, notes: notes, notebooks: notebooks),
+                         source: span)
+        }
+    }
+
+    struct Resolution {
+        let alreadyBound: Bool
+        let destinations: [Destination]
+        let source: Range<Int>
     }
 
     struct Destination: Identifiable, Equatable, Sendable {

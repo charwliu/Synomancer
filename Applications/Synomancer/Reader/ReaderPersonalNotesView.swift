@@ -582,28 +582,47 @@ struct ReaderPersonalNotesView: View {
         compactColumn = .detail
     }
 
-    private func openNoteLink(_ link: ReaderNoteWikiLink.Match, markdown: String, from sourceID: UUID) {
+    private func resolveNoteLink(_ link: ReaderNoteWikiLink.Match, markdown: String, from sourceID: UUID)
+        -> (NoteLinkRequest, ReaderNoteWikiLink.Resolution, Bool)? {
         guard selection == sourceID, let source = notes.first(where: { $0.id == sourceID }),
               let editing = drafts.editors[sourceID], editing.markdown.utf8.elementsEqual(markdown.utf8),
-              let sourceBytes = link.sourceBytes(in: markdown) else { return }
-        let request = NoteLinkRequest(sourceID: sourceID, account: cloud.libraryRevision, markdown: markdown, sourceBytes: sourceBytes)
-        if let binding = editing.base.linkBinding(at: sourceBytes, in: Data(markdown.utf8)) {
-            if let destination = binding.destination(from: editing.base, notes: notes, notebooks: notebooks) {
-                followNoteLink(destination, request: request)
-            } else {
-                error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
-            }
-            return
-        }
-        let destinations = link.target.destinations(from: source, notes: notes, notebooks: notebooks)
-        switch destinations.count {
+              let resolution = link.resolve(from: source, revision: editing.base, markdown: markdown,
+                                            notes: notes, notebooks: notebooks) else { return nil }
+        let request = NoteLinkRequest(sourceID: sourceID, account: cloud.libraryRevision, markdown: markdown, sourceBytes: resolution.source)
+        return (request, resolution, source.current.isPrivate)
+    }
+
+    private func openNoteLink(_ link: ReaderNoteWikiLink.Match, markdown: String, from sourceID: UUID) {
+        guard let (request, resolution, _) = resolveNoteLink(link, markdown: markdown, from: sourceID) else { return }
+        switch resolution.destinations.count {
         case 0:
             error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
         case 1:
-            confirmNoteLink(destinations[0], request: request)
+            openResolvedNoteLink(resolution.destinations[0], request: request, alreadyBound: resolution.alreadyBound)
         default:
-            noteLinkChoice = NoteLinkChoice(request: request, destinations: destinations)
+            noteLinkChoice = NoteLinkChoice(request: request, destinations: resolution.destinations)
         }
+    }
+
+    private func previewNoteLink(_ link: ReaderNoteWikiLink.Match, markdown: String, from sourceID: UUID)
+        -> ReaderNoteLinkPreviewPresentation? {
+        guard let (request, resolution, isPrivate) = resolveNoteLink(link, markdown: markdown, from: sourceID) else { return nil }
+        let preview = ReaderNoteLinkPreview(resolution: resolution, anchor: link.target.anchor, notes: notes, isPrivate: isPrivate)
+        return .init(preview: preview) { destination in
+            guard request.account == cloud.libraryRevision,
+                  let (current, resolved, _) = resolveNoteLink(link, markdown: markdown, from: sourceID),
+                  resolved.destinations.contains(destination) else {
+                error = String(localized: "The linked note changed. Open the link again.")
+                return
+            }
+            openResolvedNoteLink(destination, request: current, alreadyBound: resolved.alreadyBound)
+        }
+    }
+
+    private func openResolvedNoteLink(_ destination: ReaderNoteWikiLink.Destination,
+                                      request: NoteLinkRequest, alreadyBound: Bool) {
+        if alreadyBound { followNoteLink(destination, request: request) }
+        else { confirmNoteLink(destination, request: request) }
     }
 
     private func confirmNoteLink(_ destination: ReaderNoteWikiLink.Destination, request: NoteLinkRequest) {
@@ -790,7 +809,8 @@ struct ReaderPersonalNotesView: View {
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
             ReaderNoteEditor(showsAI: $showsAI, showsLinks: $showsLinks, editing: editing, versions: note.versions, searchFocus: searchFocus,
-                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks,
+                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) },
+                             previewNoteLink: { previewNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks,
                              networkLibrary: library, noteLinksRevision: noteLinksRevision, openGraph: {
                                  graphRequest = .init(isPrivate: note.current.isPrivate, focus: id)
                              },
@@ -1187,6 +1207,7 @@ private struct ReaderNoteEditor: View {
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
     let openNoteLink: (ReaderNoteWikiLink.Match, String) -> Void
+    let previewNoteLink: (ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?
     let linkNotes: [ReaderPersonalNote]
     let notebooks: [ReaderNotebook]
     let networkLibrary: ReaderLibrary?
@@ -1666,6 +1687,8 @@ private struct ReaderNoteEditor: View {
                 showsLinks.toggle()
                 if showsLinks { showsAI = false }
             }
+            .labelStyle(.iconOnly)
+            .help("Note Links")
             .accessibilityIdentifier("OpenNoteLinks")
             .accessibilityValue(showsLinks ? "Shown" : "Hidden")
             Button("Local Note Graph", systemImage: "point.3.connected.trianglepath.dotted", action: openGraph)
@@ -1851,7 +1874,7 @@ private struct ReaderNoteEditor: View {
         }
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
                                      sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
-                                     openNoteLink: openNoteLink,
+                                     openNoteLink: openNoteLink, previewNoteLink: previewNoteLink,
                                      toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text

@@ -148,6 +148,22 @@
         }
       }
     },
+    "Choose a Link Target" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "选择链接目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選擇連結目標"
+          }
+        }
+      }
+    },
     "Close Note Links" : {
       "localizations" : {
         "zh-Hans" : {
@@ -160,6 +176,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "關閉筆記連結"
+          }
+        }
+      }
+    },
+    "Close Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭预览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "關閉預覽"
           }
         }
       }
@@ -292,6 +324,22 @@
         }
       }
     },
+    "Empty Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空白筆記"
+          }
+        }
+      }
+    },
     "Fit Graph" : {
       "localizations" : {
         "zh-Hans" : {
@@ -400,6 +448,38 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "將提及轉為連結"
+          }
+        }
+      }
+    },
+    "Linked Note Preview" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接笔记预览"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連結筆記預覽"
+          }
+        }
+      }
+    },
+    "Linked Note Unavailable" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接的笔记不可用"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "連結的筆記無法使用"
           }
         }
       }
@@ -596,6 +676,22 @@
         }
       }
     },
+    "Open Linked Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开链接的笔记"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打開連結的筆記"
+          }
+        }
+      }
+    },
     "Open Note" : {
       "localizations" : {
         "zh-Hans" : {
@@ -608,6 +704,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "打開筆記"
+          }
+        }
+      }
+    },
+    "Other Targets" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他目标"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "其他目標"
           }
         }
       }
@@ -892,6 +1004,22 @@
     },
     "· %lld tokens" : {
 
+    },
+    "· Line %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· 第 %lld 行"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "· 第 %lld 行"
+          }
+        }
+      }
     },
     "“%@” will be removed from your library. You can find unsent notes in Recovered Notes." : {
 

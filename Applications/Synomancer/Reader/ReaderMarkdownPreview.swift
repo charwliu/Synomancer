@@ -29,6 +29,7 @@ struct ReaderMarkdownPreview: View {
     var sourceFocus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
+    var previewNoteLink: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
     var proseEditing: ProseEditing? = nil
@@ -58,6 +59,9 @@ struct ReaderMarkdownPreview: View {
         let followNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = openNoteLink.map { action in
             { action($0, displayedSource) }
         }
+        let makeNoteLinkPreview: ((ReaderNoteWikiLink.Match) -> ReaderNoteLinkPreviewPresentation?)? = previewNoteLink.map { action in
+            { action($0, displayedSource) }
+        }
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
@@ -83,7 +87,7 @@ struct ReaderMarkdownPreview: View {
                     perform(command)
                 }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) },
                                        focusedSource: sourceFocus, noteImages: noteImages,
-                                       noteLinks: noteLinks, openNoteLink: followNoteLink,
+                                       noteLinks: noteLinks, openNoteLink: followNoteLink, makeNoteLinkPreview: makeNoteLinkPreview,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
                     guard let block = document.editableBlock(at: offset), let editBlock else { return false }
                     editBlock(block, document.source)
@@ -401,6 +405,7 @@ private struct ReaderMarkdownTextView {
     var noteImages: [UUID: URL] = [:]
     var noteLinks: [ReaderNoteWikiLink.Match] = []
     var openNoteLink: ((ReaderNoteWikiLink.Match) -> Void)? = nil
+    var makeNoteLinkPreview: ((ReaderNoteWikiLink.Match) -> ReaderNoteLinkPreviewPresentation?)? = nil
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
     var editBlockAt: ((Int) -> Bool)? = nil
     var prose: Prose? = nil
@@ -474,9 +479,28 @@ private struct ReaderMarkdownTextView {
     }
 
     private func tapNoteLink(at offset: Int) -> Bool {
-        guard let target = noteLinks.first(where: { NSLocationInRange(offset, $0.display) }), let openNoteLink else { return false }
+        guard let target = noteLink(at: offset), let openNoteLink else { return false }
         openNoteLink(target)
         return true
+    }
+
+    private func noteLink(at offset: Int) -> ReaderNoteWikiLink.Match? {
+        noteLinks.first(where: { NSLocationInRange(offset, $0.display) })
+    }
+
+    private func acceptsLinkHit(_ hit: ReaderNoteLinkHit) -> Bool {
+        hit.source.elementsEqual(document.source.utf8) && noteLinks.contains(hit.match)
+    }
+
+    private func linkHit(at point: CGPoint, in text: NSString, layout: NSLayoutManager,
+                         container: NSTextContainer, origin: CGPoint) -> ReaderNoteLinkHit? {
+        let local = CGPoint(x: point.x - origin.x, y: point.y - origin.y)
+        guard let offset = Self.character(at: local, in: text, layout: layout, container: container),
+              let link = noteLink(at: offset) else { return nil }
+        let cluster = text.rangeOfComposedCharacterSequence(at: offset)
+        let glyphs = layout.glyphRange(forCharacterRange: cluster, actualCharacterRange: nil)
+        let rect = layout.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: origin.x, dy: origin.y)
+        return .init(match: link, source: Data(document.source.utf8), rect: rect)
     }
 
     private static func character(at point: CGPoint, in text: NSString, layout: NSLayoutManager,
@@ -815,6 +839,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var tapNoteLinkAt: ((Int) -> Bool)?
         weak var coordinator: Coordinator?
         weak var proseUndo: UndoManager?
+        private var noteLinkHover: ReaderNoteLinkHover?
         private var doubleClickCharacter: Int?
         private(set) var trackingMouseSelection = false
 
@@ -832,6 +857,36 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         override func unmarkText() {
             super.unmarkText()
             coordinator?.commit(self)
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            noteLinkHover?.observeWindow(window)
+        }
+
+        func configureNoteLinkPreview(enabled: Bool, changed: Bool) {
+            if !enabled {
+                noteLinkHover?.observeWindow(nil)
+                noteLinkHover = nil
+                return
+            }
+            if let noteLinkHover {
+                if changed { noteLinkHover.invalidate() }
+                return
+            }
+            let hover = ReaderNoteLinkHover()
+            hover.view = self
+            hover.linkAt = { [weak self] point in
+                guard let self, let layoutManager, let textContainer else { return nil }
+                return coordinator?.settings?.linkHit(at: point, in: string as NSString, layout: layoutManager,
+                                                      container: textContainer, origin: textContainerOrigin)
+            }
+            hover.preview = { [weak self] hit in
+                guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return nil }
+                return settings.makeNoteLinkPreview?(hit.match)
+            }
+            noteLinkHover = hover
+            hover.observeWindow(window)
         }
 
         override func keyDown(with event: NSEvent) {
@@ -977,6 +1032,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         let needsRerender = needsRerender(from: previous)
         let focusChanged = focusedSource != previous?.focusedSource
         coordinator.settings = self
+        view.configureNoteLinkPreview(enabled: makeNoteLinkPreview != nil && !noteLinks.isEmpty,
+                                      changed: noteLinks != previous?.noteLinks || !document.source.utf8.elementsEqual(previous?.document.source.utf8 ?? "".utf8))
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
         view.chineseWord = document.chineseWord(at:)
@@ -1193,6 +1250,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         private var pressedWord: NSRange?
         private var pressOrigin: CGPoint?
         private weak var blockTap: UITapGestureRecognizer?
+        private var noteLinkTouch: ReaderNoteLinkTouch?
 
         override var undoManager: UndoManager? { proseUndo == nil ? super.undoManager : nil }
 
@@ -1212,7 +1270,12 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         @objc private func undoProse() { proseUndo?.undo() }
         @objc private func redoProse() { proseUndo?.redo() }
 
-        func installWordSelection() {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { noteLinkTouch?.invalidate() }
+        }
+
+        func installWordSelection(offersLinkPreview: Bool) {
             let press = UILongPressGestureRecognizer(target: self, action: #selector(handleWordPress(_:)))
             press.cancelsTouchesInView = false
             press.delegate = self
@@ -1222,6 +1285,31 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             tap.delegate = self
             addGestureRecognizer(tap)
             blockTap = tap
+            if offersLinkPreview {
+                let touch = ReaderNoteLinkTouch()
+                touch.linkAt = { [weak self] point in self?.noteLinkHit(at: point) }
+                touch.preview = { [weak self] hit in
+                    guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return nil }
+                    return settings.makeNoteLinkPreview?(hit.match)
+                }
+                touch.open = { [weak self] hit in
+                    guard let settings = self?.coordinator?.settings, settings.acceptsLinkHit(hit) else { return }
+                    settings.openNoteLink?(hit.match)
+                }
+                touch.install(on: self, tap: tap)
+                noteLinkTouch = touch
+            }
+        }
+
+        func configureNoteLinkPreview(enabled: Bool, changed: Bool) {
+            noteLinkTouch?.enable(enabled)
+            if changed { noteLinkTouch?.invalidate() }
+        }
+
+        private func noteLinkHit(at point: CGPoint) -> ReaderNoteLinkHit? {
+            let origin = CGPoint(x: textContainerInset.left, y: textContainerInset.top)
+            return coordinator?.settings?.linkHit(at: point, in: text as NSString, layout: layoutManager,
+                                                  container: textContainer, origin: origin)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -1248,7 +1336,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             let location = press.location(in: self)
             switch press.state {
             case .began:
-                guard let character = characterRange(at: location) else { return }
+                guard noteLinkHit(at: location) == nil, let character = characterRange(at: location) else { return }
                 let offset = offset(from: beginningOfDocument, to: character.start)
                 guard let word = chineseWord?(offset),
                       attributedText.attribute(.link, at: offset, effectiveRange: nil) == nil else { return }
@@ -1285,7 +1373,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextView {
         let view = TextView()
-        view.installWordSelection()
+        view.installWordSelection(offersLinkPreview: makeNoteLinkPreview != nil)
         view.isEditable = prose != nil
         view.isSelectable = true
         view.coordinator = context.coordinator
@@ -1318,6 +1406,8 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         let focusChanged = focusedSource != previous?.focusedSource
         coordinator.settings = self
         if let view = view as? TextView {
+            view.configureNoteLinkPreview(enabled: makeNoteLinkPreview != nil && !noteLinks.isEmpty,
+                                          changed: noteLinks != previous?.noteLinks || !document.source.utf8.elementsEqual(previous?.document.source.utf8 ?? "".utf8))
             view.copyFormula = document.copyWithFormulas(in:)
             view.chineseWord = document.chineseWord(at:)
             view.editBlockAt = editBlockAt
