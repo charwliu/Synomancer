@@ -21,6 +21,7 @@ struct ReaderPDFView: View {
     var onAddBookmark: ((ReaderLocation) -> Void)? = nil
     @Environment(\.readerTabIsActive) private var isTabActive
     @Environment(\.readerBookToolbar) private var bookToolbar
+    @Environment(\.readerReadingPositionWriter) private var positionWriter
     @Environment(\.readerAINoteCitationRequest) private var noteCitationRequest
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @Environment(\.readerControls) private var controls
@@ -221,7 +222,7 @@ struct ReaderPDFView: View {
         }
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
-            navigationInput.lastAction = nil
+            navigationInput.reset()
             controls?.toggle()
         }
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
@@ -352,7 +353,7 @@ struct ReaderPDFView: View {
         .onChange(of: isTabActive) { _, active in
             pdfView.setReadingViewportActive(active)
             if !active {
-                navigationInput.lastAction = nil
+                navigationInput.reset()
                 pdfView.clearOCRSelection()
                 recognizedWordWork?.task.cancel()
                 preparingPrint?.cancel()
@@ -394,6 +395,15 @@ struct ReaderPDFView: View {
             storeCurrentPage()
             pdfView.updateOCRCitation()
             pdfView.requestFitUpdate()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderPDFNavigationView.readingViewportDidChange, object: pdfView)) { _ in
+            let metrics = pdfView.positionScrollMetrics
+            if positionScrollMetrics != metrics { positionScrollMetrics = metrics }
+            captureReadingScroll()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
+            guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
+            captureReadingScroll()
         }
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
             #if os(macOS)
@@ -512,11 +522,8 @@ struct ReaderPDFView: View {
                             positionBadge(for: document)
                         }
                     }
-                    .onAppear {
-                        let metrics = $positionScrollMetrics
-                        pdfView.observePositionScroll { [weak pdfView] in metrics.wrappedValue = pdfView?.positionScrollMetrics }
-                    }
-                    .onDisappear { pdfView.observePositionScroll(nil) }
+                    .onAppear { pdfView.observePositionScroll(true) }
+                    .onDisappear { pdfView.observePositionScroll(false) }
                     #if os(macOS)
                     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { viewportWidth = $0 }
                     .onContinuousHover { phase in
@@ -758,7 +765,7 @@ struct ReaderPDFView: View {
         } else { nil }
         let toggleControls: (() -> Void)? = if isTabActive && drawTool == nil && !choosingOCRRegion, let controls {
             { [weak controls, weak navigationInput] in
-                navigationInput?.lastAction = nil
+                navigationInput?.reset()
                 controls?.toggle()
             }
         } else { nil }
@@ -774,7 +781,7 @@ struct ReaderPDFView: View {
                                      pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                      positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
-                                     turnWithArrow: keyboardTurn, didNavigate: readerDidNavigate)
+                                     turnWithArrow: keyboardTurn, didNavigate: { readerDidNavigate() })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
         if isTabActive && drawTool == .pencil && canAnnotate {
@@ -1619,7 +1626,7 @@ struct ReaderPDFView: View {
         pdfView.cancelReadingRestore(notify: false)
         pendingJump = nil
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
-        navigationInput.lastAction = nil
+        navigationInput.reset()
         reportedPageID = nil
         pdfView.clearOCRCitation()
         self.document?.cancelFindString()
@@ -1709,7 +1716,7 @@ struct ReaderPDFView: View {
     private func changePageLayout(to layout: PDFDisplayMode) {
         restoring = true
         defer { restoring = false }
-        navigationInput.lastAction = nil
+        navigationInput.reset()
         pdfView.prepareNavigation { pdfView.applyReaderPageLayout(layout) }
         pdfView.refreshFit()
         storeCurrentPage()
@@ -1718,7 +1725,7 @@ struct ReaderPDFView: View {
     private func changeZoom(_ action: () -> Void) {
         restoring = true
         defer { restoring = false }
-        navigationInput.lastAction = nil
+        navigationInput.reset()
         pdfView.prepareNavigation(action)
         storeCurrentPage()
     }
@@ -1729,10 +1736,10 @@ struct ReaderPDFView: View {
         if !preservesOCRCitation { pdfView.clearOCRCitation() }
         let origin = recordingJump && !restoring ? currentViewport() : nil
         if !restoring {
-            if recordsReading { readerDidNavigate() }
+            if recordsReading { readerDidNavigate(explicitPageChange: true) }
             else {
                 if pendingJump != nil { cancelPendingPageRequest() }
-                navigationInput.lastAction = nil
+                navigationInput.reset()
             }
         }
         pdfView.prepareNavigation(action)
@@ -1817,9 +1824,16 @@ struct ReaderPDFView: View {
         pdfView.cancelReadingRestore(notify: false)
     }
 
-    private func readerDidNavigate() {
+    private func readerDidNavigate(explicitPageChange: Bool = false) {
+        #if os(iOS)
+        if pdfView.isZoomingReadingViewport {
+            navigationInput.reset()
+            return
+        }
+        #endif
         cancelPendingPageRequest()
-        navigationInput.lastAction = .now
+        navigationInput.begin(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
+                              explicitPageChange: explicitPageChange)
     }
 
     private func jumpToVisiblePage(_ index: Int, in document: PDFDocument) {
@@ -1883,7 +1897,7 @@ struct ReaderPDFView: View {
             return
         }
         let index = document.index(for: target.page)
-        navigationInput.lastAction = nil
+        navigationInput.reset()
         pdfView.clearOCRSelection()
         pdfView.clearOCRCitation()
         pdfView.restoreReadingTarget(target, canProceed: {
@@ -1902,7 +1916,7 @@ struct ReaderPDFView: View {
             if recordHistory, let origin, let destination = currentViewport() {
                 jumpHistory.record(from: origin, to: destination)
             }
-            let location = pageLocation(at: index, in: document, point: point)
+            let location = pageLocation(at: index, in: document, point: point ?? pdfView.readingPagePoint(on: target.page))
             if let location { preferredPageLocation = location }
             finished(location)
         }
@@ -1921,20 +1935,50 @@ struct ReaderPDFView: View {
                               progression: Double(index + 1) / Double(document.pageCount), pdfPagePoint: point)
     }
 
+    private var canCaptureReadingPosition: Bool {
+        #if os(macOS)
+        let ownsViewport = pane?.isReading ?? isTabActive
+        #else
+        let ownsViewport = isTabActive && !pdfView.isZoomingReadingViewport
+        #endif
+        return ownsViewport && !restoring && !pdfView.isFitting && !pdfView.isRestoringReadingPage
+    }
+
+    private var allowsReadingMomentum: Bool {
+        #if os(iOS)
+        pdfView.hasScrollMomentum
+        #else
+        false
+        #endif
+    }
+
+    @discardableResult
+    private func captureReadingScroll(reachingNewPage: Bool = false) -> Bool {
+        guard canCaptureReadingPosition, let document, pdfView.document === document,
+              let location = navigationInput.captureScroll(in: pdfView, pageIDs: pageIDs, fingerprint: documentFingerprint,
+                                                           allowingMomentum: allowsReadingMomentum),
+              let index = location.pageIndex else { return false }
+        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+        let atScrollEnd = pdfView.positionScrollMetrics.map { $0.fraction >= 0.999 } ?? false
+        preferredPageLocation = location
+        onLocation(location, lastVisible + 1 == document.pageCount && (reachingNewPage || atScrollEnd), true)
+        return true
+    }
+
     private func storeCurrentPage() {
-        guard let document, let location = displayedLocation(), let index = location.pageIndex else { return }
+        guard let document, let page = pdfView.currentPage,
+              let location = pageLocation(at: document.index(for: page), in: document,
+                                          point: pdfView.readingPagePoint(on: page)),
+              let index = location.pageIndex else { return }
         pageIndex = index
         let pageID = location.pdfPageID
         activePageID = pageID
         let changed = reportedPageID != pageID
         reportedPageID = pageID
-        #if os(iOS)
-        let userMomentum = navigationInput.lastAction != nil && pdfView.hasScrollMomentum
-        #else
-        let userMomentum = false
-        #endif
-        let userNavigation = !restoring && !pdfView.isRestoringReadingPage && changed
-            && (navigationInput.isRecent || userMomentum)
+        let userNavigation = canCaptureReadingPosition && changed
+            && navigationInput.canReportPageChange(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
+                                                   allowingMomentum: allowsReadingMomentum)
+        if userNavigation, captureReadingScroll(reachingNewPage: true) { return }
         let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
         if userNavigation { preferredPageLocation = location }
         onLocation(location, lastVisible + 1 == document.pageCount, userNavigation)
@@ -2996,15 +3040,6 @@ private extension PDFView {
         guard currentSelection?.string?.isEmpty != false else { return false }
         if let page = page(for: point, nearest: false), page.annotation(at: convert(point, to: page)) != nil { return false }
         return true
-    }
-}
-
-@MainActor
-private final class ReaderPDFNavigationInput {
-    var lastAction: ContinuousClock.Instant?
-
-    var isRecent: Bool {
-        lastAction.map { $0.duration(to: .now) < .milliseconds(500) } ?? false
     }
 }
 

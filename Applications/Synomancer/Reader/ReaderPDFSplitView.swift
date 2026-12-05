@@ -8,8 +8,10 @@ final class ReaderPDFSplitFocus {
     enum Side { case primary, comparison }
     private(set) var side = Side.primary
 
-    func select(_ side: Side) {
-        if self.side != side { self.side = side }
+    func select(_ side: Side, capturingWith writer: ReaderReadingPositionWriter? = nil) {
+        guard self.side != side else { return }
+        writer?.captureVisibleReadingPositions()
+        self.side = side
     }
 }
 
@@ -17,11 +19,12 @@ struct ReaderPDFPaneContext {
     let side: ReaderPDFSplitFocus.Side
     let focus: ReaderPDFSplitFocus
     let isVisible: Bool
+    let positionWriter: ReaderReadingPositionWriter
 
     @MainActor var isReading: Bool { isVisible && focus.side == side }
 
     @MainActor func activate() {
-        if isVisible { focus.select(side) }
+        if isVisible { focus.select(side, capturingWith: positionWriter) }
     }
 }
 
@@ -82,6 +85,7 @@ struct ReaderPDFSplitView: View {
         Menu("Compare PDFs", systemImage: "rectangle.split.2x1") {
             Button("Open Same PDF Side by Side") {
                 guard let book = books.first(where: { $0.id == tab.id }) else { return }
+                positionWriter.captureVisibleReadingPositions()
                 comparisonStart = primaryPosition
                 setComparison(book)
             }
@@ -93,9 +97,10 @@ struct ReaderPDFSplitView: View {
             if comparison != nil {
                 Divider()
                 Button(focus.side == .primary ? "Focus Right Pane" : "Focus Left Pane") {
-                    focus.select(focus.side == .primary ? .comparison : .primary)
+                    focus.select(focus.side == .primary ? .comparison : .primary, capturingWith: positionWriter)
                 }
                 Button("Close Right Pane", systemImage: "rectangle.righthalf.inset.filled") {
+                    positionWriter.captureVisibleReadingPositions()
                     setComparison(nil)
                 }
             }
@@ -103,7 +108,7 @@ struct ReaderPDFSplitView: View {
     }
 
     private func pane(_ side: ReaderPDFSplitFocus.Side, bookID: String, title: String) -> some View {
-        let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive)
+        let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter)
         let split = comparison != nil
         let page = (side == .primary ? primaryPosition : comparisonPosition)?.pageIndex
         return VStack(spacing: 0) {
@@ -152,6 +157,7 @@ struct ReaderPDFSplitView: View {
             } else {
                 List(candidates) { book in
                     Button {
+                        positionWriter.captureVisibleReadingPositions()
                         comparisonStart = nil
                         setComparison(book)
                         choosingPDF = false

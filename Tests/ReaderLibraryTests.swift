@@ -1776,13 +1776,13 @@ struct ReaderLibraryTests {
         precondition(view.autoScales && view.scaleFactor.isFinite && view.scaleFactor > 0)
         view.applyReaderPageLayout(.singlePageContinuous)
         view.layoutDocumentView()
-        view.observePositionScroll {}
+        view.observePositionScroll(true)
         precondition(view.positionScrollMetrics?.visibleFraction ?? 1 < 1)
         view.scrollToPositionFraction(1)
         precondition(abs((view.positionScrollMetrics?.fraction ?? 0) - 1) < 0.01)
         view.scrollToPositionFraction(0)
         precondition(abs(view.positionScrollMetrics?.fraction ?? 1) < 0.01)
-        view.observePositionScroll(nil)
+        view.observePositionScroll(false)
         guard let didClickLink = view.delegate?.pdfViewWillClick(onLink:with:) else {
             preconditionFailure("The PDF view must handle URL link clicks")
         }
@@ -1947,6 +1947,110 @@ struct ReaderLibraryTests {
         try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
+        try await checkPDFScrollPositionHandoff(source: url, in: temporary)
+    }
+
+    @MainActor
+    private static func checkPDFScrollPositionHandoff(source: URL, in temporary: URL) async throws {
+        let root = temporary.appending(path: "PDF Scroll Library")
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: source)
+        guard let document = PDFDocument(url: source), let firstPage = document.page(at: 0) else {
+            preconditionFailure("The PDF handoff test needs a fresh copy of the source")
+        }
+        let frame = CGRect(x: 0, y: 0, width: 420, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        view.prepareNavigation {
+            view.applyReaderPageLayout(.singlePageContinuous)
+            view.document = document
+            view.autoScales = false
+            view.scaleFactor = 1.5
+        }
+        let writer = ReaderReadingPositionWriter()
+        let otherWindow = ReaderReadingPositionWriter()
+        let input = ReaderPDFNavigationInput()
+        let pageIDs = ReaderPDFAnchor.originalPages(count: 2)
+        var ownsViewport = true
+        var queued: [ReaderLocation] = []
+        var viewportChanges = 0
+
+        let capture: @MainActor @Sendable () -> Void = {
+            guard ownsViewport, !view.isRestoringReadingPage,
+                  let location = input.captureScroll(in: view, pageIDs: pageIDs, fingerprint: book.id,
+                                                     allowingMomentum: false) else { return }
+            queued.append(location)
+            writer.schedule(bookID: book.id, location: location) {
+                _ = try? await library.savePosition(location, for: book.id, reachedEnd: false)
+            }
+        }
+        let handoff = NotificationCenter.default.addObserver(forName: ReaderReadingPositionWriter.captureVisiblePositions,
+                                                             object: nil, queue: nil) { event in
+            guard event.object as? ReaderReadingPositionWriter === writer else { return }
+            MainActor.assumeIsolated { capture() }
+        }
+        let scroll = NotificationCenter.default.addObserver(forName: ReaderPDFNavigationView.readingViewportDidChange,
+                                                            object: view, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                viewportChanges += 1
+                capture()
+            }
+        }
+        view.observePositionScroll(true)
+        defer {
+            view.observePositionScroll(false)
+            NotificationCenter.default.removeObserver(handoff)
+            NotificationCenter.default.removeObserver(scroll)
+        }
+
+        var opened: ReaderPDFNavigationView.ReadingRestoreResult?
+        view.restoreReadingPage(firstPage) { opened = $0 }
+        for _ in 0..<100 where opened == nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(opened == .visible)
+        guard let start = view.readingScrollPosition(fingerprint: book.id),
+              let startingPoint = view.readingPagePoint(on: firstPage) else {
+            preconditionFailure("The PDF handoff test requires a laid-out first page")
+        }
+        input.begin(at: start)
+        view.scaleFactor = 1.7
+        view.scrollToPositionFraction(0.03)
+        let zoomed = view.readingScrollPosition(fingerprint: book.id)
+        precondition(zoomed != nil && !input.canReportPageChange(at: zoomed, allowingMomentum: false))
+        writer.captureVisibleReadingPositions()
+        precondition(queued.isEmpty, "A geometry change alone is not reading navigation")
+
+        input.begin(at: view.readingScrollPosition(fingerprint: book.id))
+        view.scrollToPositionFraction(0.12)
+        otherWindow.captureVisibleReadingPositions()
+        precondition(queued.isEmpty)
+        let changesBeforeSwitch = viewportChanges
+        writer.captureVisibleReadingPositions()
+        ownsViewport = false
+        precondition(queued.count == 1 && queued[0].pdfPageID == pageIDs[0])
+        guard let savedPoint = queued[0].pdfPagePoint else { preconditionFailure("No PDF scroll anchor was captured") }
+        precondition(savedPoint != startingPoint)
+
+        view.scrollToPositionFraction(0.25)
+        writer.captureVisibleReadingPositions()
+        await writer.flush(bookID: book.id)
+        for _ in 0..<50 where viewportChanges == changesBeforeSwitch { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(queued.count == 1 && viewportChanges > changesBeforeSwitch)
+        let reopened = try await ReaderLibrary(root: root).readingState(for: book.id)?.book.location
+        precondition(reopened == queued[0])
+
+        input.reset()
+        view.scaleFactor = 2
+        guard let region = view.readingRegion(for: savedPoint, on: firstPage) else {
+            preconditionFailure("Saved PDF scroll anchor is no longer addressable")
+        }
+        var result: ReaderPDFNavigationView.ReadingRestoreResult?
+        view.restoreReadingPage(firstPage, region: region) { result = $0 }
+        for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(result == .visible && view.isReadingPageVisible(firstPage, region: region))
     }
 
     @MainActor
@@ -2143,7 +2247,9 @@ struct ReaderLibraryTests {
         let top = ReaderPDFJumpHistory.Viewport.ScrollPosition(
             offset: .zero, size: viewport, scale: 1.5, layout: .singlePageContinuous, fingerprint: "history")
         let lower = ReaderPDFJumpHistory.Viewport.ScrollPosition(
-            offset: CGPoint(x: 12, y: 94), size: viewport, scale: 1.5, layout: .singlePageContinuous, fingerprint: "history")
+            offset: CGPoint(x: 12, y: 94), size: CGSize(width: viewport.width, height: viewport.height.nextUp),
+            scale: 1.5, layout: .singlePageContinuous, fingerprint: "history")
+        precondition(top.hasSameGeometry(as: lower))
         let samePageOrigin = ReaderPDFJumpHistory.Viewport(pageID: first.pageID, point: nil, scroll: top)
         let samePageDestination = ReaderPDFJumpHistory.Viewport(pageID: first.pageID, point: nil, scroll: lower)
         history.record(from: samePageOrigin, to: samePageDestination)

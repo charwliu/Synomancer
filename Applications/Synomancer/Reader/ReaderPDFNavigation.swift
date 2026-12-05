@@ -37,7 +37,8 @@ struct ReaderPDFJumpHistory {
             let fingerprint: String
 
             func hasSameGeometry(as other: Self) -> Bool {
-                fingerprint == other.fingerprint && size == other.size && layout == other.layout
+                fingerprint == other.fingerprint && layout == other.layout
+                    && abs(size.width - other.size.width) < 0.001 && abs(size.height - other.size.height) < 0.001
                     && abs(scale - other.scale) < 0.001
             }
 
@@ -103,6 +104,61 @@ struct ReaderPDFJumpHistory {
     }
 }
 
+@MainActor
+final class ReaderPDFNavigationInput {
+    private var lastAction: ContinuousClock.Instant?
+    private var scrollPosition: ReaderPDFJumpHistory.Viewport.ScrollPosition?
+    private var allowsPageLayoutChange = false
+
+    func begin(at position: ReaderPDFJumpHistory.Viewport.ScrollPosition?, explicitPageChange: Bool = false) {
+        let sameGeometry = position.map { scrollPosition?.hasSameGeometry(as: $0) == true } == true
+        if !isRecent() || !sameGeometry { scrollPosition = position }
+        allowsPageLayoutChange = explicitPageChange
+        lastAction = .now
+    }
+
+    func reset() {
+        lastAction = nil
+        scrollPosition = nil
+        allowsPageLayoutChange = false
+    }
+
+    func isRecent(allowingMomentum: Bool = false) -> Bool {
+        guard let lastAction else { return false }
+        return allowingMomentum || lastAction.duration(to: .now) < .milliseconds(500)
+    }
+
+    func canReportPageChange(at position: ReaderPDFJumpHistory.Viewport.ScrollPosition?,
+                             allowingMomentum: Bool) -> Bool {
+        guard isRecent(allowingMomentum: allowingMomentum) else { return false }
+        if allowsPageLayoutChange { return true }
+        guard let position else { return scrollPosition == nil }
+        return scrollPosition?.hasSameGeometry(as: position) == true
+    }
+
+    func captureScroll(in view: ReaderPDFNavigationView, pageIDs: [String], fingerprint: String,
+                       allowingMomentum: Bool) -> ReaderLocation? {
+        guard let document = view.document, let page = view.readingFocusPage, page.document === document,
+              let point = view.readingPagePoint(on: page),
+              let position = view.readingScrollPosition(fingerprint: fingerprint) else { return nil }
+        let index = document.index(for: page)
+        guard pageIDs.indices.contains(index), consumeScroll(to: position, allowingMomentum: allowingMomentum) else { return nil }
+        return ReaderLocation(pageIndex: index, pdfPageID: pageIDs[index],
+                              progression: Double(index + 1) / Double(document.pageCount), pdfPagePoint: point)
+    }
+
+    func consumeScroll(to position: ReaderPDFJumpHistory.Viewport.ScrollPosition, allowingMomentum: Bool) -> Bool {
+        guard isRecent(allowingMomentum: allowingMomentum), let prior = scrollPosition else { return false }
+        guard prior.hasSameGeometry(as: position) else {
+            scrollPosition = nil
+            return false
+        }
+        guard !prior.isNear(position) else { return false }
+        scrollPosition = position
+        return true
+    }
+}
+
 #if os(macOS)
 private typealias ReaderPDFOCRHighlightHost = NSView
 private typealias ReaderPDFNativeScrollView = NSScrollView
@@ -162,6 +218,7 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
 
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
+    static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
     typealias RecognizedWordCompletion = @MainActor (ReaderPDFOCRWordSelection?) -> Void
     typealias RecognizedWordFinder = @MainActor (PDFPage, CGPoint, @escaping RecognizedWordCompletion) -> Bool
     private final class LinkDelegate: NSObject, PDFViewDelegate {
@@ -222,7 +279,7 @@ final class ReaderPDFNavigationView: PDFView {
     private var pendingLayoutAction: (() -> Void)?
     private var layoutActionScheduled = false
     var isRestoringReadingPage: Bool { pendingRestore != nil }
-    private var positionScrollChanged: (() -> Void)?
+    private var observesPositionScroll = false
     private var positionUpdateScheduled = false
     private weak var positionScrollView: ReaderPDFNativeScrollView?
     private var nativeVerticalIndicator = false
@@ -1175,13 +1232,13 @@ final class ReaderPDFNavigationView: PDFView {
         openExternalLink?(url)
     }
 
-    func observePositionScroll(_ changed: (() -> Void)?) {
-        positionScrollChanged = changed
+    func observePositionScroll(_ enabled: Bool) {
+        observesPositionScroll = enabled
         bindPositionScroll()
     }
 
     private func bindPositionScroll() {
-        let next = positionScrollChanged == nil ? nil : scrollView
+        let next = observesPositionScroll ? scrollView : nil
         if positionScrollView !== next {
             #if os(macOS)
             if let previous = positionScrollView {
@@ -1223,12 +1280,13 @@ final class ReaderPDFNavigationView: PDFView {
     #endif
 
     private func schedulePositionUpdate() {
-        guard positionScrollChanged != nil, !positionUpdateScheduled else { return }
+        guard observesPositionScroll, !positionUpdateScheduled else { return }
         positionUpdateScheduled = true
         Task { [weak self] in
             guard let self else { return }
             positionUpdateScheduled = false
-            positionScrollChanged?()
+            guard observesPositionScroll else { return }
+            NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
         }
     }
 
@@ -1281,7 +1339,12 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func scrollPosition(fingerprint: String) -> ReaderPDFJumpHistory.Viewport.ScrollPosition? {
-        guard displayMode.readerIsContinuous, let scrollView else { return nil }
+        guard displayMode.readerIsContinuous else { return nil }
+        return readingScrollPosition(fingerprint: fingerprint)
+    }
+
+    func readingScrollPosition(fingerprint: String) -> ReaderPDFJumpHistory.Viewport.ScrollPosition? {
+        guard let scrollView else { return nil }
         #if os(macOS)
         let viewport = scrollView.contentView.bounds
         let offset = viewport.origin
@@ -1321,6 +1384,7 @@ final class ReaderPDFNavigationView: PDFView {
     }
     #else
     var hasScrollMomentum: Bool { enclosingScrollView(where: { $0.isDecelerating }) != nil }
+    var isZoomingReadingViewport: Bool { pinchStart != nil || scrollView?.isZooming == true }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
