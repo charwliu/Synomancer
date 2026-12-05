@@ -7,16 +7,20 @@ struct ReaderEPUBContinuousPageID: Hashable, Sendable {
 struct ReaderEPUBContinuousSpine {
     let linear: [Int]
 
-    func window(around section: Int) -> [Int] {
-        let previous = linear.prefix { $0 < section }.suffix(2)
-        let following = linear.drop { $0 <= section }.prefix(2)
-        return Array(previous) + [section] + Array(following)
+    func window(around section: Int, visible: Set<Int> = []) -> [Int] {
+        let sections = visible.union([section])
+        let leading = sections.min() ?? section
+        let trailing = sections.max() ?? section
+        let previous = linear.prefix { $0 < leading }.suffix(2)
+        let exposed = linear.drop { $0 < leading }.prefix { $0 <= trailing }
+        let following = linear.drop { $0 <= trailing }.prefix(2)
+        return sections.union(previous).union(exposed).union(following).sorted()
     }
 
-    /// A late chapter must not appear ahead of an earlier chapter that is still loading.
-    func contiguous(in window: [Int], around section: Int, available: Set<Int>) -> [Int] {
-        let previous = window.prefix { $0 < section }.reversed().prefix(while: available.contains).reversed()
+    /// Only publish loaded neighbors that connect directly to the current chapter.
+    func contiguous(in window: [Int], around section: Int, available: Set<Int>, retaining mounted: [Int] = []) -> [Int] {
+        let previous = window.prefix { $0 < section }.reversed().prefix(while: available.contains)
         let following = window.drop { $0 <= section }.prefix(while: available.contains)
-        return Array(previous) + [section] + Array(following)
+        return Set(mounted).union(previous).union([section]).union(following).sorted()
     }
 }

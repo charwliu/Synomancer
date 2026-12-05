@@ -67,6 +67,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
     private var continuousAtEnd = false
     @ObservationIgnored private var continuousScrollActive = false
+    @ObservationIgnored private var continuousVisibleSections: Set<Int> = []
     @ObservationIgnored private var continuousSpine: ReaderEPUBContinuousSpine?
     @ObservationIgnored private var continuousConfiguration: ReaderEPUBLayout.Configuration?
     @ObservationIgnored private var continuousCache: [Int: ReaderEPUBLayout] = [:]
@@ -377,6 +378,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
         presentation = UUID()
         continuousAtEnd = false
+        continuousVisibleSections = []
         error = nil
         updateContinuousLayouts(layout)
         probeImages(in: layout)
@@ -391,6 +393,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         continuousWritingMode = nil
         continuousAtEnd = false
         continuousScrollActive = false
+        continuousVisibleSections = []
+    }
+
+    func setContinuousVisibleSections(_ sections: Set<Int>) {
+        guard !sections.isEmpty, sections != continuousVisibleSections, let layout else { return }
+        continuousVisibleSections = sections
+        updateContinuousLayouts(layout)
     }
 
     func setContinuousScrollActive(_ active: Bool) {
@@ -413,7 +422,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             continuousWritingMode = writingMode
         }
         let section = current.chapter.spineIndex
-        let wanted = continuousSpine.window(around: section)
+        let wanted = continuousSpine.window(around: section, visible: continuousVisibleSections)
         let mounted = continuousLayouts.map { $0.chapter.spineIndex }
         continuousCache = continuousCache.filter { wanted.contains($0.key) || mounted.contains($0.key) }
         continuousCache[section] = current
@@ -430,7 +439,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 guard !Task.isCancelled, let self, id == sessionID, continuousConfiguration == configuration,
                       let current = address?.section else { return }
                 continuousLoads.removeValue(forKey: index)
-                let wanted = continuousSpine.window(around: current)
+                let wanted = continuousSpine.window(around: current, visible: continuousVisibleSections)
                 guard wanted.contains(index), let chapter, continuousCache[index] == nil,
                       let prepared = try? ReaderEPUBLayout(package: package, chapter: chapter,
                                                            configuration: configuration, imageDimensions: dimensions)
@@ -442,11 +451,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func publishContinuousLayouts(around section: Int, wanted: [Int], spine: ReaderEPUBContinuousSpine) {
-        var visible = spine.contiguous(in: wanted, around: section, available: Set(continuousCache.keys))
-        if continuousScrollActive, let tail = continuousLayouts.last?.chapter.spineIndex {
-            // Keeping the mounted prefix stable preserves the native content offset during a gesture.
-            visible = continuousLayouts.map { $0.chapter.spineIndex } + visible.filter { $0 > tail }
-        }
+        // Keep mounted page IDs stable as the lazy stack adds loaded chapters at either edge.
+        let retained = continuousScrollActive ? continuousLayouts.map { $0.chapter.spineIndex } : []
+        let visible = spine.contiguous(in: wanted, around: section, available: Set(continuousCache.keys), retaining: retained)
         let layouts = visible.compactMap { continuousCache[$0] }
         if !layouts.elementsEqual(continuousLayouts, by: { $0 === $1 }) { continuousLayouts = layouts }
         if !continuousScrollActive {
@@ -602,7 +609,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         address = Address(section: layout.chapter.spineIndex, offset: offset)
         if programmatic {
             continuousAtEnd = false
+            continuousVisibleSections = []
             presentation = UUID()
+            updateContinuousLayouts(layout)
         }
         publish(reading: reading)
     }

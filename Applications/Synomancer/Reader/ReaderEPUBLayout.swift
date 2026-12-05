@@ -425,6 +425,17 @@ final class ReaderEPUBLayout {
         return nil
     }
 
+    func continuousAnchorOffset(onPage index: Int, in rect: CGRect) -> Int? {
+        guard pages.indices.contains(index), !rect.isEmpty else { return nil }
+        if let offset = firstVisibleOffset(onPage: index, in: rect) { return offset }
+        let page = pages[index]
+        let hasVisibleMedia = [page.table?.frame, page.image?.rect, page.fixedDrawing?.rect]
+            .compactMap { $0 }.contains(where: rect.intersects)
+            || page.floatingImages.contains { rect.intersects($0.rect) }
+            || page.spanningImages.contains { rect.intersects($0.rect) }
+        return hasVisibleMedia ? logicalRange(onPage: index)?.lowerBound ?? 0 : nil
+    }
+
     func hit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]

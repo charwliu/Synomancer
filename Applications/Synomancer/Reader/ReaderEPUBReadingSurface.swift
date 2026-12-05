@@ -88,8 +88,8 @@ struct ReaderEPUBReadingSurface: View {
         }
         .onPreferenceChange(PageFrames.self) { frames in
             pageFrames = frames
-            if userScrolling { recordContinuousScroll() }
-            else { adjustContinuousRestoreWhenSettled() }
+            updateContinuousViewport(recording: userScrolling)
+            if !userScrolling { adjustContinuousRestoreWhenSettled() }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
@@ -488,7 +488,7 @@ struct ReaderEPUBReadingSurface: View {
             } else {
                 adjustContinuousRestoreWhenSettled()
             }
-            if userScrolling, !wasScrolling || old.atEnd != value.atEnd { recordContinuousScroll() }
+            if userScrolling, !wasScrolling || old.atEnd != value.atEnd { updateContinuousViewport(recording: true) }
         }
         .onChange(of: session.presentation, initial: true) { _, _ in
             scrollSettling?.cancel()
@@ -586,7 +586,7 @@ struct ReaderEPUBReadingSurface: View {
     private func finishContinuousScroll() {
         guard userScrolling else { return }
         userScrolling = false
-        recordContinuousScroll()
+        updateContinuousViewport(recording: true)
         session.setContinuousScrollActive(false)
     }
 
@@ -601,30 +601,43 @@ struct ReaderEPUBReadingSurface: View {
         page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode))
     }
 
-    private func recordContinuousScroll() {
-        guard canRecordContinuousScroll, let mode = session.continuousWritingMode else { return }
+    private func updateContinuousViewport(recording: Bool) {
+        guard let mode = session.continuousWritingMode else { return }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
-        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect, extent: CGFloat)? in
+        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect)? in
             guard let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
             let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
             let page = ContinuousPage(layout: layout, id: .init(section: layout.chapter.spineIndex, page: key.page))
-            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY),
-                    mode == .horizontal ? exposure.height : exposure.width)
+            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY))
         }
 
+        // Short chapters can share a viewport before the scroll view has any scrollable distance.
+        session.setContinuousVisibleSections(Set(visible.map { $0.page.id.section }))
+        guard recording, canRecordContinuousScroll else { return }
         let atEnd = continuousGeometry?.atEnd == true
-        let primary = (atEnd ? visible.first { $0.page.id == session.continuousLastPage } : nil) ?? visible.max {
-            if $0.extent != $1.extent { return $0.extent < $1.extent }
+        let ordered = visible.sorted {
             let left = $0.page.id
             let right = $1.page.id
-            return (left.section, left.page) > (right.section, right.page)
+            return (left.section, left.page) < (right.section, right.page)
         }
-        guard let id = primary?.page.id ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self) else { return }
-        let offset = primary.flatMap { $0.page.layout.firstVisibleOffset(onPage: id.page, in: $0.local) }
-        session.pageScrolled(to: id, visibleOffset: offset, reachedScrollEnd: atEnd)
+        if atEnd, let last = ordered.last, last.page.id == session.continuousLastPage {
+            let offset = last.page.layout.continuousAnchorOffset(onPage: last.page.id.page, in: last.local)
+            session.pageScrolled(to: last.page.id, visibleOffset: offset, reachedScrollEnd: true)
+            return
+        }
+        // Prefer the first visible content in reading order, skipping any exposed page margins.
+        for item in ordered {
+            if let offset = item.page.layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local) {
+                session.pageScrolled(to: item.page.id, visibleOffset: offset, reachedScrollEnd: false)
+                return
+            }
+        }
+        if let id = ordered.first?.page.id ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self) {
+            session.pageScrolled(to: id, visibleOffset: nil, reachedScrollEnd: false)
+        }
     }
 
     private struct PagePlacement {

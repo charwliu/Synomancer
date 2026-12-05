@@ -8162,6 +8162,15 @@ struct ReaderLibraryTests {
         precondition(spine.contiguous(in: window, around: 3, available: [0, 3, 5]) == [3])
         precondition(spine.contiguous(in: window, around: 3, available: [0, 1, 3, 4, 5]) == window)
         precondition(spine.window(around: 2) == [0, 1, 2, 3, 4])
+        precondition(spine.window(around: 3, visible: [1, 3, 4, 5]) == [0, 1, 3, 4, 5, 7])
+        let scrollingBack = spine.window(around: 4, visible: [4, 5])
+        precondition(spine.contiguous(in: scrollingBack, around: 4, available: [1, 4, 5, 7],
+                                      retaining: [4, 5, 7]) == [4, 5, 7])
+        precondition(spine.contiguous(in: scrollingBack, around: 4, available: [1, 3, 4, 5, 7],
+                                      retaining: [4, 5, 7]) == [1, 3, 4, 5, 7])
+        let shortChapterViewport = spine.window(around: 0, visible: [0, 1, 3])
+        precondition(shortChapterViewport == [0, 1, 3, 4, 5])
+        precondition(spine.contiguous(in: shortChapterViewport, around: 0, available: [0, 1, 3, 5]) == [0, 1, 3])
 
         let viewport = CGSize(width: 500, height: 620)
         for (rule, mode) in [("", ReaderEPUBWritingMode.horizontal), ("writing-mode: vertical-rl", .verticalRightToLeft),
@@ -8198,7 +8207,16 @@ struct ReaderLibraryTests {
             case .verticalRightToLeft:
                 view.size.width -= offset
             }
-            precondition(layout.firstVisibleOffset(onPage: 0, in: view) == saved)
+            precondition(layout.continuousAnchorOffset(onPage: 0, in: view) == saved)
+            let trailingMargin: CGRect
+            switch mode {
+            case .horizontal: trailingMargin = CGRect(x: 0, y: compact.maxY - 2, width: compact.width, height: 2)
+            case .verticalLeftToRight:
+                trailingMargin = CGRect(x: compact.maxX - 2, y: 0, width: 2, height: compact.height)
+            case .verticalRightToLeft:
+                trailingMargin = CGRect(x: compact.minX, y: 0, width: 2, height: compact.height)
+            }
+            precondition(layout.continuousAnchorOffset(onPage: 0, in: trailingMargin) == nil)
         }
         print("Continuous EPUB kept ordered neighboring chapters, trimmed page ends and restored the saved line in all writing modes")
     }
