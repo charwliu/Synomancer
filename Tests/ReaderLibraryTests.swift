@@ -6682,6 +6682,15 @@ struct ReaderLibraryTests {
         let pan = single.imagePanOffset(for: decoded.pagePoint!, onPage: 0, viewport: portrait)!
         precondition(CGRect(origin: pan, size: portrait).contains(marker))
         precondition(single.graphicalLink(at: marker, onPage: 0) == .book(.init(path: "left.xhtml", fragment: "caption")))
+        precondition(single.showsFixedPoint(focus, onPage: 0, in: CGRect(origin: pan, size: portrait)))
+        let bottom = ReaderPagePoint(x: 0.25, y: 0.95)
+        precondition(!single.showsFixedPoint(bottom, onPage: 0, in: CGRect(origin: .zero, size: portrait)))
+        let bottomPan = single.imagePanOffset(for: bottom, onPage: 0, viewport: portrait)!
+        precondition(single.showsFixedPoint(bottom, onPage: 0, in: CGRect(origin: bottomPan, size: portrait)))
+        let frame = single.continuousFrame(onPage: 0, mode: .horizontal)
+        precondition(single.continuousLeadingOffset(forFixedPoint: bottom, onPage: 0, mode: .horizontal)
+            == canvas.minY + canvas.height * bottom.y - frame.minY)
+        precondition(!single.showsFixedPoint(bottom, onPage: 0, in: .zero))
         print("Fixed EPUB spreads preserved cover, authored sides, gutter, links, text and the right page across zoom and single-page restore")
     }
 

@@ -133,6 +133,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
+    @ObservationIgnored private var fixedRestoreID = UUID()
+    @ObservationIgnored private var fixedRestore: (address: Address, opening: Bool, finish: (Bool) -> Void)?
+    @ObservationIgnored private var fixedExposure: (presentation: UUID, visible: CGRect)?
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
@@ -286,19 +289,28 @@ final class ReaderEPUBSession: ReaderReflowSession {
             install(next, spread: spread, at: address)
             if opens {
                 ready = true
-                if exactOpeningPosition { didRestorePosition?() }
+                if exactOpeningPosition, let restored = didRestorePosition {
+                    if fixed {
+                        fixedRestore = (address, true, { visible in if visible { restored() } })
+                    } else {
+                        restored()
+                    }
+                }
+                exactOpeningPosition = false
                 didRestorePosition = nil
                 if !readOnly { Task { await reloadMarks() } }
             }
             publish(reading: false)
             if spread == nil { loadCompanionIfNeeded(plan, for: address.section, package: package) }
         } catch {
+            cancelFixedRestoration()
             self.error = error.localizedDescription
         }
     }
 
     func deactivate() {
-        cancelNavigation()
+        fixedExposure = nil
+        cancelNavigation(preservingFixedRestore: fixedRestore?.opening == true)
         clearSelection()
     }
 
@@ -324,6 +336,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         layout = nil
         address = nil
         ready = false
+        exactOpeningPosition = false
+        fixedExposure = nil
         updateLocation = nil
         didRestorePosition = nil
         openExternal = nil
@@ -662,7 +676,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func cancelNavigation() {
+    private func cancelNavigation(preservingFixedRestore: Bool = false) {
+        if !preservingFixedRestore { cancelFixedRestoration() }
         navigationTask?.cancel()
         navigationTask = nil
         navigationID = UUID()
@@ -937,6 +952,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard ready, let index = section(for: location) else { showMissingPosition(); return nil }
         cancelNavigation()
         let token = navigationID
+        let restoreID = fixedRestoreID
         do {
             if location.epubRangeEnd != nil {
                 guard let span = try await resolveSpineSelection(location), token == navigationID else {
@@ -950,11 +966,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
             try Task.checkCancellation()
             guard token == navigationID else { return nil }
             guard let anchor = resolved(location, in: chapter) else { showMissingPosition(); return nil }
-            let result = try await move(to: anchor, chapter: chapter, token: token, recordHistory: true, reading: recordsReading)
+            let verifiesViewport = chapter.isFixedPage
+            let previous = address
+            let result = try await move(to: anchor, chapter: chapter, token: token, recordHistory: !verifiesViewport,
+                                        reading: recordsReading && !verifiesViewport)
+            guard let result, !Task.isCancelled, fixedRestoreID == restoreID else { return nil }
             if let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision), !range.isEmpty {
                 selection = range
             }
-            return result
+            guard verifiesViewport else { return result }
+            guard await awaitFixedRestoration(at: anchor, id: restoreID),
+                  !Task.isCancelled, fixedRestoreID == restoreID, address == anchor else { return nil }
+            if let previous, previous != anchor { history.recordJump(from: previous) }
+            return recordsReading ? publish(reading: true) : result
         } catch is CancellationError { return nil }
         catch {
             if token == navigationID, !Task.isCancelled { positionError = error.localizedDescription }
@@ -1013,10 +1037,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 && (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil
         }
         if let point, location.selector == nil, location.quote == nil {
+            guard section(for: location) == chapter.spineIndex else { return nil }
             return Address(section: chapter.spineIndex, point: point)
         }
         return ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision).map { range in
-            Address(section: chapter.spineIndex, offset: range.lowerBound, point: point, pointsToText: true)
+            // A fixed text anchor follows the resolved glyph in the current layout.
+            Address(section: chapter.spineIndex, offset: range.lowerBound, pointsToText: true)
         }
     }
 
@@ -1149,6 +1175,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard activate(page), let chapter else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
+            cancelFixedRestoration()
             address?.offset = hit.logicalOffset
             address?.point = point
             address?.pointsToText = true
@@ -1165,6 +1192,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard activate(page) else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
+            cancelFixedRestoration()
             updateFixedPagePoint(point)
             publish(reading: false)
         }
@@ -1186,6 +1214,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func tapImage(at point: ReaderPagePoint, on page: ReaderEPUBLayout) {
         guard activate(page) else { return }
         if hasTextSelection { clearSelection(); return }
+        cancelFixedRestoration()
         updateFixedPagePoint(point)
         publish(reading: false)
         tapBlank()
@@ -1193,9 +1222,53 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func imagePanned(in visible: CGRect) {
         guard fixed, let (page, point) = visiblePage(in: visible), activate(page) else { return }
+        cancelFixedRestoration()
         zoomFocus = nil
         updateFixedPagePoint(point)
         publish(reading: true)
+    }
+
+    func showFixedViewport(_ visible: CGRect, for presentation: UUID) {
+        guard fixed, self.presentation == presentation else { return }
+        fixedExposure = (presentation, visible)
+        confirmFixedRestoration()
+    }
+
+    func cancelFixedRestoration() {
+        fixedRestoreID = UUID()
+        let restore = fixedRestore
+        fixedRestore = nil
+        restore?.finish(false)
+    }
+
+    private func confirmFixedRestoration() {
+        guard let restore = fixedRestore, address == restore.address, let exposure = fixedExposure,
+              exposure.presentation == presentation, let layout, let point = fixedPagePoint,
+              layout.showsFixedPoint(point, onPage: pageIndex, in: exposure.visible) else { return }
+        fixedRestore = nil
+        restore.finish(true)
+    }
+
+    private func awaitFixedRestoration(at address: Address, id: UUID) async -> Bool {
+        guard self.address == address, fixedPagePoint != nil else {
+            showMissingPosition()
+            return false
+        }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                guard !Task.isCancelled, fixedRestoreID == id else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                fixedRestore = (address, false, { continuation.resume(returning: $0) })
+                confirmFixedRestoration()
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let self, fixedRestoreID == id else { return }
+                cancelFixedRestoration()
+            }
+        }
     }
 
     func fixedPanOffset() -> CGPoint? {
@@ -1223,6 +1296,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard fixed, let layout, factor.isFinite, factor > 0 else { return }
         let magnification = min(8, max(0.5, fixedMagnification * factor))
         guard magnification != fixedMagnification else { return }
+        if fixedRestore != nil {
+            fixedMagnification = magnification
+            zoomFocus = nil
+            rebuild()
+            return
+        }
         let absolute = CGPoint(x: visible.minX + target.x, y: visible.minY + target.y)
         let direct: (ReaderEPUBLayout, ReaderPagePoint)?
         if let fixedSpread, let focus = fixedSpread.geometry.page(at: absolute), let page = fixedSpread.layouts[focus.section] {
@@ -1276,6 +1355,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                       sectionCount: package.spine.count)
         selectedLocation?.pagePoint = page.fixedTextPoint(for: range.lowerBound, onPage: index)
         if movesReadingPoint, let point = selectedLocation?.pagePoint, address?.pointsToText != true {
+            cancelFixedRestoration()
             address?.offset = range.lowerBound
             address?.point = point
             address?.pointsToText = true
@@ -1469,7 +1549,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
         zoomFocus = nil
         appearance = settings
-        cancelNavigation()
+        cancelNavigation(preservingFixedRestore: true)
         rebuild()
         savingAppearance?.cancel()
         savingAppearance = Task { [weak self, library] in

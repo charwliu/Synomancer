@@ -436,6 +436,16 @@ final class ReaderEPUBLayout {
         }
     }
 
+    func continuousLeadingOffset(forFixedPoint point: ReaderPagePoint, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat? {
+        guard let paper = fixedPageBounds(onPage: index) else { return nil }
+        let frame = continuousFrame(onPage: index, mode: mode)
+        switch mode {
+        case .horizontal: return paper.minY + paper.height * point.y - frame.minY
+        case .verticalLeftToRight: return paper.minX + paper.width * point.x - frame.minX
+        case .verticalRightToLeft: return frame.maxX - paper.minX - paper.width * point.x
+        }
+    }
+
     func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat? {
         guard let range = logicalRange(onPage: index), offset > range.lowerBound, offset < range.upperBound,
               pages[index].table == nil, pages[index].fixedDrawing == nil else { return nil }
@@ -623,6 +633,14 @@ final class ReaderEPUBLayout {
         guard let rect = fixedPageBounds(onPage: index) else { return nil }
         return ReaderEPUBSpreadGeometry.panOffset(for: rect, point: point, canvas: pages[index].size, viewport: viewport,
                                                  at: viewportPoint ?? CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+    }
+
+    func showsFixedPoint(_ point: ReaderPagePoint, onPage index: Int, in visible: CGRect) -> Bool {
+        guard let rect = fixedPageBounds(onPage: index), !rect.isEmpty, !visible.isEmpty,
+              (0...1).contains(point.x), (0...1).contains(point.y) else { return false }
+        let x = rect.minX + rect.width * point.x
+        let y = rect.minY + rect.height * point.y
+        return (visible.minX...visible.maxX).contains(x) && (visible.minY...visible.maxY).contains(y)
     }
 
     func fixedPageBounds(onPage index: Int) -> CGRect? {
