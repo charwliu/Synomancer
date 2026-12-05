@@ -259,6 +259,7 @@ struct ReaderLibraryView: View {
         }
         .environment(\.openReaderNotePassage, openNotePassage)
         .environment(\.readerControls, controls)
+        .environment(\.readerReadingPositionWriter, positionWriter)
         #if os(macOS)
         .environment(\.readerWindowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
@@ -466,6 +467,7 @@ struct ReaderLibraryView: View {
 
     private func saveReadingPositionsBeforeSuspension() {
         let writer = positionWriter
+        NotificationCenter.default.post(name: ReaderReadingPositionWriter.captureVisiblePositions, object: writer)
         guard writer.hasPendingWrites else { return }
         #if os(iOS)
         var assertion = UIBackgroundTaskIdentifier.invalid

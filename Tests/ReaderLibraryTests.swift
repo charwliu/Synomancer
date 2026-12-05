@@ -1954,16 +1954,34 @@ struct ReaderLibraryTests {
         navigate(first, to: 1)
         navigate(first, to: 2)
         navigate(second, to: 3)
-        let bothBooks = Task { await writer.flush() }
         await writer.flush(bookID: second.id)
         precondition(writes == [3] && writer.hasPendingWrites)
         release.yield(())
         release.finish()
         await inFlight.value
-        await bothBooks.value
         precondition(writes == [3, 0, 2] && !writer.hasPendingWrites)
         let afterOverlap = try await ReaderLibrary(root: root).snapshot().books
         precondition(afterOverlap.first(where: { $0.id == first.id })?.location?.pageIndex == 2)
+        print("A reading-position flush drained replacement turns that arrived during an in-flight commit")
+
+        let (oldAccountStarted, startOldAccount) = AsyncStream<Void>.makeStream()
+        var releaseOldAccount: CheckedContinuation<Void, Never>?
+        writer.schedule(bookID: first.id, location: .init(pageIndex: 1)) {
+            await withCheckedContinuation { continuation in
+                releaseOldAccount = continuation
+                startOldAccount.yield(())
+                startOldAccount.finish()
+            }
+        }
+        let oldFlush = Task { await writer.flush() }
+        for await _ in oldAccountStarted { break }
+        writer.cancelPending()
+        navigate(first, to: 3)
+        releaseOldAccount?.resume()
+        await oldFlush.value
+        precondition(writes == [3, 0, 2] && writer.hasPendingWrites)
+        await writer.flush(bookID: first.id)
+        precondition(writes == [3, 0, 2, 3] && !writer.hasPendingWrites)
 
         let publication = try makeEPUB(in: root, name: "Reading checkpoints",
                                        chapterMarkup: "<html><body><p>First visible line</p><p>Latest visible line</p></body></html>")

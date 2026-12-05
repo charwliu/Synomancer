@@ -17,6 +17,7 @@ struct ReaderEPUBReadingSurface: View {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.readerReadingPositionWriter) private var positionWriter
     @Environment(\.readerEbookProgressOverlayVisible) private var progressOverlayVisible
     @Environment(\.addEbookSelectionToNote) private var addSelectionToNote
     @GestureState private var magnification: MagnifyGesture.Value?
@@ -99,6 +100,16 @@ struct ReaderEPUBReadingSurface: View {
             reportReadingViewport()
             updateContinuousViewport(recording: userScrolling)
             if !userScrolling { adjustContinuousRestoreWhenSettled() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
+            guard acceptsArrows, let positionWriter,
+                  event.object as? ReaderReadingPositionWriter === positionWriter else { return }
+            if session.fixed && (pageMode || session.continuousWritingMode == nil) {
+                finishFixedPan(in: fixedVisible)
+                fixedScrollPhase = .idle
+            } else if !pageMode {
+                suspendContinuousScroll(recording: true)
+            }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
@@ -787,16 +798,8 @@ struct ReaderEPUBReadingSurface: View {
             }
             if phase == .idle { finishContinuousScroll() }
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase != .active { suspendContinuousScroll() }
-        }
-        #if os(macOS)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
-            suspendContinuousScroll()
-        }
-        #endif
         .onDisappear {
-            suspendContinuousScroll()
+            suspendContinuousScroll(recording: false)
             adjustingContinuousRestore?.cancel()
             continuousGeometry = nil
             continuousRestore = nil
@@ -851,25 +854,29 @@ struct ReaderEPUBReadingSurface: View {
         session.setContinuousScrollActive(true)
     }
 
-    private func finishContinuousScroll() {
+    private func finishContinuousScroll(whileSuspending: Bool = false) {
         guard userScrolling else { return }
         userScrolling = false
-        updateContinuousViewport(recording: true)
+        updateContinuousViewport(recording: true, whileSuspending: whileSuspending)
         session.setContinuousScrollActive(false)
     }
 
-    private func suspendContinuousScroll() {
+    private func suspendContinuousScroll(recording: Bool) {
         scrollSettling?.cancel()
         continuousScrollPhase = .idle
-        userScrolling = false
-        session.setContinuousScrollActive(false)
+        if recording {
+            finishContinuousScroll(whileSuspending: true)
+        } else {
+            userScrolling = false
+            session.setContinuousScrollActive(false)
+        }
     }
 
     private func continuousPage(_ item: ContinuousPage, mode: ReaderEPUBWritingMode) -> some View {
         page(item.layout, index: item.id.page, crop: item.layout.continuousFrame(onPage: item.id.page, mode: mode))
     }
 
-    private func updateContinuousViewport(recording: Bool) {
+    private func updateContinuousViewport(recording: Bool, whileSuspending: Bool = false) {
         guard let mode = session.continuousWritingMode else { return }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
@@ -885,7 +892,7 @@ struct ReaderEPUBReadingSurface: View {
 
         // Short chapters can share a viewport before the scroll view has any scrollable distance.
         session.setContinuousVisibleSections(Set(visible.map { $0.page.id.section }))
-        guard recording, canRecordContinuousScroll else { return }
+        guard recording, canRecordContinuousScroll || (whileSuspending && acceptsArrows) else { return }
         let atEnd = continuousGeometry?.atEnd == true
         let ordered = visible.sorted {
             let left = $0.page.id
@@ -904,7 +911,7 @@ struct ReaderEPUBReadingSurface: View {
                 return
             }
         }
-        if let id = ordered.first?.page.id ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self) {
+        if !whileSuspending, let id = ordered.first?.page.id ?? scroll.viewID(type: ReaderEPUBContinuousPageID.self) {
             session.pageScrolled(to: id, visibleOffset: nil, reachedScrollEnd: false)
         }
     }

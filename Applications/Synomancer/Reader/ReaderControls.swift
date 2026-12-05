@@ -17,6 +17,7 @@ final class ReaderControls {
 
 extension EnvironmentValues {
     @Entry var readerControls: ReaderControls? = nil
+    @Entry var readerReadingPositionWriter: ReaderReadingPositionWriter? = nil
 }
 
 #if os(macOS)

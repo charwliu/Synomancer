@@ -3,6 +3,8 @@ import Observation
 
 @MainActor
 final class ReaderReadingPositionWriter {
+    static let captureVisiblePositions = Notification.Name("ReaderCaptureVisiblePositions")
+
     private struct Position: Equatable {
         let location: ReaderLocation
         let basis: ReaderPositionBasis?
@@ -20,6 +22,7 @@ final class ReaderReadingPositionWriter {
 
     private var queued: [String: Write] = [:]
     private var committing: [String: Write] = [:]
+    private var generation = UUID()
     var hasPendingWrites: Bool { !queued.isEmpty || !committing.isEmpty }
 
     func schedule(bookID: String, location: ReaderLocation, basis: ReaderPositionBasis? = nil,
@@ -33,16 +36,21 @@ final class ReaderReadingPositionWriter {
     }
 
     func flush(bookID: String? = nil) async {
-        var tasks = committing.filter { bookID == nil || bookID == $0.key }.mapValues(\.task)
-        for (key, operation) in queued where bookID == nil || bookID == key {
-            if operation.debouncing {
-                operation.task.cancel()
-                tasks[key] = enqueue(bookID: key, position: operation.position, delay: nil, write: operation.perform)
-            } else {
-                tasks[key] = operation.task
+        let generation = generation
+        while !Task.isCancelled, generation == self.generation {
+            var tasks = committing.filter { bookID == nil || bookID == $0.key }.mapValues(\.task)
+            for (key, operation) in queued where bookID == nil || bookID == key {
+                if operation.debouncing {
+                    operation.task.cancel()
+                    tasks[key] = enqueue(bookID: key, position: operation.position, delay: nil, write: operation.perform)
+                } else {
+                    tasks[key] = operation.task
+                }
             }
+            guard !tasks.isEmpty else { return }
+            // Navigation can replace a queued write or schedule a new one while we await a commit.
+            for task in tasks.values { await task.value }
         }
-        for task in tasks.values { await task.value }
     }
 
     @discardableResult
@@ -70,6 +78,7 @@ final class ReaderReadingPositionWriter {
     }
 
     func cancelPending() {
+        generation = UUID()
         queued.values.forEach { $0.task.cancel() }
         committing.values.forEach { $0.task.cancel() }
         queued.removeAll()
