@@ -275,6 +275,63 @@ actor ReaderLibrary {
         return (book, bookmarks)
     }
 
+    struct PreparedReading: Sendable {
+        let book: ReaderBook
+        let bookmarks: [ReaderBookmark]
+        let file: URL
+        let edition: ReaderDerivedEPUB?
+        let lease: ReaderReadingLease
+        let nativeReflow: Bool
+    }
+
+    func prepareReading(_ bookID: String,
+                        resolveFile: @Sendable (ReaderBook, ReaderDerivedEPUB?) async throws -> URL,
+                        supportsNativeReflow: @Sendable (URL, ReaderFormat) async -> Bool,
+                        beforeOpening: @Sendable () async -> Void = {}) async throws -> PreparedReading {
+        let partition = partitionRevision
+        func checkPreparation() throws {
+            try Task.checkCancellation()
+            guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        }
+        func activeBook() throws -> ReaderBook {
+            try checkPreparation()
+            guard let book = try store().read(.book, id: bookID, as: ReaderBook.self), book.removedAt == nil
+            else { throw ReaderFailure.missingBook }
+            return book
+        }
+        func sameEdition(_ requested: ReaderBook, _ current: ReaderBook) -> Bool {
+            requested.generation == current.generation && requested.epubRevisionID == current.epubRevisionID
+        }
+
+        while true {
+            let target = try activeBook()
+            let lease = try acquireReadingLease(for: target.generation)
+            let edition: ReaderDerivedEPUB?
+            if let id = target.epubRevisionID {
+                guard let selected = try derivedEPUB(id, for: target.generation) else { throw ReaderFailure.cloudFileNotReady }
+                edition = selected
+            } else {
+                edition = nil
+            }
+            let download: Result<URL, Error>
+            do { download = .success(try await resolveFile(target, edition)) }
+            catch { download = .failure(error) }
+            // A failed download for an obsolete edition must not hide the newly selected edition.
+            guard try sameEdition(target, activeBook()) else { continue }
+            let file = try download.get()
+            let native = await supportsNativeReflow(file, edition == nil ? target.format : .epub)
+            try checkPreparation()
+            await beforeOpening()
+            try checkPreparation()
+            // Parsing the publication and flushing the previous view both suspend. Read the latest
+            // position and bookmarks after those calls, even when the downloaded file is unchanged.
+            guard let state = try readingState(for: bookID) else { throw ReaderFailure.missingBook }
+            guard sameEdition(target, state.book) else { continue }
+            return PreparedReading(book: state.book, bookmarks: state.bookmarks, file: file,
+                                   edition: edition, lease: lease, nativeReflow: native)
+        }
+    }
+
     func freezeBackup() throws -> ReaderBackupSnapshot {
         let workspace = try ReaderBackupWorkspace()
         let libraryRoot = try root()

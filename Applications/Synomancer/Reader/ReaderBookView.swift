@@ -201,53 +201,27 @@ struct ReaderBookView: View {
             await positionWriter.flush(bookID: bookID)
             guard isCurrentLoad() else { return }
             let resolvedLibrary = try await ReaderLibrary.shared.currentLibrary()
-            var state = try await resolvedLibrary.readingState(for: bookID)
-            while isCurrentLoad() {
-                guard let target = state?.book else {
-                    closeReader()
-                    error = ReaderFailure.missingBook.localizedDescription
-                    return
-                }
-                let result: Result<(URL, ReaderDerivedEPUB?, ReaderReadingLease), Error>
-                do {
-                    let lease = try await resolvedLibrary.acquireReadingLease(for: target.generation)
-                    if let id = target.epubRevisionID {
-                        guard let derived = try await resolvedLibrary.derivedEPUB(id, for: target.generation)
-                        else { throw ReaderFailure.cloudFileNotReady }
-                        let url = try await cloud.file(for: derived, library: resolvedLibrary, account: expected)
-                        result = .success((url, derived, lease))
-                    } else {
-                        let url = try await cloud.file(for: target, library: resolvedLibrary, account: expected)
-                        result = .success((url, nil, lease))
-                    }
-                } catch {
-                    result = .failure(error)
-                }
-                guard isCurrentLoad() else { return }
-                // The old edition can still be read while the selected file downloads.
+            let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
+                if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
+                return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
+            } supportsNativeReflow: { file, format in
+                await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            } beforeOpening: { [positionWriter, bookID] in
                 if keepOpen { await positionWriter.flush(bookID: bookID) }
-                state = try await resolvedLibrary.readingState(for: bookID)
-                guard isCurrentLoad() else { return }
-                guard let state, state.book.generation == target.generation,
-                      state.book.epubRevisionID == target.epubRevisionID else { continue }
-                let (url, edition, lease) = try result.get()
-                if book?.generation != state.book.generation || self.edition?.id != edition?.id || file != url {
-                    let format = edition == nil ? state.book.format : .epub
-                    let native = await ReaderEPUBSession.canOpenNative(file: url, format: format)
-                    guard isCurrentLoad() else { return }
-                    nativeReflow = native
-                    resetNavigation()
-                    openingPosition = state.book.primaryPosition
-                }
-                library = resolvedLibrary
-                loadedRevision = expected
-                readingLease = lease
-                self.edition = edition
-                file = url
-                book = state.book
-                bookmarks = state.bookmarks
-                return
             }
+            guard isCurrentLoad() else { return }
+            if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
+                nativeReflow = prepared.nativeReflow
+                resetNavigation()
+                openingPosition = prepared.book.primaryPosition
+            }
+            library = resolvedLibrary
+            loadedRevision = expected
+            readingLease = prepared.lease
+            edition = prepared.edition
+            file = prepared.file
+            book = prepared.book
+            bookmarks = prepared.bookmarks
         } catch {
             guard isCurrentLoad() else { return }
             if keepOpen { editionError = error.localizedDescription }

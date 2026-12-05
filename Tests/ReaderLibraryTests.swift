@@ -206,6 +206,7 @@ struct ReaderLibraryTests {
         try checkTextAnchorCompatibility(temporary.appending(path: "locator.sqlite"), book: one)
         try await checkCloudDownload(temporary.appending(path: "PeerLibrary"), source: first,
                                      mismatched: second, book: one)
+        try await checkOpeningRefresh(temporary.appending(path: "Opening Refresh"))
         try await checkCatalogBeforeOriginalUpload(in: temporary.appending(path: "Catalog Before Assets"), source: first)
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
@@ -9896,6 +9897,91 @@ struct ReaderLibraryTests {
         let cancelled = try await peer.snapshot()
         precondition(cancelled.localBooks.isEmpty && cancelled.localOriginals.isEmpty)
         print("Offline PDF downloads followed a changing catalog selection, checked installed bytes and released the eviction lease")
+    }
+
+    private static func checkOpeningRefresh(_ root: URL) async throws {
+        let file = try makeEPUB(in: root, name: "Late Reading Position",
+                                chapterMarkup: "<html><body><p>The original reading position.</p></body></html>",
+                                notesMarkup: "<html><body><p>The newer remote reading position.</p></body></html>", notesLinear: true)
+        let origin = ReaderLibrary(root: root.appending(path: "Sender"))
+        let book = try await origin.importBook(from: file)
+        let publication = try ReaderEPUBPackage(file: file)
+        func position(in index: Int) throws -> ReaderLocation {
+            let chapter = try publication.chapter(at: index)
+            return ReaderEPUBAnchor.location(in: chapter, range: 4..<4, revision: book.id,
+                                             spineID: publication.spine[index].resource.id,
+                                             sectionCount: publication.spine.count)!
+        }
+        let first = try position(in: 0)
+        let latest = try position(in: 1)
+        let originalPosition = try await origin.savePosition(first, for: book.id, reachedEnd: false)
+        precondition(originalPosition?.location == first)
+        let initial = try await origin.pendingCloudChanges()
+        _ = try await origin.savePosition(latest, for: book.id, reachedEnd: false, from: .init(current: originalPosition))
+        let bookmark = ReaderBookmark(bookID: book.id, location: latest, title: "Arrived during rendering probe")
+        try await origin.addBookmark(bookmark)
+        let incoming = try await origin.pendingCloudChanges().map {
+            ReaderRemoteRecord(change: $0, systemFields: Data([2]))
+        }
+
+        let peer = ReaderLibrary(root: root.appending(path: "Receiver"))
+        _ = try await peer.applyCloudCatalogPage(initial.map { .init(change: $0, systemFields: Data([1])) },
+                                                account: "opening", checkpoint: Data([1]))
+        let prepared = try await peer.prepareReading(book.id) { target, edition in
+            precondition(target.location == first && edition == nil)
+            return try await peer.installCloudFile(file, for: target)
+        } supportsNativeReflow: { downloaded, format in
+            precondition(format == .epub && downloaded != file)
+            do {
+                _ = try await peer.applyCloudCatalogPage(incoming, account: "opening", checkpoint: Data([2]))
+            } catch {
+                preconditionFailure("Could not deliver the newer position: \(error)")
+            }
+            return true
+        }
+        precondition(prepared.book.primaryPosition?.location == latest && prepared.bookmarks == [bookmark])
+        precondition(prepared.edition == nil && prepared.nativeReflow)
+        let receivedPublication = try ReaderEPUBPackage(file: prepared.file)
+        let receivedChapter = try receivedPublication.chapter(at: 1)
+        precondition(ReaderEPUBAnchor.resolve(prepared.book.location!, in: receivedChapter, revision: book.id) == 4..<4)
+
+        do {
+            _ = try await peer.prepareReading(book.id) { target, _ in
+                try await peer.file(for: target)
+            } supportsNativeReflow: { _, _ in
+                do { try await peer.setRemoved(true, for: book.id) }
+                catch { preconditionFailure("Could not remove the overdue opening: \(error)") }
+                return true
+            }
+            preconditionFailure("A book removed during preparation was opened")
+        } catch ReaderFailure.missingBook {}
+        print("Reader opening used the latest CloudKit catalog position and bookmark after probing the downloaded EPUB")
+        if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
+            let kindleURL = try kindleFixture(file, converter: converter)
+            let kindle = try await origin.importBook(from: kindleURL)
+            let edition = try await origin.importDerivedEPUB(from: file, converter: "Opening fixture", for: kindle)
+            let selected = try await origin.readingState(for: kindle.id)!.book
+            let prepared = try await origin.prepareReading(kindle.id) { target, chosen in
+                if let chosen {
+                    precondition(chosen == edition)
+                    return try await origin.file(for: chosen)
+                }
+                return try await origin.file(for: target)
+            } supportsNativeReflow: { _, format in
+                if format == .epub {
+                    do { try await origin.selectEdition(nil, for: selected) }
+                    catch { preconditionFailure("Could not change the edition during opening: \(error)") }
+                    return false
+                }
+                precondition(format == .azw3)
+                return true
+            }
+            precondition(prepared.book.epubRevisionID == nil && prepared.edition == nil && prepared.nativeReflow)
+            let openingBytes = try Data(contentsOf: prepared.file)
+            let originalBytes = try Data(contentsOf: kindleURL)
+            precondition(openingBytes == originalBytes)
+            print("Reader opening followed an AZW3 edition change during renderer selection")
+        }
     }
 
     private static func checkCloudDownload(_ root: URL, source: URL, mismatched: URL, book: ReaderBook) async throws {
