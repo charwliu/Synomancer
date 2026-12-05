@@ -2954,7 +2954,7 @@ struct ReaderPDFView: View {
     }
 }
 
-private struct ReaderPDFExport: FileDocument {
+struct ReaderPDFExport: FileDocument {
     static let readableContentTypes: [UTType] = [.pdf]
     let data: Data
     let filename: String?

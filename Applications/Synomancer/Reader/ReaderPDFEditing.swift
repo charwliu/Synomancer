@@ -194,6 +194,79 @@ enum ReaderPDFEditing {
         }
     }
 
+    static func mergePreparedCopies(_ sources: [(title: String, document: PDFDocument)]) throws -> Data {
+        guard sources.count >= 2, let first = sources.first else { throw ReaderFailure.unsupportedPDFEdit }
+        var total = 0
+        for source in sources {
+            try Task.checkCancellation()
+            let count = source.document.pageCount
+            guard count > 0, count <= ReaderPDFRevision.maximumPages - total, source.document.allowsDocumentAssembly,
+                  !isProtected(source.document) else { throw ReaderFailure.unsupportedPDFEdit }
+            total += count
+        }
+
+        let output = first.document
+        let root = PDFOutline()
+        try appendOutline(of: output, title: first.title, to: root, in: output, startingAt: 0)
+        var usedFields = ReaderPDFExportData.formRoots(in: output)
+        var insertedFields = ReaderPDFInsertedFields()
+        var retained: [PDFDocument] = []
+        for source in sources.dropFirst() {
+            try Task.checkCancellation()
+            let start = output.pageCount
+            let incoming = try ReaderPDFExportData.isolatingForms(in: source.document, avoiding: usedFields)
+            usedFields.formUnion(ReaderPDFExportData.formRoots(in: incoming))
+            insertedFields.append(document: incoming, startingAt: start)
+            retained.append(incoming)
+            try insertPageCopies(from: incoming, into: output, at: start)
+            try appendOutline(of: source.document, title: source.title, to: root, in: output, startingAt: start)
+        }
+        output.outlineRoot = root
+        try Task.checkCancellation()
+        let bytes = try withExtendedLifetime(retained) {
+            try ReaderPDFExportData.normalized(ReaderPDFExportData.representation(
+                of: output, formSource: output.documentURL, insertedFields: insertedFields))
+        }
+        guard let check = PDFDocument(data: bytes), check.pageCount == total,
+              check.outlineRoot?.numberOfChildren == sources.count else { throw ReaderFailure.unsupportedPDFEdit }
+        try Task.checkCancellation()
+        return bytes
+    }
+
+    private static func appendOutline(of source: PDFDocument, title: String, to root: PDFOutline,
+                                      in output: PDFDocument, startingAt start: Int) throws {
+        guard let first = output.page(at: start) else { throw ReaderFailure.unsupportedPDFEdit }
+        let group = PDFOutline()
+        group.label = title
+        let unspecified = kPDFDestinationUnspecifiedValue
+        group.destination = PDFDestination(page: first, at: CGPoint(x: unspecified, y: unspecified))
+        root.insertChild(group, at: root.numberOfChildren)
+        guard let outline = source.outlineRoot else { return }
+
+        var work = [(source: outline, copy: group)]
+        var visited: Set<PDFOutline> = [outline]
+        while let parent = work.popLast() {
+            try Task.checkCancellation()
+            for index in 0..<parent.source.numberOfChildren {
+                guard let item = parent.source.child(at: index), visited.insert(item).inserted else {
+                    throw ReaderFailure.unsupportedPDFEdit
+                }
+                let copy = PDFOutline()
+                copy.label = item.label
+                if let destination = item.destination, let page = destination.page, page.document === source {
+                    let originalIndex = source.index(for: page)
+                    if (0..<source.pageCount).contains(originalIndex), let target = output.page(at: start + originalIndex) {
+                        let mapped = PDFDestination(page: target, at: destination.point)
+                        mapped.zoom = destination.zoom
+                        copy.destination = mapped
+                    }
+                }
+                parent.copy.insertChild(copy, at: parent.copy.numberOfChildren)
+                work.append((item, copy))
+            }
+        }
+    }
+
     static func apply(_ change: Change, document: PDFDocument, pageIDs: [String]) throws -> [String] {
         guard !isProtected(document), document.allowsDocumentAssembly, pageIDs.count == document.pageCount,
               pageIDs.count <= ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
@@ -243,21 +316,22 @@ enum ReaderPDFEditing {
                   incoming.allowsDocumentAssembly, incoming.pageCount > 0,
                   pageIDs.count + incoming.pageCount <= ReaderPDFRevision.maximumPages
             else { throw ReaderFailure.unsupportedPDFEdit }
-            let sourcePages = try pages(in: incoming)
-            let copies: [PDFPage] = try sourcePages.map {
-                guard let page = $0.copy() as? PDFPage else {
-                    throw ReaderFailure.unsupportedPDFEdit
-                }
-                return page
-            }
-            let links = try copiedLinks(from: incoming, pages: sourcePages, to: copies)
-            for (offset, copy) in copies.enumerated() {
-                document.insert(copy, at: index + offset + 1)
-                updated.insert(UUID().uuidString, at: index + offset + 1)
-            }
-            for link in links { link.bind() }
+            try insertPageCopies(from: incoming, into: document, at: index + 1)
+            updated.insert(contentsOf: (0..<incoming.pageCount).map { _ in UUID().uuidString }, at: index + 1)
         }
         return updated
+    }
+
+    private static func insertPageCopies(from incoming: PDFDocument, into document: PDFDocument, at start: Int) throws {
+        let sourcePages = try pages(in: incoming)
+        let copies = try sourcePages.map { page in
+            try Task.checkCancellation()
+            guard let copy = page.copy() as? PDFPage else { throw ReaderFailure.unsupportedPDFEdit }
+            return copy
+        }
+        let links = try copiedLinks(from: incoming, pages: sourcePages, to: copies)
+        for (offset, copy) in copies.enumerated() { document.insert(copy, at: start + offset) }
+        for link in links { link.bind() }
     }
 
     private static func pages(in document: PDFDocument) throws -> [PDFPage] {

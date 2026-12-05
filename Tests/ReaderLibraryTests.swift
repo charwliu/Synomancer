@@ -119,6 +119,7 @@ struct ReaderLibraryTests {
         try checkPDFActionPolicy(source: first)
         try await checkPDFFormProtection(root: temporary.appending(path: "PDF Form Protection"))
         try await checkPDFButtonRoundTrip(root: temporary.appending(path: "PDF Form Appearances"))
+        try await checkPDFLibraryMerge(root: temporary.appending(path: "Merged PDFs"))
         checkCloudRetryDelay()
         ReaderPageCurlMeshTests.main()
         try await checkClosedBookGeneration(root: temporary.appending(path: "Generations"), first: first, second: second)
@@ -9914,6 +9915,62 @@ struct ReaderLibraryTests {
         precondition(implicit?.page === secondCopy && website?.url?.absoluteString == "https://example.com/")
     }
 
+    private static func checkPDFLibraryMerge(root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let cover = root.appending(path: "Merge Cover.pdf")
+        let linked = root.appending(path: "Merge Chapters.pdf")
+        try makePDF(cover, pages: 2)
+        try makeLinkedPDF().write(to: linked)
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let first = try await library.importBook(from: cover)
+        let second = try await library.importBook(from: linked)
+        let original = try await library.file(for: first)
+        let ids = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.rotate([ids[1]], 90), input: original, inserted: nil,
+                                                  scope: first.generation, expectedParent: nil, pages: ids)
+        let selected = try await library.commitPDFEdit(edit).revision
+        let revision = try await library.file(for: selected)
+        let before = try Data(contentsOf: revision)
+        let note = ReaderPDFMark(bookID: first.id, pageIndex: 1, pageID: ids[1],
+                                 bounds: CGRect(x: 40, y: 90, width: 18, height: 18),
+                                 kind: .note, contents: "Saved after selecting the revision")
+        try await library.addPDFMarks([note])
+
+        let bytes = try await library.mergePDFs([first.generation, second.generation]) { _ in
+            preconditionFailure("Both merge sources are available offline")
+        }
+        guard let merged = PDFDocument(data: bytes), let notePage = merged.page(at: 1),
+              let firstChapter = merged.page(at: 2), let chapterEnd = merged.page(at: 4),
+              let outline = merged.outlineRoot else { preconditionFailure("Could not reopen merged PDF") }
+        precondition(merged.pageCount == 5 && notePage.rotation == 90)
+        precondition(notePage.annotations.filter {
+            $0.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "Text" && $0.contents == note.contents
+        }.count == 1)
+        precondition((0..<merged.pageCount).compactMap { merged.page(at: $0)?.label } == ["1", "2", "iv", "v", "附A"])
+        let link = firstChapter.annotations.first { $0.bounds.minY == 20 }?.destination
+        precondition(link?.page === chapterEnd && link?.zoom == 1.5 && link?.point == CGPoint(x: 24, y: 52))
+        precondition(outline.child(at: 0)?.label == first.title && outline.child(at: 1)?.label == second.title)
+        let chapterOutline = outline.child(at: 1)?.child(at: 0)
+        precondition(chapterOutline?.label == "Third page" && chapterOutline?.destination?.page === chapterEnd)
+        precondition(chapterOutline?.child(at: 0)?.destination?.page === merged.page(at: 3))
+        let after = try Data(contentsOf: revision)
+        let originalAfter = try Data(contentsOf: try await library.file(for: second))
+        precondition(after == before && originalAfter == makeLinkedPDF())
+
+        let remote = root.appending(path: "Remote Revision.pdf")
+        try FileManager.default.moveItem(at: revision, to: remote)
+        do {
+            _ = try await library.mergePDFs([first.generation, second.generation]) { request in
+                guard case .pdf(let item) = request, item.id == selected.id else {
+                    preconditionFailure("Expected the selected PDF revision to download")
+                }
+                _ = try await library.installCloudRevision(remote, for: item)
+                try await library.choosePDFRevision(nil, for: first.id, expected: selected.id)
+            }
+            preconditionFailure("A merge finished using a superseded revision")
+        } catch ReaderFailure.pdfRevisionChanged {}
+    }
+
     private static func makeLinkedPDF() -> Data {
         makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /PageLabels << /Kids [13 0 R 14 0 R] >> >>",
@@ -10216,6 +10273,19 @@ struct ReaderLibraryTests {
         precondition(addedFields.map(\.fieldName) == ["Consent", "Route", "Route"])
         precondition(addedFields.map(\.buttonWidgetState) == [.offState, .onState, .offState])
         print("Inserted PDF forms kept independent checkbox and radio groups across reopen and export")
+
+        let assembled = try ReaderPDFEditing.mergePreparedCopies([
+            (title: "Completed form", document: PDFDocument(url: reorderedURL)!),
+            (title: "Unfilled form", document: PDFDocument(data: source)!),
+            (title: "Text field", document: PDFDocument(data: textCopy)!),
+        ])
+        checkFormTree(assembled, expectedWidgets: 7)
+        let joinedForms = PDFDocument(data: assembled)!
+        let joinedButtons = buttons(in: joinedForms)
+        precondition(joinedButtons.filter { $0.fieldName == "Route" }.allSatisfy { $0.widgetStringValue == "Second" })
+        precondition(joinedButtons.filter { $0.fieldName == "Imported Form Route" }.allSatisfy { $0.widgetStringValue == "First" })
+        precondition(joinedButtons.filter { $0.widgetControlType == .checkBoxControl }.map(\.buttonWidgetState) == [.onState, .offState])
+        precondition(joinedForms.page(at: 4)?.annotations.first?.widgetStringValue == "After")
 
         let finalOriginal = try Data(contentsOf: original)
         precondition(finalOriginal == source)

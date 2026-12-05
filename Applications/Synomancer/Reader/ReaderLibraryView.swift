@@ -8,6 +8,53 @@ import UIKit
 import AppKit
 #endif
 
+#if os(macOS)
+private struct ReaderPDFMergeRequest: Identifiable {
+    let id = UUID()
+    let books: [ReaderBook]
+}
+
+private struct ReaderPDFMergeOrder: View {
+    @State var books: [ReaderBook]
+    let merge: ([ReaderBook]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Merge PDFs").font(.headline)
+            List {
+                ForEach(Array(books.enumerated()), id: \.element.id) { index, book in
+                    HStack {
+                        Text(book.title).lineLimit(2)
+                        Spacer()
+                        Button("Move Earlier", systemImage: "chevron.up") { move(book.id, by: -1) }
+                            .disabled(index == books.startIndex)
+                            .help("Move Earlier")
+                        Button("Move Later", systemImage: "chevron.down") { move(book.id, by: 1) }
+                            .disabled(index + 1 == books.endIndex)
+                            .help("Move Later")
+                    }
+                    .buttonStyle(.borderless)
+                    .labelStyle(.iconOnly)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Merge PDFs") { merge(books) }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(18)
+        .frame(width: 460, height: 330)
+    }
+
+    private func move(_ id: String, by offset: Int) {
+        guard let index = books.firstIndex(where: { $0.id == id }), books.indices.contains(index + offset) else { return }
+        books.swapAt(index, index + offset)
+    }
+}
+#endif
+
 private struct ReaderCollectionDrag: Codable, Transferable {
     let collectionID: String
     let bookID: String
@@ -105,6 +152,11 @@ struct ReaderLibraryView: View {
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
+    @State private var pdfMergeRequest: ReaderPDFMergeRequest?
+    @State private var orderedPDFsToMerge: [ReaderBook] = []
+    @State private var pdfMergeTask: Task<Void, Never>?
+    @State private var mergedPDF: ReaderPDFExport?
+    @State private var exportingMergedPDF = false
     #endif
     @State private var bookCommands: ReaderCommandActions?
     @State private var positionWriter = ReaderReadingPositionWriter()
@@ -214,6 +266,22 @@ struct ReaderLibraryView: View {
 
     var body: some View {
         libraryContent
+            #if os(macOS)
+            .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
+                ReaderPDFMergeOrder(books: request.books) { ordered in
+                    orderedPDFsToMerge = ordered
+                    pdfMergeRequest = nil
+                }
+            }
+            .fileExporter(isPresented: $exportingMergedPDF, document: mergedPDF, contentTypes: [.pdf],
+                          defaultFilename: String(localized: "Merged PDF")) { result in
+                mergedPDF = nil
+                if case .failure(let failure) = result { error = failure.localizedDescription }
+            } onCancellation: {
+                mergedPDF = nil
+            }
+            .onDisappear { pdfMergeTask?.cancel() }
+            #endif
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
@@ -308,6 +376,13 @@ struct ReaderLibraryView: View {
             perform(sync: false) {}
         }
         .onChange(of: cloud.libraryRevision) {
+            #if os(macOS)
+            pdfMergeTask?.cancel()
+            pdfMergeRequest = nil
+            orderedPDFsToMerge.removeAll()
+            exportingMergedPDF = false
+            mergedPDF = nil
+            #endif
             positionWriter.cancelPending()
             revisionWrites = ReaderPDFRevisionWrites()
             noteDrafts = ReaderNoteDrafts()
@@ -544,6 +619,12 @@ struct ReaderLibraryView: View {
                     importTask?.cancel()
                 }
             }
+            #if os(macOS)
+            if pdfMergeTask != nil {
+                ProgressView().controlSize(.small).accessibilityLabel("Merging PDFs")
+                Button("Cancel PDF Merge", systemImage: "xmark.circle") { pdfMergeTask?.cancel() }
+            }
+            #endif
             if selectingBooks { selectedBookActions }
             Button(selectingBooks ? "Done Selecting" : "Select Books",
                    systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
@@ -591,6 +672,12 @@ struct ReaderLibraryView: View {
                         readingTabs.compare(pdfs[0], with: pdfs[1])
                     }
                 }
+                if pdfs.count >= 2, pdfs.count == ids.count {
+                    Button("Merge PDFs", systemImage: "doc.on.doc") {
+                        pdfMergeRequest = ReaderPDFMergeRequest(books: pdfs)
+                    }
+                    .disabled(pdfMergeTask != nil || exportingMergedPDF)
+                }
                 #endif
                 if !collections.isEmpty {
                     Menu("Add to Collection") {
@@ -613,6 +700,34 @@ struct ReaderLibraryView: View {
             }
         }.disabled(selectedBooks.isEmpty)
     }
+
+    #if os(macOS)
+    private func beginPDFMerge() {
+        let scopes = orderedPDFsToMerge.map(\.generation)
+        orderedPDFsToMerge.removeAll()
+        guard scopes.count >= 2, pdfMergeTask == nil, let library = snapshotLibrary,
+              let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        let cloud = cloud
+        pdfMergeTask = Task {
+            defer { pdfMergeTask = nil }
+            do {
+                let bytes = try await library.mergePDFs(scopes) { request in
+                    switch request {
+                    case .original(let book): _ = try await cloud.file(for: book, library: library, account: account)
+                    case .pdf(let revision): _ = try await cloud.file(for: revision, library: library, account: account)
+                    case .epub: throw ReaderFailure.unsupportedPDFEdit
+                    }
+                }
+                guard !Task.isCancelled, cloud.libraryRevision == account else { return }
+                mergedPDF = ReaderPDFExport(data: bytes)
+                exportingMergedPDF = true
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled, cloud.libraryRevision == account { self.error = error.localizedDescription }
+            }
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var booksView: some View {

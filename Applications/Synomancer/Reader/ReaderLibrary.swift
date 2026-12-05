@@ -1278,6 +1278,60 @@ actor ReaderLibrary {
         case epub(ReaderDerivedEPUB)
     }
 
+    func mergePDFs(_ scopes: [ReaderBookGeneration],
+                   download: @Sendable (OfflineFile) async throws -> Void) async throws -> Data {
+        guard scopes.count >= 2, Set(scopes).count == scopes.count else { throw ReaderFailure.unsupportedPDFEdit }
+        let partition = partitionRevision
+        let selected = try scopes.map { try offlineBook($0, partition: partition) }
+        guard selected.allSatisfy({ $0.format == .pdf }) else { throw ReaderFailure.unsupportedPDFEdit }
+        let leases = try scopes.map { try acquireReadingLease(for: $0) }
+        defer { withExtendedLifetime(leases) {} }
+
+        for book in selected {
+            let source = try selectedOfflineRevision(of: book) ?? .original(book)
+            try await ensureOfflineFile(source, download: download)
+        }
+
+        func confirmSelection(_ book: ReaderBook) throws -> ReaderBook {
+            let current = try offlineBook(book.generation, partition: partition)
+            guard current.pdfRevisionID == book.pdfRevisionID else { throw ReaderFailure.pdfRevisionChanged }
+            return current
+        }
+        let database = try store()
+        let copies = try database.transaction {
+            try selected.map { book in
+                let current = try confirmSelection(book)
+                let revision: ReaderPDFRevision?
+                if let id = current.pdfRevisionID {
+                    guard let item = try pdfRevision(id, for: book.id) else { throw ReaderFailure.cloudFileNotReady }
+                    revision = item
+                } else {
+                    revision = nil
+                }
+                let url = try revision.map { try file(for: $0) } ?? file(for: current)
+                guard let document = PDFDocument(url: url), document.pageCount > 0,
+                      document.allowsDocumentAssembly, !ReaderPDFEditing.isProtected(document)
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                let pages = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
+                guard document.pageCount == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
+
+                if current.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion, document.allowsCommenting {
+                    if revision == nil {
+                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation)
+                    } else if let url = try? file(for: current), let original = PDFDocument(url: url) {
+                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation, original: original)
+                    }
+                }
+                _ = try embedPDFAnnotations(in: document, pages: pages, scope: book.generation,
+                                            fallback: revision?.embeddedAnnotations ?? [], database: database)
+                return (title: book.title, document: document)
+            }
+        }
+        let data = try ReaderPDFEditing.mergePreparedCopies(copies)
+        for book in selected { _ = try confirmSelection(book) }
+        return data
+    }
+
     func prepareOfflineReading(_ scope: ReaderBookGeneration,
                                download: @Sendable (OfflineFile) async throws -> Void) async throws {
         let partition = partitionRevision

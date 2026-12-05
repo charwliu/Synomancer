@@ -9,10 +9,15 @@ struct ReaderPDFInsertedFields {
         let bounds: CGRect
     }
 
-    private let pages: [Int: [Name]]
+    private var pages: [Int: [Name]] = [:]
+
+    init() {}
 
     init(document: PDFDocument, startingAt start: Int) {
-        var pages: [Int: [Name]] = [:]
+        append(document: document, startingAt: start)
+    }
+
+    mutating func append(document: PDFDocument, startingAt start: Int) {
         for index in 0..<document.pageCount {
             let names = (document.page(at: index)?.annotations ?? []).enumerated().compactMap { ordinal, widget -> Name? in
                 guard widget.type == "Widget", let field = widget.fieldName, !field.isEmpty else { return nil }
@@ -20,7 +25,6 @@ struct ReaderPDFInsertedFields {
             }
             if !names.isEmpty { pages[start + index] = names }
         }
-        self.pages = pages
     }
 
     func name(on page: Int, at index: Int, bounds: CGRect) -> String? {
@@ -32,19 +36,23 @@ struct ReaderPDFInsertedFields {
 
 enum ReaderPDFExportData {
     static func isolatingForms(in incoming: PDFDocument, from destination: PDFDocument) throws -> PDFDocument {
-        func roots(of document: PDFDocument) -> Set<String> {
-            var names = Set<String>()
-            for index in 0..<document.pageCount {
-                for widget in document.page(at: index)?.annotations ?? [] where widget.type == "Widget" {
-                    if let name = widget.fieldName, let root = name.split(separator: ".").first {
-                        names.insert(String(root))
-                    }
+        try isolatingForms(in: incoming, avoiding: formRoots(in: destination))
+    }
+
+    static func formRoots(in document: PDFDocument) -> Set<String> {
+        var names = Set<String>()
+        for index in 0..<document.pageCount {
+            for widget in document.page(at: index)?.annotations ?? [] where widget.type == "Widget" {
+                if let name = widget.fieldName, let root = name.split(separator: ".").first {
+                    names.insert(String(root))
                 }
             }
-            return names
         }
-        let existing = roots(of: destination)
-        let inserted = roots(of: incoming)
+        return names
+    }
+
+    static func isolatingForms(in incoming: PDFDocument, avoiding existing: Set<String>) throws -> PDFDocument {
+        let inserted = formRoots(in: incoming)
         guard !existing.isDisjoint(with: inserted) else { return incoming }
         let bytes = try representation(of: incoming, formSource: incoming.documentURL)
         var result = try IncrementalPDF(source: bytes)
