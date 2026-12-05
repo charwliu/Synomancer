@@ -297,7 +297,7 @@ struct ReaderMarkdownPreview: View {
     private var readingMenu: some View {
         let reading = speech.isReading(for: speechID)
         return Menu("Read Aloud", systemImage: reading ? "speaker.wave.2.fill" : "speaker.wave.2") {
-            Button("Read from Here") { read(from: document.validRange(selection)?.lowerBound ?? viewport.firstVisible?() ?? 0) }
+            Button("Read from Here") { readFromViewport() }
             Button("Read Selection") { readSelection(selection) }
                 .disabled(document.validRange(selection) == nil)
             if reading {
@@ -332,7 +332,17 @@ struct ReaderMarkdownPreview: View {
         read(from: range.lowerBound, to: range.upperBound)
     }
 
+    private func readFromViewport() {
+        guard let start = document.validRange(selection)?.lowerBound ?? viewport.firstVisible?(document) else {
+            speech.stopReading(for: speechID)
+            speechError = String(localized: "There is no readable text at this position.")
+            return
+        }
+        read(from: start)
+    }
+
     private func read(from start: Int, to end: Int? = nil) {
+        speechError = nil
         let empty = String(localized: "There is no readable text at this position.")
         do {
             try speech.read(document.narration(from: document.characterStart(at: start) ?? start, to: end), for: speechID, onEmpty: {
@@ -426,7 +436,7 @@ private enum ReaderMarkdownCommand {
 
 @MainActor
 private final class ReaderMarkdownViewport {
-    var firstVisible: (() -> Int?)?
+    var firstVisible: ((ReaderMarkdownDocument) -> Int?)?
 }
 
 @MainActor
@@ -1187,10 +1197,9 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             Task { @MainActor [weak view, weak coordinator] in view?.isEditable = coordinator?.settings?.prose != nil }
         }
         guard !view.hasMarkedText() else { return }
-        viewport?.firstVisible = { [weak view] in
-            guard let view else { return nil }
-            let rect = view.visibleRect
-            return view.characterIndexForInsertion(at: CGPoint(x: rect.minX, y: rect.minY + view.textContainerInset.height))
+        viewport?.firstVisible = { [weak view] document in
+            guard let view, view.noteViewportText.utf8.elementsEqual(document.text.utf8) else { return nil }
+            return view.firstVisibleNoteCharacter(accepts: document.isReadableNarrationCharacter)
         }
         noteViewport?.capture = { [weak view, weak coordinator] in
             guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
@@ -1271,6 +1280,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         func commit(_ view: TextView) {
             guard var settings, settings.prose != nil, view.markedTextRange == nil,
                   !settings.document.text.utf8.elementsEqual(view.text.utf8) else { return }
+            view.clearPressedSelection()
             let result = settings.applyNativeText(view.text, proposed: proposed)
             proposed = nil
             let selection: NSRange
@@ -1303,7 +1313,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            (textView as? TextView)?.applyPressedWord()
+            (textView as? TextView)?.updatePressedSelection()
             selectionChanged(in: textView)
         }
 
@@ -1359,8 +1369,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) { _ in
                     perform(.readSelection(range))
                 },
-                UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) { _ in
-                    perform(.readFromHere(selection.lowerBound))
+                UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) { [weak textView] _ in
+                    let start = (textView as? TextView)?.narrationPress?.start(in: selection) ?? selection.lowerBound
+                    perform(.readFromHere(start))
                 }
             ]
             return UIMenu(children: withoutSystemTranslation(suggestedActions) + commands)
@@ -1395,6 +1406,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         weak var proseUndo: UndoManager?
         private var pressedWord: NSRange?
         private var pressOrigin: CGPoint?
+        private var selectionBeforePress: NSRange?
+        private weak var wordPress: UILongPressGestureRecognizer?
+        private(set) var narrationPress: ReaderNoteNarrationPress?
         private weak var blockTap: UITapGestureRecognizer?
         private var noteLinkTouch: ReaderNoteLinkTouch?
 
@@ -1427,6 +1441,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             press.cancelsTouchesInView = false
             press.delegate = self
             addGestureRecognizer(press)
+            wordPress = press
             let tap = UITapGestureRecognizer(target: self, action: #selector(editTappedBlock(_:)))
             tap.cancelsTouchesInView = false
             tap.delegate = self
@@ -1462,13 +1477,28 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if gestureRecognizer === wordPress {
+                selectionBeforePress = selectedRange
+                narrationPress = nil
+            }
+            return true
+        }
+
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
             if gestureRecognizer === blockTap { return editBlockAt != nil || tapTaskAt != nil || tapNoteLinkAt != nil }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
-        func applyPressedWord() {
+        func updatePressedSelection() {
             if let pressedWord, selectedRange != pressedWord { selectedRange = pressedWord }
+            if pressOrigin == nil, narrationPress?.word != selectedRange { narrationPress = nil }
+        }
+
+        func clearPressedSelection() {
+            pressedWord = nil
+            pressOrigin = nil
+            narrationPress = nil
         }
 
         @objc private func editTappedBlock(_ tap: UITapGestureRecognizer) {
@@ -1487,20 +1517,29 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             let location = press.location(in: self)
             switch press.state {
             case .began:
-                guard noteLinkHit(at: location) == nil, let character = characterRange(at: location) else { return }
-                let offset = offset(from: beginningOfDocument, to: character.start)
-                guard let word = chineseWord?(offset),
-                      attributedText.attribute(.link, at: offset, effectiveRange: nil) == nil else { return }
+                let local = CGPoint(x: location.x - textContainerInset.left, y: location.y - textContainerInset.top)
+                guard noteLinkHit(at: location) == nil, let settings = coordinator?.settings,
+                      text.utf8.elementsEqual(settings.document.text.utf8),
+                      let offset = ReaderMarkdownTextView.character(at: local, in: text as NSString,
+                                                                    layout: layoutManager, container: textContainer),
+                      let word = settings.document.narrationWord(at: offset), let before = selectionBeforePress,
+                      let anchor = ReaderNoteNarrationPress(character: offset, word: word, previousSelection: before) else { return }
                 pressOrigin = location
-                pressedWord = word
-                applyPressedWord()
+                narrationPress = anchor
+                if attributedText.attribute(.link, at: offset, effectiveRange: nil) == nil {
+                    pressedWord = chineseWord?(offset)
+                    updatePressedSelection()
+                }
             case .changed:
                 if let pressOrigin, hypot(location.x - pressOrigin.x, location.y - pressOrigin.y) > press.allowableMovement {
                     pressedWord = nil
+                    narrationPress = nil
                 }
-            case .ended, .failed, .cancelled:
+            case .ended:
                 pressedWord = nil
                 pressOrigin = nil
+            case .failed, .cancelled:
+                clearPressedSelection()
             default:
                 break
             }
@@ -1586,12 +1625,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             Task { @MainActor [weak view, weak coordinator] in view?.isEditable = coordinator?.settings?.prose != nil }
         }
         guard view.markedTextRange == nil else { return }
-        viewport?.firstVisible = { [weak view] in
-            guard let view else { return nil }
-            let point = CGPoint(x: view.contentOffset.x + view.textContainerInset.left,
-                                y: view.contentOffset.y + view.textContainerInset.top)
-            guard let position = view.closestPosition(to: point) else { return nil }
-            return view.offset(from: view.beginningOfDocument, to: position)
+        viewport?.firstVisible = { [weak view] document in
+            guard let view, view.noteViewportText.utf8.elementsEqual(document.text.utf8) else { return nil }
+            return view.firstVisibleNoteCharacter(accepts: document.isReadableNarrationCharacter)
         }
         noteViewport?.capture = { [weak view, weak coordinator] in
             guard let view, let settings = coordinator?.settings, let anchor = settings.noteSourceAnchor(in: view)
@@ -1616,6 +1652,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         coordinator.codeColors = codeColors
         let fallback = sameSource ? view.selectedRange : NSRange(location: 0, length: 0)
         let selection = restoredSelection(fallback: fallback)
+        if !sameSource || !view.text.utf8.elementsEqual(document.text.utf8) { (view as? TextView)?.clearPressedSelection() }
         view.delegate = nil
         view.attributedText = renderedText()
         view.selectedRange = selection

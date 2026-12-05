@@ -510,6 +510,16 @@ struct ReaderMarkdownDocument {
         return NSRange(word)
     }
 
+    func narrationWord(at offset: Int) -> NSRange? {
+        guard let paragraph = blocks.first(where: { $0.range.contains(offset) }),
+              let word = ReaderWordSelection.word(in: text, paragraph: paragraph.range, at: offset) else { return nil }
+        return NSRange(word)
+    }
+
+    func isReadableNarrationCharacter(at offset: Int) -> Bool {
+        blocks.contains { $0.range.contains(offset) && $0.kind != .thematicBreak }
+    }
+
     func translation(in range: NSRange) -> String {
         guard let selection = validRange(range) else { return "" }
         return blocks.compactMap { block -> String? in

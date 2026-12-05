@@ -6027,6 +6027,7 @@ struct ReaderLibraryTests {
         let first = try await continuation.load(continuation.position)!
         let next = try await continuation.load(first.end)!
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
+        try await checkNoteNarrationViewport()
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
         checkMarkdownMermaidProjection()
@@ -6048,6 +6049,56 @@ struct ReaderLibraryTests {
         try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    @MainActor
+    private static func checkNoteNarrationViewport() async throws {
+        let document = ReaderMarkdownDocument("已读完。\n\n---\n\n靠岸。\n\n🚄下一段。")
+        let text = document.text as NSString
+        let storage = NSTextStorage(string: document.text, attributes: [.font: NSFont.systemFont(ofSize: 24)])
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: 250, height: 300))
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+
+        func box(for range: NSRange) -> CGRect {
+            layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil), in: container)
+        }
+        func visible(in rect: CGRect) -> Int? {
+            layout.firstVisibleNoteCharacter(in: rect, container: container, accepts: document.isReadableNarrationCharacter)
+        }
+
+        let firstWord = text.range(of: "靠岸")
+        let hit = text.range(of: "岸")
+        let glyph = box(for: hit)
+        let clipped = glyph.insetBy(dx: glyph.width / 4, dy: glyph.height / 4)
+        precondition(visible(in: clipped) == hit.location)
+        precondition(visible(in: clipped.offsetBy(dx: 200, dy: 0)) == nil)
+        let rule = document.blocks.first { $0.kind == .thematicBreak }!
+        let afterRule = box(for: NSRange(rule.range)).union(box(for: firstWord))
+        precondition(visible(in: afterRule) == firstWord.location)
+
+        let emoji = text.range(of: "🚄")
+        let emojiBox = box(for: emoji)
+        precondition(visible(in: emojiBox.insetBy(dx: emojiBox.width / 4, dy: emojiBox.height / 4)) == emoji.location)
+
+        let word = document.narrationWord(at: hit.location)!
+        precondition(word == firstWord)
+        let gesture = ReaderNoteNarrationPress(character: hit.location, word: word, previousSelection: NSRange(location: 0, length: 0))!
+        let selection = document.validRange(word)!
+        precondition(gesture.start(in: selection) == hit.location)
+        precondition(gesture.start(in: selection.lowerBound..<(selection.upperBound + 1)) == nil)
+        precondition(ReaderNoteNarrationPress(character: hit.location, word: word, previousSelection: word) == nil)
+
+        let fromViewport = document.narration(from: visible(in: clipped)!)
+        let fromPress = document.narration(from: gesture.start(in: selection)!)
+        let selectionOnly = document.narration(from: selection.lowerBound, to: selection.upperBound)
+        let viewportText = try await fromViewport.load(fromViewport.position)
+        let pressText = try await fromPress.load(fromPress.position)
+        let selectedText = try await selectionOnly.load(selectionOnly.position)
+        precondition(viewportText?.text == "岸。" && pressText?.text == "岸。" && selectedText?.text == "靠岸")
+        print("Markdown narration used clipped viewport glyphs, retained complete graphemes, and distinguished the pressed character from the selected word")
     }
 
     private static func checkMarkdownSourceSyntax() {

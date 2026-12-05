@@ -46,6 +46,21 @@ struct ReaderNoteReturnPosition: Identifiable {
     }
 }
 
+struct ReaderNoteNarrationPress {
+    let character: Int
+    let word: NSRange
+
+    init?(character: Int, word: NSRange, previousSelection: NSRange) {
+        guard NSLocationInRange(character, word), !NSLocationInRange(character, previousSelection) else { return nil }
+        self.character = character
+        self.word = word
+    }
+
+    func start(in selection: Range<Int>) -> Int? {
+        NSRange(selection) == word ? character : nil
+    }
+}
+
 @MainActor
 final class ReaderNoteViewport {
     struct Anchor {
@@ -149,6 +164,30 @@ private extension NSLayoutManager {
 }
 
 @MainActor
+extension NSLayoutManager {
+    func firstVisibleNoteCharacter(in viewport: CGRect, container: NSTextContainer, accepts: (Int) -> Bool) -> Int? {
+        guard !viewport.isEmpty, let textStorage else { return nil }
+        ensureLayout(forBoundingRect: viewport, in: container)
+        let visibleGlyphs = glyphRange(forBoundingRect: viewport, in: container)
+        guard visibleGlyphs.length > 0 else { return nil }
+        let visibleCharacters = characterRange(forGlyphRange: visibleGlyphs, actualGlyphRange: nil)
+        let text = textStorage.string as NSString
+        var offset = visibleCharacters.location
+        let end = min(NSMaxRange(visibleCharacters), text.length)
+        while offset < end {
+            let character = text.rangeOfComposedCharacterSequence(at: offset)
+            let glyphs = glyphRange(forCharacterRange: character, actualCharacterRange: nil)
+            if glyphs.length > 0, boundingRect(forGlyphRange: glyphs, in: container).intersects(viewport),
+               !text.substring(with: character).allSatisfy(\.isWhitespace), accepts(character.location) {
+                return character.location
+            }
+            offset = NSMaxRange(character)
+        }
+        return nil
+    }
+}
+
+@MainActor
 extension ReaderNoteNativeTextView {
     var noteViewportText: String {
         #if os(macOS)
@@ -156,6 +195,18 @@ extension ReaderNoteNativeTextView {
         #else
         text
         #endif
+    }
+
+    func firstVisibleNoteCharacter(accepts: (Int) -> Bool) -> Int? {
+        guard window != nil else { return nil }
+        #if os(macOS)
+        guard let layoutManager, let textContainer else { return nil }
+        let viewport = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+        #else
+        let viewport = bounds.inset(by: adjustedContentInset)
+            .offsetBy(dx: -textContainerInset.left, dy: -textContainerInset.top)
+        #endif
+        return layoutManager.firstVisibleNoteCharacter(in: viewport, container: textContainer, accepts: accepts)
     }
 
     func captureNoteViewport() -> ReaderNoteViewport.Anchor? {
