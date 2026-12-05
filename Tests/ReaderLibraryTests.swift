@@ -7631,6 +7631,82 @@ struct ReaderLibraryTests {
         print("Native KF8 cross-chapter selection verified both original byte endpoints and the full excerpt")
     }
 
+    private static func checkMOBIOfflineRestore(_ file: URL, root: URL, isLegacy: Bool) async throws {
+        func publication(at url: URL) throws -> any ReaderReflowPublication {
+            if isLegacy { return try ReaderMOBI6Publication(file: ReaderKindleFile(file: url)) }
+            return try ReaderKF8ReflowPublication(file: url)
+        }
+
+        let source = ReaderLibrary(root: root.appending(path: "Source"))
+        let book = try await source.importBook(from: file)
+        let original = try Data(contentsOf: file)
+        precondition(book.format == .mobi)
+        let sourcePublication = try publication(at: file)
+        let phrase = "中文与 English 排版样本。"
+        let chapters = try sourcePublication.spine.indices.map { try sourcePublication.chapter(at: $0) }
+        guard let chapter = chapters.first(where: { $0.text.string.contains(phrase) }) else {
+            preconditionFailure("The MOBI fixture did not contain its original paragraph")
+        }
+        let match = (chapter.text.string as NSString).range(of: phrase)
+        let range = match.location..<(match.location + match.length)
+        let point = range.lowerBound..<range.lowerBound
+        let spineID = sourcePublication.spine[chapter.spineIndex].resource.id
+        let position = ReaderEPUBAnchor.location(in: chapter, range: point, revision: book.id, spineID: spineID,
+                                                   sectionCount: sourcePublication.spine.count)!
+        let selection = ReaderEPUBAnchor.location(in: chapter, range: range, revision: book.id, spineID: spineID,
+                                                    sectionCount: sourcePublication.spine.count)!
+        let bookmark = ReaderBookmark(bookID: book.id, location: selection, title: "Original paragraph")
+        let mark = ReaderTextMark(bookID: book.id, location: selection, color: .blue, note: "Offline annotation")
+        _ = try await source.savePosition(position, for: book.id, reachedEnd: false)
+        try await source.addBookmark(bookmark)
+        try await source.saveTextMark(mark)
+        try await source.confirmCloudOriginal(book.generation)
+
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        let changes = try await source.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data([1])) }
+        _ = try await peer.applyCloudCatalogPage(changes, account: "mobi", checkpoint: Data([1]))
+        let cloudOnly = try await peer.snapshot()
+        precondition(cloudOnly.localBooks.isEmpty && cloudOnly.bookmarks == [bookmark])
+        guard let received = cloudOnly.books.first else { preconditionFailure("The MOBI cloud book was missing") }
+        _ = try await peer.installCloudFile(file, for: received)
+        try await peer.removeDownloadedFile(received)
+        let evicted = try await peer.snapshot()
+        precondition(evicted.localBooks.isEmpty && evicted.books.first?.location == position)
+        let downloaded = try await peer.installCloudFile(file, for: received)
+        let downloadedBytes = try Data(contentsOf: downloaded)
+        precondition(downloadedBytes == original)
+
+        let frozen = try await peer.freezeBackup()
+        let archive = try await ReaderBackupArchive.create(from: frozen)
+        let contents = try ReaderBackupArchive.read(archive.url)
+        precondition(contents.catalog.files.map(\.fingerprint) == [book.id])
+        let restoredLibrary = ReaderLibrary(root: root.appending(path: "Restored"))
+        let preview = try await restoredLibrary.previewRestore(contents)
+        try await restoredLibrary.restoreBackup(preview, replaceConflicts: false)
+        let restored = try await restoredLibrary.snapshot()
+        guard let restoredBook = restored.books.first, let restoredPosition = restoredBook.location,
+              let restoredBookmark = restored.bookmarks.first else {
+            preconditionFailure("The MOBI backup lost its reading location or bookmark")
+        }
+        let marks = try await restoredLibrary.textMarks(for: book.id)
+        precondition(restoredPosition == position && restoredBookmark == bookmark && marks == [mark])
+        let restoredFile = try await restoredLibrary.file(for: restoredBook)
+        let restoredBytes = try Data(contentsOf: restoredFile)
+        precondition(restoredBytes == original)
+        let parsed = try publication(at: restoredFile)
+        let restoredChapter = try parsed.chapter(at: chapter.spineIndex)
+        precondition(parsed.spine[restoredChapter.spineIndex].resource.id == spineID)
+        precondition(ReaderEPUBAnchor.resolve(restoredPosition, in: restoredChapter, revision: book.id) == point)
+        precondition(ReaderEPUBAnchor.resolve(restoredBookmark.location, in: restoredChapter, revision: book.id) == range)
+        precondition(ReaderEPUBAnchor.resolve(marks[0].location, in: restoredChapter, revision: book.id) == range)
+        let layout = try ReaderEPUBLayout(package: parsed, chapter: restoredChapter,
+            configuration: .init(viewport: CGSize(width: 410, height: 460), appearance: .init(textSize: 150, columns: .single)))
+        let page = layout.pageIndex(forLogicalOffset: point.lowerBound)!
+        precondition(layout.visibleText(onPage: page).contains(phrase))
+        precondition(!layout.selectionRects(for: range, onPage: page).isEmpty)
+        print("MOBI \(isLegacy ? "legacy" : "hybrid") re-download and backup preserved the original bytes, native reading location, bookmark and annotation")
+    }
+
     @MainActor
     private static func checkConvertedMOBI(in folder: URL, converter: String) async throws {
         let sample = try makeEPUB(in: folder, name: "Kindle Conversion", chapterMarkup: """
@@ -7685,6 +7761,10 @@ struct ReaderLibraryTests {
                     _ = try reflow.data(for: image, limit: 1)
                     preconditionFailure("KF8 image ignored the layout resource limit")
                 } catch ReaderFailure.publicationResourceLimit {}
+            }
+            if variant != "new" {
+                try await checkMOBIOfflineRestore(file, root: folder.appending(path: "Offline " + variant),
+                                                  isLegacy: variant == "old")
             }
             let browser = try await openPublicationFixture(managed, revision: book.id)
             let check = try await browser.callAsyncJavaScript("""
