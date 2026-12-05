@@ -1,3 +1,4 @@
+import AppKit
 import CryptoKit
 import CloudKit
 import CoreGraphics
@@ -109,6 +110,7 @@ struct ReaderLibraryTests {
         precondition(one.id == copy.id && one.id != two.id)
         checkReaderTabs(first: one, second: two)
         checkPDFNavigation()
+        try await checkPDFRestoreAcrossFocusChanges(source: second)
         try checkPDFTranslation(in: temporary)
         try checkPDFChineseWords(in: temporary)
         try checkPDFTaggedTranslation(in: temporary)
@@ -1807,6 +1809,64 @@ struct ReaderLibraryTests {
             didClickLink(view, url)
         }
         precondition(opened == [website, plainHTTP])
+    }
+
+    @MainActor
+    private static func checkPDFRestoreAcrossFocusChanges(source: URL) async throws {
+        _ = NSApplication.shared
+        let frame = CGRect(x: 0, y: 0, width: 420, height: 560)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        guard let document = PDFDocument(url: source), let second = document.page(at: 1),
+              let third = document.page(at: 2) else {
+            preconditionFailure("The PDF focus test needs three pages")
+        }
+        view.prepareNavigation {
+            view.applyReaderPageLayout(.singlePage)
+            view.document = document
+            view.autoScales = true
+        }
+
+        var opening: ReaderPDFNavigationView.ReadingRestoreResult?
+        view.restoreReadingPage(second) { opening = $0 }
+        view.setReadingViewportActive(false)
+        for _ in 0..<100 where opening == nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(opening == .visible && view.isReadingPageVisible(second))
+
+        var canProceed = true
+        var permissionChecks = 0
+        var completions: [ReaderPDFNavigationView.ReadingRestoreResult] = []
+        view.setReadingViewportActive(true)
+        view.restoreReadingPage(third, canProceed: {
+            permissionChecks += 1
+            // Move focus after PDFKit starts displaying the target and before it confirms the jump.
+            if permissionChecks == 2 {
+                canProceed = false
+                view.setReadingViewportActive(false)
+            }
+            return canProceed
+        }) { completions.append($0) }
+        for _ in 0..<100 where permissionChecks < 2 { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(permissionChecks == 2 && completions.isEmpty && view.isRestoringReadingPage)
+        precondition(view.isReadingPageVisible(third))
+
+        canProceed = true
+        view.setReadingViewportActive(true)
+        for _ in 0..<100 where completions.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(completions == [.visible] && view.isReadingPageVisible(third) && !view.isRestoringReadingPage)
+
+        view.setReadingViewportActive(false)
+        view.restoreReadingPage(second, canProceed: { true }) { completions.append($0) }
+        try await Task.sleep(for: .milliseconds(60))
+        precondition(completions == [.visible] && view.isReadingPageVisible(third))
+        view.cancelReadingRestore()
+        view.setReadingViewportActive(true)
+        try await Task.sleep(for: .milliseconds(60))
+        precondition(completions == [.visible, .cancelled] && view.isReadingPageVisible(third))
     }
 
     private static func checkPDFNavigation() {

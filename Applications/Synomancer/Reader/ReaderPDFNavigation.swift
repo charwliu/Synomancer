@@ -180,11 +180,13 @@ final class ReaderPDFNavigationView: PDFView {
         let id = UUID()
         let page: PDFPage
         let document: PDFDocument
+        let canProceed: (() -> Bool)?
         let finish: (ReadingRestoreResult) -> Void
     }
 
     private var pendingRestore: ReadingRestore?
     private var restoreTask: Task<Void, Never>?
+    private var readingViewportIsActive = true
     private var pendingLayoutAction: (() -> Void)?
     private var layoutActionScheduled = false
     var isRestoringReadingPage: Bool { pendingRestore != nil }
@@ -810,13 +812,19 @@ final class ReaderPDFNavigationView: PDFView {
         update()
     }
 
-    func restoreReadingPage(_ page: PDFPage, finished: @escaping (ReadingRestoreResult) -> Void) {
+    func setReadingViewportActive(_ active: Bool) {
+        readingViewportIsActive = active
+        if active { scheduleRestoreIfLaidOut() }
+    }
+
+    func restoreReadingPage(_ page: PDFPage, canProceed: (() -> Bool)? = nil,
+                            finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore()
         guard let document, page.document === document else {
             finished(.unavailable)
             return
         }
-        pendingRestore = ReadingRestore(page: page, document: document, finish: finished)
+        pendingRestore = ReadingRestore(page: page, document: document, canProceed: canProceed, finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
@@ -872,7 +880,7 @@ final class ReaderPDFNavigationView: PDFView {
                     self.finishReadingRestore(restore, result: .cancelled)
                     return
                 }
-                guard self.window != nil, !self.bounds.isEmpty else {
+                guard self.window != nil, !self.bounds.isEmpty, self.canProceed(with: restore) else {
                     self.restoreTask = nil
                     return
                 }
@@ -882,6 +890,10 @@ final class ReaderPDFNavigationView: PDFView {
                 do { try await Task.sleep(for: .milliseconds(delay)) }
                 catch { return }
                 guard self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
+                guard self.canProceed(with: restore) else {
+                    self.restoreTask = nil
+                    return
+                }
                 self.layoutReadingViewport()
                 if self.document === restore.document, self.isReadingPageVisible(restore.page) {
                     self.finishReadingRestore(restore, result: .visible)
@@ -890,6 +902,11 @@ final class ReaderPDFNavigationView: PDFView {
             }
             self?.finishReadingRestore(restore, result: .unavailable)
         }
+    }
+
+    private func canProceed(with restore: ReadingRestore) -> Bool {
+        guard let canProceed = restore.canProceed else { return true }
+        return readingViewportIsActive && canProceed()
     }
 
     private func layoutReadingViewport() {

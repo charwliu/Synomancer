@@ -32,6 +32,9 @@ struct ReaderPDFView: View {
     @State private var preferredPageLocation: ReaderLocation?
     @State private var pendingBookmarkJump: ReaderBookmark?
     @State private var completedResume: UUID?
+    // Activation can reoffer a request that already has a native restore and a jump origin.
+    @State private var startedBookmark: AvailablePageRequest<String>?
+    @State private var startedResume: AvailablePageRequest<UUID>?
     @State private var revisionLoad: UUID?
     @State private var revisionRetry = UUID()
     @State private var displayedAnnotationVersion: Int?
@@ -311,7 +314,11 @@ struct ReaderPDFView: View {
             changePageLayout(to: value)
         }
         .onChange(of: book.pdfRevisionID) { _, selected in
-            if revision?.id != selected { pdfView.cancelReadingRestore(notify: false) }
+            if revision?.id != selected {
+                pdfView.cancelReadingRestore(notify: false)
+                startedBookmark = nil
+                startedResume = nil
+            }
         }
         .onChange(of: jump, initial: true) { _, value in
             guard let value else { return }
@@ -319,9 +326,10 @@ struct ReaderPDFView: View {
             pendingBookmarkJump = value
         }
         .onChange(of: availableBookmark, initial: true) { _, available in
-            if let available, let bookmark = pendingBookmarkJump, bookmark.id == available.request {
-                jumpToBookmark(bookmark)
-            }
+            guard let available, available != startedBookmark,
+                  let bookmark = pendingBookmarkJump, bookmark.id == available.request else { return }
+            startedBookmark = available
+            jumpToBookmark(bookmark)
         }
         .onChange(of: resumeRequest) { _, request in
             if request != nil, pendingBookmarkJump != nil {
@@ -330,12 +338,16 @@ struct ReaderPDFView: View {
             }
         }
         .onChange(of: availableResume, initial: true) { _, available in
-            if let available, let request = resumeRequest, request.id == available.request { resume(request) }
+            guard let available, available != startedResume,
+                  let request = resumeRequest, request.id == available.request else { return }
+            startedResume = available
+            resume(request)
         }
+        .onAppear { pdfView.setReadingViewportActive(isTabActive) }
         .onChange(of: isTabActive) { _, active in
+            pdfView.setReadingViewportActive(active)
             if !active {
                 navigationInput.lastAction = nil
-                pdfView.cancelReadingRestore()
                 pdfView.clearOCRSelection()
                 recognizedWordWork?.task.cancel()
                 preparingPrint?.cancel()
@@ -412,6 +424,8 @@ struct ReaderPDFView: View {
             recognizedWordWork = nil
             pdfView.clearOCRSelection()
             pdfView.cancelReadingRestore(notify: false)
+            startedBookmark = nil
+            startedResume = nil
             revisionLoad = nil
             speech.stopReading(for: speechID)
             document?.cancelFindString()
@@ -1830,7 +1844,13 @@ struct ReaderPDFView: View {
         navigationInput.lastAction = nil
         pdfView.clearOCRSelection()
         pdfView.clearOCRCitation()
-        pdfView.restoreReadingPage(page) { result in
+        pdfView.restoreReadingPage(page, canProceed: {
+            #if os(macOS)
+            pane?.isReading ?? true
+            #else
+            true
+            #endif
+        }) { result in
             guard result == .visible, pdfView.document === document else {
                 if result == .unavailable { operationError = String(localized: "Could not display the requested PDF page.") }
                 finished(nil)
