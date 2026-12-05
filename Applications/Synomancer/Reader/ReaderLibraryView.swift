@@ -588,14 +588,23 @@ struct ReaderLibraryView: View {
         return true
     }
 
+    private var openNotesButton: some View {
+        Button("Notes", systemImage: "note.text") { filter = .notes }
+            .labelStyle(.titleAndIcon)
+            .accessibilityIdentifier("OpenReaderNotes")
+    }
+
     @ToolbarContentBuilder
     private var libraryToolbar: some ToolbarContent {
         #if os(iOS)
+        ToolbarItem(placement: .topBarLeading) { openNotesButton }
         if let onClose {
             ToolbarItem(placement: .cancellationAction) {
                 Button("Done", systemImage: "xmark", action: onClose)
             }
         }
+        #else
+        ToolbarItem(placement: .navigation) { openNotesButton }
         #endif
         if let onOpenChat {
             ToolbarItem {
