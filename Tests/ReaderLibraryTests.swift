@@ -5036,6 +5036,7 @@ struct ReaderLibraryTests {
         let next = try await continuation.load(first.end)!
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
+        checkMarkdownBlockEditing()
         checkMarkdownTasks()
         checkMarkdownFormatting()
         try checkAIAnswerSource()
@@ -5045,6 +5046,37 @@ struct ReaderLibraryTests {
         try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkMarkdownBlockEditing() {
+        let source = [
+            "前文 🙂 \\(a+b\\)。", "", "$$", "\\frac{1}{2}", "$$", "",
+            "~~~swift", "    let value = 1", "    print(value)", "~~~", "",
+            "```mermaid", "flowchart LR", "  A --> B", "```", "", "后文。",
+        ].joined(separator: "\r\n")
+        let document = ReaderMarkdownDocument(source)
+        let formulas = document.blocks.flatMap(\.runs).filter { $0.formula != nil }
+        precondition(formulas.count == 2)
+        let inline = document.editableBlock(at: formulas[0].range.lowerBound)!
+        precondition(inline.kind == .formula && inline.text(in: source) == "\\(a+b\\)")
+        let display = document.editableBlock(at: formulas[1].range.lowerBound)!
+        precondition(display.kind == .formula && display.text(in: source) == "$$\r\n\\frac{1}{2}\r\n$$")
+        let codeBlocks = document.blocks.filter {
+            if case .codeBlock = $0.kind { return true }
+            return false
+        }
+        precondition(codeBlocks.count == 2)
+        let code = document.editableBlock(at: codeBlocks[0].range.lowerBound)!
+        let codeText = "~~~swift\r\n    let value = 1\r\n    print(value)\r\n~~~"
+        precondition(code.kind == .code && code.text(in: source) == codeText)
+        let diagram = document.editableBlock(at: codeBlocks[1].range.lowerBound)!
+        let diagramText = "```mermaid\r\nflowchart LR\r\n  A --> B\r\n```"
+        precondition(diagram.kind == .diagram && diagram.text(in: source) == diagramText)
+        precondition(inline.replacing(in: source + "changed", expecting: source, with: "$x$") == nil)
+        let updated = code.replacing(in: source, expecting: source, with: codeText.replacingOccurrences(of: "1", with: "2"))
+        let expected = source.replacingOccurrences(of: "let value = 1", with: "let value = 2")
+        precondition(updated?.utf8.elementsEqual(expected.utf8) == true)
+        print("Markdown block edits preserved CRLF, delimiters, adjacent Unicode and code indentation")
     }
 
     private static func checkMarkdownTasks() {

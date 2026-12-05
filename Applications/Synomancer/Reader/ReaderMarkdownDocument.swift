@@ -34,6 +34,22 @@ struct ReaderMarkdownDocument {
         let runs: [Run]
     }
 
+    struct EditableBlock: Equatable {
+        enum Kind: Equatable { case formula, code, diagram }
+
+        let kind: Kind
+        let sourceRange: NSRange
+
+        func text(in source: String) -> String? {
+            Range(sourceRange, in: source).map { String(source[$0]) }
+        }
+
+        func replacing(in source: String, expecting expected: String, with replacement: String) -> String? {
+            guard source.utf8.elementsEqual(expected.utf8), let range = Range(sourceRange, in: source) else { return nil }
+            return source.replacingCharacters(in: range, with: replacement)
+        }
+    }
+
     let source: String
     let text: String
     let blocks: [Block]
@@ -103,6 +119,19 @@ struct ReaderMarkdownDocument {
         let source = text as NSString
         guard (0..<source.length).contains(offset) else { return nil }
         return source.rangeOfComposedCharacterSequence(at: offset).location
+    }
+
+    func editableBlock(at offset: Int) -> EditableBlock? {
+        guard let block = blocks.first(where: { $0.range.contains(offset) }) else { return nil }
+        if let formula = block.runs.first(where: { $0.range.contains(offset) })?.formula {
+            return EditableBlock(kind: .formula, sourceRange: NSRange(formula.range))
+        }
+        guard case .codeBlock(let language) = block.kind else { return nil }
+        let ranges = block.runs.compactMap(\.sourceRange)
+        guard let first = ranges.first, let last = ranges.last else { return nil }
+        let range = NSRange(first.lowerBound..<last.upperBound)
+        guard Range(range, in: source) != nil else { return nil }
+        return EditableBlock(kind: language?.lowercased() == "mermaid" ? .diagram : .code, sourceRange: range)
     }
 
     func chineseWord(at offset: Int) -> NSRange? {

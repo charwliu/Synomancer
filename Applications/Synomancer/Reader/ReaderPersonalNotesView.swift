@@ -903,9 +903,17 @@ private struct ReaderNoteEditor: View {
         let ranges: [NSRange]
     }
 
+    private struct BlockEdit: Identifiable {
+        let id = UUID()
+        let block: ReaderMarkdownDocument.EditableBlock
+        let source: String
+    }
+
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
     @State private var sourceSelection: TextSelection?
+    @State private var blockEdit: BlockEdit?
+    @State private var blockDraft = ""
     @State private var linkSelection: SourceSelection?
     @State private var linkAddress = ""
     @State private var exporting = false
@@ -982,6 +990,30 @@ private struct ReaderNoteEditor: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $blockEdit) { draft in
+            let current = editing.markdown.utf8.elementsEqual(draft.source.utf8)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Edit Block Source").font(.headline)
+                ReaderRawMarkdownEditor(text: $blockDraft, identifier: "MarkdownBlockSource")
+                if !current {
+                    Text("The note changed while this block was open.").foregroundStyle(.secondary)
+                }
+                HStack {
+                    Spacer()
+                    Button("Cancel") { blockEdit = nil }.keyboardShortcut(.cancelAction)
+                    Button("Save") {
+                        guard let replacement = draft.block.replacing(in: editing.markdown, expecting: draft.source,
+                                                                      with: blockDraft) else { return }
+                        editing.replaceMarkdown(replacement, expecting: draft.source, undoManager: undoManager ?? noteUndoManager)
+                        blockEdit = nil
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!current || attaching)
+                }
+            }
+            .padding(20)
+            .frame(minWidth: 320, idealWidth: 560, minHeight: 280, idealHeight: 420)
+        }
         .task(id: ReaderCloudController.shared.progressRevision) { await refreshAttachments() }
         .fileImporter(isPresented: $choosingAttachments, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
@@ -1416,7 +1448,11 @@ private struct ReaderNoteEditor: View {
         }
         return ReaderMarkdownPreview(markdown: editing.markdown, speechID: speechID,
                                      sourceFocus: searchPassage?.sourceRange, noteImages: availableAttachments,
-                                     toggleTask: attaching ? nil : action)
+                                     toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
+            guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
+            blockDraft = text
+            blockEdit = BlockEdit(block: block, source: source)
+        })
             .id(searchPassage?.id)
     }
 

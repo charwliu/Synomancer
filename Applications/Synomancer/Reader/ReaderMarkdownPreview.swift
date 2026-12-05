@@ -18,6 +18,7 @@ struct ReaderMarkdownPreview: View {
     var sourceFocus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
+    var editBlock: ((ReaderMarkdownDocument.EditableBlock, String) -> Void)? = nil
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -35,6 +36,12 @@ struct ReaderMarkdownPreview: View {
                 Button("Translate Selection", systemImage: "translate") { translate(selection) }
                     .disabled(document.validRange(selection) == nil)
                 readingMenu
+                if let editBlock {
+                    Button("Edit Block Source", systemImage: "chevron.left.forwardslash.chevron.right") {
+                        if let block = document.editableBlock(at: selection.location) { editBlock(block, document.source) }
+                    }
+                    .disabled(document.editableBlock(at: selection.location) == nil)
+                }
             }
             .buttonStyle(.borderless)
             GeometryReader { size in
@@ -45,7 +52,11 @@ struct ReaderMarkdownPreview: View {
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
                 }, focus: sourceFocus.flatMap { document.visibleRange(overlapping: $0) }, noteImages: noteImages,
-                                       toggleTask: toggleTask)
+                                       toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
+                    guard let block = document.editableBlock(at: offset), let editBlock else { return false }
+                    editBlock(block, document.source)
+                    return true
+                })
             }
         }
         .onChange(of: Data(markdown.utf8), initial: true) { _, _ in
@@ -191,6 +202,7 @@ private struct ReaderMarkdownTextView {
     var focus: NSRange? = nil
     var noteImages: [UUID: URL] = [:]
     var toggleTask: ((ReaderMarkdownDocument.TaskMarker, String) -> Void)? = nil
+    var editBlockAt: ((Int) -> Bool)? = nil
 
     private static let taskTag = "synomancer-note-task"
 
@@ -370,10 +382,12 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         var perform: ((ReaderMarkdownCommand) -> Void)?
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
+        var editBlockAt: ((Int) -> Bool)?
         private var doubleClickCharacter: Int?
 
         override func mouseDown(with event: NSEvent) {
             let point = convert(event.locationInWindow, from: nil)
+            if event.clickCount == 2, let offset = character(at: point), editBlockAt?(offset) == true { return }
             doubleClickCharacter = event.clickCount == 2 ? character(at: point) : nil
             defer { doubleClickCharacter = nil }
             super.mouseDown(with: event)
@@ -497,6 +511,7 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         view.perform = perform
         view.copyFormula = document.copyWithFormulas(in:)
         view.chineseWord = document.chineseWord(at:)
+        view.editBlockAt = editBlockAt
         viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
             let rect = view.visibleRect
@@ -581,6 +596,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
     final class TextView: UITextView, UIGestureRecognizerDelegate {
         var copyFormula: ((NSRange) -> String?)?
         var chineseWord: ((Int) -> NSRange?)?
+        var editBlockAt: ((Int) -> Bool)?
         private var pressedWord: NSRange?
         private var pressOrigin: CGPoint?
 
@@ -589,13 +605,31 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             press.cancelsTouchesInView = false
             press.delegate = self
             addGestureRecognizer(press)
+            let tap = UITapGestureRecognizer(target: self, action: #selector(editTappedBlock(_:)))
+            tap.cancelsTouchesInView = false
+            tap.delegate = self
+            addGestureRecognizer(tap)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
+        override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            if gestureRecognizer.delegate === self, gestureRecognizer is UITapGestureRecognizer, editBlockAt == nil {
+                return false
+            }
+            return super.gestureRecognizerShouldBegin(gestureRecognizer)
+        }
+
         func applyPressedWord() {
             if let pressedWord, selectedRange != pressedWord { selectedRange = pressedWord }
+        }
+
+        @objc private func editTappedBlock(_ tap: UITapGestureRecognizer) {
+            guard let editBlockAt else { return }
+            let point = tap.location(in: self)
+            guard let character = characterRange(at: point), firstRect(for: character).contains(point) else { return }
+            _ = editBlockAt(offset(from: beginningOfDocument, to: character.start))
         }
 
         @objc private func handleWordPress(_ press: UILongPressGestureRecognizer) {
@@ -666,6 +700,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         if let view = view as? TextView {
             view.copyFormula = document.copyWithFormulas(in:)
             view.chineseWord = document.chineseWord(at:)
+            view.editBlockAt = editBlockAt
         }
         viewport?.firstVisible = { [weak view] in
             guard let view else { return nil }
