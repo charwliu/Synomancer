@@ -11,6 +11,7 @@ struct ReaderEPUBFixedPage {
         case text(Range<Int>, CGRect)
         case positionedText(PositionedText)
         case image(ReaderEPUBReference, CGRect)
+        case positionedImage(PositionedImage)
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
         case vector(CGPath, fill: CGColor?, stroke: CGColor?, width: CGFloat, evenOdd: Bool)
@@ -19,6 +20,9 @@ struct ReaderEPUBFixedPage {
             switch self {
             case .text, .positionedText, .fill: return false
             case .image(_, let rect): return rect.contains(point)
+            case .positionedImage(let image):
+                let local = point.applying(image.transform.inverted())
+                return image.rect.contains(local) && image.clip?.contains(local) != false
             case .imageAlternative(let alternative):
                 return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
             case .vector(let path, let fill, let stroke, let width, let evenOdd):
@@ -35,6 +39,13 @@ struct ReaderEPUBFixedPage {
         let line: CTLine
         var baseline: CGPoint
         let transform: CGAffineTransform
+    }
+
+    struct PositionedImage {
+        let reference: ReaderEPUBReference
+        let rect: CGRect
+        let transform: CGAffineTransform
+        let clip: CGRect?
     }
 
     struct ImageAlternative {
@@ -235,6 +246,20 @@ struct ReaderEPUBFixedPage {
         let values = numbers(element.attributes["viewBox"] ?? element.attributes["viewbox"] ?? "")
         guard values.count == 4, values[2] > 0, values[3] > 0 else { return nil }
         return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+    }
+
+    private static func fitSVG(_ source: CGSize, into rect: CGRect, attributes: [String: String]) -> CGRect {
+        let value = attributes["preserveAspectRatio"] ?? attributes["preserveaspectratio"] ?? ""
+        let tokens = value.split(whereSeparator: \.isWhitespace).drop(while: { $0 == "defer" })
+        let alignment = tokens.first ?? "xMidYMid"
+        if alignment == "none" { return rect }
+        let ratios = (rect.width / source.width, rect.height / source.height)
+        let scale = tokens.dropFirst().first == "slice" ? max(ratios.0, ratios.1) : min(ratios.0, ratios.1)
+        let size = CGSize(width: source.width * scale, height: source.height * scale)
+        let x: CGFloat = alignment.hasPrefix("xMin") ? 0 : alignment.hasPrefix("xMax") ? 1 : 0.5
+        let y: CGFloat = alignment.hasSuffix("YMin") ? 0 : alignment.hasSuffix("YMax") ? 1 : 0.5
+        return CGRect(x: rect.minX + (rect.width - size.width) * x, y: rect.minY + (rect.height - size.height) * y,
+                      width: size.width, height: size.height)
     }
 
     private struct Resources {
@@ -462,19 +487,11 @@ struct ReaderEPUBFixedPage {
                  link: ReaderEPUBChapter.Link?, resources: Resources) throws -> [Layer] {
             let box = viewBox(element) ?? CGRect(origin: .zero, size: rect.size)
             guard box.width > 0, box.height > 0, rect.width > 0, rect.height > 0 else { return [] }
-            let aspect = (element.attributes["preserveAspectRatio"] ?? "xMidYMid").split(whereSeparator: \.isWhitespace)
-            let alignment = aspect.first ?? "xMidYMid"
-            let sx = rect.width / box.width
-            let sy = rect.height / box.height
-            let scale = aspect.contains("slice") ? max(sx, sy) : min(sx, sy)
-            let scaleX = alignment == "none" ? sx : scale
-            let scaleY = alignment == "none" ? sy : scale
-            let alignX: CGFloat = alignment.hasPrefix("xMax") ? 1 : alignment.hasPrefix("xMid") ? 0.5 : 0
-            let alignY: CGFloat = alignment.hasSuffix("YMax") ? 1 : alignment.hasSuffix("YMid") ? 0.5 : 0
-            let origin = CGPoint(x: rect.minX + (rect.width - box.width * scaleX) * alignX,
-                                 y: rect.minY + (rect.height - box.height * scaleY) * alignY)
+            let fitted = fitSVG(box.size, into: rect, attributes: element.attributes)
+            let scaleX = fitted.width / box.width
+            let scaleY = fitted.height / box.height
             let map = CGAffineTransform(a: scaleX, b: 0, c: 0, d: scaleY,
-                                        tx: origin.x - box.minX * scaleX, ty: origin.y - box.minY * scaleY)
+                                        tx: fitted.minX - box.minX * scaleX, ty: fitted.minY - box.minY * scaleY)
             return try svgNode(element, transform: map, clip: clip.intersection(rect),
                                inherited: ["fill": "black", "stroke": "none"], link: link, viewport: box.size, resources: resources)
         }
@@ -500,8 +517,15 @@ struct ReaderEPUBFixedPage {
             let vector: CGPath?
             switch element.name {
             case "image":
-                guard !rect.isEmpty else { return [] }
+                let determinant = map.a * map.d - map.b * map.c
+                guard determinant.isFinite, determinant != 0 else { return [] }
+                let width = length(style["width"], relative: viewport.width)
+                let height = length(style["height"], relative: viewport.height)
+                let origin = CGPoint(x: length(style["x"], relative: viewport.width) ?? 0,
+                                     y: length(style["y"], relative: viewport.height) ?? 0)
                 guard let ref = element.image, let natural = resources.imageSize(ref) else {
+                    let rect = CGRect(origin: origin, size: CGSize(width: width ?? 0, height: height ?? 0))
+                    guard rect.width > 0, rect.height > 0 else { return [] }
                     let labels = children[element.path, default: []].filter { ["title", "desc"].contains($0.name) }
                         .map { source.substring(with: NSRange($0.range)) }.compactMap(Self.normalizedLabel)
                     let value = element.attributes["aria-label"].flatMap(Self.normalizedLabel) ?? labels.first
@@ -509,12 +533,14 @@ struct ReaderEPUBFixedPage {
                         element: element, rect: rect, transform: map, clip: clip, link: link, alreadyInSource: labels.contains(value)) else { return [] }
                     return [alternate]
                 }
-                let target = rect.applying(map)
-                let scale = min(target.width / natural.width, target.height / natural.height)
-                let fitted = CGSize(width: natural.width * scale, height: natural.height * scale)
-                let drawing = element.attributes["preserveAspectRatio"] == "none" ? target
-                    : CGRect(x: target.midX - fitted.width / 2, y: target.midY - fitted.height / 2, width: fitted.width, height: fitted.height)
-                return [Layer(content: .image(ref, drawing), clip: clip, link: link)]
+                let size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
+                                  height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
+                guard size.width > 0, size.height > 0 else { return [] }
+                let viewport = CGRect(origin: origin, size: size)
+                let drawing = fitSVG(natural, into: viewport, attributes: element.attributes)
+                let localClip = style["overflow"] == "visible" ? nil : viewport
+                let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
+                return [Layer(content: .positionedImage(image), clip: clip, link: link)]
             case "rect":
                 let rx = min(rect.width / 2, max(0, x("rx") == 0 ? y("ry") : x("rx")))
                 let ry = min(rect.height / 2, max(0, y("ry") == 0 ? x("rx") : y("ry")))

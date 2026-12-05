@@ -4115,6 +4115,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBSVGText(in: root)
+        try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -6317,6 +6318,99 @@ struct ReaderLibraryTests {
         let perGlyph = try publication.chapter(at: 0)
         precondition(!ReaderEPUBLayout.supportsFixedMarkup(perGlyph, in: publication))
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
+    }
+
+    private static func checkNativeEPUBSVGRaster(in root: URL) throws {
+        let red: [UInt8] = [220, 22, 30]
+        let blue: [UInt8] = [20, 42, 220]
+        let green: [UInt8] = [22, 185, 47]
+        let yellow: [UInt8] = [235, 201, 20]
+        let white: [UInt8] = [255, 255, 255]
+        var bytes = Data()
+        for row in 0..<40 {
+            for column in 0..<80 {
+                let color = row < 20 ? (column < 40 ? red : blue) : (column < 40 ? green : yellow)
+                bytes.append(contentsOf: color)
+                bytes.append(255)
+            }
+        }
+        let raster = CGImage(width: 80, height: 40, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 320,
+                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: .init(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                             provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false,
+                             intent: .defaultIntent)!
+        let source = root.appending(path: "SVG quadrant fixture.png")
+        let png = CGImageDestinationCreateWithURL(source as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(png, raster, nil)
+        precondition(CGImageDestinationFinalize(png))
+
+        let author = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="640" height="610" viewBox="10 20 640 610">
+          <a href="#target"><g transform="translate(155 155) rotate(30)">
+            <image href="cover.png" width="100" height="100" preserveAspectRatio="xMinYMin meet"/>
+          </g></a>
+          <a href="#target"><g transform="translate(430 115) rotate(-20)">
+            <image href="cover.png" width="60" height="60" preserveAspectRatio="xMaxYMin slice"/>
+          </g></a>
+          <a href="#target"><g transform="translate(440 250)">
+            <image href="cover.png" width="60" height="60" preserveAspectRatio="xMaxYMin slice" style="overflow:visible"/>
+          </g></a>
+          <a href="#target"><g transform="translate(440 375) scale(-1 1.3)">
+            <image href="cover.png" width="50" height="100" preserveAspectRatio="none"/>
+          </g></a>
+          <a href="#target"><image href="cover.png" style="x:80px;y:400px;width:80px"/></a>
+          <a href="#target"><image href="cover.png" width="80" height="40" transform="translate(200 400) scale(0 1)"/></a>
+          <text id="target" x="50" y="590">Target</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG image placements", chapterMarkup: author, fixedLayout: true,
+                                svgChapter: true, coverImage: source)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        let meet = CGAffineTransform(translationX: 155, y: 155).rotated(by: .pi / 6)
+        let slice = CGAffineTransform(translationX: 430, y: 115).rotated(by: -.pi / 9)
+        let mirrored = CGAffineTransform(translationX: 440, y: 375).scaledBy(x: -1, y: 1.3)
+        let target = ReaderEPUBChapter.Link.book(ReaderEPUBReference(path: "chapter.svg", fragment: "target"))
+        let viewport = CGSize(width: 480, height: 395)
+
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 640
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ label: String, _ x: CGFloat, _ y: CGFloat, _ matrix: CGAffineTransform = .identity,
+                       color: [UInt8], linked: Bool) {
+                let position = CGPoint(x: x, y: y).applying(matrix)
+                let point = CGPoint(x: page.minX + (position.x - 10) * scale, y: page.minY + (position.y - 20) * scale)
+                let pixel = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let rgb = (0..<3).map { pixels[pixel + $0] }
+                precondition(zip(rgb, color).allSatisfy { abs(Int($0.0) - Int($0.1)) < 8 },
+                             "\(label) had pixels \(rgb), expected \(color)")
+                precondition(layout.graphicalLink(at: point, onPage: 0) == (linked ? target : nil), label)
+                if linked {
+                    let anchor = layout.imagePoint(at: point, onPage: 0)!
+                    precondition(abs(anchor.x - (position.x - 10) / 640) < 0.0001
+                                 && abs(anchor.y - (position.y - 20) / 610) < 0.0001, label)
+                }
+            }
+            check("Rotated upper-left", 25, 12, meet, color: red, linked: true)
+            check("Rotated lower-right", 75, 38, meet, color: yellow, linked: true)
+            check("Meet letterbox", 25, 75, meet, color: white, linked: false)
+            check("Outside rotated image", -10, 23, meet, color: white, linked: false)
+            check("Slice upper-right", 15, 15, slice, color: blue, linked: true)
+            check("Slice lower-right", 45, 45, slice, color: yellow, linked: true)
+            check("Slice clipped before transform", -20, 15, slice, color: white, linked: false)
+            check("Explicit overflow", 410, 265, color: red, linked: true)
+            check("Mirrored and stretched upper-left", 12, 15, mirrored, color: red, linked: true)
+            check("Mirrored and stretched lower-right", 40, 80, mirrored, color: yellow, linked: true)
+            check("Intrinsic height", 100, 410, color: red, linked: true)
+            check("Beyond intrinsic height", 100, 450, color: white, linked: false)
+            check("Singular transform", 200, 410, color: white, linked: false)
+        }
+        print("Fixed EPUB SVG images preserved pixel orientation, aspect alignment, clipping, and exact link hits at both zooms")
     }
 
     private static func checkNativeEPUBFixedImageAlternatives(in root: URL) throws {
@@ -8664,7 +8758,8 @@ struct ReaderLibraryTests {
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
                                  notesLinear: Bool = false, navigationLists: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
-                                 fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false) throws -> URL {
+                                 fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false,
+                                 coverImage: URL? = nil) throws -> URL {
         let source = root.appending(path: name)
         let target = root.appending(path: "\(name).epub")
         let chapterPath = svgChapter ? "chapter.svg" : "chapter.xhtml"
@@ -8710,6 +8805,8 @@ struct ReaderLibraryTests {
         let cover = source.appending(path: "cover.png")
         if damagedCover {
             try Data("Unreadable cover".utf8).write(to: cover)
+        } else if let coverImage {
+            try FileManager.default.copyItem(at: coverImage, to: cover)
         } else {
             try makePublicationCover(cover)
         }

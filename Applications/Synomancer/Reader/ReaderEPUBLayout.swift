@@ -868,6 +868,13 @@ final class ReaderEPUBLayout {
                 context.textPosition = .zero
                 CTLineDraw(positioned.line, context)
             case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
+            case .positionedImage(let image):
+                context.concatenate(image.transform)
+                if let clip = image.clip { context.clip(to: clip) }
+                let width = image.rect.width * hypot(image.transform.a, image.transform.b)
+                let height = image.rect.height * hypot(image.transform.c, image.transform.d)
+                drawImage(.init(reference: image.reference, rect: image.rect), in: context,
+                          decodeSize: max(width, height) * fixed.scale)
             case .imageAlternative(let alternative):
                 context.concatenate(alternative.transform)
                 context.clip(to: CGRect(origin: .zero, size: alternative.size))
@@ -1052,9 +1059,10 @@ final class ReaderEPUBLayout {
         }
     }
 
-    private func drawImage(_ placement: ImagePlacement, in context: CGContext) {
+    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil) {
         guard imageDimensions[placement.reference.path] != .pending else { return }
-        let maxSize = min(4096, max(1, Int((max(placement.rect.width, placement.rect.height) * 3).rounded(.up))))
+        let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
+        let maxSize = Int(min(4096, max(1, (length * 3).rounded(.up))))
         let key = "\(placement.reference.path):\(maxSize)" as NSString
         let image: CGImage
         if let cached = imageCache.object(forKey: key) { image = cached }
