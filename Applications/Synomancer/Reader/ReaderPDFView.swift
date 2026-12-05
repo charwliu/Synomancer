@@ -216,7 +216,7 @@ struct ReaderPDFView: View {
         .sheet(isPresented: $showingPageJump) {
             if let document {
                 let labels = (0..<document.pageCount).map { document.page(at: $0)?.label }
-                ReaderPDFPageJumpView(labels: labels) { go(to: $0) }
+                ReaderPDFPageJumpView(labels: labels) { jumpToVisiblePage($0, in: document) }
                     .id(documentFingerprint)
             }
         }
@@ -307,12 +307,13 @@ struct ReaderPDFView: View {
         .onChange(of: jump) { _, value in
             if let position = value?.location { go(to: position) }
         }
-        .onChange(of: resumeRequest) { _, request in
-            if let request { resume(request) }
+        .onChange(of: availableResume, initial: true) { _, available in
+            if let available, let request = resumeRequest, request.id == available.request { resume(request) }
         }
         .onChange(of: isTabActive) { _, active in
             if !active {
                 navigationInput.lastAction = nil
+                pdfView.cancelReadingRestore()
                 pdfView.clearOCRSelection()
                 recognizedWordWork?.task.cancel()
                 preparingPrint?.cancel()
@@ -387,7 +388,7 @@ struct ReaderPDFView: View {
             recognizedWordWork?.task.cancel()
             recognizedWordWork = nil
             pdfView.clearOCRSelection()
-            pdfView.restoreAfterLayout(nil)
+            pdfView.cancelReadingRestore(notify: false)
             speech.stopReading(for: speechID)
             document?.cancelFindString()
             textIndex.stop()
@@ -527,7 +528,7 @@ struct ReaderPDFView: View {
     private func seekPositionRail(_ fraction: Double, stops: ReaderPDFPageStops) {
         if mode.readerIsContinuous {
             activatePositionPane()
-            navigationInput.lastAction = .now
+            readerDidNavigate()
             pdfView.clearOCRSelection()
             pdfView.clearOCRCitation()
             pdfView.scrollToPositionFraction(fraction)
@@ -718,9 +719,7 @@ struct ReaderPDFView: View {
                                      pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                      positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
-                                     turnWithArrow: keyboardTurn) {
-            navigationInput.lastAction = .now
-        }
+                                     turnWithArrow: keyboardTurn, didNavigate: readerDidNavigate)
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
         if isTabActive && drawTool == .pencil && canAnnotate {
@@ -729,6 +728,7 @@ struct ReaderPDFView: View {
             pencilStrokeHandler = nil
         }
         let keyboardTurn: ((Bool) -> Void)? = if canUsePageArrows { { right in turnWithArrow(right) } } else { nil }
+        let navigateFromGesture: (() -> Void)? = if canUsePageArrows { { readerDidNavigate() } } else { nil }
         return ReaderPDFPlatformView(view: pdfView, followLink: followInternalLink, openWebLink: { openURL($0) },
                                      translateSelection: translate, readAloud: readAloud, addSelectionToNote: addSelection,
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
@@ -737,7 +737,7 @@ struct ReaderPDFView: View {
                                      selectsReaderWords: selectsReaderWords, toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
-                                     didNavigate: canUsePageArrows ? { navigationInput.lastAction = .now } : nil)
+                                     didNavigate: navigateFromGesture)
         #endif
     }
 
@@ -1535,7 +1535,7 @@ struct ReaderPDFView: View {
                               preferred: ReaderLocation?, recognitionPassword: String? = nil) {
         endDrawing()
         restoring = true
-        pdfView.restoreAfterLayout(nil)
+        pdfView.cancelReadingRestore(notify: false)
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
@@ -1606,28 +1606,16 @@ struct ReaderPDFView: View {
         let index = preferred.flatMap {
             ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
         }
-        if preferred != nil {
+        let target = index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred)
+        storeCurrentPage()
+        restoring = false
+        guard let page = document.page(at: target) else { return }
+        pdfView.restoreReadingPage(page) { result in
+            guard result == .visible, pdfView.document === document else { return }
             storeCurrentPage()
-            restoring = false
-            let target = index ?? ReaderPDFAnchor.nearbyIndex(in: pageIDs, location: preferred)
-            // PDFKit can reset its page when it first lays out a document without a viewport.
-            pdfView.restoreAfterLayout { [weak document] in
-                guard let document, pdfView.document === document, navigationInput.lastAction == nil else { return }
-                restoring = true
-                go(to: target)
-                pdfView.refreshFit()
-                storeCurrentPage()
-                restoring = false
-                if let index, revision?.id == book.pdfRevisionID,
-                   let displayed = displayedLocation(), displayed.pageIndex == index {
-                    onPositionRestored?(displayed)
-                }
+            if let index, revision?.id == book.pdfRevisionID, let displayed = pageLocation(at: index, in: document) {
+                onPositionRestored?(displayed)
             }
-        } else {
-            go(to: 0)
-            pdfView.refreshFit()
-            storeCurrentPage()
-            restoring = false
         }
     }
 
@@ -1653,7 +1641,10 @@ struct ReaderPDFView: View {
         pdfView.clearOCRSelection()
         if !preservesOCRCitation { pdfView.clearOCRCitation() }
         let origin = recordingJump && !restoring ? currentViewport() : nil
-        if !restoring { navigationInput.lastAction = recordsReading ? .now : nil }
+        if !restoring {
+            if recordsReading { readerDidNavigate() }
+            else { navigationInput.lastAction = nil }
+        }
         pdfView.prepareNavigation(action)
         storeCurrentPage()
         if let origin, let destination = currentViewport() {
@@ -1711,22 +1702,65 @@ struct ReaderPDFView: View {
         return index
     }
 
+    private struct AvailableResume: Equatable {
+        let request: UUID
+        let document: ObjectIdentifier
+    }
+
+    private var availableResume: AvailableResume? {
+        guard isTabActive, !locked, let request = resumeRequest, let document,
+              revision?.id == book.pdfRevisionID else { return nil }
+        return .init(request: request.id, document: ObjectIdentifier(document))
+    }
+
     private func go(to position: ReaderLocation) {
-        if let index = index(for: position) { go(to: index) }
+        if let document, let index = index(for: position) { jumpToVisiblePage(index, in: document) }
+    }
+
+    private func readerDidNavigate() {
+        pdfView.cancelReadingRestore()
+        navigationInput.lastAction = .now
+    }
+
+    private func jumpToVisiblePage(_ index: Int, in document: PDFDocument) {
+        restoreVisiblePage(index, in: document) { location in
+            guard let location else { return }
+            let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+            onLocation(location, lastVisible + 1 == document.pageCount, true)
+        }
     }
 
     private func resume(_ request: ReaderPositionRequest) {
-        var target: ReaderLocation?
-        var reachedEnd = false
-        defer { onResume?(request.id, target, reachedEnd) }
-        guard !locked, let document, let index = index(for: request.location), let page = document.page(at: index) else { return }
-        go(to: index, recordsReading: false)
-        guard pdfView.currentPage === page || pdfView.visiblePages.contains(where: { $0 === page }) else {
-            operationError = String(localized: "Could not display the requested PDF page.")
+        guard let document, let index = index(for: request.location) else {
+            onResume?(request.id, nil, false)
             return
         }
-        target = pageLocation(at: index, in: document)
-        reachedEnd = index + 1 == document.pageCount
+        restoreVisiblePage(index, in: document) { location in
+            onResume?(request.id, location, location != nil && index + 1 == document.pageCount)
+        }
+    }
+
+    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, finished: @escaping (ReaderLocation?) -> Void) {
+        guard pdfView.document === document, let page = document.page(at: index) else {
+            finished(nil)
+            return
+        }
+        let origin = currentViewport()
+        navigationInput.lastAction = nil
+        pdfView.clearOCRSelection()
+        pdfView.clearOCRCitation()
+        pdfView.restoreReadingPage(page) { result in
+            guard result == .visible, pdfView.document === document else {
+                if result == .unavailable { operationError = String(localized: "Could not display the requested PDF page.") }
+                finished(nil)
+                return
+            }
+            storeCurrentPage()
+            if let origin, let destination = currentViewport() {
+                jumpHistory.record(from: origin, to: destination)
+            }
+            finished(pageLocation(at: index, in: document))
+        }
     }
 
     private func displayedLocation() -> ReaderLocation? {
@@ -1752,7 +1786,8 @@ struct ReaderPDFView: View {
         #else
         let userMomentum = false
         #endif
-        let userNavigation = !restoring && changed && (navigationInput.isRecent || userMomentum)
+        let userNavigation = !restoring && !pdfView.isRestoringReadingPage && changed
+            && (navigationInput.isRecent || userMomentum)
         let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
         onLocation(location, lastVisible + 1 == document.pageCount, userNavigation)
     }

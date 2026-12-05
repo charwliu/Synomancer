@@ -172,8 +172,22 @@ final class ReaderPDFNavigationView: PDFView {
     // PDFView implements the scale-factor delegate selector itself and forwards it to its delegate.
     private let linkDelegate = LinkDelegate()
     private var isAppNavigation = false
-    private var pendingRestore: (() -> Void)?
-    private var restoreScheduled = false
+    enum ReadingRestoreResult {
+        case visible, unavailable, cancelled
+    }
+
+    private struct ReadingRestore {
+        let id = UUID()
+        let page: PDFPage
+        let document: PDFDocument
+        let finish: (ReadingRestoreResult) -> Void
+    }
+
+    private var pendingRestore: ReadingRestore?
+    private var restoreTask: Task<Void, Never>?
+    private var pendingLayoutAction: (() -> Void)?
+    private var layoutActionScheduled = false
+    var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var positionScrollChanged: (() -> Void)?
     private var positionUpdateScheduled = false
     private weak var positionScrollView: ReaderPDFNativeScrollView?
@@ -796,26 +810,101 @@ final class ReaderPDFNavigationView: PDFView {
         update()
     }
 
+    func restoreReadingPage(_ page: PDFPage, finished: @escaping (ReadingRestoreResult) -> Void) {
+        cancelReadingRestore()
+        guard let document, page.document === document else {
+            finished(.unavailable)
+            return
+        }
+        pendingRestore = ReadingRestore(page: page, document: document, finish: finished)
+        scheduleRestoreIfLaidOut()
+    }
+
+    func cancelReadingRestore(notify: Bool = true) {
+        let restore = pendingRestore
+        pendingRestore = nil
+        restoreTask?.cancel()
+        restoreTask = nil
+        if notify { restore?.finish(.cancelled) }
+    }
+
+    func isReadingPageVisible(_ page: PDFPage) -> Bool {
+        guard window != nil, let document, page.document === document,
+              visiblePages.contains(where: { $0 === page }) else { return false }
+        #if os(macOS)
+        let content = scrollView?.contentView
+        let visible = visibleRect.intersection(content.map { convert($0.bounds, from: $0) } ?? bounds)
+        #else
+        let visible = bounds.intersection(scrollView.map { convert($0.bounds, from: $0) } ?? bounds)
+        #endif
+        let paper = convert(page.bounds(for: displayBox), from: page)
+        return !paper.intersection(visible).isEmpty
+    }
+
     func restoreAfterLayout(_ action: (() -> Void)?) {
         if window != nil, !bounds.isEmpty {
-            pendingRestore = nil
+            pendingLayoutAction = nil
             action?()
         } else {
-            pendingRestore = action
+            pendingLayoutAction = action
         }
     }
 
     private func scheduleRestoreIfLaidOut() {
-        guard pendingRestore != nil, !restoreScheduled, window != nil, !bounds.isEmpty else { return }
-        restoreScheduled = true
-        Task { [weak self] in
-            guard let self else { return }
-            restoreScheduled = false
-            guard window != nil, !bounds.isEmpty else { return }
-            let action = pendingRestore
-            pendingRestore = nil
-            action?()
+        guard window != nil, !bounds.isEmpty else { return }
+        if pendingLayoutAction != nil, !layoutActionScheduled {
+            layoutActionScheduled = true
+            Task { [weak self] in
+                guard let self else { return }
+                layoutActionScheduled = false
+                guard window != nil, !bounds.isEmpty else { return }
+                let action = pendingLayoutAction
+                pendingLayoutAction = nil
+                action?()
+            }
         }
+        guard let restore = pendingRestore, restoreTask == nil else { return }
+        restoreTask = Task { [weak self] in
+            await Task.yield()
+            for attempt in 0..<3 {
+                guard let self, self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
+                guard self.document === restore.document else {
+                    self.finishReadingRestore(restore, result: .cancelled)
+                    return
+                }
+                guard self.window != nil, !self.bounds.isEmpty else {
+                    self.restoreTask = nil
+                    return
+                }
+                self.layoutReadingViewport()
+                if attempt == 0 || !self.isReadingPageVisible(restore.page) { self.go(toReaderPage: restore.page) }
+                // PDFKit can update its scroll view on the next layout pass.
+                do { try await Task.sleep(for: .milliseconds(32)) }
+                catch { return }
+                guard self.pendingRestore?.id == restore.id, !Task.isCancelled else { return }
+                self.layoutReadingViewport()
+                if self.document === restore.document, self.isReadingPageVisible(restore.page) {
+                    self.finishReadingRestore(restore, result: .visible)
+                    return
+                }
+            }
+            self?.finishReadingRestore(restore, result: .unavailable)
+        }
+    }
+
+    private func layoutReadingViewport() {
+        #if os(macOS)
+        layoutSubtreeIfNeeded()
+        #else
+        layoutIfNeeded()
+        #endif
+    }
+
+    private func finishReadingRestore(_ restore: ReadingRestore, result: ReadingRestoreResult) {
+        guard pendingRestore?.id == restore.id else { return }
+        pendingRestore = nil
+        restoreTask = nil
+        restore.finish(result)
     }
 
     func fit(_ mode: ReaderPDFFitMode) {
@@ -1060,6 +1149,11 @@ final class ReaderPDFNavigationView: PDFView {
     #if os(macOS)
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        scheduleRestoreIfLaidOut()
+    }
+
     override func layout() {
         super.layout()
         bindPositionScroll()
@@ -1069,6 +1163,11 @@ final class ReaderPDFNavigationView: PDFView {
     }
     #else
     var hasScrollMomentum: Bool { enclosingScrollView(where: { $0.isDecelerating }) != nil }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        scheduleRestoreIfLaidOut()
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
