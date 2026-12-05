@@ -314,12 +314,7 @@ struct ReaderPDFView: View {
             guard noteCitationLoad.ready, !Task.isCancelled, let request = noteCitationRequest,
                   handledNoteCitation != request.id, request.reference.source.bookScope == book.generation else { return }
             handledNoteCitation = request.id
-            let target = request.reference.target
-            if case .pdfPosition = target.anchor {
-                if !openPositionCitation(target, finished: request.finish) { request.finish(false) }
-            } else {
-                request.finish(openAICitation(target))
-            }
+            if !openPDFCitation(request.reference.target, finished: request.finish) { request.finish(false) }
         }
         .onChange(of: recognitionProfile) { _, _ in
             ocrTask?.cancel()
@@ -1096,32 +1091,41 @@ struct ReaderPDFView: View {
                                  ready: isTabActive && document != nil && !locked && revision?.id == book.pdfRevisionID)
     }
 
-    private func openPositionCitation(_ target: ReaderAICitationTarget, finished: @escaping (Bool) -> Void) -> Bool {
-        guard isTabActive, let document,
-              let location = ReaderAIPDFCitation.resolvePosition(target, in: document,
-                                                                 fingerprint: documentFingerprint, pageIDs: pageIDs) else {
-            return false
-        }
-        restoreVisibleTarget(.page(location.page, region: location.rect), in: document, from: currentViewport()) {
-            finished($0 != nil)
-        }
-        return true
+    private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
+        openPDFCitation(target) { _ in }
     }
 
-    private func openAICitation(_ target: ReaderAICitationTarget) -> Bool {
-        if case .pdfPosition = target.anchor { return openPositionCitation(target) { _ in } }
+    private func openPDFCitation(_ target: ReaderAICitationTarget, finished: @escaping (Bool) -> Void) -> Bool {
         guard isTabActive, let document else { return false }
-        guard canExtractText else { return false }
-        if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint, pageIDs: pageIDs) {
-            navigate(recordingJump: true, recordsReading: false) {
-                pdfView.setCurrentSelection(selection, animate: false)
-                pdfView.go(to: selection)
+        let destination: ReaderPDFNavigationView.ReadingTarget
+        let highlight: (() -> Void)?
+        if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: documentFingerprint,
+                                                              pageIDs: pageIDs) {
+            destination = .page(location.page, region: location.rect)
+            highlight = nil
+        } else if canExtractText,
+                  let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
+                                                             pageIDs: pageIDs),
+                  let page = selection.pages.min(by: { document.index(for: $0) < document.index(for: $1) }) {
+            let rect = selection.bounds(for: page).intersection(page.bounds(for: pdfView.displayBox))
+            destination = .page(page, region: rect.isEmpty ? nil : rect)
+            highlight = { pdfView.setCurrentSelection(selection, animate: false) }
+        } else if canExtractText,
+                  let matches = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: documentFingerprint,
+                                                              pageIDs: pageIDs),
+                  let first = matches.first, let rect = first.regions.first {
+            destination = .page(first.page, region: rect)
+            highlight = {
+                pdfView.setCurrentSelection(nil, animate: false)
+                pdfView.showOCRHighlights(matches)
             }
-            return true
+        } else {
+            return false
         }
-        guard let match = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: documentFingerprint,
-                                                         pageIDs: pageIDs) else { return false }
-        navigate(recordingJump: true, recordsReading: false) { pdfView.go(toOCRCitation: match) }
+        restoreVisibleTarget(destination, in: document, from: currentViewport()) { location in
+            if location != nil { highlight?() }
+            finished(location != nil)
+        }
         return true
     }
 

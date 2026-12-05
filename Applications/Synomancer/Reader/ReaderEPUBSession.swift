@@ -2073,16 +2073,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @concurrent
     private static func readPackage(_ file: URL, format: ReaderFormat) async throws
         -> (any ReaderReflowPublication, ReaderEPUBPackage.Navigation) {
-        let package: any ReaderReflowPublication
-        switch format {
-        case .epub: package = try ReaderEPUBPackage(file: file)
-        case .mobi, .azw3:
-            let book = try ReaderKindleFile(file: file)
-            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
-            if book.usesKF8 { package = try ReaderKF8ReflowPublication(file: book) }
-            else { package = try ReaderMOBI6Publication(file: book) }
-        case .pdf: throw ReaderFailure.invalidFormat
-        }
+        let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
         let navigation = (try? package.navigation()) ?? .init(contents: [], pages: [])
         try Task.checkCancellation()
         return (package, navigation)

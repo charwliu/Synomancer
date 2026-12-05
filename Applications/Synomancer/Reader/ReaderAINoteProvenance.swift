@@ -83,7 +83,7 @@ struct ReaderAINoteReference: Codable, Equatable, Identifiable, Sendable {
     let target: ReaderAICitationTarget
 }
 
-struct ReaderSourceCitation: Equatable, Sendable {
+struct ReaderSourceCitation: Codable, Equatable, Sendable {
     let source: ReaderAIConversationSource
     let target: ReaderAICitationTarget
 }

@@ -77,6 +77,17 @@ extension ReaderReflowPublication {
 }
 
 struct ReaderEPUBPackage: ReaderReflowPublication {
+    static func openReflow(file: URL, format: ReaderFormat) throws -> any ReaderReflowPublication {
+        switch format {
+        case .epub: return try ReaderEPUBPackage(file: file)
+        case .mobi, .azw3:
+            let book = try ReaderKindleFile(file: file)
+            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
+            if book.usesKF8 { return try ReaderKF8ReflowPublication(file: book) }
+            return try ReaderMOBI6Publication(file: book)
+        case .pdf: throw ReaderFailure.invalidFormat
+        }
+    }
     struct Resource: Sendable {
         let id: String
         let reference: ReaderEPUBReference?

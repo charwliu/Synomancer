@@ -495,6 +495,10 @@ enum ReaderCloudMerge {
         for (originalLeft, originalRight) in zip(leftExcerpts, rightExcerpts) {
             var leftExcerpt = originalLeft
             var rightExcerpt = originalRight
+            let firstReplacement = leftExcerpt.removeValue(forKey: "replacement")
+            let secondReplacement = rightExcerpt.removeValue(forKey: "replacement")
+            guard firstReplacement == nil || secondReplacement == nil || firstReplacement == secondReplacement
+            else { return nil }
             guard var leftDraft = leftExcerpt["draft"] as? [String: NSObject],
                   var rightDraft = rightExcerpt["draft"] as? [String: NSObject],
                   var leftTarget = leftDraft["target"] as? [String: NSObject],
@@ -510,8 +514,9 @@ enum ReaderCloudMerge {
             rightTarget["ocrContinuation"] = b ?? a
             rightDraft["target"] = rightTarget as NSDictionary
             rightExcerpt["draft"] = rightDraft as NSDictionary
+            rightExcerpt["replacement"] = secondReplacement ?? firstReplacement
             excerpts.append(rightExcerpt)
-            if a != nil && b == nil { changed = true }
+            if (a != nil && b == nil) || (firstReplacement != nil && secondReplacement == nil) { changed = true }
         }
         guard changed else { return second }
         right["excerpts"] = excerpts as NSArray

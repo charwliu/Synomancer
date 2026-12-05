@@ -3547,16 +3547,19 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkBookExcerpts(in root: URL) async throws {
         let library = ReaderLibrary(root: root.appending(path: "Excerpt Library"))
-        func makeSourcePDF(_ name: String, text: String, permissions: [CFString: Any]? = nil) throws -> URL {
+        func makeSourcePDF(_ name: String, text: String, more: [String] = [],
+                           permissions: [CFString: Any]? = nil) throws -> URL {
             let url = root.appending(path: name)
             var bounds = CGRect(x: 0, y: 0, width: 380, height: 260)
             guard let pdf = CGContext(url as CFURL, mediaBox: &bounds, permissions as CFDictionary?) else {
                 throw CocoaError(.fileWriteUnknown)
             }
-            pdf.beginPDFPage(nil)
-            pdf.textPosition = CGPoint(x: 25, y: 205)
-            CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: text)), pdf)
-            pdf.endPDFPage()
+            for pageText in [text] + more {
+                pdf.beginPDFPage(nil)
+                pdf.textPosition = CGPoint(x: 25, y: 205)
+                CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: pageText)), pdf)
+                pdf.endPDFPage()
+            }
             pdf.closePDF()
             return url
         }
@@ -3632,6 +3635,60 @@ struct ReaderLibraryTests {
             _ = try await library.saveExcerpt(forged, comment: "", to: nil, title: "", operation: UUID())
             preconditionFailure("Copy-restricted PDF text was saved")
         } catch ReaderAINoteCitationError.protectedPDF {}
+        do {
+            _ = try await library.findExcerptInCurrentEdition(location.excerpts!.last!.id, in: location) { _ in
+                preconditionFailure("A local encrypted file requested a download")
+            }
+            preconditionFailure("An encrypted PDF opened without a password")
+        } catch ReaderAINoteCitationError.protectedPDF {}
+
+        let editionFile = try makeSourcePDF("Current Excerpt.pdf", text: "New introduction.",
+                                            more: [text + " First context.", text + " Second context.", text.lowercased()])
+        let revisedPages = pages + (0..<3).map { _ in UUID().uuidString }
+        let firstEdition = try await library.savePDFRevision(from: editionFile, bookID: original.id,
+                                                             expectedParent: nil, pages: revisedPages)
+        let unavailable: @Sendable (ReaderLibrary.OfflineFile) async throws -> Void = { _ in
+            preconditionFailure("A local test file requested a download")
+        }
+        let search = try await library.findExcerptInCurrentEdition(id, in: location, download: unavailable)
+        precondition(search.matches.map(\.target.label) == ["Page 2", "Page 3"])
+        precondition(search.matches[0].context.contains("First context.") && search.matches[1].context.contains("Second context."))
+        let beforeConfirmation = try await library.excerptCitation(id, in: location)
+        precondition(beforeConfirmation == draft.citation)
+        let anotherEdition = try await library.savePDFRevision(from: editionFile, bookID: original.id,
+                                                               expectedParent: firstEdition.id, pages: revisedPages)
+        do {
+            _ = try await library.confirmExcerptSource(search.matches[1].id, in: search)
+            preconditionFailure("A search was accepted after the current PDF revision changed")
+        } catch ReaderAINoteCitationError.editionUnavailable {}
+        let refreshed = try await library.findExcerptInCurrentEdition(id, in: location, download: unavailable)
+        let linked = try await library.confirmExcerptSource(refreshed.matches[1].id, in: refreshed)
+        let linkedOriginal = try await library.excerptCitation(id, in: linked, original: true)
+        let linkedCurrent = try await library.excerptCitation(id, in: linked)
+        precondition(linked.source == location.source && linked.excerpts?.first?.draft == draft && linkedOriginal == draft.citation)
+        precondition(linkedCurrent.source == .book(original.generation, revision: anotherEdition.id.lowercased()))
+        guard case .pdf(let fingerprint, let matchedPages) = linkedCurrent.target.anchor else { preconditionFailure() }
+        precondition(fingerprint == anotherEdition.file.fingerprint && matchedPages.map(\.pageID) == [revisedPages[2]])
+        let epubSearch = try await library.findExcerptInCurrentEdition(joined.excerpts!.last!.id, in: linked, download: unavailable)
+        precondition(epubSearch.matches.count == 1)
+        let reflowMatch = epubSearch.matches[0].target
+        precondition(reflowMatch.reflowRange(in: chapter, revision: ebook.id, requiringExactAnchor: true) != nil)
+        let changed = try await library.savePersonalNote(noteID: linked.noteID, revisionID: UUID(), baseID: linked.id,
+                                                         title: linked.title, source: Data("Follow-up.\n\n".utf8) + linked.source)
+        do {
+            _ = try await library.confirmExcerptSource(epubSearch.matches[0].id, in: epubSearch)
+            preconditionFailure("A search was accepted after its note revision changed")
+        } catch ReaderNoteError.versionsChanged {}
+        let recovered = try await library.excerptCitation(id, in: changed)
+        precondition(recovered == linkedCurrent)
+        let records = try [changed, linked, location].map {
+            try remote($0, kind: .noteRevision, id: $0.id.uuidString, version: $0.id.uuidString)
+        }
+        _ = try await peer.applyCloudCatalogPage(records, account: "excerpts", checkpoint: Data([2]))
+        let synced = try await peer.personalNotes().first!.current
+        let syncedSource = try await peer.excerptCitation(id, in: synced)
+        precondition(synced == changed && syncedSource == linkedCurrent)
+        print("Current edition search offered exact duplicate PDF matches, kept the original source, and rejected stale confirmation")
         print("Book excerpts retained PDF and EPUB anchors, escaped markup, synced edits, and saved copy-restricted positions without text")
     }
 
@@ -3724,6 +3781,12 @@ struct ReaderLibraryTests {
         precondition(edit.write(to: newerFile))
         let newer = try await library.savePDFRevision(from: newerFile, bookID: book.id, expectedParent: oldRevision.id,
                                                        pages: Array(pageIDs.prefix(2)))
+        _ = try await library.savePDFRecognitionPage(layouts[0]!.lines, pageID: pageIDs[0], fingerprint: newer.file.fingerprint,
+                                                     for: book.generation)
+        let recognized = try await library.findExcerptInCurrentEdition(appended.excerpts!.last!.id, in: appended) { _ in
+            preconditionFailure("The local scanned file requested a download")
+        }
+        precondition(recognized.matches.count == 1 && recognized.matches.first?.target.ocrPages?.first?.pageID == pageIDs[0])
 
         func verify(_ reference: ReaderSourceCitation, in replica: ReaderLibrary) async throws {
             let edition = try await replica.citedBookEdition(for: reference)

@@ -2097,12 +2097,14 @@ actor ReaderLibrary {
         try personalNoteShelf().notes
     }
 
-    func excerptCitation(_ excerptID: UUID, in revision: ReaderNoteRevision) throws -> ReaderSourceCitation {
+    func excerptCitation(_ excerptID: UUID, in revision: ReaderNoteRevision,
+                         original: Bool = false) throws -> ReaderSourceCitation {
         let database = try store()
         guard try database.notePhase(revision.noteID) != .retired,
               let excerpt = revision.excerpts?.first(where: { $0.id == excerptID }) else {
             throw ReaderNoteError.unavailable
         }
+        if !original, let replacement = excerpt.replacement { return replacement }
         let fallback = excerpt.draft.citation
         guard case .pdfOCR = fallback.target.anchor, fallback.target.ocrContinuation == nil else { return fallback }
         let saved = try database.read(.noteRevision, id: revision.id.uuidString, as: ReaderNoteRevision.self)
@@ -2125,6 +2127,99 @@ actor ReaderLibrary {
             }
         }
         return recovered ?? fallback
+    }
+
+    func findExcerptInCurrentEdition(_ excerptID: UUID, in revision: ReaderNoteRevision,
+                                     download: @Sendable (OfflineFile) async throws -> Void) async throws
+        -> ReaderNoteExcerptSearch {
+        let partition = partitionRevision
+        let database = try store()
+        let excerpt = try currentExcerpt(excerptID, noteID: revision.noteID, revisionID: revision.id)
+        let edition = try currentEdition(for: excerpt, in: database)
+        let lease = try acquireReadingLease(for: edition.book.generation)
+        defer { withExtendedLifetime(lease) {} }
+        let requested: OfflineFile
+        switch edition.content {
+        case .pdf(let revision): requested = .pdf(revision)
+        case .epub(let revision): requested = .epub(revision)
+        case .original: requested = .original(edition.book)
+        }
+        try await ensureOfflineFile(requested, download: download)
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        let recognition = edition.book.format == .pdf && !excerpt.draft.quote.isEmpty && !edition.book.requiresPassword
+            ? try cachedPDFRecognition(edition.file.fingerprint, profile: ReaderPDFRecognition.profile(for: [])) : [:]
+        let matches = try await ReaderNoteExcerptSearch.find(excerpt.draft, in: edition, at: file(forCitation: edition),
+                                                              recognized: recognition)
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        let current = try currentExcerpt(excerptID, noteID: revision.noteID, revisionID: revision.id)
+        try verifyCurrentEdition(edition, for: current, in: database)
+        return .init(partition: partition, noteID: revision.noteID, revisionID: revision.id, excerptID: excerptID,
+                     edition: edition, matches: Array(matches.prefix(ReaderNoteExcerptSearch.maximumMatches)),
+                     hasMore: matches.count > ReaderNoteExcerptSearch.maximumMatches)
+    }
+
+    func confirmExcerptSource(_ match: UUID, in search: ReaderNoteExcerptSearch) async throws -> ReaderNoteRevision {
+        guard search.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard let candidate = search.matches.first(where: { $0.id == match }) else {
+            throw ReaderAINoteCitationError.passageUnavailable
+        }
+        let database = try store()
+        let excerpt = try currentExcerpt(search.excerptID, noteID: search.noteID, revisionID: search.revisionID)
+        try verifyCurrentEdition(search.edition, for: excerpt, in: database)
+        let lease = try acquireReadingLease(for: search.edition.book.generation)
+        defer { withExtendedLifetime(lease) {} }
+        let file = try file(forCitation: search.edition)
+        try await Self.verifyCitedBookFile(file, identity: search.edition.file)
+        try Task.checkCancellation()
+        guard search.partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        return try database.transaction {
+            var excerpt = try currentExcerpt(search.excerptID, noteID: search.noteID, revisionID: search.revisionID)
+            try verifyCurrentEdition(search.edition, for: excerpt, in: database)
+            guard let base = try database.read(.noteRevision, id: search.revisionID.uuidString, as: ReaderNoteRevision.self)
+            else { throw ReaderNoteError.versionsChanged }
+            let citation = ReaderSourceCitation(source: search.edition.source, target: candidate.target)
+            if citation == (excerpt.replacement ?? excerpt.draft.citation) { return base }
+            excerpt.replacement = citation
+            let revision = try ReaderNoteRevision(noteID: base.noteID, parents: [base], title: base.title,
+                                                  source: base.source, updatingExcerpt: excerpt)
+            try saveNoteRevision(revision, in: database)
+            return revision
+        }
+    }
+
+    private func currentExcerpt(_ excerptID: UUID, noteID: UUID, revisionID: UUID) throws -> ReaderNoteExcerpt {
+        guard let note = try personalNotes().first(where: { $0.id == noteID }), note.versions.count == 1,
+              note.current.id == revisionID, let excerpt = note.current.excerpts?.first(where: { $0.id == excerptID })
+        else { throw ReaderNoteError.versionsChanged }
+        return excerpt
+    }
+
+    private func currentEdition(for excerpt: ReaderNoteExcerpt, in database: ReaderDatabase) throws -> ReaderCitedBookEdition {
+        guard let bookID = excerpt.draft.source.bookScope?.bookID,
+              let book = try database.read(.book, id: bookID, as: ReaderBook.self),
+              book.removedAt == nil, try !database.isClosed(book.generation)
+        else { throw ReaderAINoteCitationError.sourceUnavailable }
+        switch try selectedOfflineRevision(of: book) {
+        case .pdf(let revision): return .init(book: book, content: .pdf(revision))
+        case .epub(let revision): return .init(book: book, content: .epub(revision))
+        case .original, nil: return .init(book: book, content: .original)
+        }
+    }
+
+    private func verifyCurrentEdition(_ expected: ReaderCitedBookEdition, for excerpt: ReaderNoteExcerpt,
+                                      in database: ReaderDatabase) throws {
+        let current = try currentEdition(for: excerpt, in: database)
+        guard current.source == expected.source, current.file == expected.file, current.content == expected.content
+        else { throw ReaderAINoteCitationError.editionUnavailable }
+    }
+
+    private func file(forCitation edition: ReaderCitedBookEdition) throws -> URL {
+        switch edition.content {
+        case .pdf(let revision): try file(for: revision)
+        case .epub(let revision): try file(for: revision)
+        case .original: try file(for: edition.book)
+        }
     }
 
     func noteAttachments(_ noteID: UUID, including references: [ReaderNoteAttachmentReference] = []) throws -> [ReaderNoteAttachment] {

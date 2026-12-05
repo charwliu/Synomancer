@@ -51,7 +51,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
          appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
-         restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = []) throws {
+         restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
+         updatingExcerpt: ReaderNoteExcerpt? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -112,6 +113,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
             if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return excerpts }
             return ReaderNoteExcerpt.preserving(excerpts, from: previous.source, in: source)
         } ?? []
+        if let updatingExcerpt {
+            guard let index = kept.firstIndex(where: { $0.id == updatingExcerpt.id }) else {
+                throw ReaderNoteError.versionsChanged
+            }
+            kept[index] = updatingExcerpt
+        }
         if let excerpt { kept.append(excerpt) }
         excerpts = kept.isEmpty ? nil : kept
         try validate()

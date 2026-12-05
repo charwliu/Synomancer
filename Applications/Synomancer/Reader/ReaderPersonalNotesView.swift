@@ -1075,6 +1075,16 @@ fileprivate final class ReaderNoteEditing {
         }
     }
 
+    func confirmExcerptSource(_ match: UUID, in search: ReaderNoteExcerptSearch) async throws {
+        let current = try await savedVersionForAI()
+        guard current.id == search.revisionID, current.noteID == search.noteID else {
+            throw ReaderNoteError.versionsChanged
+        }
+        _ = try await replaceCompletedLink(expecting: current.markdown, from: current) { library in
+            try await library.confirmExcerptSource(match, in: search)
+        }
+    }
+
     private func replaceCompletedLink(expecting expected: String, from original: ReaderNoteRevision,
                                       save: (ReaderLibrary) async throws -> ReaderNoteRevision) async throws -> ReaderNoteRevision {
         guard original.source.elementsEqual(expected.utf8), markdown.utf8.elementsEqual(expected.utf8) else {
@@ -1225,6 +1235,9 @@ private struct ReaderNoteEditor: View {
     @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationError: String?
+    @State private var searchingExcerpt: UUID?
+    @State private var excerptSearch: ReaderNoteExcerptSearch?
+    @State private var excerptSearchError: String?
     let editing: ReaderNoteEditing
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
@@ -1381,6 +1394,21 @@ private struct ReaderNoteEditor: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(citationError ?? "")
+        }
+        .task(id: searchingExcerpt) {
+            if let searchingExcerpt { await findExcerptInCurrentEdition(searchingExcerpt) }
+        }
+        .sheet(item: $excerptSearch) { search in
+            ReaderNoteExcerptSearchView(search: search) { match in
+                try await editing.confirmExcerptSource(match, in: search)
+            }
+        }
+        .alert("Could Not Search Current Edition", isPresented: Binding(
+            get: { excerptSearchError != nil }, set: { if !$0 { excerptSearchError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(excerptSearchError ?? "")
         }
         .inspector(isPresented: Binding(get: { showsAI || showsLinks }, set: { presented in
             if !presented {
@@ -1605,24 +1633,61 @@ private struct ReaderNoteEditor: View {
         if !excerpts.isEmpty {
             DisclosureGroup("Book Excerpts") {
                 ForEach(excerpts) { excerpt in
-                    Button {
-                        let revision = editing.base
-                        Task {
-                            do {
-                                let citation = try await editing.library.excerptCitation(excerpt.id, in: revision)
-                                try await openSourceCitation?(citation)
-                            } catch { citationError = error.localizedDescription }
+                    HStack {
+                        Button { openExcerpt(excerpt.id) } label: {
+                            let label = excerpt.replacement?.target.label ?? excerpt.draft.target.label
+                            Label("\(excerpt.draft.bookTitle) · \(label)", systemImage: "book")
                         }
-                    } label: {
-                        Label("\(excerpt.draft.bookTitle) · \(excerpt.draft.target.label)", systemImage: "book")
+                        .disabled(openSourceCitation == nil)
+                        .buttonStyle(.borderless)
+                        Spacer(minLength: 8)
+                        if searchingExcerpt == excerpt.id { ProgressView().controlSize(.small) }
+                        Menu {
+                            Button("Find in Current Edition", systemImage: "magnifyingglass") { searchingExcerpt = excerpt.id }
+                                .disabled(searchingExcerpt != nil)
+                            if excerpt.replacement != nil {
+                                Button("Open Original Source", systemImage: "book") { openExcerpt(excerpt.id, original: true) }
+                                    .disabled(openSourceCitation == nil)
+                            }
+                        } label: {
+                            Label("Excerpt Source Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                        }
+                        .accessibilityIdentifier("ExcerptSourceActions")
+                        .menuIndicator(.hidden)
                     }
-                    .disabled(openSourceCitation == nil)
-                    .buttonStyle(.borderless)
                 }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
         }
+    }
+
+    private func openExcerpt(_ id: UUID, original: Bool = false) {
+        let revision = editing.base
+        Task {
+            do {
+                let citation = try await editing.library.excerptCitation(id, in: revision, original: original)
+                try await openSourceCitation?(citation)
+            } catch { citationError = error.localizedDescription }
+        }
+    }
+
+    private func findExcerptInCurrentEdition(_ id: UUID) async {
+        let controller = ReaderCloudController.shared
+        let library = editing.library
+        let account = controller.libraryRevision
+        do {
+            let revision = try await editing.savedVersionForAI()
+            let result = try await library.findExcerptInCurrentEdition(id, in: revision) { requested in
+                try await controller.download(requested, library: library, account: account)
+            }
+            try Task.checkCancellation()
+            guard account == controller.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            excerptSearch = result
+        } catch {
+            if !Task.isCancelled { excerptSearchError = error.localizedDescription }
+        }
+        if !Task.isCancelled { searchingExcerpt = nil }
     }
 
     @ViewBuilder

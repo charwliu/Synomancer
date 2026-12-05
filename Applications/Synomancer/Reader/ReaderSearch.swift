@@ -43,7 +43,7 @@ enum ReaderSearchText {
     }
 
     static func hits(in original: String, normalizedQuery: String, unit: Int, passage: Int,
-                     limit: Int) -> [ReaderSearchHit] {
+                     limit: Int, including: (ReaderSearchHit) -> Bool = { _ in true }) -> [ReaderSearchHit] {
         guard !normalizedQuery.isEmpty, limit > 0 else { return [] }
         let index = transform(original, recordingOffsets: true)
         let text = index.text as NSString
@@ -60,8 +60,9 @@ enum ReaderSearchText {
             let sourceRange = NSRange(location: start, length: end - start)
             if sourceRange != previous {
                 let excerpt = preview(original, around: sourceRange)
-                hits.append(.init(unit: unit, passage: passage, range: sourceRange,
-                                  match: original.substring(with: sourceRange), excerpt: excerpt))
+                let hit = ReaderSearchHit(unit: unit, passage: passage, range: sourceRange,
+                                          match: original.substring(with: sourceRange), excerpt: excerpt)
+                if including(hit) { hits.append(hit) }
             }
             previous = sourceRange
             cursor = NSMaxRange(next)
