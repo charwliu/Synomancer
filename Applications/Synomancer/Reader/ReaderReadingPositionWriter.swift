@@ -25,6 +25,10 @@ final class ReaderReadingPositionWriter {
     private var generation = UUID()
     var hasPendingWrites: Bool { !queued.isEmpty || !committing.isEmpty }
 
+    func captureVisibleReadingPositions() {
+        NotificationCenter.default.post(name: Self.captureVisiblePositions, object: self)
+    }
+
     func schedule(bookID: String, location: ReaderLocation, basis: ReaderPositionBasis? = nil,
                   statusObservation: ReaderStatusObservation? = nil, reachedEnd: Bool = false,
                   write: @escaping @MainActor () async -> Void) {

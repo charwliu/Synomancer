@@ -165,7 +165,10 @@ struct ReaderEPUBReadingSurface: View {
         }
         .onChange(of: acceptsArrows) { _, active in
             if active { reportReadingViewport() }
-            else { showingTranslation = false }
+            else {
+                showingTranslation = false
+                suspendContinuousScroll(recording: false)
+            }
         }
         #if os(macOS)
         .overlay(alignment: .topLeading) { selectionActionsPopover }

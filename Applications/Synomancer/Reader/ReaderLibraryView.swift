@@ -101,7 +101,7 @@ struct ReaderLibraryView: View {
     @State private var snapshotLibrary: ReaderLibrary?
     @State private var snapshotRevision: UUID?
     @State private var snapshotRequest = UUID()
-    @State private var readingTabs = ReaderTabs()
+    @State private var tabState = ReaderTabs()
     @State private var controls = ReaderControls()
     #if os(macOS)
     @State private var windowWidth: CGFloat = 0
@@ -174,8 +174,29 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private var readingTabs: ReaderTabs {
+        get { tabState }
+        nonmutating set {
+            let previous = selection
+            guard previous != .library, previous != newValue.selection else {
+                tabState = newValue
+                return
+            }
+            let writer = positionWriter
+            let revision = cloud.libraryRevision
+            // Capture while the outgoing tab still owns its viewport and can write its position.
+            writer.captureVisibleReadingPositions()
+            tabState = newValue
+            guard writer.hasPendingWrites else { return }
+            Task {
+                guard revision == cloud.libraryRevision else { return }
+                await writer.flush()
+            }
+        }
+    }
+
     private var selection: ReaderTabs.Selection {
-        snapshotRevision == cloud.libraryRevision ? readingTabs.selection : .library
+        snapshotRevision == cloud.libraryRevision ? tabState.selection : .library
     }
 
     private var isImmersive: Bool { controls.hidden && selection != .library }
@@ -272,7 +293,6 @@ struct ReaderLibraryView: View {
         #endif
         .onChange(of: selection) { _, value in
             if value == .library { controls.show() }
-            Task { await positionWriter.flush() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { saveReadingPositionsBeforeSuspension() }
@@ -467,7 +487,7 @@ struct ReaderLibraryView: View {
 
     private func saveReadingPositionsBeforeSuspension() {
         let writer = positionWriter
-        NotificationCenter.default.post(name: ReaderReadingPositionWriter.captureVisiblePositions, object: writer)
+        writer.captureVisibleReadingPositions()
         guard writer.hasPendingWrites else { return }
         #if os(iOS)
         var assertion = UIBackgroundTaskIdentifier.invalid
