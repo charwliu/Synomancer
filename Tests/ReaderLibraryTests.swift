@@ -2083,6 +2083,60 @@ struct ReaderLibraryTests {
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
+        try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
+    }
+
+    @MainActor
+    private static func checkCitedPDFViewport(source: URL, firstLine: CGRect, laterLine: CGRect,
+                                              scanRegion: CGRect) async throws {
+        guard let document = PDFDocument(url: source), let textPage = document.page(at: 0),
+              let scanPage = document.page(at: 1),
+              let selection = textPage.selection(for: NSRange(location: 0, length: textPage.numberOfCharacters)) else {
+            preconditionFailure("The PDF citation test requires both fixture pages")
+        }
+        let fingerprint = String(repeating: "a", count: 64)
+        let pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount)
+        guard let captured = ReaderAIPDFCitation.capture(selection, in: document, fingerprint: fingerprint,
+                                                        pageIDs: pageIDs)?.citation,
+              let focus = ReaderAIPDFCitation.resolveViewport(captured, in: document, fingerprint: fingerprint,
+                                                             pageIDs: pageIDs, displayBox: .cropBox),
+              let region = focus.region else { preconditionFailure("Cannot resolve both lines of the PDF citation") }
+        precondition(focus.page === textPage && region.intersects(firstLine) && !region.intersects(laterLine))
+
+        let frame = CGRect(x: 0, y: 0, width: 420, height: 320)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        func nativePDF(in view: NSView) -> ReaderPDFNavigationView? {
+            if let pdf = view as? ReaderPDFNavigationView { return pdf }
+            return view.subviews.lazy.compactMap(nativePDF).first
+        }
+        func open(_ target: ReaderAICitationTarget) async throws -> ReaderPDFNavigationView {
+            let hosted = try ReaderCitedPDFView(document: document, fingerprint: fingerprint, pages: pageIDs, target: target)
+            let host = NSHostingView(rootView: hosted)
+            window.contentView = host
+            window.orderFrontRegardless()
+            for _ in 0..<100 {
+                if let pdf = nativePDF(in: host), !pdf.isRestoringReadingPage { return pdf }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            preconditionFailure("The cited PDF did not confirm its viewport")
+        }
+
+        let text = try await open(captured)
+        precondition(text.isReadingPageVisible(textPage, region: firstLine))
+        precondition(text.currentSelection == nil && text.highlightedSelections?.first?.string == selection.string)
+
+        let ocr = ReaderAICitationTarget(label: "Scanned page", anchor: .pdfOCR(fingerprint: fingerprint, pageID: pageIDs[1],
+                                                                              regions: [scanRegion]), text: "Scanned region")
+        let scan = try await open(ocr)
+        precondition(scan !== text && scan.isReadingPageVisible(scanPage, region: scanRegion) && scan.currentSelection == nil)
+
+        let position = ReaderAICitationTarget(label: "Page location", anchor: .pdfPosition(fingerprint: fingerprint,
+                                                pageID: pageIDs[0], rect: laterLine), text: "")
+        let pageOnly = try await open(position)
+        precondition(pageOnly !== scan && pageOnly.isReadingPageVisible(textPage, region: laterLine) && pageOnly.currentSelection == nil)
+        print("Hosted read-only PDF citations confirmed the first text line, scanned region and position-only target")
     }
 
     @MainActor

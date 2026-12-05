@@ -276,8 +276,6 @@ final class ReaderPDFNavigationView: PDFView {
     private var pendingRestore: ReadingRestore?
     private var restoreTask: Task<Void, Never>?
     private var readingViewportIsActive = true
-    private var pendingLayoutAction: (() -> Void)?
-    private var layoutActionScheduled = false
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var observesPositionScroll = false
     private var positionUpdateScheduled = false
@@ -660,21 +658,19 @@ final class ReaderPDFNavigationView: PDFView {
         #endif
     }
 
-    func go(toOCRCitation pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {
-        guard let document, let first = pages.first, let rect = first.regions.first,
-              pages.allSatisfy({ $0.page.document === document }) else { return }
-        clearOCRSelection()
-        setCurrentSelection(nil, animate: false)
-        go(to: rect, on: first.page)
-        showOCRHighlights(pages)
-    }
-
     func showOCRHighlights(_ pages: [ReaderAIPDFCitation.ResolvedOCRPage]) {
         ocrCitation = pages
         updateOCRCitation()
     }
 
-    func clearOCRCitation() {
+    func showCitationText(_ selection: PDFSelection) {
+        setCurrentSelection(nil, animate: false)
+        selection.color = .systemYellow.withAlphaComponent(0.45)
+        highlightedSelections = [selection]
+    }
+
+    func clearPassageHighlights() {
+        if highlightedSelections != nil { highlightedSelections = nil }
         guard !ocrCitation.isEmpty else { return }
         ocrCitation.removeAll()
         updateOCRCitation()
@@ -977,28 +973,8 @@ final class ReaderPDFNavigationView: PDFView {
         #endif
     }
 
-    func restoreAfterLayout(_ action: (() -> Void)?) {
-        if window != nil, !bounds.isEmpty {
-            pendingLayoutAction = nil
-            action?()
-        } else {
-            pendingLayoutAction = action
-        }
-    }
-
     private func scheduleRestoreIfLaidOut() {
         guard window != nil, !bounds.isEmpty else { return }
-        if pendingLayoutAction != nil, !layoutActionScheduled {
-            layoutActionScheduled = true
-            Task { [weak self] in
-                guard let self else { return }
-                layoutActionScheduled = false
-                guard window != nil, !bounds.isEmpty else { return }
-                let action = pendingLayoutAction
-                pendingLayoutAction = nil
-                action?()
-            }
-        }
         guard let restore = pendingRestore, restoreTask == nil else { return }
         restoreTask = Task { [weak self] in
             await Task.yield()

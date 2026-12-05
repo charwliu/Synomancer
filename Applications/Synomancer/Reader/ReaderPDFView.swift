@@ -427,7 +427,7 @@ struct ReaderPDFView: View {
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewSelectionChanged, object: pdfView)) { _ in
             pdfView.updateReaderWord()
             selectedText = pdfView.selectedOCRText != nil || pdfView.currentSelection?.string?.isEmpty == false
-            if selectedText { pdfView.clearOCRCitation() }
+            if selectedText { pdfView.clearPassageHighlights() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .readerPDFMarksChanged)) { event in
             if event.object as? String == book.id { Task { await loadMarks() } }
@@ -609,7 +609,7 @@ struct ReaderPDFView: View {
             activatePositionPane()
             readerDidNavigate()
             pdfView.clearOCRSelection()
-            pdfView.clearOCRCitation()
+            pdfView.clearPassageHighlights()
             pdfView.scrollToPositionFraction(fraction)
             storeCurrentPage()
         } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
@@ -1097,34 +1097,12 @@ struct ReaderPDFView: View {
     }
 
     private func openPDFCitation(_ target: ReaderAICitationTarget, finished: @escaping (Bool) -> Void) -> Bool {
-        guard isTabActive, let document else { return false }
-        let destination: ReaderPDFNavigationView.ReadingTarget
-        let highlight: (() -> Void)?
-        if let location = ReaderAIPDFCitation.resolvePosition(target, in: document, fingerprint: documentFingerprint,
-                                                              pageIDs: pageIDs) {
-            destination = .page(location.page, region: location.rect)
-            highlight = nil
-        } else if canExtractText,
-                  let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: documentFingerprint,
-                                                             pageIDs: pageIDs),
-                  let page = selection.pages.min(by: { document.index(for: $0) < document.index(for: $1) }) {
-            let rect = selection.bounds(for: page).intersection(page.bounds(for: pdfView.displayBox))
-            destination = .page(page, region: rect.isEmpty ? nil : rect)
-            highlight = { pdfView.setCurrentSelection(selection, animate: false) }
-        } else if canExtractText,
-                  let matches = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: documentFingerprint,
-                                                              pageIDs: pageIDs),
-                  let first = matches.first, let rect = first.regions.first {
-            destination = .page(first.page, region: rect)
-            highlight = {
-                pdfView.setCurrentSelection(nil, animate: false)
-                pdfView.showOCRHighlights(matches)
-            }
-        } else {
-            return false
-        }
+        guard isTabActive, !locked, let document,
+              let focus = ReaderAIPDFCitation.resolveViewport(target, in: document, fingerprint: documentFingerprint,
+                                                             pageIDs: pageIDs, displayBox: pdfView.displayBox) else { return false }
+        let destination = ReaderPDFNavigationView.ReadingTarget.page(focus.page, region: focus.region)
         restoreVisibleTarget(destination, in: document, from: currentViewport()) { location in
-            if location != nil { highlight?() }
+            if location != nil { focus.showHighlight(in: pdfView) }
             finished(location != nil)
         }
         return true
@@ -1664,7 +1642,7 @@ struct ReaderPDFView: View {
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.reset()
         reportedPageID = nil
-        pdfView.clearOCRCitation()
+        pdfView.clearPassageHighlights()
         self.document?.cancelFindString()
         self.revision = revision
         displayedAnnotationVersion = sourceBook.nativePDFAnnotationVersion
@@ -1769,7 +1747,7 @@ struct ReaderPDFView: View {
     private func navigate(recordingJump: Bool = false, recordsReading: Bool = true,
                           preservesOCRCitation: Bool = false, _ action: () -> Void) {
         pdfView.clearOCRSelection()
-        if !preservesOCRCitation { pdfView.clearOCRCitation() }
+        if !preservesOCRCitation { pdfView.clearPassageHighlights() }
         let origin = recordingJump && !restoring ? currentViewport() : nil
         if !restoring {
             if recordsReading { readerDidNavigate(explicitPageChange: true) }
@@ -1935,7 +1913,7 @@ struct ReaderPDFView: View {
         let index = document.index(for: target.page)
         navigationInput.reset()
         pdfView.clearOCRSelection()
-        pdfView.clearOCRCitation()
+        pdfView.clearPassageHighlights()
         pdfView.restoreReadingTarget(target, canProceed: {
             #if os(macOS)
             pane?.isReading ?? true

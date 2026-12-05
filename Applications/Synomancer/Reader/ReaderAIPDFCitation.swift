@@ -7,6 +7,50 @@ struct ReaderAIPDFOCRPassage: Sendable {
 }
 
 enum ReaderAIPDFCitation {
+    struct ViewportTarget {
+        enum Highlight {
+            case text(PDFSelection)
+            case ocr([ResolvedOCRPage])
+        }
+
+        let page: PDFPage
+        let region: CGRect?
+        let highlight: Highlight?
+
+        @MainActor
+        func showHighlight(in view: ReaderPDFNavigationView) {
+            guard let document = view.document, page.document === document else { return }
+            switch highlight {
+            case .text(let selection):
+                view.showCitationText(selection)
+            case .ocr(let pages):
+                view.setCurrentSelection(nil, animate: false)
+                view.showOCRHighlights(pages)
+            case nil:
+                break
+            }
+        }
+    }
+
+    static func resolveViewport(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
+                                pageIDs: [String], displayBox: PDFDisplayBox) -> ViewportTarget? {
+        if let position = resolvePosition(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) {
+            return .init(page: position.page, region: position.rect, highlight: nil)
+        }
+        if let selection = resolve(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
+           let page = selection.pages.min(by: { document.index(for: $0) < document.index(for: $1) }),
+           let firstLine = selection.selectionsByLine().first(where: { $0.pages.contains(where: { $0 === page }) }) {
+            let region = firstLine.bounds(for: page).intersection(page.bounds(for: displayBox))
+            guard !region.isEmpty else { return nil }
+            return .init(page: page, region: region, highlight: .text(selection))
+        }
+        if let pages = resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
+           let first = pages.first, let region = first.regions.first {
+            return .init(page: first.page, region: region, highlight: .ocr(pages))
+        }
+        return nil
+    }
+
     static func resolvePosition(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
                                 pageIDs: [String]) -> (page: PDFPage, rect: CGRect?)? {
         guard !document.isLocked, target.isValid, case .pdfPosition(let version, let pageID, let rect) = target.anchor,
