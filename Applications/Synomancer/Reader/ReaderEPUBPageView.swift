@@ -22,10 +22,8 @@ struct ReaderEPUBPageView: View {
     var onWordPressEnd: ((Bool) -> Void)?
     #if os(macOS)
     var onArrowKey: ((Bool) -> Void)?
-    var onShowHighlightActions: (([String]) -> Bool)?
+    var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
-    var onCopySelection: (() -> Void)?
-    var onHighlightSelection: ((ReaderTextMark.Color) -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
@@ -183,6 +181,11 @@ extension EnvironmentValues {
     @Entry var readerUsesSharedPaper = false
 }
 
+@MainActor
+protocol ReaderEPUBSelectionHitTarget: AnyObject {
+    func containsSelection(at windowPoint: CGPoint) -> Bool
+}
+
 private struct ReaderEPUBPlatformPage: NSViewRepresentable {
     let page: ReaderEPUBPageView
     @Environment(\.readerUsesSharedPaper) private var usesSharedPaper
@@ -200,7 +203,7 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
         view.needsDisplay = true
     }
 
-    final class Surface: NSView {
+    final class Surface: NSView, ReaderEPUBSelectionHitTarget {
         var page: ReaderEPUBPageView? {
             didSet {
                 if oldValue?.layout !== page?.layout || oldValue?.index != page?.index
@@ -228,6 +231,13 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             if window == nil { cancelLookup() }
+        }
+
+        func containsSelection(at windowPoint: CGPoint) -> Bool {
+            let point = convert(windowPoint, from: nil)
+            guard bounds.contains(point), let page, let selection = page.selection,
+                  let offset = page.sourceCharacter(at: point)?.lowerBound else { return false }
+            return selection.contains(offset)
         }
 
         override func mouseDown(with event: NSEvent) {
@@ -317,32 +327,14 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
         override func menu(for event: NSEvent) -> NSMenu? {
             let point = convert(event.locationInWindow, from: nil)
             guard let page, let offset = page.sourceCharacter(at: point)?.lowerBound else { return super.menu(for: event) }
+            let selected = page.selection?.contains(offset) == true
             let ids = page.highlights.filter { $0.range.contains(offset) }.map(\.markID)
-            if !ids.isEmpty, page.onShowHighlightActions?(ids) == true { return nil }
-            let menu = NSMenu()
-            if page.selection?.contains(offset) == true {
-                if let highlight = page.onHighlightSelection {
-                    let colors = NSMenu()
-                    for color in ReaderTextMark.Color.allCases {
-                        addAction(color.name, to: colors) { highlight(color) }
-                    }
-                    addSubmenu(colors, title: String(localized: "Highlight Selection"), to: menu)
-                }
-                if let copy = page.onCopySelection {
-                    addAction(String(localized: "Copy Selection"), to: menu, perform: copy)
-                }
-                if let translate = page.onTranslateSelection {
-                    addAction(String(localized: "Translate Selection"), to: menu, perform: translate)
-                }
-                if let read = page.onReadSelection { addAction(String(localized: "Read Selection"), to: menu, perform: read) }
-                if let save = page.onAddSelectionToNote { addAction(String(localized: "Add to Note"), to: menu, perform: save) }
+            if (selected || !ids.isEmpty), page.onShowContextActions?(selected, ids, event.locationInWindow) == true {
+                return nil
             }
+            let menu = NSMenu()
             if let read = page.onReadFromHere { addAction(String(localized: "Read from Here"), to: menu) { read(offset) } }
             return menu.items.isEmpty ? super.menu(for: event) : menu
-        }
-
-        private func addSubmenu(_ submenu: NSMenu, title: String, to menu: NSMenu) {
-            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
         }
 
         private func addAction(_ title: String, to menu: NSMenu, perform: @escaping () -> Void) {

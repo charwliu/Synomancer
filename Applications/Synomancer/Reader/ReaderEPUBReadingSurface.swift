@@ -53,10 +53,9 @@ struct ReaderEPUBReadingSurface: View {
     #if os(macOS)
     @Environment(\.readerEditEPUBHighlightNote) private var editHighlightNote
     @State private var lookupConsumedPress = false
-    @State private var selectionBeforePress: ReaderLocation?
     @State private var selectionActionsPoint: CGPoint?
     @State private var showsSelectionActions = false
-    @State private var contextMenuPoint: CGPoint?
+    @State private var contextAnchor = ReaderEPUBMouseSelection.ContextAnchor()
     @State private var highlightActionIDs: [String] = []
     @State private var activeHighlightID: String?
     #endif
@@ -165,25 +164,29 @@ struct ReaderEPUBReadingSurface: View {
         #if os(macOS)
         .overlay(alignment: .topLeading) { selectionActionsPopover }
         .onChange(of: showsSelectionActions) { _, visible in
-            if !visible { hideSelectionActions() }
+            guard !visible else { return }
+            if selectionActionsPoint != nil, highlightActionIDs.isEmpty { session.dismissSelection() }
+            hideSelectionActions()
         }
         .onChange(of: session.marks) { _, marks in
             let ids = Set(marks.map(\.id))
             if let activeHighlightID, !ids.contains(activeHighlightID) { hideSelectionActions() }
             else if !highlightActionIDs.isEmpty, highlightActionIDs.allSatisfy({ !ids.contains($0) }) { hideSelectionActions() }
         }
-        .onChange(of: session.hasCompletedSelection) { _, _ in presentSelectionActionsIfReady() }
+        .onChange(of: session.hasCompletedSelection) { _, completed in
+            if !completed, highlightActionIDs.isEmpty { hideSelectionActions() }
+        }
         .onChange(of: acceptsArrows) { _, active in if !active { hideSelectionActions() } }
         .background {
             if acceptsArrows {
                 ReaderEPUBMouseSelection(progressOverlayVisible: progressOverlayVisible,
+                                         contextAnchor: contextAnchor,
                                          began: beginMouseSelection,
                                          changed: { start, current in
-                    if !lookupConsumedPress { updateDrag(from: start, to: current, beginsAtWord: false) }
-                },
-                                         finished: finishMouseSelection,
+                                             if !lookupConsumedPress { updateDrag(from: start, to: current, beginsAtWord: false) }
+                                         },
+                                         finished: { finishDrag() },
                                          cancelled: { finishDrag(cancelled: true) },
-                                         contextRequested: prepareContextActions,
                                          cancelActions: cancelSelectionActions,
                                          hasDraft: { session.draggingSpineSelection })
             }
@@ -228,14 +231,10 @@ struct ReaderEPUBReadingSurface: View {
         #if os(macOS)
         if acceptsArrows {
             page.onArrowKey = session.turnWithArrow
-            page.onShowHighlightActions = presentHighlightActions
+            page.onShowContextActions = presentContextActions
             page.onDictionaryLookup = {
                 lookupConsumedPress = true
                 hideSelectionActions()
-            }
-            if session.hasCompletedSelection {
-                page.onCopySelection = copySelection
-                page.onHighlightSelection = highlightSelection
             }
         }
         #endif
@@ -392,17 +391,12 @@ struct ReaderEPUBReadingSurface: View {
         .accessibilityIdentifier("ReaderEbookSelectionActions")
     }
 
-    private func prepareContextActions(at point: CGPoint?) {
-        hideSelectionActions()
-        contextMenuPoint = point
-    }
-
-    private func presentHighlightActions(_ ids: [String]) -> Bool {
-        guard let point = contextMenuPoint else { return false }
-        let matches = session.marks.filter { ids.contains($0.id) }.map(\.id)
-        guard !matches.isEmpty else { return false }
-        contextMenuPoint = nil
-        session.dismissSelection()
+    private func presentContextActions(isSelected: Bool, highlightIDs: [String], windowPoint: CGPoint) -> Bool {
+        guard let point = contextAnchor.viewportPoint(windowPoint) else { return false }
+        let hasSelection = isSelected && session.hasCompletedSelection
+        let matches = hasSelection ? [] : session.marks.filter { highlightIDs.contains($0.id) }.map(\.id)
+        guard hasSelection || !matches.isEmpty else { return false }
+        if !hasSelection { session.dismissSelection() }
         highlightActionIDs = matches
         activeHighlightID = matches.count == 1 ? matches.first : nil
         selectionActionsPoint = point
@@ -425,25 +419,12 @@ struct ReaderEPUBReadingSurface: View {
         }
     }
 
-    private func beginMouseSelection() {
-        hideSelectionActions()
-        contextMenuPoint = nil
-        lookupConsumedPress = false
-        selectionBeforePress = session.selectedLocation
-    }
-
-    private func finishMouseSelection(at point: CGPoint?) {
-        if !lookupConsumedPress, session.draggingSpineSelection || session.selectedLocation != selectionBeforePress {
-            selectionActionsPoint = point
+    private func beginMouseSelection(insideSelection: Bool) {
+        if !insideSelection, session.selection != nil || session.selectedLocation != nil {
+            session.dismissSelection()
         }
-        finishDrag()
-        presentSelectionActionsIfReady()
-    }
-
-    private func presentSelectionActionsIfReady() {
-        guard selectionActionsPoint != nil, highlightActionIDs.isEmpty else { return }
-        if session.hasCompletedSelection { showsSelectionActions = true }
-        else if !session.draggingSpineSelection { hideSelectionActions() }
+        hideSelectionActions()
+        lookupConsumedPress = false
     }
 
     private func hideSelectionActions() {
@@ -1086,11 +1067,11 @@ private struct ReaderEPUBFormulaDetail: View, Identifiable {
 /// The window-level monitor keeps a single mouse drag alive when a page's NSView is replaced.
 private struct ReaderEPUBMouseSelection: NSViewRepresentable {
     let progressOverlayVisible: Bool
-    let began: () -> Void
+    let contextAnchor: ContextAnchor
+    let began: (Bool) -> Void
     let changed: (CGPoint, CGPoint) -> Void
-    let finished: (CGPoint?) -> Void
+    let finished: () -> Void
     let cancelled: () -> Void
-    let contextRequested: (CGPoint?) -> Void
     let cancelActions: () -> Bool
     let hasDraft: () -> Bool
 
@@ -1098,6 +1079,7 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Surface {
         let view = Surface(frame: .zero)
+        contextAnchor.view = view
         context.coordinator.view = view
         context.coordinator.start()
         return view
@@ -1117,15 +1099,25 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
     }
 
     @MainActor
+    final class ContextAnchor {
+        weak var view: Surface?
+
+        func viewportPoint(_ windowPoint: CGPoint) -> CGPoint? {
+            guard let view, view.window != nil else { return nil }
+            let point = view.convert(windowPoint, from: nil)
+            return view.bounds.contains(point) ? point : nil
+        }
+    }
+
+    @MainActor
     final class Coordinator {
         weak var view: Surface?
         var callbacks: ReaderEPUBMouseSelection?
         private var monitor: Any?
         private var origin: CGPoint?
-        private var moved = false
 
         func start() {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .keyDown]) {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]) {
                 [weak self] event in
                 guard let self else { return event }
                 return self.receive(event)
@@ -1143,22 +1135,24 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
                   !view.isHiddenOrHasHiddenAncestor else { return event }
             let point = view.convert(event.locationInWindow, from: nil)
             switch event.type {
-            case .leftMouseDown where event.modifierFlags.contains(.control), .rightMouseDown:
+            case .leftMouseDown where event.modifierFlags.contains(.control):
                 origin = nil
-                callbacks.contextRequested(view.bounds.contains(point) ? point : nil)
             case .leftMouseDown:
-                callbacks.began()
-                moved = false
+                let content = window.contentView
+                let hit = content?.hitTest(content?.superview?.convert(event.locationInWindow, from: nil)
+                                           ?? event.locationInWindow)
+                let insideSelection = (hit as? ReaderEPUBSelectionHitTarget)?
+                    .containsSelection(at: event.locationInWindow) ?? false
+                callbacks.began(insideSelection)
                 let onProgress = callbacks.progressOverlayVisible && ReaderEbookProgressBar.contains(point, in: view.bounds)
                 origin = view.bounds.contains(point) && !onProgress ? point : nil
             case .leftMouseDragged:
                 if let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 {
-                    moved = true
                     callbacks.changed(origin, point)
                 }
             case .leftMouseUp:
                 let selected = callbacks.hasDraft()
-                if origin != nil { callbacks.finished(moved ? point : nil) }
+                if origin != nil { callbacks.finished() }
                 origin = nil
                 if selected { return nil }
             case .keyDown where event.keyCode == 53:
