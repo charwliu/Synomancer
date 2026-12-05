@@ -11,19 +11,6 @@ extension EnvironmentValues {
 struct ReaderEPUBReadingSurface: View {
     private static let selectionSpace = "EPUB selection viewport"
 
-    private struct PageAddress: Hashable, Sendable {
-        let layout: ObjectIdentifier
-        let page: Int
-        var fixedPresentation: UUID? = nil
-    }
-
-    private struct PageFrames: PreferenceKey {
-        static let defaultValue: [PageAddress: CGRect] = [:]
-        static func reduce(value: inout [PageAddress: CGRect], nextValue: () -> [PageAddress: CGRect]) {
-            value.merge(nextValue(), uniquingKeysWith: { _, next in next })
-        }
-    }
-
     let session: ReaderEPUBSession
     let acceptsArrows: Bool
     let pageMode: Bool
@@ -48,7 +35,7 @@ struct ReaderEPUBReadingSurface: View {
     @State private var expandedFormula: ReaderEPUBFormulaDetail?
     @State private var showingTranslation = false
     @State private var translationText = ""
-    @State private var pageFrames: [PageAddress: CGRect] = [:]
+    @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
     @State private var surfaceSize = CGSize.zero
     @State private var trackingDrag = false
     @State private var edgeDirection: Bool?
@@ -107,9 +94,9 @@ struct ReaderEPUBReadingSurface: View {
                 #endif
             }
         }
-        .onPreferenceChange(PageFrames.self) { frames in
+        .onPreferenceChange(ReaderEPUBPageFrames.self) { frames in
             pageFrames = frames
-            reportFixedViewport()
+            reportReadingViewport()
             updateContinuousViewport(recording: userScrolling)
             if !userScrolling { adjustContinuousRestoreWhenSettled() }
         }
@@ -166,7 +153,7 @@ struct ReaderEPUBReadingSurface: View {
             if !visible { translationText = "" }
         }
         .onChange(of: acceptsArrows) { _, active in
-            if active { reportFixedViewport() }
+            if active { reportReadingViewport() }
             else { showingTranslation = false }
         }
         #if os(macOS)
@@ -275,32 +262,33 @@ struct ReaderEPUBReadingSurface: View {
         }
         if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
         let address = pageAddress(in: layout, index: index)
+        page.frameAddress = address
         return page.background {
-            if continuous || layout.pages[index].table == nil {
-                GeometryReader { geometry in
-                    // Selection and progress use coordinates in the original layout page.
-                    let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
-                    let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
-                    Color.clear.preference(key: PageFrames.self, value: [
-                        address:
-                            CGRect(origin: uncropped, size: layout.pages[index].size)
-                    ])
-                }
+            GeometryReader { geometry in
+                // Page frames use uncropped page coordinates for selection and reading positions.
+                let origin = geometry.frame(in: .named(Self.selectionSpace)).origin
+                let uncropped = CGPoint(x: origin.x - (crop?.minX ?? 0), y: origin.y - (crop?.minY ?? 0))
+                Color.clear.preference(key: ReaderEPUBPageFrames.self, value: [
+                    address: CGRect(origin: uncropped, size: layout.pages[index].size)
+                ])
             }
         }
     }
 
-    private func pageAddress(in layout: ReaderEPUBLayout, index: Int) -> PageAddress {
-        PageAddress(layout: ObjectIdentifier(layout), page: index,
-                    fixedPresentation: layout.chapter.isFixedPage ? session.presentation : nil)
+    private func pageAddress(in layout: ReaderEPUBLayout, index: Int) -> ReaderEPUBPageFrames.Address {
+        .init(layout: ObjectIdentifier(layout), page: index, presentation: session.presentation)
     }
 
-    private func reportFixedViewport() {
-        guard acceptsArrows, magnification == nil, session.fixed, let layout = session.layout else { return }
+    private func reportReadingViewport() {
+        guard acceptsArrows, magnification == nil, !userScrolling, let layout = session.layout else { return }
         let address = pageAddress(in: layout, index: session.pageIndex)
-        guard let presentation = address.fixedPresentation, let frame = pageFrames[address] else { return }
-        let visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
-        session.showFixedViewport(visible, for: presentation)
+        guard let frame = pageFrames[address] else { return }
+        var visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
+        if let mode = session.continuousWritingMode, !pageMode {
+            visible = visible.intersection(layout.continuousFrame(onPage: address.page, mode: mode))
+        }
+        let tableOffset = pageFrames[address.table].map { -$0.minX }
+        session.showReadingViewport(visible, tableOffset: tableOffset, for: address.presentation)
     }
 
     private func translateSelection() {
@@ -856,7 +844,7 @@ struct ReaderEPUBReadingSurface: View {
         guard canRecordContinuousScroll, !userScrolling else { return }
         adjustingContinuousRestore?.cancel()
         continuousRestore = nil
-        session.cancelFixedRestoration()
+        session.cancelPositionRestoration()
         userScrolling = true
         session.setContinuousScrollActive(true)
     }
@@ -884,7 +872,8 @@ struct ReaderEPUBReadingSurface: View {
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
         let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect)? in
-            guard let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
+            guard !key.tableContent, key.presentation == session.presentation,
+                  let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
             let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
@@ -1055,7 +1044,7 @@ struct ReaderEPUBReadingSurface: View {
             guard acceptsArrows, magnification == nil, pan.isPositionedByUser, fixedScrollPhase == .idle,
                   old.size == visible.size, old.origin != visible.origin else { return }
             if fixedPanOrigin == nil {
-                session.cancelFixedRestoration()
+                session.cancelPositionRestoration()
                 fixedPanOrigin = (session.presentation, old.origin)
             }
             fixedScrollSettling?.cancel()
@@ -1070,7 +1059,7 @@ struct ReaderEPUBReadingSurface: View {
             switch phase {
             case .tracking, .interacting:
                 fixedScrollSettling?.cancel()
-                if phase == .interacting, acceptsArrows, magnification == nil { session.cancelFixedRestoration() }
+                if phase == .interacting, acceptsArrows, magnification == nil { session.cancelPositionRestoration() }
                 if fixedPanOrigin == nil, acceptsArrows, magnification == nil {
                     fixedPanOrigin = (session.presentation, context.geometry.visibleRect.origin)
                 }

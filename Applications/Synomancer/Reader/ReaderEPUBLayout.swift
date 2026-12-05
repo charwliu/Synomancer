@@ -140,6 +140,7 @@ final class ReaderEPUBLayout {
     }
 
     struct FloatingImage {
+        let layoutOffset: Int
         let reference: ReaderEPUBReference
         let rect: CGRect
         let exclusion: CGRect
@@ -147,6 +148,7 @@ final class ReaderEPUBLayout {
     }
 
     struct SpanningImage {
+        let layoutOffset: Int
         let reference: ReaderEPUBReference
         let rect: CGRect
         let link: ReaderEPUBChapter.Link?
@@ -447,23 +449,75 @@ final class ReaderEPUBLayout {
     }
 
     func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat? {
-        guard let range = logicalRange(onPage: index), offset > range.lowerBound, offset < range.upperBound,
-              pages[index].table == nil, pages[index].fixedDrawing == nil else { return nil }
+        guard let range = logicalRange(onPage: index), offset > range.lowerBound,
+              let target = readingAnchorRects(at: offset, onPage: index).first else { return nil }
         let frame = continuousFrame(onPage: index, mode: mode)
-        let target = text.layoutOffset(forSource: offset, affinity: .after)
-        for column in pages[index].columns {
-            let clip = frame.intersection(column.clipInPage ?? frame)
-            for line in column.lines where line.layoutRange.contains(target) {
-                let bounds = line.bounds.applying(column.transform).intersection(clip)
-                guard !bounds.isEmpty else { continue }
-                switch mode {
-                case .horizontal: return bounds.minY - frame.minY
-                case .verticalLeftToRight: return bounds.minX - frame.minX
-                case .verticalRightToLeft: return frame.maxX - bounds.maxX
-                }
+        switch mode {
+        case .horizontal: return target.minY - frame.minY
+        case .verticalLeftToRight: return target.minX - frame.minX
+        case .verticalRightToLeft: return frame.maxX - target.maxX
+        }
+    }
+
+    func readingAnchorVisibility(at offset: Int, onPage index: Int, in visible: CGRect,
+                                 tableOffset: CGFloat? = nil) -> Bool? {
+        let rectangles = readingAnchorRects(at: offset, onPage: index)
+        guard !rectangles.isEmpty else { return nil }
+        guard !visible.isEmpty else { return false }
+        guard pages.indices.contains(index), let table = pages[index].table else {
+            return rectangles.contains { !$0.intersection(visible).isEmpty }
+        }
+        if table.needsHorizontalScroll && tableOffset == nil { return false }
+        let exposure = visible.intersection(table.frame).offsetBy(dx: tableOffset ?? 0, dy: 0)
+        return rectangles.contains { !$0.intersection(exposure).isEmpty }
+    }
+
+    private func readingAnchorRects(at offset: Int, onPage index: Int) -> [CGRect] {
+        guard let range = logicalRange(onPage: index), (range.lowerBound...range.upperBound).contains(offset) else { return [] }
+        let page = pages[index]
+        let layoutOffset = text.layoutOffset(forSource: offset, affinity: .before)
+        let graphics = page.floatingImages.filter { $0.layoutOffset == layoutOffset }.map(\.rect)
+            + page.spanningImages.filter { $0.layoutOffset == layoutOffset }.map(\.rect)
+        if !graphics.isEmpty { return graphics }
+
+        let source = chapter.text.string as NSString
+        // Paragraph separators and the book's terminal position map to the adjacent rendered character.
+        let following = source.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted,
+                                                range: NSRange(offset..<range.upperBound))
+        let character = following.location == NSNotFound
+            ? source.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted,
+                                      options: .backwards, range: NSRange(range.lowerBound..<offset))
+            : following
+        if let table = page.table, character.location != NSNotFound {
+            let cluster = source.rangeOfComposedCharacterSequence(at: character.location)
+            return tableSelectionRects(for: cluster.location..<NSMaxRange(cluster), onPage: index).map {
+                $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY)
             }
         }
-        return nil
+
+        let characterRange: Range<Int>? = if character.location == NSNotFound {
+            nil
+        } else {
+            Range(source.rangeOfComposedCharacterSequence(at: character.location))
+        }
+        return page.columns.flatMap { column -> [CGRect] in
+            var rectangles = column.lines.filter { $0.layoutRange.contains(layoutOffset) }.flatMap { line in
+                text.attachments(in: line.layoutRange).filter { $0.layoutOffset == layoutOffset }.map {
+                    inlineImageRect($0, on: line)
+                }
+            }
+            if rectangles.isEmpty, let characterRange {
+                rectangles = selectionRects(for: characterRange, in: [column])
+                if rectangles.isEmpty {
+                    let offset = text.layoutOffset(forSource: characterRange.lowerBound, affinity: .after)
+                    if let alt = text.alternative(at: offset) {
+                        rectangles = column.lines.filter { $0.layoutRange.overlaps(alt.layoutRange) }.map(\.bounds)
+                    }
+                }
+            }
+            let clip = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
+            return rectangles.map { $0.applying(column.transform).intersection(clip) }.filter { !$0.isEmpty }
+        }
     }
 
     func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
@@ -616,11 +670,8 @@ final class ReaderEPUBLayout {
 
     func tableScrollOffset(for offset: Int, onPage index: Int) -> CGFloat? {
         guard pages.indices.contains(index), let table = pages[index].table,
-              let cell = table.fragment.cells.first(where: { !$0.repeatHeading && $0.source.range.contains(offset) }) else { return nil }
-        let target = text.layoutOffset(forSource: offset, affinity: .after)
-        let line = cell.lines.first { $0.layoutRange.contains(target) }
-        let x = line.map { $0.baseline.x + CTLineGetOffsetForStringIndex($0.line, target, nil) } ?? cell.rect.midX
-        return min(max(0, x - table.frame.width / 2), max(0, table.fragment.width - table.frame.width))
+              let anchor = readingAnchorRects(at: offset, onPage: index).first else { return nil }
+        return min(max(0, anchor.midX - table.frame.midX), max(0, table.fragment.width - table.frame.width))
     }
 
     func imagePoint(at point: CGPoint, onPage index: Int) -> ReaderPagePoint? {
@@ -994,20 +1045,20 @@ final class ReaderEPUBLayout {
                 context.restoreGState()
             }
             for attachment in text.attachments(in: line.layoutRange) {
-                let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
-                let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
-                let inline = min(a, b)
-                let rect: CGRect
-                if line.mode == .horizontal {
-                    rect = CGRect(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height,
-                                  width: attachment.size.width, height: attachment.size.height)
-                } else {
-                    rect = CGRect(x: line.baseline.x, y: line.baseline.y + inline,
-                                  width: attachment.size.width, height: attachment.size.height)
-                }
+                let rect = inlineImageRect(attachment, on: line)
                 drawImage(.init(reference: attachment.reference, rect: rect), in: context)
             }
         }
+    }
+
+    private func inlineImageRect(_ attachment: ReaderEPUBLayoutText.Attachment, on line: Line) -> CGRect {
+        let a = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset, nil)
+        let b = CTLineGetOffsetForStringIndex(line.line, attachment.layoutOffset + 1, nil)
+        let inline = min(a, b)
+        let origin = line.mode == .horizontal
+            ? CGPoint(x: line.baseline.x + inline, y: line.baseline.y - attachment.size.height)
+            : CGPoint(x: line.baseline.x, y: line.baseline.y + inline)
+        return CGRect(origin: origin, size: attachment.size)
     }
 
     func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
@@ -1581,7 +1632,7 @@ final class ReaderEPUBLayout {
                 guard top + plan.height <= page.maxY + 0.01 else { break }
                 let x = page.midX - plan.size.width / 2
                 let rect = CGRect(origin: CGPoint(x: x, y: top), size: plan.size)
-                spanningImages.append(SpanningImage(reference: image.reference, rect: rect, link: image.link))
+                spanningImages.append(SpanningImage(layoutOffset: image.offset, reference: image.reference, rect: rect, link: image.link))
                 offset = plan.caption.lowerBound
                 top = rect.maxY + spacing
                 if !plan.caption.isEmpty {
@@ -1882,7 +1933,7 @@ final class ReaderEPUBLayout {
         let images = item.images.map { image in
             let rect = CGRect(x: x + (item.size.width - image.size.width) / 2, y: y, width: image.size.width, height: image.size.height)
             y = rect.maxY + item.spacing
-            return FloatingImage(reference: image.reference, rect: rect, exclusion: box, link: image.link)
+            return FloatingImage(layoutOffset: item.offset, reference: image.reference, rect: rect, exclusion: box, link: image.link)
         }
         let caption = item.caption.map { caption in
             let rect = CGRect(x: x, y: y, width: item.size.width, height: caption.height)

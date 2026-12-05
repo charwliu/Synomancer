@@ -133,9 +133,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
-    @ObservationIgnored private var fixedRestoreID = UUID()
-    @ObservationIgnored private var fixedRestore: (address: Address, opening: Bool, finish: (Bool) -> Void)?
-    @ObservationIgnored private var fixedExposure: (presentation: UUID, visible: CGRect)?
+    @ObservationIgnored private var restorationID = UUID()
+    @ObservationIgnored private var pendingRestoration: (address: Address, opening: Bool, finish: (Bool) -> Void)?
+    @ObservationIgnored private var pageExposure: (presentation: UUID, visible: CGRect, tableOffset: CGFloat?)?
     @ObservationIgnored private var savingAppearance: Task<Void, Never>?
     @ObservationIgnored private var companionTask: Task<Void, Never>?
     @ObservationIgnored private var selectionTask: Task<Void, Never>?
@@ -290,11 +290,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if opens {
                 ready = true
                 if exactOpeningPosition, let restored = didRestorePosition {
-                    if fixed {
-                        fixedRestore = (address, true, { visible in if visible { restored() } })
-                    } else {
-                        restored()
-                    }
+                    pendingRestoration = (address, true, { visible in if visible { restored() } })
                 }
                 exactOpeningPosition = false
                 didRestorePosition = nil
@@ -303,14 +299,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
             publish(reading: false)
             if spread == nil { loadCompanionIfNeeded(plan, for: address.section, package: package) }
         } catch {
-            cancelFixedRestoration()
+            cancelPositionRestoration()
             self.error = error.localizedDescription
         }
     }
 
     func deactivate() {
-        fixedExposure = nil
-        cancelNavigation(preservingFixedRestore: fixedRestore?.opening == true)
+        pageExposure = nil
+        cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
         clearSelection()
     }
 
@@ -337,7 +333,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         address = nil
         ready = false
         exactOpeningPosition = false
-        fixedExposure = nil
+        pageExposure = nil
         updateLocation = nil
         didRestorePosition = nil
         openExternal = nil
@@ -676,8 +672,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func cancelNavigation(preservingFixedRestore: Bool = false) {
-        if !preservingFixedRestore { cancelFixedRestoration() }
+    private func cancelNavigation(preservingRestoration: Bool = false) {
+        if !preservingRestoration { cancelPositionRestoration() }
         navigationTask?.cancel()
         navigationTask = nil
         navigationID = UUID()
@@ -952,33 +948,36 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard ready, let index = section(for: location) else { showMissingPosition(); return nil }
         cancelNavigation()
         let token = navigationID
-        let restoreID = fixedRestoreID
+        let restoreID = restorationID
         do {
+            let anchor: Address
+            let selectedRange: Range<Int>?
+            let loaded: ReaderEPUBChapter?
             if location.epubRangeEnd != nil {
                 guard let span = try await resolveSpineSelection(location), token == navigationID else {
                     if token == navigationID { showMissingPosition() }
                     return nil
                 }
-                return try await move(to: Address(section: span.start.section, offset: span.start.offset), token: token,
-                                      recordHistory: true, reading: recordsReading)
+                anchor = Address(section: span.start.section, offset: span.start.offset)
+                selectedRange = nil
+                loaded = nil
+            } else {
+                let chapter = try await chapter(for: index)
+                try Task.checkCancellation()
+                guard token == navigationID else { return nil }
+                guard let resolved = resolved(location, in: chapter) else { showMissingPosition(); return nil }
+                anchor = resolved
+                selectedRange = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision)
+                loaded = chapter
             }
-            let chapter = try await chapter(for: index)
-            try Task.checkCancellation()
-            guard token == navigationID else { return nil }
-            guard let anchor = resolved(location, in: chapter) else { showMissingPosition(); return nil }
-            let verifiesViewport = chapter.isFixedPage
             let previous = address
-            let result = try await move(to: anchor, chapter: chapter, token: token, recordHistory: !verifiesViewport,
-                                        reading: recordsReading && !verifiesViewport)
-            guard let result, !Task.isCancelled, fixedRestoreID == restoreID else { return nil }
-            if let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision), !range.isEmpty {
-                selection = range
-            }
-            guard verifiesViewport else { return result }
-            guard await awaitFixedRestoration(at: anchor, id: restoreID),
-                  !Task.isCancelled, fixedRestoreID == restoreID, address == anchor else { return nil }
+            guard try await move(to: anchor, chapter: loaded, token: token, recordHistory: false, reading: false) != nil,
+                  !Task.isCancelled, restorationID == restoreID else { return nil }
+            if let selectedRange, !selectedRange.isEmpty { selection = selectedRange }
+            guard await awaitPositionRestoration(at: anchor, id: restoreID),
+                  !Task.isCancelled, restorationID == restoreID, address == anchor else { return nil }
             if let previous, previous != anchor { history.recordJump(from: previous) }
-            return recordsReading ? publish(reading: true) : result
+            return publish(reading: recordsReading, notifyingLocation: recordsReading)
         } catch is CancellationError { return nil }
         catch {
             if token == navigationID, !Task.isCancelled { positionError = error.localizedDescription }
@@ -1175,7 +1174,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard activate(page), let chapter else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
-            cancelFixedRestoration()
+            cancelPositionRestoration()
             address?.offset = hit.logicalOffset
             address?.point = point
             address?.pointsToText = true
@@ -1192,7 +1191,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard activate(page) else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
-            cancelFixedRestoration()
+            cancelPositionRestoration()
             updateFixedPagePoint(point)
             publish(reading: false)
         }
@@ -1214,7 +1213,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func tapImage(at point: ReaderPagePoint, on page: ReaderEPUBLayout) {
         guard activate(page) else { return }
         if hasTextSelection { clearSelection(); return }
-        cancelFixedRestoration()
+        cancelPositionRestoration()
         updateFixedPagePoint(point)
         publish(reading: false)
         tapBlank()
@@ -1222,51 +1221,66 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func imagePanned(in visible: CGRect) {
         guard fixed, let (page, point) = visiblePage(in: visible), activate(page) else { return }
-        cancelFixedRestoration()
+        cancelPositionRestoration()
         zoomFocus = nil
         updateFixedPagePoint(point)
         publish(reading: true)
     }
 
-    func showFixedViewport(_ visible: CGRect, for presentation: UUID) {
-        guard fixed, self.presentation == presentation else { return }
-        fixedExposure = (presentation, visible)
-        confirmFixedRestoration()
+    func showReadingViewport(_ visible: CGRect, tableOffset: CGFloat? = nil, for presentation: UUID) {
+        guard self.presentation == presentation else { return }
+        pageExposure = (presentation, visible, tableOffset)
+        confirmPositionRestoration()
     }
 
-    func cancelFixedRestoration() {
-        fixedRestoreID = UUID()
-        let restore = fixedRestore
-        fixedRestore = nil
+    func cancelPositionRestoration() {
+        restorationID = UUID()
+        let restore = pendingRestoration
+        pendingRestoration = nil
         restore?.finish(false)
     }
 
-    private func confirmFixedRestoration() {
-        guard let restore = fixedRestore, address == restore.address, let exposure = fixedExposure,
-              exposure.presentation == presentation, let layout, let point = fixedPagePoint,
-              layout.showsFixedPoint(point, onPage: pageIndex, in: exposure.visible) else { return }
-        fixedRestore = nil
+    private func confirmPositionRestoration() {
+        guard let restore = pendingRestoration, address == restore.address, let exposure = pageExposure,
+              exposure.presentation == presentation, let layout else { return }
+        let visible: Bool
+        if fixed {
+            visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) } ?? false
+        } else {
+            guard let anchorVisible = layout.readingAnchorVisibility(at: restore.address.offset, onPage: pageIndex,
+                                                                      in: exposure.visible, tableOffset: exposure.tableOffset) else {
+                if !layout.imageDimensions.values.contains(.pending) {
+                    pendingRestoration = nil
+                    if !restore.opening { showMissingPosition() }
+                    restore.finish(false)
+                }
+                return
+            }
+            visible = anchorVisible
+        }
+        guard visible else { return }
+        pendingRestoration = nil
         restore.finish(true)
     }
 
-    private func awaitFixedRestoration(at address: Address, id: UUID) async -> Bool {
-        guard self.address == address, fixedPagePoint != nil else {
+    private func awaitPositionRestoration(at address: Address, id: UUID) async -> Bool {
+        guard self.address == address, !fixed || fixedPagePoint != nil else {
             showMissingPosition()
             return false
         }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                guard !Task.isCancelled, fixedRestoreID == id else {
+                guard !Task.isCancelled, restorationID == id else {
                     continuation.resume(returning: false)
                     return
                 }
-                fixedRestore = (address, false, { continuation.resume(returning: $0) })
-                confirmFixedRestoration()
+                pendingRestoration = (address, false, { continuation.resume(returning: $0) })
+                confirmPositionRestoration()
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                guard let self, fixedRestoreID == id else { return }
-                cancelFixedRestoration()
+                guard let self, restorationID == id else { return }
+                cancelPositionRestoration()
             }
         }
     }
@@ -1296,7 +1310,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard fixed, let layout, factor.isFinite, factor > 0 else { return }
         let magnification = min(8, max(0.5, fixedMagnification * factor))
         guard magnification != fixedMagnification else { return }
-        if fixedRestore != nil {
+        if pendingRestoration != nil {
             fixedMagnification = magnification
             zoomFocus = nil
             rebuild()
@@ -1355,7 +1369,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                       sectionCount: package.spine.count)
         selectedLocation?.pagePoint = page.fixedTextPoint(for: range.lowerBound, onPage: index)
         if movesReadingPoint, let point = selectedLocation?.pagePoint, address?.pointsToText != true {
-            cancelFixedRestoration()
+            cancelPositionRestoration()
             address?.offset = range.lowerBound
             address?.point = point
             address?.pointsToText = true
@@ -1549,7 +1563,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
         zoomFocus = nil
         appearance = settings
-        cancelNavigation(preservingFixedRestore: true)
+        cancelNavigation(preservingRestoration: true)
         rebuild()
         savingAppearance?.cancel()
         savingAppearance = Task { [weak self, library] in

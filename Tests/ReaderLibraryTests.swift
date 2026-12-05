@@ -6190,6 +6190,11 @@ struct ReaderLibraryTests {
             precondition(layout.tableCell(at: hitPoint, onPage: secondPage)?.source.id == "second")
             let offset = layout.tableScrollOffset(for: second.lowerBound, onPage: secondPage)!
             precondition(offset > 0 && (offset..<offset + page.frame.width).contains(hitPoint.x))
+            let viewport = CGRect(origin: .zero, size: size)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport) != true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: 0) != true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: secondPage, in: viewport, tableOffset: offset) == true)
+            precondition(layout.readingAnchorVisibility(at: second.lowerBound, onPage: firstPage, in: viewport, tableOffset: offset) != true)
             let item = page.fragment.cells.first { $0.source.id == "second" }!
             precondition(layout.tableCellText(item) == "Remarks, Batch A, 42")
             let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
@@ -6893,6 +6898,9 @@ struct ReaderLibraryTests {
             let bodyCaret = layout.selectionCaret(at: source.lowerBound, edge: .start, onPage: page)!
             precondition(noteCaret.bar.height > noteCaret.bar.width && bodyCaret.bar.width > bodyCaret.bar.height)
             let selection = layout.selectionRects(for: back, onPage: page)[0]
+            let textViewport = selection.insetBy(dx: -1, dy: -1)
+            precondition(layout.readingAnchorVisibility(at: back.lowerBound, onPage: page, in: textViewport) == true)
+            precondition(layout.readingAnchorVisibility(at: back.lowerBound, onPage: page, in: textViewport.offsetBy(dx: 0, dy: viewport.height)) != true)
             let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: page)!
             precondition(back.contains(hit.logicalOffset))
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: "chapter.xhtml", fragment: "source")))

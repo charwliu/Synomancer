@@ -1,5 +1,22 @@
 import SwiftUI
 
+struct ReaderEPUBPageFrames: PreferenceKey {
+    struct Address: Hashable, Sendable {
+        let layout: ObjectIdentifier
+        let page: Int
+        let presentation: UUID
+        var tableContent = false
+
+        var table: Self { .init(layout: layout, page: page, presentation: presentation, tableContent: true) }
+    }
+
+    static let defaultValue: [Address: CGRect] = [:]
+
+    static func reduce(value: inout [Address: CGRect], nextValue: () -> [Address: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, next in next })
+    }
+}
+
 /// A native drawing surface for one page of a laid-out EPUB chapter.
 struct ReaderEPUBPageView: View {
     let layout: ReaderEPUBLayout
@@ -30,6 +47,7 @@ struct ReaderEPUBPageView: View {
     var onSwipe: ((Bool) -> Void)?
     var curlRight: Bool?
     var tableFocus: Int?
+    var frameAddress: ReaderEPUBPageFrames.Address?
     @State private var tableScroll = ScrollPosition()
 
     fileprivate var table: ReaderEPUBLayout.TablePage? {
@@ -81,16 +99,30 @@ struct ReaderEPUBPageView: View {
     private func tableContent(_ table: ReaderEPUBLayout.TablePage) -> some View {
         let size = CGSize(width: table.fragment.width, height: table.fragment.height)
         if table.needsHorizontalScroll {
-            ScrollView(.horizontal) { accessibleTable(size: size, table: table) }
+            ScrollView(.horizontal) {
+                accessibleTable(size: size, table: table)
+                    .background {
+                        if let address = frameAddress {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: ReaderEPUBPageFrames.self, value: [
+                                    address.table: geometry.frame(in: .scrollView(axis: .horizontal))
+                                ])
+                            }
+                        }
+                    }
+            }
                 .frame(width: table.frame.width, height: size.height)
                 .scrollPosition($tableScroll)
-                .onChange(of: tableFocus, initial: true) { _, focus in
-                    if let focus, let x = layout.tableScrollOffset(for: focus, onPage: index) {
-                        tableScroll.scrollTo(x: x)
-                    }
-                }
+                .onChange(of: frameAddress, initial: true) { _, _ in scrollTableToFocus() }
+                .onChange(of: tableFocus) { _, _ in scrollTableToFocus() }
         } else {
             accessibleTable(size: size, table: table)
+        }
+    }
+
+    private func scrollTableToFocus() {
+        if let tableFocus, let x = layout.tableScrollOffset(for: tableFocus, onPage: index) {
+            tableScroll.scrollTo(x: x)
         }
     }
 
