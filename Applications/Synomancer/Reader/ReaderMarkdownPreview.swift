@@ -417,6 +417,18 @@ private struct ReaderMarkdownTextView {
         return true
     }
 
+    private static func character(at point: CGPoint, in text: NSString, layout: NSLayoutManager,
+                                  container: NSTextContainer) -> Int? {
+        let offset = layout.characterIndex(for: point, in: container, fractionOfDistanceBetweenInsertionPoints: nil)
+        guard offset != NSNotFound else { return nil }
+        for candidate in [offset, offset - 1] where (0..<text.length).contains(candidate) {
+            let cluster = text.rangeOfComposedCharacterSequence(at: candidate)
+            let glyphs = layout.glyphRange(forCharacterRange: cluster, actualCharacterRange: nil)
+            if layout.boundingRect(forGlyphRange: glyphs, in: container).contains(point) { return cluster.location }
+        }
+        return nil
+    }
+
     private func renderedText() -> NSAttributedString {
         let result = NSMutableAttributedString(string: document.text)
         #if os(macOS)
@@ -771,15 +783,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         private func character(at point: CGPoint) -> Int? {
             guard let layoutManager, let textContainer else { return nil }
             let local = CGPoint(x: point.x - textContainerOrigin.x, y: point.y - textContainerOrigin.y)
-            let offset = layoutManager.characterIndex(for: local, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
-            let source = string as NSString
-            guard offset != NSNotFound else { return nil }
-            for candidate in [offset, offset - 1] where (0..<source.length).contains(candidate) {
-                let cluster = source.rangeOfComposedCharacterSequence(at: candidate)
-                let glyphs = layoutManager.glyphRange(forCharacterRange: cluster, actualCharacterRange: nil)
-                if layoutManager.boundingRect(forGlyphRange: glyphs, in: textContainer).contains(local) { return cluster.location }
-            }
-            return nil
+            return ReaderMarkdownTextView.character(at: local, in: string as NSString, layout: layoutManager,
+                                                    container: textContainer)
         }
 
         private func add(_ title: String, _ command: ReaderMarkdownCommand, to menu: NSMenu) {
@@ -1022,6 +1027,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         weak var proseUndo: UndoManager?
         private var pressedWord: NSRange?
         private var pressOrigin: CGPoint?
+        private weak var blockTap: UITapGestureRecognizer?
 
         override var undoManager: UndoManager? { proseUndo == nil ? super.undoManager : nil }
 
@@ -1050,15 +1056,14 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             tap.cancelsTouchesInView = false
             tap.delegate = self
             addGestureRecognizer(tap)
+            blockTap = tap
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
         override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            if gestureRecognizer.delegate === self, gestureRecognizer is UITapGestureRecognizer, editBlockAt == nil, tapTaskAt == nil {
-                return false
-            }
+            if gestureRecognizer === blockTap { return editBlockAt != nil || tapTaskAt != nil }
             return super.gestureRecognizerShouldBegin(gestureRecognizer)
         }
 
@@ -1068,8 +1073,9 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
 
         @objc private func editTappedBlock(_ tap: UITapGestureRecognizer) {
             let point = tap.location(in: self)
-            guard let character = characterRange(at: point), firstRect(for: character).contains(point) else { return }
-            let offset = offset(from: beginningOfDocument, to: character.start)
+            let local = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
+            guard let offset = ReaderMarkdownTextView.character(at: local, in: text as NSString, layout: layoutManager,
+                                                                container: textContainer) else { return }
             if tapTaskAt?(offset) != true { _ = editBlockAt?(offset) }
         }
 

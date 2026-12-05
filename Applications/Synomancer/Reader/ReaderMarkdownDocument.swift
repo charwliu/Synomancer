@@ -42,6 +42,11 @@ struct ReaderMarkdownDocument {
         let rendered: Bool
     }
 
+    private struct EmptyMermaidFence {
+        let range: Range<Int>
+        let quoted: Bool
+    }
+
     struct EditableBlock: Equatable {
         enum Kind: Equatable { case formula, code, diagram }
 
@@ -148,36 +153,116 @@ struct ReaderMarkdownDocument {
     private static func projectMermaid(in source: String, from text: String, blocks: [Block],
                                        rendered: Set<Data>) -> (String, [Block]) {
         let display = text as NSString
+        let raw = source as NSString
+        var omitted = emptyMermaidFences(in: raw, occupied: blocks.flatMap(\.runs).compactMap(\.sourceRange))[...]
         var annotated = blocks
+        var blankBlocks: [Int: EmptyMermaidFence] = [:]
         for index in annotated.indices {
             let block = annotated[index]
             guard let edit = editableCode(block, in: source), edit.kind == .diagram,
-                  let fenced = edit.text(in: source), isClosedFence(fenced) else { continue }
-            let body = Data(display.substring(with: NSRange(block.range)).utf8)
-            annotated[index].mermaid = Mermaid(source: body, edit: edit, rendered: rendered.contains(body))
+                  let fenced = edit.text(in: source) else { continue }
+            let body = display.substring(with: NSRange(block.range))
+            if body.allSatisfy(\.isWhitespace), let range = Range(edit.sourceRange) {
+                blankBlocks[index] = EmptyMermaidFence(range: range, quoted: block.quoted)
+            } else if isClosedFence(fenced) {
+                let bytes = Data(body.utf8)
+                annotated[index].mermaid = Mermaid(source: bytes, edit: edit, rendered: rendered.contains(bytes))
+            }
         }
-        guard annotated.contains(where: { $0.mermaid?.rendered == true }) else { return (text, annotated) }
+        guard !omitted.isEmpty || !blankBlocks.isEmpty || annotated.contains(where: { $0.mermaid?.rendered == true })
+        else { return (text, annotated) }
         var result = ""
+        var projected: [Block] = []
         var offset = 0
+        func separate() {
+            if !projected.isEmpty { result += "\n"; offset += 1 }
+        }
+        func appendLiteral(_ fence: EmptyMermaidFence) {
+            separate()
+            let span = offset..<(offset + fence.range.count)
+            let run = Run(range: span, sourceRange: fence.range, exact: true,
+                          style: [], link: nil, formula: nil, noteImage: nil)
+            projected.append(Block(range: span, displayRange: span, kind: .codeBlock(languageHint: "mermaid"),
+                                   quoted: fence.quoted, task: nil, runs: [run]))
+            result += raw.substring(with: NSRange(fence.range))
+            offset = span.upperBound
+        }
         for index in annotated.indices {
             let block = annotated[index]
-            if index > 0 { result += "\n"; offset += 1 }
+            if let start = block.runs.compactMap(\.sourceRange?.lowerBound).min() {
+                while let fence = omitted.first, fence.range.upperBound <= start {
+                    appendLiteral(fence)
+                    omitted.removeFirst()
+                }
+            }
+            if let fence = blankBlocks[index] {
+                appendLiteral(fence)
+                continue
+            }
+            separate()
             if let diagram = block.mermaid, diagram.rendered {
                 let prefix = block.displayRange.lowerBound..<block.range.lowerBound
                 result += display.substring(with: NSRange(prefix)) + "\u{FFFC}"
                 let span = (offset + prefix.count)..<(offset + prefix.count + 1)
                 let run = Run(range: span, sourceRange: Range(diagram.edit.sourceRange), exact: false,
                               style: [], link: nil, formula: nil, noteImage: nil)
-                annotated[index] = Block(range: span, displayRange: offset..<span.upperBound, kind: block.kind,
-                                         quoted: block.quoted, task: nil, runs: [run], mermaid: diagram)
+                projected.append(Block(range: span, displayRange: offset..<span.upperBound, kind: block.kind,
+                                       quoted: block.quoted, task: nil, runs: [run], mermaid: diagram))
                 offset = span.upperBound
             } else {
-                annotated[index] = block.shiftingDisplay(by: offset - block.displayRange.lowerBound)
+                projected.append(block.shiftingDisplay(by: offset - block.displayRange.lowerBound))
                 result += display.substring(with: NSRange(block.displayRange))
                 offset += block.displayRange.count
             }
         }
-        return (result, annotated)
+        for fence in omitted { appendLiteral(fence) }
+        return (result, projected)
+    }
+
+    private static let mermaidOpening = try! NSRegularExpression(pattern:
+        #"(?im)^((?: {0,3}(?:>[ \t]?|(?:[-+*]|[0-9]{1,9}[.)])[ \t]+))*[ \t]*)(`{3,}|~{3,})[ \t]*mermaid[ \t]*(?=[\r\n]|\z)"#)
+
+    /// Foundation omits empty code blocks. Probe unrepresented openings with a temporary content line
+    /// so the same parser can identify real fences inside lists and quotes and ignore literal examples.
+    private static func emptyMermaidFences(in raw: NSString, occupied: [Range<Int>]) -> [EmptyMermaidFence] {
+        let matches = mermaidOpening.matches(in: raw as String, range: NSRange(location: 0, length: raw.length))
+        guard !matches.isEmpty else { return [] }
+        let occupied = occupied.sorted { $0.lowerBound < $1.lowerBound }
+        var next = occupied.startIndex
+        let token = UUID().uuidString
+        var probes: [String: (before: Int, after: Int)] = [:]
+        var input = ""
+        var cursor = 0
+        var inserted = 0
+        for match in matches {
+            let range = match.range
+            while next < occupied.endIndex, occupied[next].upperBound <= range.location { next += 1 }
+            guard next == occupied.endIndex || occupied[next].lowerBound >= NSMaxRange(range) else { continue }
+            let end = NSMaxRange(range)
+            let indentation = raw.substring(with: match.range(at: 1)).map { $0 == ">" || $0.isWhitespace ? $0 : " " }
+            let key = token + "-" + String(probes.count)
+            let line = "\n" + String(indentation) + key
+            input += raw.substring(with: NSRange(cursor..<end)) + line
+            cursor = end
+            probes[key] = (inserted, inserted + line.utf16.count)
+            inserted += line.utf16.count
+        }
+        guard !probes.isEmpty else { return [] }
+        input += raw.substring(from: cursor)
+        let parsed = parse(input)
+        let coordinates = SourceCoordinates(input)
+        return parsed.runs.compactMap { run in
+            guard let intent = run.presentationIntent,
+                  case .codeBlock(let language)? = intent.components.first?.kind,
+                  language?.lowercased() == "mermaid",
+                  let position = run.markdownSourcePosition, let span = coordinates.range(for: position),
+                  let probe = probes[String(parsed[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)]
+            else { return nil }
+            let start = span.lowerBound - probe.before
+            let end = span.upperBound - probe.after
+            guard 0 <= start, start < end, end <= raw.length else { return nil }
+            return EmptyMermaidFence(range: start..<end, quoted: intent.components.contains { $0.kind == .blockQuote })
+        }
     }
 
     private static func isClosedFence(_ source: String) -> Bool {

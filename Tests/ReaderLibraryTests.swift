@@ -5219,6 +5219,26 @@ struct ReaderLibraryTests {
         let expected = source.replacingOccurrences(of: invalid, with: invalid.replacingOccurrences(of: "A[", with: "A --> B"))
         precondition(repaired?.utf8.elementsEqual(expected.utf8) == true)
         print("Markdown Mermaid projection preserved fence anchors, fallback source, and adjacent CRLF prose")
+
+        let empty = "~~~Mermaid\r\n~~~~"
+        let whiteSpace = "```mermaid\r\n  \r\n```"
+        let quoted = "```mermaid\r\n> ```"
+        let listed = "```mermaid\r\n  ```"
+        let opening = "```mermaid"
+        let literal = "````markdown\r\n```mermaid\r\n```\r\n````"
+        let html = "<!--\r\n```mermaid\r\n```\r\n-->"
+        let draft = ["前文 🙂", empty, whiteSpace, "> " + quoted, "- " + listed, literal, html, "后文。", opening]
+            .joined(separator: "\r\n\r\n")
+        let draftPreview = ReaderMarkdownDocument(draft, renderedMermaid: [])
+        let editable = draftPreview.blocks.compactMap { draftPreview.editableBlock(at: $0.range.lowerBound) }
+            .filter { $0.kind == .diagram }
+        precondition(editable.compactMap { $0.text(in: draft) } == [empty, whiteSpace, quoted, listed, opening])
+        precondition(draftPreview.blocks.compactMap(\.mermaid).isEmpty)
+        precondition(draftPreview.text.hasSuffix("后文。\n" + opening))
+        let changed = editable.last?.replacing(in: draft, expecting: draft, with: flow)
+        precondition(changed?.utf8.elementsEqual((String(draft.dropLast(opening.count)) + flow).utf8) == true)
+        precondition(changed.map { ReaderMarkdownDocument($0, renderedMermaid: []).blocks.compactMap(\.mermaid).count } == 1)
+        print("Empty Mermaid fences stayed visible and editable across CRLF, quotes, lists, and end-of-note drafts")
     }
 
     private static func checkMarkdownTasks() {
