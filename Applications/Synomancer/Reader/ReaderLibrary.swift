@@ -1152,8 +1152,26 @@ actor ReaderLibrary {
             }
             try migrateLegacyPDFRecognition(key.fingerprint, database: database)
             try Task.checkCancellation()
-            try database.writePDFRecognitionResult(lines, key: key)
-            return lines
+            var current = lines
+            if let profile = key.profile.previous {
+                let previousKey = ReaderPDFRecognitionCacheKey(fingerprint: key.fingerprint, target: key.target, profile: profile)
+                if let previous = try database.pdfRecognitionResult(previousKey) {
+                    var retained = Set<UUID>()
+                    current = lines.map { line in
+                        guard let match = previous.first(where: {
+                            !retained.contains($0.id) && $0.text.utf8.elementsEqual(line.text.utf8)
+                                && ReaderPDFRecognition.sameLine($0, line)
+                        }) else { return line }
+                        retained.insert(match.id)
+                        var line = line
+                        line.id = match.id
+                        return line
+                    }
+                }
+            }
+            try Task.checkCancellation()
+            try database.writePDFRecognitionResult(current, key: key)
+            return current
         }
     }
 

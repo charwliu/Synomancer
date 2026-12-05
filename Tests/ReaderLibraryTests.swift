@@ -125,6 +125,7 @@ struct ReaderLibraryTests {
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
+        try await checkMixedPDFRecognition(root: temporary.appending(path: "Mixed PDF OCR"))
         try await checkLibraryBackup(root: temporary.appending(path: "Backups"), first: first, second: second)
         try await checkBackupAfterPermanentDeletion(root: temporary.appending(path: "Closed Backup"), first: first, second: second)
         try await checkPDFEditRecovery(root: temporary.appending(path: "PDF Edit Recovery"), first: first, second: second)
@@ -9711,6 +9712,116 @@ struct ReaderLibraryTests {
 
         let finalOriginal = try Data(contentsOf: original)
         precondition(finalOriginal == source)
+    }
+
+    private static func checkMixedPDFRecognition(root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "Mixed.pdf")
+
+        func line(_ text: String, size: CGFloat = 24) -> CTLine {
+            CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [
+                .init(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, size, nil),
+                .init(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+            ]))
+        }
+
+        func image(_ text: String) -> CGImage {
+            let glyphs = line(text, size: 48)
+            let width = Int(ceil(CTLineGetTypographicBounds(glyphs, nil, nil, nil))) + 4
+            let bitmap = CGContext(data: nil, width: width, height: 64, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(),
+                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            bitmap.setFillColor(gray: 1, alpha: 1)
+            bitmap.fill(CGRect(x: 0, y: 0, width: width, height: 64))
+            bitmap.textPosition = CGPoint(x: 1, y: 18)
+            CTLineDraw(glyphs, bitmap)
+            return bitmap.makeImage()!
+        }
+
+        var box = CGRect(x: 0, y: 0, width: 560, height: 270)
+        let pdf = CGContext(source as CFURL, mediaBox: &box, nil)!
+        func drawScan(_ value: String, at x: CGFloat, baseline y: CGFloat) {
+            let bitmap = image(value)
+            pdf.draw(bitmap, in: CGRect(x: x, y: y - 9, width: CGFloat(bitmap.width) / 2, height: 32))
+        }
+        func drawMixed(_ native: String, _ scan: String, y: CGFloat) {
+            let glyphs = line(native)
+            pdf.textPosition = CGPoint(x: 32, y: y)
+            CTLineDraw(glyphs, pdf)
+            drawScan(scan, at: 39 + CTLineGetTypographicBounds(glyphs, nil, nil, nil), baseline: y)
+        }
+        pdf.beginPDFPage(nil)
+        drawMixed("HARBOR CONTROL NOTICE", "RAVEN", y: 207)
+        drawMixed("PORT", "MARINERS MUST REPORT", y: 141)
+        drawScan("OUTSIDE REGION", at: 32, baseline: 59)
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        drawScan("UNSELECTED PAGE", at: 32, baseline: 207)
+        pdf.endPDFPage()
+        pdf.beginPDFPage(nil)
+        drawMixed("RAVEN", "RAVEN", y: 207)
+        let port = line("PORT")
+        pdf.textPosition = CGPoint(x: 32, y: 141)
+        CTLineDraw(port, pdf)
+        let scanOrigin = 39 + CTLineGetTypographicBounds(port, nil, nil, nil)
+        drawScan("TIDAL", at: scanOrigin, baseline: 141)
+        pdf.textPosition = CGPoint(x: scanOrigin + CGFloat(image("TIDAL").width) / 2 + 9, y: 141)
+        CTLineDraw(line("STARBOARD"), pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+
+        let original = try Data(contentsOf: source)
+        let pageID = "mixed-0"
+        let whole = ReaderPDFRecognitionTarget(pageID: pageID, index: 0, region: nil)
+        let top = ReaderPDFRecognitionTarget(pageID: pageID, index: 0, region: CGRect(x: 22, y: 190, width: 520, height: 47))
+        let profile = ReaderPDFRecognition.profile(for: ["en-US"])
+        let lines = try ReaderPDFRecognition.recognize(source: source, target: whole, profile: profile)
+        let scoped = try ReaderPDFRecognition.recognize(source: source, target: top, profile: profile)
+        let other = ReaderPDFRecognitionTarget(pageID: "mixed-2", index: 2, region: nil)
+        let adjacent = try ReaderPDFRecognition.recognize(source: source, target: other, profile: profile)
+        precondition(adjacent.map(\.text) == ["RAVEN", "TIDAL"])
+        precondition(adjacent[0].bounds.minX > 110 && adjacent[1].bounds.minX > 90)
+        precondition(lines.map(\.text) == ["RAVEN", "MARINERS MUST REPORT", "OUTSIDE REGION"], "\(lines.map(\.text))")
+        precondition(scoped.map(\.text) == ["RAVEN"], "\(scoped.map(\.text))")
+        let first = scoped[0]
+        precondition(first.bounds.minX > 350 && top.region!.contains(first.bounds))
+        precondition(first.glyphs?.map(\.range) == (0..<5).map { $0..<($0 + 1) })
+        precondition(first.baseline.map { $0.start.x > 350 && $0.end.x > $0.start.x } == true)
+
+        let output = try ReaderPDFTextLayer.write(into: original, lines: [0: scoped])
+        let searchable = PDFDocument(data: output)!
+        let text = searchable.page(at: 0)!.string ?? ""
+        precondition(text.contains("RAVEN") && text.components(separatedBy: "HARBOR CONTROL NOTICE").count == 2)
+        precondition(!text.contains("MARINERS") && !text.contains("OUTSIDE"))
+        precondition(searchable.pageCount == 3 && searchable.page(at: 1)?.numberOfCharacters == 0)
+        precondition(searchable.page(at: 2)?.string?.contains("TIDAL") == false && output.starts(with: original))
+        let firstPage = searchable.page(at: 0)!
+        let recognition = searchable.findString("RAVEN", withOptions: []).filter { $0.pages.contains(firstPage) }
+        precondition(recognition.count == 1)
+        precondition(recognition[0].bounds(for: firstPage).intersects(first.bounds))
+        let untouched = try Data(contentsOf: source)
+        precondition(untouched == original)
+
+        let libraryURL = root.appending(path: "Library")
+        let library = ReaderLibrary(root: libraryURL)
+        let book = try await library.importBook(from: source)
+        let previous = profile.previous!
+        let oldKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: whole, profile: previous)
+        let newKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: whole, profile: profile)
+        let outside = lines[2]
+        let superseded = ReaderPDFRecognizedLine(pageID: pageID, text: "PORT MARINERS MUST REPORT", bounds: lines[1].bounds)
+        _ = try await library.savePDFRecognitionResult([outside, superseded], key: oldKey, for: book.generation)
+        let beforeRefresh = try await library.pdfRecognitionForSummary(book.id, profile: profile)
+        precondition(beforeRefresh.pages[pageID] == [outside, superseded] && beforeRefresh.completed.isEmpty)
+        let staleHit = try await library.cachedPDFRecognitionResult(newKey, for: book.generation)
+        precondition(staleHit == nil)
+        let captured = try ReaderPDFRecognition.recognize(source: source, target: whole, profile: profile)
+        let updated = try await library.savePDFRecognitionResult(captured, key: newKey, for: book.generation)
+        precondition(updated.map(\.text) == lines.map(\.text) && updated.last?.id == outside.id)
+        let reopened = ReaderLibrary(root: libraryURL)
+        let afterRefresh = try await reopened.pdfRecognitionForSummary(book.id, profile: profile)
+        precondition(afterRefresh.pages[pageID] == updated && afterRefresh.completed == [pageID])
+        print("Vision OCR preserved inline scanned words and regional export without duplicating native PDF text; older cache refreshed safely")
     }
 
     private static func checkSearchablePDF(_ source: URL) throws {

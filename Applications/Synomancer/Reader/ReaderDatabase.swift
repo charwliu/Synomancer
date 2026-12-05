@@ -267,11 +267,19 @@ final class ReaderDatabase {
     func pdfRecognitionResults(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
         throws -> [String: [ReaderPDFRecognizedLine]] {
         try withStatement("""
-            SELECT page_id, payload FROM reader_pdf_recognition_requests
-            WHERE fingerprint = ?1 AND profile = ?2 ORDER BY page_id, region
+            SELECT result.page_id, result.payload FROM reader_pdf_recognition_requests result
+            WHERE result.fingerprint = ?1 AND (
+                result.profile = ?2 OR (result.profile = ?3 AND NOT EXISTS (
+                    SELECT 1 FROM reader_pdf_recognition_requests refreshed
+                    WHERE refreshed.fingerprint = result.fingerprint AND refreshed.profile = ?2
+                      AND refreshed.page_id = result.page_id AND refreshed.region = result.region
+                ))
+            )
+            ORDER BY result.page_id, result.region
             """) { statement in
             try bind(fingerprint, at: 1, statement)
             try bind(profile.cacheIdentifier, at: 2, statement)
+            try bind(profile.previous?.cacheIdentifier ?? profile.cacheIdentifier, at: 3, statement)
             let decoder = JSONDecoder()
             var pages: [String: [ReaderPDFRecognizedLine]] = [:]
             while true {
