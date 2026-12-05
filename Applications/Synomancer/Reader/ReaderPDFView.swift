@@ -60,7 +60,7 @@ struct ReaderPDFView: View {
     @State private var invalidPassword = false
     @State private var protection: ReaderPDFEditing.Protection?
     @State private var query = ""
-    @State private var pendingSearchJump: SearchJump?
+    @State private var pendingJump: PendingJump?
     @FocusState private var searchFocused: Bool
     @State private var commandOwner = UUID()
     @State private var matches: [PDFSelection] = []
@@ -317,7 +317,7 @@ struct ReaderPDFView: View {
         .onChange(of: book.pdfRevisionID) { _, selected in
             if revision?.id != selected {
                 pdfView.cancelReadingRestore(notify: false)
-                pendingSearchJump = nil
+                pendingJump = nil
                 startedBookmark = nil
                 startedResume = nil
             }
@@ -426,7 +426,7 @@ struct ReaderPDFView: View {
             recognizedWordWork = nil
             pdfView.clearOCRSelection()
             pdfView.cancelReadingRestore(notify: false)
-            pendingSearchJump = nil
+            pendingJump = nil
             startedBookmark = nil
             startedResume = nil
             revisionLoad = nil
@@ -1277,7 +1277,7 @@ struct ReaderPDFView: View {
                 ForEach(0..<root.numberOfChildren, id: \.self) { index in
                     if let child = root.child(at: index) {
                         ReaderPDFOutlineItem(item: child) { target in
-                            navigate(recordingJump: true) { pdfView.go(to: target) }
+                            followInternalLink(target)
                             didNavigate()
                         }
                     }
@@ -1300,7 +1300,7 @@ struct ReaderPDFView: View {
                     .focused($searchFocused)
                     .onSubmit(search)
                     .task { searchFocused = true }
-                if isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingSearchJump != nil {
+                if isSearching || textIndex.isWorking || ocrSearchTask != nil || pendingJump?.isSearch == true {
                     Button("Cancel") {
                         cancelSearchJump()
                         document?.cancelFindString()
@@ -1597,7 +1597,7 @@ struct ReaderPDFView: View {
         endDrawing()
         restoring = true
         pdfView.cancelReadingRestore(notify: false)
-        pendingSearchJump = nil
+        pendingJump = nil
         let scale = pdfView.document != nil && pdfView.fitMode == nil && !pdfView.autoScales ? pdfView.scaleFactor : nil
         navigationInput.lastAction = nil
         reportedPageID = nil
@@ -1707,7 +1707,10 @@ struct ReaderPDFView: View {
         let origin = recordingJump && !restoring ? currentViewport() : nil
         if !restoring {
             if recordsReading { readerDidNavigate() }
-            else { navigationInput.lastAction = nil }
+            else {
+                if pendingJump != nil { cancelPendingPageRequest() }
+                navigationInput.lastAction = nil
+            }
         }
         pdfView.prepareNavigation(action)
         storeCurrentPage()
@@ -1723,7 +1726,8 @@ struct ReaderPDFView: View {
     }
 
     private func followInternalLink(_ destination: PDFDestination) {
-        navigate(recordingJump: true) { pdfView.go(to: destination) }
+        guard let document, let page = destination.page, page.document === document else { return }
+        jumpToConfirmedTarget(.destination(destination, page: page), in: document)
     }
 
     private func currentViewport() -> ReaderPDFJumpHistory.Viewport? {
@@ -1737,20 +1741,11 @@ struct ReaderPDFView: View {
     }
 
     private func goThroughHistory(back: Bool) {
-        guard let current = currentViewport() else { return }
-        let target = back ? jumpHistory.goBack(from: current) : jumpHistory.goForward(from: current)
-        guard let target, let index = pageIDs.firstIndex(of: target.pageID), let page = document?.page(at: index)
-        else { return }
-        navigate {
-            if let scroll = target.scroll, pdfView.restoreScroll(scroll, fingerprint: documentFingerprint) { return }
-            if let point = target.point {
-                let bounds = page.bounds(for: pdfView.displayBox)
-                let clamped = CGPoint(x: min(max(point.x, bounds.minX), bounds.maxX),
-                                      y: min(max(point.y, bounds.minY), bounds.maxY))
-                pdfView.go(to: PDFDestination(page: page, at: clamped))
-            }
-            if target.point == nil || pdfView.currentPage !== page { pdfView.go(to: page) }
-        }
+        let direction: ReaderPDFJumpHistory.Direction = back ? .backward : .forward
+        guard let target = jumpHistory.target(for: direction), let index = pageIDs.firstIndex(of: target.pageID),
+              let document, let page = document.page(at: index) else { return }
+        jumpToConfirmedTarget(.history(target, page: page, fingerprint: documentFingerprint), in: document,
+                              traversal: (direction, target))
     }
 
     private func go(toID id: String) {
@@ -1793,7 +1788,7 @@ struct ReaderPDFView: View {
     }
 
     private func cancelPendingPageRequest() {
-        pendingSearchJump = nil
+        pendingJump = nil
         pendingBookmarkJump = nil
         if let request = resumeRequest { finishResume(request, at: nil) }
         pdfView.cancelReadingRestore(notify: false)
@@ -1840,18 +1835,26 @@ struct ReaderPDFView: View {
         }
     }
 
-    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, region: CGRect? = nil,
-                                    from jumpOrigin: ReaderPDFJumpHistory.Viewport? = nil,
-                                    finished: @escaping (ReaderLocation?) -> Void) {
-        guard pdfView.document === document, let page = document.page(at: index) else {
+    private func restoreVisiblePage(_ index: Int, in document: PDFDocument, finished: @escaping (ReaderLocation?) -> Void) {
+        guard let page = document.page(at: index) else {
             finished(nil)
             return
         }
-        let origin = jumpOrigin ?? currentViewport()
+        restoreVisibleTarget(.page(page), in: document, from: currentViewport(), finished: finished)
+    }
+
+    private func restoreVisibleTarget(_ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument,
+                                      from origin: ReaderPDFJumpHistory.Viewport?, recordHistory: Bool = true,
+                                      finished: @escaping (ReaderLocation?) -> Void) {
+        guard pdfView.document === document, target.page.document === document else {
+            finished(nil)
+            return
+        }
+        let index = document.index(for: target.page)
         navigationInput.lastAction = nil
         pdfView.clearOCRSelection()
         pdfView.clearOCRCitation()
-        pdfView.restoreReadingPage(page, region: region, canProceed: {
+        pdfView.restoreReadingTarget(target, canProceed: {
             #if os(macOS)
             pane?.isReading ?? true
             #else
@@ -1864,7 +1867,7 @@ struct ReaderPDFView: View {
                 return
             }
             storeCurrentPage()
-            if let origin, let destination = currentViewport() {
+            if recordHistory, let origin, let destination = currentViewport() {
                 jumpHistory.record(from: origin, to: destination)
             }
             let location = pageLocation(at: index, in: document)
@@ -1970,32 +1973,47 @@ struct ReaderPDFView: View {
     }
 
     private func revealSearchResult(on page: PDFPage?, region: CGRect?, highlight: @escaping () -> Void) {
-        let origin = pendingSearchJump?.origin ?? currentViewport()
-        cancelPendingPageRequest()
         guard let document, let page, page.document === document, let region,
               !region.intersection(page.bounds(for: pdfView.displayBox)).isEmpty else {
+            cancelSearchJump()
             operationError = String(localized: "Could not display the requested PDF page.")
             return
         }
-        let index = document.index(for: page)
+        jumpToConfirmedTarget(.page(page, region: region), in: document, isSearch: true, highlight: highlight)
+    }
+
+    private func jumpToConfirmedTarget(
+        _ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument, isSearch: Bool = false,
+        traversal: (direction: ReaderPDFJumpHistory.Direction, target: ReaderPDFJumpHistory.Viewport)? = nil,
+        highlight: (() -> Void)? = nil
+    ) {
+        guard pdfView.document === document, target.page.document === document else { return }
+        let origin = if let pendingJump { pendingJump.origin } else { currentViewport() }
+        guard origin != nil || traversal == nil else { return }
+        let index = document.index(for: target.page)
+        cancelPendingPageRequest()
         activatePositionPane()
-        pendingSearchJump = SearchJump(origin: origin)
+        pendingJump = PendingJump(origin: origin, isSearch: isSearch)
         pdfView.setCurrentSelection(nil, animate: false)
-        restoreVisiblePage(index, in: document, region: region, from: origin) { location in
-            pendingSearchJump = nil
+        restoreVisibleTarget(target, in: document, from: origin, recordHistory: traversal == nil) { location in
+            pendingJump = nil
             guard let location else { return }
-            highlight()
+            if let traversal {
+                guard let origin, jumpHistory.confirm(traversal.direction, from: origin, to: traversal.target) else { return }
+            }
+            highlight?()
             reportJump(location, at: index, in: document)
         }
     }
 
-    private struct SearchJump {
+    private struct PendingJump {
         let origin: ReaderPDFJumpHistory.Viewport?
+        let isSearch: Bool
     }
 
     private func cancelSearchJump() {
-        guard pendingSearchJump != nil else { return }
-        pendingSearchJump = nil
+        guard pendingJump?.isSearch == true else { return }
+        pendingJump = nil
         pdfView.cancelReadingRestore(notify: false)
     }
 

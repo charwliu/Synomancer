@@ -1944,6 +1944,73 @@ struct ReaderLibraryTests {
         try await Task.sleep(for: .milliseconds(60))
         precondition(confirmations == [.visible, .visible, .cancelled, .visible, .cancelled])
         precondition(view.isReadingPageVisible(scanPage, region: scanBox))
+        try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
+    }
+
+    @MainActor
+    private static func checkPDFDestinationHistory(_ view: ReaderPDFNavigationView, page: PDFPage,
+                                                    upper: CGRect, lower: CGRect, window: NSWindow) async throws {
+        typealias Result = ReaderPDFNavigationView.ReadingRestoreResult
+        typealias Viewport = ReaderPDFJumpHistory.Viewport
+        let fingerprint = "PDF navigation fixture"
+        func restore(_ target: ReaderPDFNavigationView.ReadingTarget) async throws -> Result? {
+            var result: Result?
+            view.restoreReadingTarget(target) { result = $0 }
+            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            return result
+        }
+        func viewport(_ region: CGRect) -> Viewport {
+            .init(pageID: "original-0", point: CGPoint(x: region.midX, y: region.midY),
+                  scroll: view.scrollPosition(fingerprint: fingerprint))
+        }
+
+        let opened = try await restore(.page(page, region: upper))
+        precondition(opened == .visible && !view.isReadingPageVisible(page, region: lower))
+        let origin = viewport(upper)
+        guard let originScroll = origin.scroll else { preconditionFailure("No continuous PDF viewport") }
+
+        var history = ReaderPDFJumpHistory()
+        let heading = PDFOutline()
+        heading.action = PDFActionGoTo(destination: PDFDestination(page: page, at: CGPoint(x: lower.midX, y: lower.midY)))
+        let root = PDFOutline()
+        root.insertChild(heading, at: 0)
+        page.document?.outlineRoot = root
+        guard let headingDestination = heading.destination else { preconditionFailure("Missing outline destination") }
+        let revealed = try await restore(.destination(headingDestination, page: page))
+        precondition(revealed == .visible && view.isReadingPageVisible(page, region: lower))
+        let destination = viewport(lower)
+        history.record(from: origin, to: destination)
+        precondition(history.target(for: .backward) == origin)
+
+        var cancelled: Result?
+        view.restoreReadingTarget(.history(origin, page: page, fingerprint: fingerprint)) { cancelled = $0 }
+        view.cancelReadingRestore()
+        precondition(cancelled == .cancelled && history.target(for: .backward) == origin && !history.canGoForward)
+        let returned = try await restore(.history(origin, page: page, fingerprint: fingerprint))
+        precondition(returned == .visible && view.isReadingPageVisible(page, region: upper))
+        precondition(view.scrollPosition(fingerprint: fingerprint)?.isNear(originScroll) == true)
+        precondition(history.confirm(.backward, from: destination, to: origin) && history.target(for: .forward) == destination)
+        let advanced = try await restore(.history(destination, page: page, fingerprint: fingerprint))
+        precondition(advanced == .visible && view.isReadingPageVisible(page, region: lower))
+        precondition(history.confirm(.forward, from: origin, to: destination) && !history.canGoForward)
+
+        let link = PDFDestination(page: page, at: CGPoint(x: kPDFDestinationUnspecifiedValue, y: upper.midY))
+        link.zoom = 1.75
+        view.fit(.width)
+        var followed: Result?
+        view.followInternalLink = { [weak view] target in
+            view?.restoreReadingTarget(.destination(target, page: page)) { followed = $0 }
+        }
+        defer { view.followInternalLink = nil }
+        view.perform(PDFActionGoTo(destination: link))
+        for _ in 0..<100 where followed == nil { try await Task.sleep(for: .milliseconds(20)) }
+        let upperBand = CGRect(x: 0, y: upper.minY, width: page.bounds(for: .cropBox).width, height: upper.height)
+        precondition(followed == .visible && view.isReadingPageVisible(page, region: upperBand))
+        precondition(view.fitMode == nil && abs(view.scaleFactor - link.zoom) < 0.001)
+
+        window.setContentSize(CGSize(width: 480, height: 420))
+        let reflowed = try await restore(.history(destination, page: page, fingerprint: fingerprint))
+        precondition(reflowed == .visible && view.isReadingPageVisible(page, region: lower))
     }
 
     private static func checkPDFNavigation() {
@@ -1992,14 +2059,26 @@ struct ReaderLibraryTests {
         history.record(from: first, to: first)
         precondition(!history.canGoBack)
         history.record(from: first, to: movedOnPage)
-        precondition(history.goBack(from: movedOnPage) == first)
+        precondition(history.target(for: .backward) == first)
+        precondition(history.confirm(.backward, from: movedOnPage, to: first))
         precondition(history.canGoForward)
         history.record(from: first, to: destination)
         precondition(!history.canGoForward)
         history.record(from: destination, to: next)
         history.retainPages([next.pageID, first.pageID])
-        precondition(history.goBack(from: next) == first && !history.canGoBack)
-        precondition(history.goForward(from: first) == next)
+        precondition(!history.confirm(.backward, from: next, to: destination))
+        precondition(history.target(for: .backward) == first && history.confirm(.backward, from: next, to: first))
+        precondition(!history.canGoBack && history.target(for: .forward) == next)
+        precondition(history.confirm(.forward, from: first, to: next))
+
+        let top = ReaderPDFJumpHistory.Viewport.ScrollPosition(
+            offset: .zero, size: viewport, scale: 1.5, layout: .singlePageContinuous, fingerprint: "history")
+        let lower = ReaderPDFJumpHistory.Viewport.ScrollPosition(
+            offset: CGPoint(x: 12, y: 94), size: viewport, scale: 1.5, layout: .singlePageContinuous, fingerprint: "history")
+        let samePageOrigin = ReaderPDFJumpHistory.Viewport(pageID: first.pageID, point: nil, scroll: top)
+        let samePageDestination = ReaderPDFJumpHistory.Viewport(pageID: first.pageID, point: nil, scroll: lower)
+        history.record(from: samePageOrigin, to: samePageDestination)
+        precondition(history.target(for: .backward) == samePageOrigin)
     }
 
     @MainActor

@@ -26,6 +26,8 @@ enum ReaderPDFPageLookup: Equatable {
 }
 
 struct ReaderPDFJumpHistory {
+    enum Direction { case backward, forward }
+
     struct Viewport: Equatable {
         struct ScrollPosition: Equatable {
             let offset: CGPoint
@@ -33,6 +35,15 @@ struct ReaderPDFJumpHistory {
             let scale: CGFloat
             let layout: PDFDisplayMode
             let fingerprint: String
+
+            func hasSameGeometry(as other: Self) -> Bool {
+                fingerprint == other.fingerprint && size == other.size && layout == other.layout
+                    && abs(scale - other.scale) < 0.001
+            }
+
+            func isNear(_ other: Self) -> Bool {
+                abs(offset.x - other.offset.x) < 1 && abs(offset.y - other.offset.y) < 1
+            }
         }
 
         let pageID: String
@@ -41,6 +52,9 @@ struct ReaderPDFJumpHistory {
 
         func isNear(_ other: Self) -> Bool {
             guard pageID == other.pageID else { return false }
+            if let scroll, let otherScroll = other.scroll, scroll.hasSameGeometry(as: otherScroll) {
+                return scroll.isNear(otherScroll)
+            }
             guard let point, let otherPoint = other.point else { return true }
             return abs(point.x - otherPoint.x) < 1 && abs(point.y - otherPoint.y) < 1
         }
@@ -59,16 +73,22 @@ struct ReaderPDFJumpHistory {
         forward.removeAll()
     }
 
-    mutating func goBack(from current: Viewport) -> Viewport? {
-        guard let target = backward.popLast() else { return nil }
-        Self.append(current, to: &forward)
-        return target
+    func target(for direction: Direction) -> Viewport? {
+        direction == .backward ? backward.last : forward.last
     }
 
-    mutating func goForward(from current: Viewport) -> Viewport? {
-        guard let target = forward.popLast() else { return nil }
-        Self.append(current, to: &backward)
-        return target
+    @discardableResult
+    mutating func confirm(_ direction: Direction, from origin: Viewport, to target: Viewport) -> Bool {
+        guard self.target(for: direction) == target else { return false }
+        switch direction {
+        case .backward:
+            backward.removeLast()
+            Self.append(origin, to: &forward)
+        case .forward:
+            forward.removeLast()
+            Self.append(origin, to: &backward)
+        }
+        return true
     }
 
     mutating func retainPages(_ pageIDs: [String]) {
@@ -176,11 +196,22 @@ final class ReaderPDFNavigationView: PDFView {
         case visible, unavailable, cancelled
     }
 
+    enum ReadingTarget {
+        case page(PDFPage, region: CGRect? = nil)
+        case destination(PDFDestination, page: PDFPage)
+        case history(ReaderPDFJumpHistory.Viewport, page: PDFPage, fingerprint: String)
+
+        var page: PDFPage {
+            switch self {
+            case .page(let page, _), .destination(_, let page), .history(_, let page, _): page
+            }
+        }
+    }
+
     private struct ReadingRestore {
         let id = UUID()
-        let page: PDFPage
+        let target: ReadingTarget
         let document: PDFDocument
-        let region: CGRect?
         let canProceed: (() -> Bool)?
         let finish: (ReadingRestoreResult) -> Void
     }
@@ -824,13 +855,17 @@ final class ReaderPDFNavigationView: PDFView {
 
     func restoreReadingPage(_ page: PDFPage, region: CGRect? = nil, canProceed: (() -> Bool)? = nil,
                             finished: @escaping (ReadingRestoreResult) -> Void) {
+        restoreReadingTarget(.page(page, region: region), canProceed: canProceed, finished: finished)
+    }
+
+    func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil,
+                              finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore()
-        guard let document, page.document === document else {
+        guard let document, target.page.document === document else {
             finished(.unavailable)
             return
         }
-        pendingRestore = ReadingRestore(page: page, document: document, region: region,
-                                        canProceed: canProceed, finish: finished)
+        pendingRestore = ReadingRestore(target: target, document: document, canProceed: canProceed, finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
@@ -892,8 +927,8 @@ final class ReaderPDFNavigationView: PDFView {
                     return
                 }
                 self.layoutReadingViewport()
-                if attempt == 0 || !self.isReadingPageVisible(restore.page, region: restore.region) {
-                    self.revealReadingTarget(restore)
+                if attempt == 0 || !self.isReadingTargetVisible(restore.target) {
+                    self.revealReadingTarget(restore.target)
                 }
                 // PDFKit can leave visiblePages empty for several layout passes after a document swap.
                 do { try await Task.sleep(for: .milliseconds(delay)) }
@@ -904,8 +939,7 @@ final class ReaderPDFNavigationView: PDFView {
                     return
                 }
                 self.layoutReadingViewport()
-                if self.document === restore.document,
-                   self.isReadingPageVisible(restore.page, region: restore.region) {
+                if self.document === restore.document, self.isReadingTargetVisible(restore.target) {
                     self.finishReadingRestore(restore, result: .visible)
                     return
                 }
@@ -914,13 +948,73 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    private func revealReadingTarget(_ restore: ReadingRestore) {
-        guard let region = restore.region else {
-            go(toReaderPage: restore.page)
-            return
+    private func revealReadingTarget(_ target: ReadingTarget) {
+        let page = target.page
+        switch target {
+        case .page(_, let region):
+            if let region {
+                if !isReadingPageVisible(page) { go(toReaderPage: page) }
+                prepareNavigation { go(to: region, on: page) }
+            } else {
+                go(toReaderPage: page)
+            }
+        case .destination(let destination, _):
+            prepareNavigation {
+                if let zoom = destinationZoom(destination) {
+                    beginManualZoom()
+                    if autoScales { autoScales = false }
+                    if abs(scaleFactor - zoom) > 0.001 { scaleFactor = zoom }
+                }
+                go(to: destination)
+            }
+        case .history(let viewport, _, let fingerprint):
+            if let scroll = viewport.scroll, restoreScroll(scroll, fingerprint: fingerprint) { return }
+            if let point = viewport.point.flatMap({ readingPoint($0, on: page) }) {
+                prepareNavigation { go(to: PDFDestination(page: page, at: point)) }
+            } else {
+                go(toReaderPage: page)
+            }
         }
-        if !isReadingPageVisible(restore.page) { go(toReaderPage: restore.page) }
-        prepareNavigation { go(to: region, on: restore.page) }
+    }
+
+    private func isReadingTargetVisible(_ target: ReadingTarget) -> Bool {
+        let page = target.page
+        switch target {
+        case .page(_, let region):
+            return isReadingPageVisible(page, region: region)
+        case .destination(let destination, _):
+            if let zoom = destinationZoom(destination), abs(scaleFactor - zoom) > 0.001 { return false }
+            return isReadingPageVisible(page, region: readingRegion(around: destination.point, on: page))
+        case .history(let viewport, _, let fingerprint):
+            if let saved = viewport.scroll, let current = scrollPosition(fingerprint: fingerprint),
+               current.hasSameGeometry(as: saved) {
+                return current.isNear(saved) && isReadingPageVisible(page)
+            }
+            return isReadingPageVisible(page, region: viewport.point.flatMap { readingRegion(around: $0, on: page) })
+        }
+    }
+
+    private func destinationZoom(_ destination: PDFDestination) -> CGFloat? {
+        let zoom = destination.zoom
+        guard zoom.isFinite, zoom > 0, zoom != kPDFDestinationUnspecifiedValue else { return nil }
+        return min(maxScaleFactor, max(minScaleFactor, zoom))
+    }
+
+    private func readingPoint(_ point: CGPoint, on page: PDFPage) -> CGPoint? {
+        let bounds = page.bounds(for: displayBox)
+        let unspecified = kPDFDestinationUnspecifiedValue
+        let x = point.x.isFinite && point.x != unspecified ? min(max(point.x, bounds.minX), bounds.maxX) : unspecified
+        let y = point.y.isFinite && point.y != unspecified ? min(max(point.y, bounds.minY), bounds.maxY) : unspecified
+        return x == unspecified && y == unspecified ? nil : CGPoint(x: x, y: y)
+    }
+
+    private func readingRegion(around point: CGPoint, on page: PDFPage) -> CGRect? {
+        guard let point = readingPoint(point, on: page) else { return nil }
+        let bounds = page.bounds(for: displayBox)
+        let slack = 2 / max(scaleFactor, 0.01)
+        let x = point.x == kPDFDestinationUnspecifiedValue ? bounds.minX...bounds.maxX : (point.x - slack)...(point.x + slack)
+        let y = point.y == kPDFDestinationUnspecifiedValue ? bounds.minY...bounds.maxY : (point.y - slack)...(point.y + slack)
+        return CGRect(x: x.lowerBound, y: y.lowerBound, width: x.upperBound - x.lowerBound, height: y.upperBound - y.lowerBound)
     }
 
     private func canProceed(with restore: ReadingRestore) -> Bool {
@@ -1171,8 +1265,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     func restoreScroll(_ position: ReaderPDFJumpHistory.Viewport.ScrollPosition, fingerprint: String) -> Bool {
         guard let current = scrollPosition(fingerprint: fingerprint), let scrollView,
-              current.fingerprint == position.fingerprint, current.size == position.size,
-              current.layout == position.layout, abs(current.scale - position.scale) < 0.001 else { return false }
+              current.hasSameGeometry(as: position) else { return false }
         #if os(macOS)
         scrollView.contentView.scroll(to: position.offset)
         scrollView.reflectScrolledClipView(scrollView.contentView)
