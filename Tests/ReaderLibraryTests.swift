@@ -5038,6 +5038,7 @@ struct ReaderLibraryTests {
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
         checkMarkdownMermaidProjection()
+        checkMarkdownEmptyCodeFences()
         checkMarkdownProseEditing()
         checkMarkdownModeTransfer()
         checkMarkdownTableEditing()
@@ -5156,6 +5157,39 @@ struct ReaderLibraryTests {
         precondition(rendered.sourceSelectionForModeSwitch(formulaDisplay) == formula)
         precondition(rendered.source.utf8.elementsEqual(source.utf8))
         print("Markdown mode transfer retained duplicate-heading, reflow, code, and formula anchors in the unchanged source")
+    }
+
+    private static func checkMarkdownEmptyCodeFences() {
+        let swift = "```swift\r\n```"
+        let untyped = "~~~\r\n~~~~"
+        let whitespace = "````rust\r\n  \r\n````"
+        let quoted = "~~~python\r\n> ~~~"
+        let listed = "```go\r\n  ```"
+        let unfinished = "```unknown"
+        let nestedExample = "````markdown\r\n```swift\r\n```\r\n````"
+        let html = "<!--\r\n~~~sh\r\n~~~\r\n-->"
+        let leading = ["开头 🙂"]
+        let following = [untyped, whitespace, "> " + quoted, "- " + listed, nestedExample, html, "末尾 **文本**。", unfinished]
+        let source = (leading + [swift] + following).joined(separator: "\r\n\r\n")
+
+        let preview = ReaderMarkdownDocument(source, renderedMermaid: [])
+        let edits = preview.blocks.compactMap { preview.editableBlock(at: $0.range.lowerBound) }
+        precondition(edits.map(\.kind) == Array(repeating: .code, count: 7))
+        precondition(edits.compactMap { $0.text(in: source) }
+                     == [swift, untyped, whitespace, quoted, listed, nestedExample, unfinished])
+        precondition(preview.text.hasPrefix("开头 🙂\n" + swift) && preview.text.hasSuffix("末尾 文本。\n" + unfinished))
+        precondition(preview.source.utf8.elementsEqual(source.utf8))
+
+        let filled = "```swift\r\n    let value = \"杭州🙂\"\r\n```"
+        let changed = edits[0].replacing(in: source, expecting: source, with: filled)!
+        precondition(changed.utf8.elementsEqual((leading + [filled] + following).joined(separator: "\r\n\r\n").utf8))
+        let filledPreview = ReaderMarkdownDocument(changed, renderedMermaid: [])
+        let code = filledPreview.blocks.compactMap(\.code).first!
+        precondition(code.language == "swift" && code.text == "    let value = \"杭州🙂\"\r\n")
+        precondition(!filledPreview.text.contains(filled))
+        let readOnly = ReaderMarkdownDocument(swift)
+        precondition(readOnly.text.isEmpty)
+        print("Empty ordinary code fences stayed visible, editable, and byte-exact until filled")
     }
 
     private static func checkMarkdownProseEditing() {
