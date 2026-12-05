@@ -92,6 +92,31 @@ extension ReaderAINoteReference {
     var citation: ReaderSourceCitation { .init(source: source, target: target) }
 }
 
+struct ReaderAINoteSourceBinding: Codable, Equatable, Sendable {
+    struct Key: Codable, Equatable, Hashable, Sendable {
+        let operation: UUID
+        let number: Int
+    }
+
+    let key: Key
+    let replacement: ReaderSourceCitation
+
+    func validates(reference: ReaderAINoteReference) -> Bool {
+        guard let book = reference.source.bookScope else { return false }
+        return replacement.source.bookScope?.bookID == book.bookID && replacement.source.isValid
+            && replacement.target.isValid && replacement.target.belongs(to: replacement.source)
+            && replacement.target.digest == reference.target.digest
+    }
+
+    static func preserving(_ bindings: [Self]?, in blocks: [ReaderAINoteAnswerBlock]) -> [Self] {
+        guard let bindings else { return [] }
+        let keys = Set(blocks.flatMap { block in
+            block.references.map { Key(operation: block.operation, number: $0.number) }
+        })
+        return bindings.filter { keys.contains($0.key) }
+    }
+}
+
 struct ReaderCitedBookEdition: Equatable, Sendable {
     enum Content: Equatable, Sendable {
         case original

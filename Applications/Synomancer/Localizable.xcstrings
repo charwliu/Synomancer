@@ -452,6 +452,102 @@
         }
       }
     },
+    "AI Answer Source Actions": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 回答出处操作"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AI 回答出處操作"
+          }
+        }
+      }
+    },
+    "Enter Original Passage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入原文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入原文"
+          }
+        }
+      }
+    },
+    "Original Passage": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原文"
+          }
+        }
+      }
+    },
+    "The complete cited passage is unavailable.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法取得完整的引用原文。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法取得完整的引用原文。"
+          }
+        }
+      }
+    },
+    "The text does not match the complete original passage.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入的文字与完整原文不符。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "輸入的文字與完整原文不符。"
+          }
+        }
+      }
+    },
+    "The original passage could not be recovered. Enter the complete cited text to verify it before searching.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法恢复引用原文。请输入完整的引用内容，校验后即可查找。"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "無法恢復引用原文。請輸入完整的引用內容，驗證後即可查找。"
+          }
+        }
+      }
+    },
     "Could Not Link Mention" : {
       "localizations" : {
         "zh-Hans" : {

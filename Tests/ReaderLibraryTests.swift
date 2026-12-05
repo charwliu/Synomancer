@@ -3591,7 +3591,8 @@ struct ReaderLibraryTests {
                                                annotationID: "fixture-ebook-annotation")
         let joined = try await library.saveExcerpt(ebookDraft, comment: "", to: note.noteID, title: "", operation: UUID())
         precondition(joined.source.starts(with: note.source) && joined.excerpts?.map(\.draft) == [draft, ebookDraft])
-        let answer = ReaderAIAnswer(formalMarkdown: "The selection is documented [[S1]].", question: "What does this show?")!
+        let answer = ReaderAIAnswer(formalMarkdown: "The selection is documented [[S1]]. Compare the same passage [[S1]].",
+                                    question: "What does this show?")!
         let review = ReaderAICitationReview(document: answer.document, passage: passage)
         let aiDraft = ReaderAINoteDraft(answer: answer, source: draft.source, review: review)
         let answered = try await library.appendAIAnswer(aiDraft, to: note.noteID, baseID: joined.id, operation: UUID()).revision
@@ -3658,11 +3659,11 @@ struct ReaderLibraryTests {
         let anotherEdition = try await library.savePDFRevision(from: editionFile, bookID: original.id,
                                                                expectedParent: firstEdition.id, pages: revisedPages)
         do {
-            _ = try await library.confirmExcerptSource(search.matches[1].id, in: search)
+            _ = try await library.confirmNoteSource(search.matches[1].id, in: search)
             preconditionFailure("A search was accepted after the current PDF revision changed")
         } catch ReaderAINoteCitationError.editionUnavailable {}
         let refreshed = try await library.findExcerptInCurrentEdition(id, in: location, download: unavailable)
-        let linked = try await library.confirmExcerptSource(refreshed.matches[1].id, in: refreshed)
+        let linked = try await library.confirmNoteSource(refreshed.matches[1].id, in: refreshed)
         let linkedOriginal = try await library.excerptCitation(id, in: linked, original: true)
         let linkedCurrent = try await library.excerptCitation(id, in: linked)
         precondition(linked.source == location.source && linked.excerpts?.first?.draft == draft && linkedOriginal == draft.citation)
@@ -3676,7 +3677,7 @@ struct ReaderLibraryTests {
         let changed = try await library.savePersonalNote(noteID: linked.noteID, revisionID: UUID(), baseID: linked.id,
                                                          title: linked.title, source: Data("Follow-up.\n\n".utf8) + linked.source)
         do {
-            _ = try await library.confirmExcerptSource(epubSearch.matches[0].id, in: epubSearch)
+            _ = try await library.confirmNoteSource(epubSearch.matches[0].id, in: epubSearch)
             preconditionFailure("A search was accepted after its note revision changed")
         } catch ReaderNoteError.versionsChanged {}
         let recovered = try await library.excerptCitation(id, in: changed)
@@ -3688,6 +3689,42 @@ struct ReaderLibraryTests {
         let synced = try await peer.personalNotes().first!.current
         let syncedSource = try await peer.excerptCitation(id, in: synced)
         precondition(synced == changed && syncedSource == linkedCurrent)
+
+        let block = changed.aiAnswerBlocks!.first!
+        precondition(block.references.count == 2 && block.references.allSatisfy { $0.number == 1 })
+        let key = ReaderAINoteSourceBinding.Key(operation: block.operation, number: 1)
+        let aiResults = try await library.findNoteSourceInCurrentEdition(.answer(key), in: changed, download: unavailable)
+        precondition(aiResults.matches.map(\.target.label) == ["Page 2", "Page 3"])
+        let answerBound = try await library.confirmNoteSource(aiResults.matches[1].id, in: aiResults)
+        precondition(answerBound.source == changed.source && answerBound.aiAnswerBlocks == changed.aiAnswerBlocks)
+        precondition(answerBound.aiCitation(key, original: true) == draft.citation)
+        precondition(answerBound.aiCitation(key) == linkedCurrent && answerBound.aiSourceBindings?.count == 1)
+        let archived = try await library.freezeBackup()
+        let restored = ReaderLibrary(root: root.appending(path: "Restored AI Source Binding"))
+        let published = try await ReaderBackupArchive.create(from: archived)
+        let restore = try await restored.previewRestore(ReaderBackupArchive.read(published.url))
+        try await restored.restoreBackup(restore, replaceConflicts: false)
+        let reloaded = try await restored.personalNotes().first!.current
+        precondition(reloaded.aiCitation(key) == linkedCurrent && reloaded.aiCitation(key, original: true) == draft.citation)
+
+        let originalFile = try await library.file(for: original)
+        try FileManager.default.removeItem(at: originalFile)
+        let missing: @Sendable (ReaderLibrary.OfflineFile) async throws -> Void = { _ in throw ReaderFailure.missingBook }
+        do {
+            _ = try await library.findNoteSourceInCurrentEdition(.answer(key), in: answerBound, download: missing)
+            preconditionFailure("A paraphrase acquired an original passage without evidence")
+        } catch ReaderNoteSourceSearch.Failure.originalTextUnavailable {}
+        do {
+            _ = try await library.findNoteSourceInCurrentEdition(.answer(key), in: answerBound,
+                                                                suppliedText: text.lowercased(), download: unavailable)
+            preconditionFailure("Text with a different digest was accepted for the original passage")
+        } catch ReaderNoteSourceSearch.Failure.textDoesNotMatch {}
+        let supplied = try await library.findNoteSourceInCurrentEdition(.answer(key), in: answerBound,
+                                                                       suppliedText: passage.text, download: unavailable)
+        precondition(supplied.matches.map(\.target) == aiResults.matches.map(\.target))
+        let rebound = try await library.confirmNoteSource(supplied.matches[0].id, in: supplied)
+        precondition(rebound.aiCitation(key)?.target.label == "Page 2" && rebound.aiCitation(key, original: true) == draft.citation)
+        print("AI note source search verified the old passage or supplied text, preserved duplicate markers, and survived backup")
         print("Current edition search offered exact duplicate PDF matches, kept the original source, and rejected stale confirmation")
         print("Book excerpts retained PDF and EPUB anchors, escaped markup, synced edits, and saved copy-restricted positions without text")
     }
@@ -3787,6 +3824,20 @@ struct ReaderLibraryTests {
             preconditionFailure("The local scanned file requested a download")
         }
         precondition(recognized.matches.count == 1 && recognized.matches.first?.target.ocrPages?.first?.pageID == pageIDs[0])
+        _ = try await library.savePDFRecognitionPage(layouts[0]!.lines, pageID: pageIDs[0], fingerprint: oldRevision.file.fingerprint,
+                                                     for: book.generation)
+        let scanAnswer = ReaderAIAnswer(formalMarkdown: "The scanned passage is cited here [[S1]].", question: "What is recorded?")!
+        let scanReview = ReaderAICitationReview(document: scanAnswer.document, passage: singlePassage)
+        let scanDraft = ReaderAINoteDraft(answer: scanAnswer, source: singleDraft.source, review: scanReview)
+        let scanID = UUID()
+        let scanNote = try await library.savePersonalNote(noteID: scanID, revisionID: scanID, baseID: nil,
+                                                          title: "AI Scan Source", source: scanAnswer.source,
+                                                          aiAnswer: scanDraft.block(operation: scanID, noteBytes: 0..<scanAnswer.source.count))
+        let scanSearch = try await library.findNoteSourceInCurrentEdition(.answer(.init(operation: scanID, number: 1)),
+                                                                           in: scanNote) { _ in
+            preconditionFailure("The local scanned citation requested a download")
+        }
+        precondition(scanSearch.matches.map(\.target) == recognized.matches.map(\.target))
 
         func verify(_ reference: ReaderSourceCitation, in replica: ReaderLibrary) async throws {
             let edition = try await replica.citedBookEdition(for: reference)

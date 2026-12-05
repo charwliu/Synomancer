@@ -98,7 +98,28 @@ struct ReaderNoteExcerpt: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
-struct ReaderNoteExcerptSearch: Identifiable, Sendable {
+struct ReaderNoteSourceSearch: Identifiable, Sendable {
+    enum Reference: Equatable, Sendable {
+        case excerpt(UUID)
+        case answer(ReaderAINoteSourceBinding.Key)
+    }
+
+    struct Query: Sendable {
+        let quote: String
+        let target: ReaderAICitationTarget
+    }
+
+    enum Failure: LocalizedError {
+        case originalTextUnavailable, textDoesNotMatch
+
+        var errorDescription: String? {
+            switch self {
+            case .originalTextUnavailable: String(localized: "The complete cited passage is unavailable.")
+            case .textDoesNotMatch: String(localized: "The text does not match the complete original passage.")
+            }
+        }
+    }
+
     struct Match: Identifiable, Sendable {
         let id = UUID()
         let target: ReaderAICitationTarget
@@ -109,7 +130,7 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
     let partition: UUID
     let noteID: UUID
     let revisionID: UUID
-    let excerptID: UUID
+    let reference: Reference
     let edition: ReaderCitedBookEdition
     let matches: [Match]
     let hasMore: Bool
@@ -117,7 +138,71 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
     static let maximumMatches = 80
 
     @concurrent
-    static func find(_ excerpt: ReaderNoteExcerptDraft, in edition: ReaderCitedBookEdition, at file: URL,
+    static func originalText(for target: ReaderAICitationTarget, in edition: ReaderCitedBookEdition, at file: URL,
+                             recognized: [String: [ReaderPDFRecognizedLine]]) async throws -> String? {
+        try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
+        if edition.book.format == .pdf {
+            guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
+            guard !document.isEncrypted, !document.isLocked, document.allowsCopying
+            else { throw ReaderAINoteCitationError.protectedPDF }
+            let pageIDs: [String]
+            if case .pdf(let revision) = edition.content { pageIDs = revision.pages }
+            else { pageIDs = ReaderPDFAnchor.originalPages(count: document.pageCount) }
+            if let selection = ReaderAIPDFCitation.resolve(target, in: document, fingerprint: edition.file.fingerprint,
+                                                          pageIDs: pageIDs) {
+                return ReaderPDFTranslation.text(for: selection)
+            }
+            return originalOCRText(for: target, document: document, fingerprint: edition.file.fingerprint,
+                                   pageIDs: pageIDs, recognized: recognized)
+        }
+        let format: ReaderFormat = edition.revisionID == nil ? edition.book.format : .epub
+        let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
+        guard let location = target.reflowLocation else { return nil }
+        for (index, item) in package.spine.enumerated() {
+            try Task.checkCancellation()
+            guard location.spineID == nil || item.resource.id == location.spineID,
+                  location.resource == item.resource.reference?.path
+                    || location.resource == package.contentResource(for: item)?.reference?.path else { continue }
+            let chapter = try package.chapter(at: index)
+            if let range = target.reflowRange(in: chapter, revision: edition.file.fingerprint,
+                                              requiringExactAnchor: true, spineID: item.resource.id) {
+                return (chapter.text.string as NSString).substring(with: NSRange(range))
+            }
+        }
+        return nil
+    }
+
+    private static func originalOCRText(for target: ReaderAICitationTarget, document: PDFDocument, fingerprint: String,
+                                        pageIDs: [String], recognized: [String: [ReaderPDFRecognizedLine]]) -> String? {
+        guard let matches = ReaderAIPDFCitation.resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
+              let first = matches.first, let last = matches.last, let firstRegion = first.regions.first,
+              let lastRegion = last.regions.last else { return nil }
+        let firstIndex = document.index(for: first.page)
+        let lastIndex = document.index(for: last.page)
+        let pages = Dictionary(uniqueKeysWithValues: (firstIndex...lastIndex).compactMap { index -> (Int, ReaderPDFOCRSelection.Page)? in
+            guard let page = document.page(at: index), let lines = recognized[pageIDs[index]] else { return nil }
+            return (index, ReaderPDFOCRSelection.Page(rotation: page.rotation, bounds: page.bounds(for: .cropBox),
+                                                       lines: lines, complete: true))
+        })
+        func endpoint(_ region: CGRect, index: Int, upper: Bool) -> ReaderPDFOCRSelection.Endpoint? {
+            let candidates = pages[index]?.lines.filter { $0.bounds.insetBy(dx: -0.01, dy: -0.01).contains(region) } ?? []
+            guard candidates.count == 1, let line = candidates.first else { return nil }
+            if line.bounds == region {
+                return .init(page: index, line: line.id, offset: upper ? line.text.utf16.count : 0)
+            }
+            let ranges = line.glyphs?.filter { region.insetBy(dx: -0.01, dy: -0.01).contains($0.bounds) }.map(\.range) ?? []
+            let offset = upper ? ranges.map(\.upperBound).max() : ranges.map(\.lowerBound).min()
+            return offset.map { .init(page: index, line: line.id, offset: $0) }
+        }
+        guard let start = endpoint(firstRegion, index: firstIndex, upper: false),
+              let end = endpoint(lastRegion, index: lastIndex, upper: true),
+              let selection = ReaderPDFOCRSelection(from: start, to: end, pages: pages), target.matches(selection.text)
+        else { return nil }
+        return selection.text
+    }
+
+    @concurrent
+    static func find(_ excerpt: Query, in edition: ReaderCitedBookEdition, at file: URL,
                      recognized: [String: [ReaderPDFRecognizedLine]]) async throws -> [Match] {
         try await ReaderLibrary.verifyCitedBookFile(file, identity: edition.file)
         try Task.checkCancellation()
@@ -125,7 +210,7 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
         return try reflowMatches(excerpt, in: edition, at: file)
     }
 
-    private static func pdfMatches(_ excerpt: ReaderNoteExcerptDraft, in edition: ReaderCitedBookEdition,
+    private static func pdfMatches(_ excerpt: Query, in edition: ReaderCitedBookEdition,
                                    at file: URL, recognized: [String: [ReaderPDFRecognizedLine]]) throws -> [Match] {
         guard let document = PDFDocument(url: file) else { throw ReaderAINoteCitationError.invalidFile }
         guard !document.isLocked else { throw ReaderAINoteCitationError.protectedPDF }
@@ -178,7 +263,7 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
     }
 
     private static func ocrMatches(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage, at index: Int, query: String,
-                                   excerpt: ReaderNoteExcerptDraft, document: PDFDocument, fingerprint: String,
+                                   excerpt: Query, document: PDFDocument, fingerprint: String,
                                    pageIDs: [String]) -> [Match] {
         let geometry = ReaderPDFOCRSelection.Page(rotation: page.rotation, bounds: page.bounds(for: .cropBox),
                                                   lines: lines, complete: true)
@@ -210,7 +295,7 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
         return matches
     }
 
-    private static func reflowMatches(_ excerpt: ReaderNoteExcerptDraft, in edition: ReaderCitedBookEdition,
+    private static func reflowMatches(_ excerpt: Query, in edition: ReaderCitedBookEdition,
                                       at file: URL) throws -> [Match] {
         let format: ReaderFormat = edition.revisionID == nil ? edition.book.format : .epub
         let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
@@ -239,7 +324,7 @@ struct ReaderNoteExcerptSearch: Identifiable, Sendable {
         return matches
     }
 
-    private static func exactHits(_ text: String, query: String, excerpt: ReaderNoteExcerptDraft,
+    private static func exactHits(_ text: String, query: String, excerpt: Query,
                                   unit: Int) -> [ReaderSearchHit] {
         ReaderSearchText.hits(in: text, normalizedQuery: query, unit: unit, passage: 0, limit: maximumMatches + 1) {
             excerpt.target.matches($0.match)

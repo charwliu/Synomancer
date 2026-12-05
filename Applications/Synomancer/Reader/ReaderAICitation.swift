@@ -300,6 +300,19 @@ struct ReaderAICitationReview: Codable, Equatable, Sendable {
             }
     }
 
+    static func completeQuote(for reference: ReaderAINoteReference, in markdown: String) -> String? {
+        let document = ReaderMarkdownDocument(markdown)
+        let text = document.text as NSString
+        for block in document.blocks {
+            for marker in proseMarkers(in: block, document: document) {
+                guard text.substring(with: marker.range) == Self.marker(for: reference.number) else { continue }
+                let prefix = text.substring(with: NSRange(block.range.lowerBound..<marker.range.location))
+                if let quoted = quote(in: prefix), reference.target.matches(quoted) { return quoted }
+            }
+        }
+        return nil
+    }
+
     private static func quote(in prefix: String) -> String? {
         let text = prefix as NSString
         guard let match = precedingQuote.firstMatch(in: prefix, range: NSRange(location: 0, length: text.length)) else { return nil }

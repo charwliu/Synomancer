@@ -1,7 +1,7 @@
 import SwiftUI
 
-struct ReaderNoteExcerptSearchView: View {
-    let search: ReaderNoteExcerptSearch
+struct ReaderNoteSourceSearchView: View {
+    let search: ReaderNoteSourceSearch
     let confirm: (UUID) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -79,5 +79,44 @@ struct ReaderNoteExcerptSearchView: View {
                 failure = error.localizedDescription
             }
         }
+    }
+}
+
+struct ReaderNoteSourceTextView: View {
+    let target: ReaderAICitationTarget
+    let submit: (String) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+
+    private var matches: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && target.matches(text)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Enter Original Passage").font(.headline)
+            Text("The original passage could not be recovered. Enter the complete cited text to verify it before searching.")
+                .foregroundStyle(.secondary)
+            TextEditor(text: $text)
+                .font(.body)
+                .accessibilityLabel("Original Passage")
+                .accessibilityIdentifier("OriginalCitationPassage")
+            if !text.isEmpty, !matches {
+                Text("The text does not match the complete original passage.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Find in Current Edition") { submit(text) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!matches)
+            }
+        }
+        .padding(20)
+        #if os(macOS)
+        .frame(minWidth: 380, idealWidth: 540, minHeight: 250, idealHeight: 330)
+        #endif
     }
 }

@@ -36,6 +36,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     let sourceDigest: Data
     let blocks: [Block]
     let aiAnswerBlocks: [ReaderAINoteAnswerBlock]?
+    let aiSourceBindings: [ReaderAINoteSourceBinding]?
     let excerpts: [ReaderNoteExcerpt]?
     let wikiLinkBindings: [ReaderNoteLinkBinding]?
     let embedBindings: [ReaderNoteEmbedBinding]?
@@ -52,7 +53,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
          restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
-         updatingExcerpt: ReaderNoteExcerpt? = nil) throws {
+         updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -108,6 +109,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         } ?? []
         if let aiAnswer { preserved.append(aiAnswer) }
         aiAnswerBlocks = preserved.isEmpty ? nil : preserved
+        var sources = ReaderAINoteSourceBinding.preserving(parents.first?.aiSourceBindings, in: preserved)
+        if let bindingAISource {
+            sources.removeAll { $0.key == bindingAISource.key }
+            sources.append(bindingAISource)
+        }
+        aiSourceBindings = sources.isEmpty ? nil : sources
         var kept: [ReaderNoteExcerpt] = parents.first.map { previous in
             let excerpts = previous.excerpts ?? []
             if aiAnswer != nil || excerpt != nil, source.starts(with: previous.source) { return excerpts }
@@ -144,6 +151,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         let embeds = ReaderNoteEmbedBinding.preservingAppend(from: base, in: source)
         embedBindings = embeds.isEmpty ? nil : embeds
         aiAnswerBlocks = answers
+        aiSourceBindings = base.aiSourceBindings
         // The same merge ID can also be computed by a client using first-page OCR anchors.
         excerpts = base.excerpts?.map(\.withoutOCRContinuation)
         appendHistory = .merge(base: base.id, operations: operations)
@@ -171,6 +179,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         sourceDigest = original.sourceDigest
         blocks = original.blocks
         aiAnswerBlocks = original.aiAnswerBlocks
+        aiSourceBindings = original.aiSourceBindings
         excerpts = original.excerpts
         wikiLinkBindings = original.wikiLinkBindings
         embedBindings = original.embedBindings
@@ -219,6 +228,19 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
                 throw ReaderFailure.invalidCloudData
             }
             end = answer.noteBytes.upperBound
+        }
+        if let aiSourceBindings {
+            guard Set(aiSourceBindings.map(\.key)).count == aiSourceBindings.count else { throw ReaderFailure.invalidCloudData }
+            for binding in aiSourceBindings {
+                guard let block = answers.first(where: { $0.operation == binding.key.operation }) else {
+                    throw ReaderFailure.invalidCloudData
+                }
+                let references = block.references.filter { $0.number == binding.key.number }
+                guard let reference = references.first, binding.validates(reference: reference),
+                      references.allSatisfy({ $0.citation == reference.citation }) else {
+                    throw ReaderFailure.invalidCloudData
+                }
+            }
         }
         if let excerpts {
             guard excerpts.count <= Self.maximumBlocks, Set(excerpts.map(\.id)).count == excerpts.count else {
@@ -285,6 +307,15 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         if self == other { return true }
         let encoder = JSONEncoder()
         return try ReaderCloudMerge.coalescingNoteRevisions(encoder.encode(self), encoder.encode(other)) != nil
+    }
+
+    func aiReference(_ key: ReaderAINoteSourceBinding.Key) -> ReaderAINoteReference? {
+        aiAnswerBlocks?.first(where: { $0.operation == key.operation })?.references.first { $0.number == key.number }
+    }
+
+    func aiCitation(_ key: ReaderAINoteSourceBinding.Key, original: Bool = false) -> ReaderSourceCitation? {
+        if !original, let binding = aiSourceBindings?.first(where: { $0.key == key }) { return binding.replacement }
+        return aiReference(key)?.citation
     }
 
     func linkBinding(at range: Range<Int>, in draft: Data) -> ReaderNoteLinkBinding? {

@@ -1075,13 +1075,13 @@ fileprivate final class ReaderNoteEditing {
         }
     }
 
-    func confirmExcerptSource(_ match: UUID, in search: ReaderNoteExcerptSearch) async throws {
+    func confirmNoteSource(_ match: UUID, in search: ReaderNoteSourceSearch) async throws {
         let current = try await savedVersionForAI()
         guard current.id == search.revisionID, current.noteID == search.noteID else {
             throw ReaderNoteError.versionsChanged
         }
         _ = try await replaceCompletedLink(expecting: current.markdown, from: current) { library in
-            try await library.confirmExcerptSource(match, in: search)
+            try await library.confirmNoteSource(match, in: search)
         }
     }
 
@@ -1230,14 +1230,26 @@ private struct ReaderNoteEditor: View {
     @Binding var showsLinks: Bool
     @Environment(\.undoManager) private var undoManager
     @State private var noteUndoManager = UndoManager()
-    @Environment(\.openReaderAINoteCitation) private var openCitation
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @Environment(\.openReaderNotePassage) private var openNotePassage
     @State private var exportError: String?
     @State private var citationError: String?
-    @State private var searchingExcerpt: UUID?
-    @State private var excerptSearch: ReaderNoteExcerptSearch?
-    @State private var excerptSearchError: String?
+    @State private var searchingSource: SourceSearchRequest?
+    @State private var sourceSearch: ReaderNoteSourceSearch?
+    @State private var sourceSearchError: String?
+    @State private var sourceTextPrompt: SourceTextPrompt?
+    @State private var pendingSourceSearch: SourceSearchRequest?
+
+    private struct SourceSearchRequest: Equatable {
+        let reference: ReaderNoteSourceSearch.Reference
+        var text: String? = nil
+    }
+
+    private struct SourceTextPrompt: Identifiable {
+        let id = UUID()
+        let reference: ReaderNoteSourceSearch.Reference
+        let target: ReaderAICitationTarget
+    }
     let editing: ReaderNoteEditing
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
@@ -1395,20 +1407,31 @@ private struct ReaderNoteEditor: View {
         } message: {
             Text(citationError ?? "")
         }
-        .task(id: searchingExcerpt) {
-            if let searchingExcerpt { await findExcerptInCurrentEdition(searchingExcerpt) }
+        .task(id: searchingSource) {
+            if let searchingSource { await findSourceInCurrentEdition(searchingSource) }
         }
-        .sheet(item: $excerptSearch) { search in
-            ReaderNoteExcerptSearchView(search: search) { match in
-                try await editing.confirmExcerptSource(match, in: search)
+        .sheet(item: $sourceSearch) { search in
+            ReaderNoteSourceSearchView(search: search) { match in
+                try await editing.confirmNoteSource(match, in: search)
+            }
+        }
+        .sheet(item: $sourceTextPrompt, onDismiss: {
+            if let pendingSourceSearch {
+                searchingSource = pendingSourceSearch
+                self.pendingSourceSearch = nil
+            }
+        }) { prompt in
+            ReaderNoteSourceTextView(target: prompt.target) { text in
+                pendingSourceSearch = .init(reference: prompt.reference, text: text)
+                sourceTextPrompt = nil
             }
         }
         .alert("Could Not Search Current Edition", isPresented: Binding(
-            get: { excerptSearchError != nil }, set: { if !$0 { excerptSearchError = nil } }
+            get: { sourceSearchError != nil }, set: { if !$0 { sourceSearchError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(excerptSearchError ?? "")
+            Text(sourceSearchError ?? "")
         }
         .inspector(isPresented: Binding(get: { showsAI || showsLinks }, set: { presented in
             if !presented {
@@ -1633,6 +1656,7 @@ private struct ReaderNoteEditor: View {
         if !excerpts.isEmpty {
             DisclosureGroup("Book Excerpts") {
                 ForEach(excerpts) { excerpt in
+                    let reference = ReaderNoteSourceSearch.Reference.excerpt(excerpt.id)
                     HStack {
                         Button { openExcerpt(excerpt.id) } label: {
                             let label = excerpt.replacement?.target.label ?? excerpt.draft.target.label
@@ -1641,10 +1665,12 @@ private struct ReaderNoteEditor: View {
                         .disabled(openSourceCitation == nil)
                         .buttonStyle(.borderless)
                         Spacer(minLength: 8)
-                        if searchingExcerpt == excerpt.id { ProgressView().controlSize(.small) }
+                        if searchingSource?.reference == reference { ProgressView().controlSize(.small) }
                         Menu {
-                            Button("Find in Current Edition", systemImage: "magnifyingglass") { searchingExcerpt = excerpt.id }
-                                .disabled(searchingExcerpt != nil)
+                            Button("Find in Current Edition", systemImage: "magnifyingglass") {
+                                searchingSource = .init(reference: reference)
+                            }
+                            .disabled(searchingSource != nil)
                             if excerpt.replacement != nil {
                                 Button("Open Original Source", systemImage: "book") { openExcerpt(excerpt.id, original: true) }
                                     .disabled(openSourceCitation == nil)
@@ -1672,22 +1698,28 @@ private struct ReaderNoteEditor: View {
         }
     }
 
-    private func findExcerptInCurrentEdition(_ id: UUID) async {
+    private func findSourceInCurrentEdition(_ request: SourceSearchRequest) async {
         let controller = ReaderCloudController.shared
         let library = editing.library
         let account = controller.libraryRevision
         do {
             let revision = try await editing.savedVersionForAI()
-            let result = try await library.findExcerptInCurrentEdition(id, in: revision) { requested in
+            let result = try await library.findNoteSourceInCurrentEdition(request.reference, in: revision,
+                                                                          suppliedText: request.text) { requested in
                 try await controller.download(requested, library: library, account: account)
             }
             try Task.checkCancellation()
             guard account == controller.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-            excerptSearch = result
+            sourceSearch = result
+        } catch ReaderNoteSourceSearch.Failure.originalTextUnavailable {
+            if !Task.isCancelled, account == controller.libraryRevision, case .answer(let key) = request.reference,
+               let reference = editing.base.aiReference(key) {
+                sourceTextPrompt = .init(reference: request.reference, target: reference.target)
+            }
         } catch {
-            if !Task.isCancelled { excerptSearchError = error.localizedDescription }
+            if !Task.isCancelled { sourceSearchError = error.localizedDescription }
         }
-        if !Task.isCancelled { searchingExcerpt = nil }
+        if !Task.isCancelled { searchingSource = nil }
     }
 
     @ViewBuilder
@@ -1698,21 +1730,45 @@ private struct ReaderNoteEditor: View {
                 ForEach(blocks) { block in
                     Label("AI Answer", systemImage: "sparkles")
                     ForEach(uniqueSources(in: block)) { reference in
-                        Button {
-                            Task {
-                                do { try await openCitation?(reference) }
-                                catch { citationError = error.localizedDescription }
+                        let key = ReaderAINoteSourceBinding.Key(operation: block.operation, number: reference.number)
+                        let citation = editing.base.aiCitation(key) ?? reference.citation
+                        HStack {
+                            Button { openAnswerCitation(citation) } label: {
+                                Label("S\(reference.number) · \(citation.target.label)", systemImage: "text.quote")
                             }
-                        } label: {
-                            Label("S\(reference.number) · \(reference.target.label)", systemImage: "text.quote")
+                            .disabled(openSourceCitation == nil)
+                            .buttonStyle(.borderless)
+                            if reference.source.bookScope != nil {
+                                Spacer(minLength: 8)
+                                if searchingSource?.reference == .answer(key) { ProgressView().controlSize(.small) }
+                                Menu {
+                                    Button("Find in Current Edition", systemImage: "magnifyingglass") {
+                                        searchingSource = .init(reference: .answer(key))
+                                    }
+                                    .disabled(searchingSource != nil)
+                                    if citation != reference.citation {
+                                        Button("Open Original Source", systemImage: "book") { openAnswerCitation(reference.citation) }
+                                            .disabled(openSourceCitation == nil)
+                                    }
+                                } label: {
+                                    Label("AI Answer Source Actions", systemImage: "ellipsis.circle").labelStyle(.iconOnly)
+                                }
+                                .accessibilityIdentifier("AIAnswerSourceActions")
+                                .menuIndicator(.hidden)
+                            }
                         }
-                        .disabled(openCitation == nil)
-                        .buttonStyle(.borderless)
                     }
                 }
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
+        }
+    }
+
+    private func openAnswerCitation(_ citation: ReaderSourceCitation) {
+        Task {
+            do { try await openSourceCitation?(citation) }
+            catch { citationError = error.localizedDescription }
         }
     }
 

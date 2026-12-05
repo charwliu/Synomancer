@@ -342,7 +342,6 @@ struct ReaderLibraryView: View {
         .environment(\.readerAIAnswerNoteWriter, ReaderAIAnswerNoteWriter(account: cloud.libraryRevision, drafts: noteDrafts,
                                                                            open: openSavedNote))
         .environment(\.readerAINoteCitationRequest, noteCitationRequest)
-        .environment(\.openReaderAINoteCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openNoteCitation))
         .environment(\.openReaderSourceCitation, ReaderAsyncAction(owner: noteActionOwner, perform: openSourceCitation))
         .environment(\.saveReaderNoteExcerpt, ReaderAction(owner: noteActionOwner) { draft in
             excerptToSave = ReaderExcerptSaveRequest(draft: draft, account: cloud.libraryRevision)
@@ -1057,10 +1056,6 @@ struct ReaderLibraryView: View {
 
     private func open(_ book: ReaderBook) {
         readingTabs.open(book)
-    }
-
-    private func openNoteCitation(_ reference: ReaderAINoteReference) async throws {
-        try await openSourceCitation(reference.citation)
     }
 
     private func openSourceCitation(_ reference: ReaderSourceCitation) async throws {

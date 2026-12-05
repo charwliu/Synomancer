@@ -467,7 +467,7 @@ enum ReaderCloudMerge {
         var left = try dictionary(first)
         var right = try dictionary(second)
         var adjusted = false
-        for key in ["wikiLinkBindings", "embedBindings"] where left[key] != right[key] {
+        for key in ["wikiLinkBindings", "embedBindings", "aiSourceBindings"] where left[key] != right[key] {
             guard left[key] == nil || right[key] == nil,
                   (left["appendHistory"] as? NSDictionary)?["merge"] != nil,
                   (right["appendHistory"] as? NSDictionary)?["merge"] != nil else { return nil }
