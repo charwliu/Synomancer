@@ -228,6 +228,38 @@
     "%lld books will be removed from your library. You can find unsent notes in Recovered Notes." : {
 
     },
+    "%lld pages left in chapter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章还剩 %lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章還剩 %lld 頁"
+          }
+        }
+      }
+    },
+    "%lld left" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "还剩 %lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "還剩 %lld 頁"
+          }
+        }
+      }
+    },
     "%lld 个文件 · %@" : {
       "localizations" : {
         "en" : {
@@ -1753,6 +1785,54 @@
     },
     "Go" : {
 
+    },
+    "Go back to page %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "后退到第 %lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "後退至第 %lld 頁"
+          }
+        }
+      }
+    },
+    "Go forward to page %lld" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前进到第 %lld 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "前進至第 %lld 頁"
+          }
+        }
+      }
+    },
+    "1 page left in chapter" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章还剩 1 页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "本章還剩 1 頁"
+          }
+        }
+      }
     },
     "Go Back" : {
 

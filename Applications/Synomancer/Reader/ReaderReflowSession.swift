@@ -36,6 +36,7 @@ protocol ReaderReflowSession: AnyObject {
     var pages: [ReaderReflowOutlineItem] { get }
     var progress: ReaderReflowProgress? { get }
     var ebookPosition: ReaderEbookPosition? { get }
+    var ebookFooter: ReaderEbookFooterPosition? { get }
     var fixed: Bool { get }
     var supportsFixedSpreads: Bool { get }
     var ready: Bool { get }

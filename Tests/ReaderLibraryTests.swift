@@ -8182,6 +8182,14 @@ struct ReaderLibraryTests {
         precondition(ReaderEbookPosition.webSection(at: 0.15, starts: starts) == 2)
         precondition(ReaderEbookPosition.webSection(at: 0.5, starts: starts) == 4)
         precondition(ReaderEbookPosition.webSection(at: 1, starts: starts) == 4)
+        let pageSlots = ReaderEbookPosition.ChapterPages(length: 25, pageEnds: [17, 25],
+            pageLeaves: [0..<2, 2..<3], secondLeafStarts: [9, nil], tables: [], titles: [])
+        precondition(pageSlots.leafCount == 3 && pageSlots.leafIndex(at: 8) == 0)
+        precondition(pageSlots.leafIndex(at: 9) == 1 && pageSlots.leafIndex(at: 24) == 2)
+        precondition(ReaderEbookPosition.remainingPages(after: 4, count: 12, starts: []) == nil)
+        precondition(ReaderEbookPosition.remainingPages(after: 4, count: 12, starts: [3, 5, 8]) == 0)
+        precondition(ReaderEbookPosition.remainingPages(after: 5, count: 12, starts: [3, 5, 8]) == 2)
+        precondition(ReaderEbookPosition.remainingPages(after: 8, count: 12, starts: [3, 5, 8]) == 4)
         print("Ebook progress mapped linear source ranges, Unicode boundaries, physical pages and web section fractions")
     }
 

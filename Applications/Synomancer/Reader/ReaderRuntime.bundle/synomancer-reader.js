@@ -653,8 +653,25 @@ function queueNavigation(navigate) {
 
 const navigationTarget = ({ selector, pagePoint }) => pagePoint ? { selector, pagePoint } : selector
 
+let historyReport = 0
 function announceHistory() {
-    post('history', { canGoBack: reader.history.canGoBack, canGoForward: reader.history.canGoForward })
+    const report = ++historyReport
+    const { history } = reader
+    const flags = { canGoBack: history.canGoBack, canGoForward: history.canGoForward }
+    const page = async entry => {
+        if (entry == null) return
+        const target = await reader.resolveNavigation(entry)
+        if (!Number.isInteger(target?.index)) return
+        if (reader.isFixedLayout) return target.index + 1
+        const label = reader.getProgressOf(target.index).pageItem?.label?.trim()
+        if (label && /^\d+$/.test(label)) return Number(label)
+    }
+    post('history', flags)
+    if (flags.canGoBack || flags.canGoForward) {
+        void Promise.all([page(history.previous), page(history.following)]).then(([previousPositionPage, nextPositionPage]) => {
+            if (report === historyReport) post('history', { ...flags, previousPositionPage, nextPositionPage })
+        }).catch(() => {})
+    }
 }
 
 function installReadingTap(target, doc) {
@@ -982,6 +999,7 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
             restored,
             progressStarts: reader.getSectionFractions().map(value => value - Number.EPSILON),
             progressTitles: book.sections.map((_, index) => reader.getProgressOf(index).tocItem?.label ?? null),
+            progressChapterIDs: book.sections.map((_, index) => reader.getProgressOf(index).tocItem?.id ?? null),
             progressPrintPages: book.sections.map((_, index) => reader.getProgressOf(index).pageItem?.label ?? null),
             fixedPositionGroups: reader.isFixedLayout ? reader.renderer.getPositionGroups() : undefined,
             searchUnits: book.sections.length })

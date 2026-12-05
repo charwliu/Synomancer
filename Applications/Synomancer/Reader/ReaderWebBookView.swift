@@ -127,8 +127,9 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var readingContent: some View {
+        let isPaginated = appearance.flow == .paginated || session.fixed
         let hasProgressBar = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
-            && !editingNote && !showingAppearance && (appearance.flow == .paginated || session.fixed)
+            && !editingNote && !showingAppearance && isPaginated
         let position = hasProgressBar ? session.ebookPosition : nil
         return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance,
@@ -161,11 +162,20 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                     .padding(.bottom, ReaderEbookProgressBar.bottomPadding)
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if isPaginated && session.error == nil {
+                ReaderEbookPageFooter(position: session.ebookFooter,
+                                      canGoBack: isTabActive && session.canGoBack,
+                                      canGoForward: isTabActive && session.canGoForward,
+                                      goBack: { session.navigate("back") },
+                                      goForward: { session.navigate("forward") })
+            }
+        }
         #if os(macOS)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { readingHeight = $0 }
         .onContinuousHover { phase in
             switch phase {
-            case .active(let point): hoveringProgressEdge = point.y >= readingHeight - 58
+            case .active(let point): hoveringProgressEdge = point.y >= readingHeight - 92
             case .ended: hoveringProgressEdge = false
             }
         }
@@ -681,6 +691,8 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         let restored: Bool?
         let canGoBack: Bool?
         let canGoForward: Bool?
+        let previousPositionPage: Int?
+        let nextPositionPage: Int?
         let fixed: Bool?
         let horizontalOverflow: Bool?
         let message: String?
@@ -695,6 +707,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         let progressStarts: [Double?]?
         let progressTitles: [String?]?
         let progressPrintPages: [String?]?
+        let progressChapterIDs: [Int?]?
         let fixedPositionGroups: [[Int]]?
     }
 
@@ -705,6 +718,9 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private var progressStarts: [Double?] = []
     private var progressTitles: [String?] = []
     private var progressPrintPages: [String?] = []
+    private var progressChapterIDs: [Int?] = []
+    private var previousPositionPage: Int?
+    private var nextPositionPage: Int?
     private var fixedPositionGroups: [[Int]] = []
     private(set) var canGoBack = false
     private(set) var canGoForward = false
@@ -835,11 +851,35 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         progressStarts = []
         progressTitles = []
         progressPrintPages = []
+        progressChapterIDs = []
+        previousPositionPage = nil
+        nextPositionPage = nil
         fixedPositionGroups = []
         updateLocation = nil
         didRestorePosition = nil
         openExternal = nil
         initialPosition = nil
+    }
+
+    var ebookFooter: ReaderEbookFooterPosition? {
+        guard let position = ebookPosition else { return nil }
+        var footer = ReaderEbookFooterPosition(placeholder: position.description,
+                                              previousPage: previousPositionPage, nextPage: nextPositionPage)
+        if case .pages(let range, let count) = position.label {
+            let pages = Array(range)
+            let ordered = progress?.rightToLeft == true ? Array(pages.reversed()) : pages
+            footer.pages = ordered.enumerated().map { ordinal, page in
+                let center = (CGFloat(ordinal) + 0.5) / CGFloat(ordered.count)
+                return .init(number: page + 1, center: center)
+            }
+            footer.count = count
+            let end = range.upperBound
+            if progressChapterIDs.indices.contains(end), let chapter = progressChapterIDs[end] {
+                let next = progressChapterIDs.indices.dropFirst(end + 1).first { progressChapterIDs[$0] != chapter }
+                footer.pagesRemaining = (next ?? count) - end - 1
+            }
+        }
+        return footer
     }
 
     var ebookPosition: ReaderEbookPosition? {
@@ -1229,6 +1269,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             progressStarts = event.progressStarts ?? []
             progressTitles = event.progressTitles ?? []
             progressPrintPages = event.progressPrintPages ?? []
+            progressChapterIDs = event.progressChapterIDs ?? []
             fixedPositionGroups = event.fixedPositionGroups ?? []
             fixed = event.fixed ?? false
             ready = true
@@ -1250,6 +1291,8 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         case "history":
             canGoBack = event.canGoBack ?? false
             canGoForward = event.canGoForward ?? false
+            previousPositionPage = event.previousPositionPage
+            nextPositionPage = event.nextPositionPage
         case "reading-tap":
             toggleReadingControls?()
         case "page-arrow":

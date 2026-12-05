@@ -306,6 +306,26 @@ final class ReaderEPUBLayout {
         return min(index, pages.count - 1)
     }
 
+    func positionPageCenters(onPage index: Int) -> [CGFloat] {
+        positionLeaves(onPage: index).map(\.center)
+    }
+
+    private func positionLeaves(onPage index: Int) -> [(center: CGFloat, firstLine: Int?)] {
+        let page = pages[index]
+        let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
+        guard bounds.count == 2, page.table == nil, page.fixedDrawing == nil, page.image == nil,
+              page.spanningImages.isEmpty, page.continuedCaption == nil else { return [(0.5, nil)] }
+        let leaves: [(center: CGFloat, firstLine: Int?)] = bounds.compactMap { slot in
+            let first = page.columns.lazy.flatMap(\.lines).filter {
+                slot.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
+            }.map(\.layoutRange.lowerBound).min()
+            let image = page.floatingImages.contains { slot.intersects($0.rect) }
+            guard first != nil || image else { return nil }
+            return (slot.midX / page.size.width, first)
+        }
+        return leaves.isEmpty ? [(0.5, nil)] : leaves
+    }
+
     func progressPages(titles: [ReaderEbookPosition.ChapterTitle] = []) -> ReaderEbookPosition.ChapterPages {
         func sourceBoundary(_ part: Int) -> Int {
             Self.lowerBound(chapter.text.length + 1) {
@@ -317,8 +337,17 @@ final class ReaderEPUBLayout {
             let ranges = fragment.readingRanges.map { sourceBoundary($0.lowerBound)..<sourceBoundary($0.upperBound) }
             return .init(page: index, source: fragment.source, visibleText: ranges)
         }
+        var next = 0
+        var leaves: [Range<Int>] = []
+        var secondStarts: [Int?] = []
+        for index in pages.indices {
+            let slots = positionLeaves(onPage: index)
+            leaves.append(next..<(next + slots.count))
+            secondStarts.append(slots.dropFirst().first?.firstLine.map(sourceBoundary))
+            next += slots.count
+        }
         return .init(length: chapter.text.length, pageEnds: pages.map { sourceBoundary($0.layoutRange.upperBound) },
-                     tables: tables, titles: titles)
+                     pageLeaves: leaves, secondLeafStarts: secondStarts, tables: tables, titles: titles)
     }
 
     func startSelector(onPage index: Int) -> String? {

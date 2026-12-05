@@ -175,6 +175,8 @@ class History extends EventTarget {
         this.#index = index
         this.dispatchEvent(new Event('index-change'))
     }
+    get previous() { return this.#arr[this.#index - 1] }
+    get following() { return this.#arr[this.#index + 1] }
     get canGoBack() {
         return this.#index > 0
     }

@@ -53,9 +53,19 @@ struct ReaderEbookPosition: Equatable {
 
         let length: Int
         let pageEnds: [Int]
+        let pageLeaves: [Range<Int>]
+        let secondLeafStarts: [Int?]
         let tables: [Table]
         let titles: [ChapterTitle]
         var count: Int { pageEnds.count }
+        var leafCount: Int { pageLeaves.last?.upperBound ?? 0 }
+
+        func leafIndex(at offset: Int) -> Int? {
+            guard let page = pageIndex(at: offset), pageLeaves.indices.contains(page) else { return nil }
+            let first = pageLeaves[page].lowerBound
+            if let threshold = secondLeafStarts[page], offset >= threshold { return first + 1 }
+            return first
+        }
 
         func pageIndex(at offset: Int) -> Int? {
             guard !pageEnds.isEmpty else { return nil }
@@ -115,6 +125,18 @@ struct ReaderEbookPosition: Equatable {
         let fraction = pages.upperBound + 1 == count && count > 1 ? 1
             : Double(pages.lowerBound) / Double(max(1, count - 1))
         return .init(fraction: fraction, label: .pages(pages, count: count))
+    }
+
+    static func remainingPages(after page: Int, count: Int, starts: [Int]) -> Int? {
+        guard let first = starts.first, first <= page else { return nil }
+        var lower = 0
+        var upper = starts.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if starts[middle] <= page { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return max(0, (lower < starts.count ? starts[lower] - 1 : count) - page)
     }
 
     static func webSection(at fraction: Double, starts: [Double?]) -> Int? {
