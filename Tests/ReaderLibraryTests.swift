@@ -127,6 +127,7 @@ struct ReaderLibraryTests {
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
         try await checkPersonalNotes(in: temporary)
         try await checkStableNoteLinks(in: temporary)
+        try await checkWikiLinkCompletion(in: temporary)
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
@@ -3918,6 +3919,68 @@ struct ReaderLibraryTests {
             preconditionFailure("A citation reopened a deleted library book")
         } catch ReaderAINoteCitationError.sourceUnavailable {}
         print("Historical PDF citations reopened a deleted page in the original revision and verified its file identity")
+    }
+
+    private static func checkWikiLinkCompletion(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Link Completion"))
+        let sailing = try await library.createNotebook("航海")
+        let dock = try await library.createNotebook("码头")
+        let createID = UUID()
+        let target = try await library.savePersonalNote(noteID: createID, revisionID: UUID(), baseID: nil, title: "港口",
+                                                         source: Data("---\r\naliases: [外港, \"North, Dock\"]\r\n---\r\n\r\n# 到港\r\n\r\n正文 🐚\r\n\r\n~~~\r\n样例代码\r\n~~~".utf8), notebookID: sailing.id)
+        _ = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "港口",
+                                               source: Data("---\naliases:\n  - 内港\n  - 'Dock A'\n---\n\n# 到港".utf8), notebookID: dock.id)
+        let secret = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "私密港口",
+                                                         source: Data("---\naliases: 秘密港\n---".utf8), privateNote: true)
+        let draft = "前文 [[外港#到 后文"
+        let caret = ("前文 [[外港#到" as NSString).length
+        let origin = try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: "航海记录",
+                                                         source: Data(draft.utf8))
+        let snapshot = try await library.personalNoteShelf()
+        func complete(_ query: String, source: ReaderNoteRevision = origin) -> [ReaderNoteLinkCompletion.Choice] {
+            let position = NSRange(location: query.utf16.count, length: 0)
+            return ReaderNoteLinkCompletion(in: query, selection: [position])?
+                .choices(origin: source, notes: snapshot.notes, notebooks: snapshot.notebooks) ?? []
+        }
+        precondition(target.linkAliases == ["外港", "North, Dock"])
+        precondition(complete("[[North, D").map(\.destination.noteID) == [target.noteID])
+        precondition(complete("[[内港").map(\.destination.notebook) == [dock.name])
+        precondition(Set(complete("[[港口").map(\.destination.notebook)) == [sailing.name, dock.name])
+        precondition(complete("[[秘密").isEmpty && complete("[[秘密", source: secret).map(\.destination.noteID) == [secret.noteID])
+        let blocks = complete("[[外港^正文")
+        precondition(blocks.count == 1 && blocks[0].reference.contains("^"))
+        precondition(complete("[[外港^样例代码").isEmpty)
+
+        for literal in [#"\[[外港"#, "![[外港", "`[[外港`", "$[[外港$", "~~~\n[[外港\n~~~"] {
+            let position = NSMaxRange((literal as NSString).range(of: "[[外港"))
+            precondition(ReaderNoteLinkCompletion(in: literal, selection: [NSRange(location: position, length: 0)]) == nil)
+        }
+        let currentLink = "[[旧目标]] 后面的内容"
+        let replacement = ReaderNoteLinkCompletion(in: currentLink, selection: [NSRange(location: 3, length: 0)])!
+        precondition((currentLink as NSString).substring(with: replacement.range) == "[[旧目标]]")
+        let completion = ReaderNoteLinkCompletion(in: draft, selection: [NSRange(location: caret, length: 0)])!
+        let heading = completion.choices(origin: origin, notes: snapshot.notes, notebooks: snapshot.notebooks).first!
+        precondition(heading.destination.noteID == target.noteID && heading.reference == "[[航海/港口#到港]]")
+        let proposed = (draft as NSString).replacingCharacters(in: completion.range, with: heading.reference)
+        precondition(proposed == "前文 [[航海/港口#到港]] 后文")
+        let inserted = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(proposed)).first!
+        let binding = ReaderNoteLinkBinding(source: inserted.sourceBytes(in: proposed)!, destination: heading.destination, revision: target)!
+        let result = try await library.confirmPersonalNoteLink(binding, noteID: origin.noteID, baseID: origin.id,
+                                                               targetRevision: target.id, replacementSource: Data(proposed.utf8))
+        precondition(result.markdown == proposed && result.wikiLinkBindings == [binding])
+        let aliases = ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument("[[外港]]"))[0].target
+        precondition(aliases.destinations(from: .init(id: origin.noteID, versions: [origin]), notes: snapshot.notes,
+                                         notebooks: snapshot.notebooks).map(\.noteID) == [target.noteID])
+
+        let undone = try await library.restorePersonalNoteLinkEdit(noteID: origin.noteID, baseID: result.id, snapshotID: origin.id)
+        precondition(undone.source == origin.source && undone.wikiLinkBindings == nil)
+        _ = try await library.savePersonalNote(noteID: target.noteID, revisionID: UUID(), baseID: target.id,
+                                               title: "改名港口", source: target.source)
+        let redone = try await library.restorePersonalNoteLinkEdit(noteID: origin.noteID, baseID: undone.id, snapshotID: result.id)
+        precondition(redone.markdown == proposed && redone.wikiLinkBindings == [binding])
+        let after = try await library.personalNoteShelf()
+        precondition(binding.destination(from: redone, notes: after.notes, notebooks: after.notebooks)?.title == "改名港口")
+        print("Wiki completion used titles, aliases, paths, headings and stable blocks, and restored the binding on redo after a rename")
     }
 
     private static func checkStableNoteLinks(in root: URL) async throws {

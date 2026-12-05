@@ -49,7 +49,8 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     init(id: UUID = UUID(), noteID: UUID, parents: [ReaderNoteRevision], title: String, source: Data,
          gitCommit: String? = nil, privateNote: Bool = false, aiAnswer: ReaderAINoteAnswerBlock? = nil,
          appendingTo appendedParent: ReaderNoteRevision? = nil, excerpt: ReaderNoteExcerpt? = nil,
-         confirming wikiLink: ReaderNoteLinkBinding? = nil) throws {
+         confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
+         restoringLinkBindingsFrom snapshot: Self? = nil) throws {
         guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
             throw ReaderNoteError.tooLarge
         }
@@ -78,9 +79,16 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
             if appendedParent != nil { return ReaderNoteLinkBinding.preservingAppend(from: $0, in: source) }
             return ReaderNoteLinkBinding.preserving($0.wikiLinkBindings ?? [], from: $0, in: source, editedBlocks: blockMap)
         } ?? []
+        if let snapshot {
+            guard snapshot.noteID == noteID, snapshot.source == source, snapshot.isPrivate == (self.privateNote == true) else {
+                throw ReaderNoteError.versionsChanged
+            }
+            bindings = snapshot.wikiLinkBindings ?? []
+        }
         if let wikiLink {
-            if let existing = bindings.first(where: { $0.noteBytes == wikiLink.noteBytes }) {
-                guard existing == wikiLink else { throw ReaderNoteError.versionsChanged }
+            if let existing = bindings.firstIndex(where: { $0.noteBytes == wikiLink.noteBytes }) {
+                guard replacingBinding || bindings[existing] == wikiLink else { throw ReaderNoteError.versionsChanged }
+                bindings[existing] = wikiLink
             } else {
                 bindings.append(wikiLink)
             }

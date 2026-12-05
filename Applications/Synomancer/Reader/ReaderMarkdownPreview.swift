@@ -34,6 +34,7 @@ struct ReaderMarkdownPreview: View {
     var proseEditing: ProseEditing? = nil
     var noteViewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
+    var focusChanged: ((Bool) -> Void)? = nil
 
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -89,7 +90,8 @@ struct ReaderMarkdownPreview: View {
                     return true
                 }, prose: proseEditing.map { editor in
                     ReaderMarkdownTextView.Prose(selection: editor.selection, undo: editor.undo,
-                                                 editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse)
+                                                 editingEnded: finishEditingProse, moveCaret: moveActiveProse, edit: commitProse,
+                                                 focusChanged: focusChanged)
                 }, tableFramesChanged: { frames in
                     if tableFrames != frames { tableFrames = frames }
                 }, mermaidImages: mermaidImages, codeColors: codeColors,
@@ -357,6 +359,7 @@ private struct ReaderMarkdownTextView {
         let editingEnded: () -> Void
         let moveCaret: (Int) -> Void
         let edit: (ReaderMarkdownDocument.ProseEdit) -> ReaderMarkdownDocument?
+        let focusChanged: ((Bool) -> Void)?
     }
 
     struct InputChange {
@@ -763,7 +766,12 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
             settings.reportSelection(selection)
         }
 
-        func textDidEndEditing(_ notification: Notification) { settings?.prose?.editingEnded() }
+        func textDidBeginEditing(_ notification: Notification) { settings?.prose?.focusChanged?(true) }
+
+        func textDidEndEditing(_ notification: Notification) {
+            settings?.prose?.focusChanged?(false)
+            settings?.prose?.editingEnded()
+        }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let view = notification.object as? TextView, !view.trackingMouseSelection else { return }
@@ -1099,9 +1107,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             settings.reportSelection(selection)
         }
 
-        func textViewDidBeginEditing(_ textView: UITextView) { selectionChanged(in: textView) }
+        func textViewDidBeginEditing(_ textView: UITextView) {
+            settings?.prose?.focusChanged?(true)
+            selectionChanged(in: textView)
+        }
 
-        func textViewDidEndEditing(_ textView: UITextView) { settings?.prose?.editingEnded() }
+        func textViewDidEndEditing(_ textView: UITextView) {
+            settings?.prose?.focusChanged?(false)
+            settings?.prose?.editingEnded()
+        }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
             (textView as? TextView)?.applyPressedWord()

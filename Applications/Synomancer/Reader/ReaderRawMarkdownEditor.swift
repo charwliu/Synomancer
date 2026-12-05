@@ -22,6 +22,7 @@ struct ReaderRawMarkdownEditor {
     var highlightsMarkdown = false
     var viewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
+    var focusChanged: ((Bool) -> Void)? = nil
 
     private var usesHighlighting: Bool { selection != nil || highlightsMarkdown }
 
@@ -118,6 +119,10 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
             guard let editor = notification.object as? NSTextView else { return }
             commit(editor)
         }
+
+        func textDidBeginEditing(_ notification: Notification) { parent.focusChanged?(true) }
+
+        func textDidEndEditing(_ notification: Notification) { parent.focusChanged?(false) }
 
         func commit(_ editor: NSTextView) {
             guard !applyingUpdate, !editor.hasMarkedText(),
@@ -260,6 +265,10 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ editor: UITextView) { commit(editor) }
+
+        func textViewDidBeginEditing(_ editor: UITextView) { parent.focusChanged?(true) }
+
+        func textViewDidEndEditing(_ editor: UITextView) { parent.focusChanged?(false) }
 
         func commit(_ editor: UITextView) {
             guard !applyingUpdate, editor.markedTextRange == nil,

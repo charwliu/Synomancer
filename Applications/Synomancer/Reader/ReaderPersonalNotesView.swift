@@ -723,7 +723,7 @@ struct ReaderPersonalNotesView: View {
     private func editor(for id: UUID) -> some View {
         if let editing = drafts.editors[id], let note = notes.first(where: { $0.id == id }) {
             ReaderNoteEditor(showsAI: $showsAI, editing: editing, versions: note.versions, searchFocus: searchFocus,
-                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) })
+                             openNoteLink: { openNoteLink($0, markdown: $1, from: id) }, linkNotes: notes, notebooks: notebooks)
             .id(id)
         } else {
             ContentUnavailableView("Select a Note", systemImage: "note.text")
@@ -935,6 +935,40 @@ fileprivate final class ReaderNoteEditing {
         return base
     }
 
+    func completeLink(_ binding: ReaderNoteLinkBinding, replacing expected: String, with replacement: String,
+                      targetRevision: UUID) async throws -> (before: ReaderNoteRevision, after: ReaderNoteRevision) {
+        let before = try await savedVersionForAI()
+        let after = try await replaceCompletedLink(expecting: expected, from: before) { library in
+            try await library.confirmPersonalNoteLink(binding, noteID: before.noteID, baseID: before.id,
+                                                      targetRevision: targetRevision, replacementSource: Data(replacement.utf8))
+        }
+        return (before, after)
+    }
+
+    func restoreCompletedLink(from expected: ReaderNoteRevision, to snapshot: ReaderNoteRevision) async throws {
+        let current = try await savedVersionForAI()
+        _ = try await replaceCompletedLink(expecting: expected.markdown, from: current) { library in
+            try await library.restorePersonalNoteLinkEdit(noteID: current.noteID, baseID: current.id, snapshotID: snapshot.id)
+        }
+    }
+
+    private func replaceCompletedLink(expecting expected: String, from original: ReaderNoteRevision,
+                                      save: (ReaderLibrary) async throws -> ReaderNoteRevision) async throws -> ReaderNoteRevision {
+        guard original.source.elementsEqual(expected.utf8), markdown.utf8.elementsEqual(expected.utf8) else {
+            throw ReaderNoteError.versionsChanged
+        }
+        saving = true
+        defer {
+            saving = false
+            if hasEdits { scheduleSave() }
+        }
+        base = try await save(library)
+        Self.didSave()
+        guard markdown.utf8.elementsEqual(expected.utf8) else { throw ReaderNoteError.versionsChanged }
+        markdown = base.markdown
+        return base
+    }
+
     func flushForSync() async throws {
         flush()
         if let writer { await writer.value }
@@ -1030,6 +1064,10 @@ private struct ReaderNoteEditor: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
     @State private var sourceSelection: [NSRange] = []
+    @State private var editorFocused = false
+    @State private var dismissedLinkCompletion: NSRange?
+    @State private var completingLink = false
+    @State private var linkCompletionError: String?
     @State private var sourceViewport = ReaderNoteViewport()
     @State private var previewViewport = ReaderNoteViewport()
     @State private var viewportRestoration: ReaderNoteViewport.Restoration?
@@ -1067,6 +1105,8 @@ private struct ReaderNoteEditor: View {
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
     let openNoteLink: (ReaderNoteWikiLink.Match, String) -> Void
+    let linkNotes: [ReaderPersonalNote]
+    let notebooks: [ReaderNotebook]
 
     private var searchPassage: ReaderCitedNote? {
         guard !editing.hasEdits, searchFocus?.revision.id == editing.base.id else { return nil }
@@ -1092,6 +1132,7 @@ private struct ReaderNoteEditor: View {
                     .font(.largeTitle.weight(.semibold))
                     .accessibilityIdentifier("NoteTitle")
                     .disabled(attaching)
+                linkSuggestions
                 noteContent
             }
             .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)
@@ -1112,6 +1153,14 @@ private struct ReaderNoteEditor: View {
             .padding(10)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .alert("Could Not Edit Linked Note", isPresented: Binding(
+            get: { linkCompletionError != nil }, set: { if !$0 { linkCompletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(linkCompletionError ?? "")
+        }
+        .onChange(of: preview) { _, _ in editorFocusChanged(false) }
         .sheet(item: $blockEdit) { draft in
             let current = editing.markdown.utf8.elementsEqual(draft.source.utf8)
             VStack(alignment: .leading, spacing: 12) {
@@ -1550,6 +1599,119 @@ private struct ReaderNoteEditor: View {
         sourceSelection = result.selections
     }
 
+    private var linkCompletion: ReaderNoteLinkCompletion? {
+        guard editorFocused, !attaching, !completingLink,
+              let completion = ReaderNoteLinkCompletion(in: editing.markdown, selection: sourceSelection),
+              completion.range != dismissedLinkCompletion else { return nil }
+        return completion
+    }
+
+    @ViewBuilder
+    private var linkSuggestions: some View {
+        if let completion = linkCompletion {
+            let choices = completion.choices(origin: editing.base, notes: linkNotes, notebooks: notebooks)
+            let snapshot = editing.markdown
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Link to Note").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Dismiss Link Suggestions", systemImage: "xmark") { dismissedLinkCompletion = completion.range }
+                        .labelStyle(.iconOnly)
+                        .keyboardShortcut(.cancelAction)
+                }
+                if choices.isEmpty {
+                    Text("No matching notes or passages").font(.callout).foregroundStyle(.secondary)
+                } else {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(choices) { choice in
+                                Button {
+                                    acceptLink(choice, completion: completion, in: snapshot)
+                                } label: {
+                                    HStack {
+                                        Text(choice.label).lineLimit(1)
+                                        Spacer()
+                                        if let line = choice.destination.line {
+                                            Text("\(choice.destination.title) · \(choice.destination.notebook) · Line \(line)")
+                                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        } else {
+                                            Text(choice.destination.notebook)
+                                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                    }
+                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .accessibilityIdentifier("NoteLinkCompletionChoice")
+                            }
+                        }
+                    }
+                    .frame(height: min(CGFloat(choices.count) * 32, 144))
+                }
+            }
+            .buttonStyle(.plain)
+            .padding(10)
+            .background(.regularMaterial, in: .rect(cornerRadius: 10))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("NoteLinkSuggestions")
+        }
+    }
+
+    private func editorFocusChanged(_ focused: Bool) {
+        editorFocused = focused
+        if !focused { dismissedLinkCompletion = nil }
+    }
+
+    private func acceptLink(_ choice: ReaderNoteLinkCompletion.Choice, completion: ReaderNoteLinkCompletion, in snapshot: String) {
+        guard !completingLink, editing.markdown.utf8.elementsEqual(snapshot.utf8),
+              ReaderNoteLinkCompletion(in: snapshot, selection: sourceSelection)?.range == completion.range,
+              let range = Range(completion.range, in: snapshot),
+              let target = linkNotes.first(where: { $0.id == choice.destination.noteID })?.current,
+              target.isPrivate == editing.base.isPrivate else { return }
+        let beforeSelection = sourceSelection
+        let offset = snapshot.utf8.distance(from: snapshot.utf8.startIndex, to: range.lowerBound)
+        var reference = choice.reference
+        var proposed = snapshot.replacingCharacters(in: range, with: reference)
+        var bytes = offset..<(offset + reference.utf8.count)
+        guard var binding = ReaderNoteLinkBinding(source: bytes, destination: choice.destination, revision: target) else { return }
+        if !ReaderNoteLinkBinding.validLinkRanges(in: Data(proposed.utf8)).contains(bytes) {
+            let block = binding.targetBlock.map { "^" + $0.id.uuidString } ?? ""
+            reference = "[[" + target.noteID.uuidString + block + "]]"
+            proposed = snapshot.replacingCharacters(in: range, with: reference)
+            bytes = offset..<(offset + reference.utf8.count)
+            binding.noteBytes = bytes
+        }
+        let afterSelection = [NSRange(location: completion.range.location + reference.utf16.count, length: 0)]
+        completingLink = true
+        Task {
+            defer { completingLink = false }
+            do {
+                let edit = try await editing.completeLink(binding, replacing: snapshot, with: proposed, targetRevision: target.id)
+                sourceSelection = afterSelection
+                registerLinkUndo(from: edit.after, to: edit.before, currentSelection: afterSelection, restoredSelection: beforeSelection)
+            } catch { linkCompletionError = error.localizedDescription }
+        }
+    }
+
+    private func registerLinkUndo(from current: ReaderNoteRevision, to snapshot: ReaderNoteRevision,
+                                  currentSelection: [NSRange], restoredSelection: [NSRange]) {
+        let manager = undoManager ?? noteUndoManager
+        manager.registerUndo(withTarget: editing) { editor in
+            MainActor.assumeIsolated {
+                guard !completingLink else { return }
+                registerLinkUndo(from: snapshot, to: current, currentSelection: restoredSelection, restoredSelection: currentSelection)
+                completingLink = true
+                Task {
+                    defer { completingLink = false }
+                    do {
+                        try await editor.restoreCompletedLink(from: current, to: snapshot)
+                        sourceSelection = restoredSelection
+                    } catch { linkCompletionError = error.localizedDescription }
+                }
+            }
+        }
+    }
+
     private var noteContent: some View {
         ZStack {
             ReaderRawMarkdownEditor(text: Binding(get: { editing.markdown }, set: { value in
@@ -1557,7 +1719,8 @@ private struct ReaderNoteEditor: View {
             }), identifier: "MarkdownSource", selection: $sourceSelection, undo: undoManager ?? noteUndoManager,
                                     editable: !attaching && !preview, visible: !preview,
                                     accessibilityName: String(localized: "Markdown Source"),
-                                    viewport: sourceViewport, viewportRestoration: preview ? nil : viewportRestoration)
+                                    viewport: sourceViewport, viewportRestoration: preview ? nil : viewportRestoration,
+                                    focusChanged: { if !preview { editorFocusChanged($0) } })
                 .opacity(preview ? 0 : 1)
                 .allowsHitTesting(!preview)
                 .accessibilityHidden(preview)
@@ -1580,7 +1743,8 @@ private struct ReaderNoteEditor: View {
             guard !attaching, editing.markdown.utf8.elementsEqual(edit.original.utf8) else { return false }
             editing.replaceMarkdown(edit.markdown, expecting: edit.original, undoManager: undoManager ?? noteUndoManager)
             return true
-        }, noteViewport: previewViewport, viewportRestoration: viewportRestoration)
+        }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
+                                  focusChanged: { if preview { editorFocusChanged($0) } })
         .id(searchPassage?.id)
     }
 

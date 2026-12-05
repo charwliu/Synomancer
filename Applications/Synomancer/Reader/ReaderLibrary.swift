@@ -2591,7 +2591,7 @@ actor ReaderLibrary {
     }
 
     func confirmPersonalNoteLink(_ binding: ReaderNoteLinkBinding, noteID: UUID, baseID: UUID,
-                                 targetRevision: UUID) throws -> ReaderNoteRevision {
+                                 targetRevision: UUID, replacementSource: Data? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             let notes = try personalNotes()
@@ -2599,12 +2599,27 @@ actor ReaderLibrary {
                   let base = note.versions.first(where: { $0.id == baseID }),
                   let destination = binding.destination(from: base, notes: notes, notebooks: []),
                   destination.id.revision == targetRevision else { throw ReaderNoteError.versionsChanged }
-            if let existing = base.wikiLinkBindings?.first(where: { $0.noteBytes == binding.noteBytes }) {
+            if replacementSource == nil, let existing = base.wikiLinkBindings?.first(where: { $0.noteBytes == binding.noteBytes }) {
                 guard existing == binding else { throw ReaderNoteError.versionsChanged }
                 return base
             }
             let revision = try ReaderNoteRevision(noteID: noteID, parents: [base], title: base.title,
-                                                  source: base.source, confirming: binding)
+                                                  source: replacementSource ?? base.source, confirming: binding,
+                                                  replacingBinding: replacementSource != nil)
+            try saveNoteRevision(revision, in: database)
+            return revision
+        }
+    }
+
+    func restorePersonalNoteLinkEdit(noteID: UUID, baseID: UUID, snapshotID: UUID) throws -> ReaderNoteRevision {
+        let database = try store()
+        return try database.transaction {
+            guard let note = try personalNotes().first(where: { $0.id == noteID }),
+                  let base = note.versions.first(where: { $0.id == baseID }),
+                  let snapshot = try database.read(.noteRevision, id: snapshotID.uuidString, as: ReaderNoteRevision.self),
+                  snapshot.noteID == noteID else { throw ReaderNoteError.versionsChanged }
+            let revision = try ReaderNoteRevision(noteID: noteID, parents: [base], title: base.title,
+                                                  source: snapshot.source, restoringLinkBindingsFrom: snapshot)
             try saveNoteRevision(revision, in: database)
             return revision
         }

@@ -1,0 +1,194 @@
+import Foundation
+
+struct ReaderNoteLinkCompletion {
+    struct Choice: Identifiable {
+        let destination: ReaderNoteWikiLink.Destination
+        let label: String
+        let reference: String
+
+        var id: ReaderNoteWikiLink.Destination.ID { destination.id }
+    }
+
+    let range: NSRange
+    let query: String
+    let anchor: ReaderNoteWikiLink.Anchor?
+
+    init?(in markdown: String, selection: [NSRange]) {
+        guard selection.count == 1, let caret = selection.first, caret.length == 0,
+              caret.location >= 2, Range(caret, in: markdown) != nil else { return nil }
+        let text = markdown as NSString
+        let prefix = text.lineRange(for: NSRange(location: caret.location - 1, length: 0))
+        let opening = text.range(of: "[[", options: .backwards, range: NSRange(prefix.location..<caret.location))
+        guard opening.location != NSNotFound else { return nil }
+        let typed = text.substring(with: NSRange(NSMaxRange(opening)..<caret.location))
+        let invalid = CharacterSet(charactersIn: "[]\r\n")
+        guard typed.rangeOfCharacter(from: invalid) == nil else { return nil }
+
+        let lineEnd = NSMaxRange(prefix)
+        let trailing = NSRange(caret.location..<max(caret.location, lineEnd))
+        let close = text.range(of: "]]", range: trailing)
+        let replacesExisting = close.location != NSNotFound && text.rangeOfCharacter(
+            from: invalid, range: NSRange(caret.location..<close.location)).location == NSNotFound
+        let end = replacesExisting ? NSMaxRange(close) : caret.location
+        let replacement = NSRange(opening.location..<end)
+        guard let replaced = Range(replacement, in: markdown) else { return nil }
+
+        // Let the rendered Markdown parser determine whether this position is prose, even for an unfinished link.
+        let probe = "[[Synomancer link completion]]"
+        let prospective = markdown.replacingCharacters(in: replaced, with: probe)
+        guard ReaderNoteWikiLink.matches(in: ReaderMarkdownDocument(prospective)).contains(where: {
+            $0.source == NSRange(location: opening.location, length: probe.utf16.count)
+        }) else { return nil }
+
+        range = replacement
+        if let separator = typed.firstIndex(where: { $0 == "#" || $0 == "^" }) {
+            query = String(typed[..<separator])
+            let value = String(typed[typed.index(after: separator)...])
+            if typed[separator] == "^" { anchor = .block(value) }
+            else if value.hasPrefix("^") { anchor = .block(String(value.dropFirst())) }
+            else { anchor = .heading(value) }
+        } else {
+            query = typed
+            anchor = nil
+        }
+    }
+
+    func choices(origin: ReaderNoteRevision, notes: [ReaderPersonalNote], notebooks: [ReaderNotebook]) -> [Choice] {
+        let scope = notes.filter { $0.current.isPrivate == origin.isPrivate }
+        let named = scope.map { note in
+            let shelf = notebooks.first(where: { $0.id == note.notebookID })?.name ?? ReaderNotebook.defaultNotebook.name
+            return (note: note, shelf: shelf, keys: note.current.linkAliases + [note.displayTitle, shelf + "/" + note.displayTitle, note.id.uuidString])
+        }
+        let term = ReaderNoteWikiLink.pathKey(query)
+        let matching = named.filter { entry in
+            if anchor != nil, term.isEmpty { return entry.note.id == origin.noteID }
+            return term.isEmpty || entry.keys.contains { ReaderNoteWikiLink.pathKey($0).contains(term) }
+        }
+        let ranked = matching.sorted { left, right in
+            let a = left.keys.map(ReaderNoteWikiLink.pathKey)
+            let b = right.keys.map(ReaderNoteWikiLink.pathKey)
+            if a.contains(term) != b.contains(term) { return a.contains(term) }
+            if a.contains(where: { $0.hasPrefix(term) }) != b.contains(where: { $0.hasPrefix(term) }) {
+                return a.contains { $0.hasPrefix(term) }
+            }
+            let order = left.note.displayTitle.localizedStandardCompare(right.note.displayTitle)
+            if order != .orderedSame { return order == .orderedAscending }
+            return (left.shelf, left.note.id.uuidString) < (right.shelf, right.note.id.uuidString)
+        }
+
+        var choices: [Choice] = []
+        for entry in ranked {
+            let title = entry.note.displayTitle
+            let titleKey = ReaderNoteWikiLink.pathKey(title)
+            let path = entry.shelf + "/" + title
+            let duplicates = named.filter { $0.keys.contains(where: { ReaderNoteWikiLink.pathKey($0) == titleKey }) }
+            let qualified = duplicates.count > 1 ? path : title
+            let pathCount = named.filter { $0.keys.contains(where: { ReaderNoteWikiLink.pathKey($0) == ReaderNoteWikiLink.pathKey(path) }) }.count
+            let noteReference = qualified.rangeOfCharacter(from: CharacterSet(charactersIn: "#^[]").union(.newlines)) == nil
+                && (duplicates.count <= 1 || pathCount == 1) ? qualified : entry.note.id.uuidString + ".md"
+            choices += self.choices(in: entry.note, shelf: entry.shelf, reference: noteReference, limit: 40 - choices.count)
+            if choices.count == 40 { break }
+        }
+        return choices
+    }
+
+    private func choices(in note: ReaderPersonalNote, shelf: String, reference: String, limit: Int) -> [Choice] {
+        let revision = note.current
+        func choice(label: String, suffix: String = "", bytes: Range<Int>? = nil, line: Int? = nil) -> Choice {
+            .init(destination: .init(id: .init(revision: revision.id, sourceBytes: bytes), noteID: note.id,
+                                     title: note.displayTitle, notebook: shelf, line: line),
+                  label: label, reference: "[[" + reference + suffix + "]]")
+        }
+        guard let anchor else { return [choice(label: note.displayTitle)] }
+        let markdown = revision.markdown
+        let document = ReaderMarkdownDocument(markdown)
+        let lines = ReaderMarkdownDocument.sourceLineStarts(in: Array(revision.source))
+        let visible = document.text as NSString
+        var result: [Choice] = []
+        for block in document.blocks {
+            guard let bytes = ReaderNoteWikiLink.sourceBytes(of: block, in: markdown),
+                  let sourceBlock = revision.blocks.first(where: { $0.start <= bytes.lowerBound && bytes.upperBound <= $0.end }) else { continue }
+            let label = visible.substring(with: NSRange(block.range)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let line = lines.firstIndex { $0 > bytes.lowerBound } ?? lines.count
+            let filter: String
+            let suffix: String
+            let selection: Range<Int>
+            switch anchor {
+            case .heading(let name):
+                guard case .header = block.kind else { continue }
+                filter = name
+                let safeHeading = !label.hasPrefix("^") && label.rangeOfCharacter(from: CharacterSet(charactersIn: "[]").union(.newlines)) == nil
+                suffix = safeHeading ? "#" + label : "^" + sourceBlock.id.uuidString
+                selection = bytes
+            case .block(let name):
+                guard case .paragraph = block.kind else { continue }
+                filter = name
+                suffix = "^" + sourceBlock.id.uuidString
+                selection = sourceBlock.start..<sourceBlock.end
+            }
+            let needle = ReaderNoteWikiLink.key(filter)
+            guard !label.isEmpty, needle.isEmpty || ReaderNoteWikiLink.key(label).contains(needle)
+                || ReaderNoteWikiLink.key(sourceBlock.id.uuidString).hasPrefix(needle) else { continue }
+            let preview = String(label.split(whereSeparator: \.isNewline).first?.prefix(100) ?? "")
+            let candidate = choice(label: preview, suffix: suffix, bytes: selection, line: line)
+            if !result.contains(where: { $0.id == candidate.id }) { result.append(candidate) }
+            if result.count == limit { break }
+        }
+        return result
+    }
+}
+
+extension ReaderNoteRevision {
+    /// Accept the common Markdown front matter scalar, inline list, and indented list forms.
+    var linkAliases: [String] {
+        var lines = markdown.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard lines.first.map(ReaderNoteWikiLink.trim) == "---" else { return [] }
+        lines.removeFirst()
+        guard let end = lines.firstIndex(where: { ReaderNoteWikiLink.trim($0) == "---" || ReaderNoteWikiLink.trim($0) == "..." }) else { return [] }
+        guard let key = lines[..<end].firstIndex(where: { $0.hasPrefix("aliases:") }) else { return [] }
+        let value = ReaderNoteWikiLink.trim(lines[key].dropFirst(8))
+        if value.hasPrefix("["), value.hasSuffix("]") {
+            return Self.inlineLinkAliases(value.dropFirst().dropLast())
+        }
+        if !value.isEmpty { return Self.cleanedAlias(value).map { [$0] } ?? [] }
+        return lines[(key + 1)..<end].prefix { $0.isEmpty || $0.first == " " || $0.first == "\t" }.compactMap { line in
+            let item = ReaderNoteWikiLink.trim(line)
+            guard item.hasPrefix("- ") else { return nil }
+            return Self.cleanedAlias(String(item.dropFirst(2)))
+        }
+    }
+
+    private static func inlineLinkAliases(_ value: Substring) -> [String] {
+        var aliases: [String] = []
+        var quote: Character?
+        var escaped = false
+        var start = value.startIndex
+        for index in value.indices {
+            let character = value[index]
+            if escaped { escaped = false; continue }
+            if quote == "\"", character == "\\" { escaped = true; continue }
+            if let active = quote {
+                if active == character { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == "," {
+                if let alias = cleanedAlias(String(value[start..<index])) { aliases.append(alias) }
+                start = value.index(after: index)
+            }
+        }
+        guard quote == nil else { return [] }
+        if let alias = cleanedAlias(String(value[start...])) { aliases.append(alias) }
+        return aliases
+    }
+
+    private static func cleanedAlias(_ raw: String) -> String? {
+        let value = ReaderNoteWikiLink.trim(raw)
+        guard !value.isEmpty else { return nil }
+        if value.hasPrefix("\"") { return try? JSONDecoder().decode(String.self, from: Data(value.utf8)) }
+        if value.hasPrefix("'") {
+            guard value.count >= 2, value.hasSuffix("'") else { return nil }
+            return value.dropFirst().dropLast().replacingOccurrences(of: "''", with: "'")
+        }
+        return value.range(of: " #").map { ReaderNoteWikiLink.trim(value[..<$0.lowerBound]) } ?? value
+    }
+}

@@ -99,7 +99,7 @@ struct ReaderNoteWikiLink: Equatable, Sendable {
             guard note.current.isPrivate == origin.current.isPrivate else { return [] }
             let notebook = notebooks.first { $0.id == note.notebookID }?.name ?? ReaderNotebook.defaultNotebook.name
             let title = note.displayTitle
-            let aliases = [title, notebook + "/" + title, note.id.uuidString]
+            let aliases = [title, notebook + "/" + title, note.id.uuidString] + note.current.linkAliases
             guard query.isEmpty ? note.id == origin.id : aliases.contains(where: { Self.pathKey($0) == query }) else { return [] }
             let revision = note.current
             guard let anchor else {
@@ -131,22 +131,25 @@ struct ReaderNoteWikiLink: Equatable, Sendable {
             case .block(let marker):
                 guard case .paragraph = block.kind, text == "^" + marker || text.hasSuffix(" ^" + marker) else { return nil }
             }
-            let spans = block.runs.compactMap(\.sourceRange)
-            guard let start = spans.first?.lowerBound, let end = spans.last?.upperBound,
-                  let range = Range(NSRange(start..<end), in: markdown) else { return nil }
-            let lower = markdown.utf8.distance(from: markdown.utf8.startIndex, to: range.lowerBound)
-            let upper = markdown.utf8.distance(from: markdown.utf8.startIndex, to: range.upperBound)
-            return lower..<upper
+            return sourceBytes(of: block, in: markdown)
         }
     }
 
-    private static func trim(_ string: String) -> String { string.trimmingCharacters(in: .whitespaces) }
+    static func sourceBytes(of block: ReaderMarkdownDocument.Block, in markdown: String) -> Range<Int>? {
+        let spans = block.runs.compactMap(\.sourceRange)
+        guard let start = spans.first?.lowerBound, let end = spans.last?.upperBound,
+              let range = Range(NSRange(start..<end), in: markdown) else { return nil }
+        let utf8 = markdown.utf8
+        return utf8.distance(from: utf8.startIndex, to: range.lowerBound)..<utf8.distance(from: utf8.startIndex, to: range.upperBound)
+    }
 
-    private static func key(_ string: String) -> String {
+    static func trim(_ string: some StringProtocol) -> String { string.trimmingCharacters(in: .whitespaces) }
+
+    static func key(_ string: String) -> String {
         trim(string).precomposedStringWithCanonicalMapping.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
     }
 
-    private static func pathKey(_ string: String) -> String {
+    static func pathKey(_ string: String) -> String {
         var normalized = key(string)
         if normalized.hasPrefix("./") { normalized.removeFirst(2) }
         if normalized.hasSuffix(".md") { normalized.removeLast(3) }
