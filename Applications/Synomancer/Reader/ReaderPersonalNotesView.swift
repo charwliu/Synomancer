@@ -911,7 +911,7 @@ private struct ReaderNoteEditor: View {
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var preview = false
-    @State private var sourceSelection: TextSelection?
+    @State private var sourceSelection: [NSRange] = []
     @State private var blockEdit: BlockEdit?
     @State private var blockDraft = ""
     @State private var linkSelection: SourceSelection?
@@ -1392,21 +1392,9 @@ private struct ReaderNoteEditor: View {
 
     private var currentSelection: SourceSelection {
         let source = editing.markdown
-        let ranges: [Range<String.Index>]
-        switch sourceSelection?.indices {
-        case .selection(let range): ranges = [range]
-        case .multiSelection(let selections): ranges = Array(selections.ranges)
-        default: ranges = [source.endIndex..<source.endIndex]
-        }
-        let view = source.utf16
-        let offsets = ranges.compactMap { range -> NSRange? in
-            guard range.lowerBound >= source.startIndex, range.upperBound <= source.endIndex,
-                  let start = range.lowerBound.samePosition(in: view),
-                  let end = range.upperBound.samePosition(in: view) else { return nil }
-            return NSRange(location: view.distance(from: view.startIndex, to: start),
-                           length: view.distance(from: start, to: end))
-        }
-        return SourceSelection(source: source, ranges: offsets)
+        let offsets = sourceSelection.filter { Range($0, in: source) != nil }
+        return SourceSelection(source: source, ranges: offsets.isEmpty
+                               ? [NSRange(location: source.utf16.count, length: 0)] : offsets)
     }
 
     private var linkURL: URL? {
@@ -1419,26 +1407,20 @@ private struct ReaderNoteEditor: View {
         guard !preview, !attaching, selection.source.utf8.elementsEqual(editing.markdown.utf8),
               let result = format.apply(to: selection.source, selections: selection.ranges) else { return }
         editing.replaceMarkdown(result.source, expecting: selection.source, undoManager: undoManager ?? noteUndoManager)
-        let ranges = result.selections.compactMap { Range($0, in: result.source) }
-        if ranges.count == 1, let range = ranges.first {
-            sourceSelection = TextSelection(range: range)
-        } else if !ranges.isEmpty {
-            sourceSelection = TextSelection(ranges: RangeSet(ranges))
-        } else {
-            sourceSelection = nil
-        }
+        sourceSelection = result.selections
     }
 
-    @ViewBuilder
     private var noteContent: some View {
-        if preview {
-            notePreview
-        } else {
-            TextEditor(text: Binding(get: { editing.markdown }, set: editing.changeMarkdown), selection: $sourceSelection)
-                .font(.body.monospaced())
-                .scrollContentBackground(.hidden)
-                .accessibilityLabel("Markdown Source")
-                .disabled(attaching)
+        ZStack {
+            ReaderRawMarkdownEditor(text: Binding(get: { editing.markdown }, set: { value in
+                editing.replaceMarkdown(value, expecting: editing.markdown, undoManager: undoManager ?? noteUndoManager)
+            }), identifier: "MarkdownSource", selection: $sourceSelection, undo: undoManager ?? noteUndoManager,
+                                    editable: !attaching && !preview, visible: !preview,
+                                    accessibilityName: String(localized: "Markdown Source"))
+                .opacity(preview ? 0 : 1)
+                .allowsHitTesting(!preview)
+                .accessibilityHidden(preview)
+            if preview { notePreview }
         }
     }
 

@@ -5037,6 +5037,7 @@ struct ReaderLibraryTests {
         precondition(first.text.utf8.elementsEqual("e\u{0301}进站。".utf8) && next.text == "我们乘坐火车，又看见火车进站。")
         try await checkMarkdownMath()
         checkMarkdownBlockEditing()
+        checkMarkdownSourceSyntax()
         checkMarkdownTasks()
         checkMarkdownFormatting()
         try checkAIAnswerSource()
@@ -5046,6 +5047,28 @@ struct ReaderLibraryTests {
         try await checkAIBookSummary()
         await checkAIAnswerTitleDraft()
         print("Markdown preview preserved source positions and selected ranges for translation and cross-paragraph narration")
+    }
+
+    private static func checkMarkdownSourceSyntax() {
+        let source = [
+            "# 中文 **标题**", "- [ ] [link](https://example.com)", "| A | B |",
+            "正文 $E=mc^2$", #"`$literal$` 与 \(x^2\)"#, "~~~swift", #"  let price = "$x$""#, "~~~",
+            "```mermaid", "flowchart TD", "A --> B", "```", "# 结束", ""
+        ].joined(separator: "\r\n")
+        let bytes = Data(source.utf8)
+        let text = source as NSString
+        let spans = ReaderMarkdownSyntax.spans(in: source)
+        func tokens(_ kind: ReaderMarkdownSyntax.Kind) -> [String] {
+            spans.filter { $0.kind == kind }.map { text.substring(with: $0.range) }
+        }
+        precondition(tokens(.heading) == ["# 中文 **标题**", "# 结束"])
+        precondition(tokens(.emphasis) == ["**", "**"])
+        precondition(tokens(.marker).contains("- [ ]") && tokens(.marker).filter { $0 == "|" }.count == 3)
+        precondition(tokens(.link) == ["[link](https://example.com)"])
+        precondition(tokens(.formula) == ["$E=mc^2$", #"\(x^2\)"#])
+        precondition(tokens(.code) == ["`$literal$`", #"  let price = "$x$""#, "flowchart TD", "A --> B"])
+        precondition(spans.allSatisfy { Range($0.range, in: source) != nil } && Data(source.utf8) == bytes)
+        print("Markdown source highlighting preserved UTF-8, CRLF, and code and math boundaries")
     }
 
     private static func checkMarkdownBlockEditing() {
