@@ -511,13 +511,16 @@ struct ReaderLibraryTests {
         let session = try ReaderPDFSessionRecognition(source: original, password: password)
         let result = try await session.recognize(target: target, languages: ["en-US"])
         precondition(result.contains {
-            ReaderPDFRecognition.matches($0, query: phrase) && $0.pageID == pageID
+            ReaderSearchText.normalize($0.text).contains(ReaderSearchText.normalize(phrase)) && $0.pageID == pageID
                 && $0.confidence.map { (0...1).contains($0) } == true
         })
 
         let bilingual = try await session.recognize(target: target, profile: ReaderPDFRecognition.profile(for: []))
         precondition(bilingual.contains { $0.text.filter { !$0.isWhitespace }.contains("阅读书库") })
-        precondition(bilingual.contains { ReaderPDFRecognition.matches($0, query: phrase) })
+        let bilingualHits = try await ReaderPDFOCRSearchResult.find(phrase, on: [
+            .init(id: pageID, rotation: 0, bounds: CGRect(x: 0, y: 0, width: 400, height: 200), lines: bilingual),
+        ])
+        precondition(!bilingualHits.isEmpty)
 
         for (url, attempt) in [(original, "incorrect"), (denied, password)] {
             do {
@@ -554,6 +557,11 @@ struct ReaderLibraryTests {
             precondition(selected?.text == "书库" && selected?.startOffset == sourceTerm.location)
             precondition(selected?.regions == [glyphs.reduce(CGRect.null) { $0.union($1.bounds) }])
         }
+        let scanHits = try await ReaderPDFOCRSearchResult.find("书库", on: [
+            .init(id: pageID, rotation: 0, bounds: scanPage.page(at: 0)!.bounds(for: .cropBox), lines: chinese),
+        ])
+        precondition(scanHits.first?.hasExactRegions == true
+                     && scanHits.first?.regions == [glyphs.reduce(CGRect.null) { $0.union($1.bounds) }])
         var legacy = scanLine
         legacy.id = UUID()
         legacy.glyphs = nil
@@ -580,7 +588,7 @@ struct ReaderLibraryTests {
         let unchangedScan = try Data(contentsOf: scanFile)
         precondition(unchangedScan == scanBytes)
         print("OCR Chinese word selection retained Vision glyph ranges on the unchanged original scan and in the searchable export")
-        checkPDFOCRRanges()
+        try await checkPDFOCRRanges()
         let originalIDs = [pageID]
         let loader = ReaderPDFSearchPages(file: scanFile)
         let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
@@ -627,7 +635,7 @@ struct ReaderLibraryTests {
         print("Reader AI OCR found scanned text and restored original page regions without another OCR run")
     }
 
-    private static func checkPDFOCRRanges() {
+    private static func checkPDFOCRRanges() async throws {
         func line(_ text: String, page: Int, x: CGFloat, y: CGFloat, width: CGFloat) -> ReaderPDFRecognizedLine {
             let bounds = CGRect(x: x, y: y, width: width, height: 11)
             var offset = 0
@@ -699,8 +707,48 @@ struct ReaderLibraryTests {
             let range = ReaderPDFOCRSelection(from: end, to: start, pages: [0: columns])
             precondition(range?.text == "晨雾散了。"+separator+"船已靠岸。", range?.text ?? "Missing selection across columns")
             precondition(range?.fragments.first?.regions.count == 2)
+            let crossColumn = try await ReaderPDFOCRSearchResult.find("晨雾散了。船已靠岸", on: [
+                .init(id: "0", rotation: 0, bounds: crop, lines: columns.lines),
+            ])
+            precondition(crossColumn.isEmpty)
         }
         print("PDF OCR ranges kept ordered endpoints, omitted running matter, and waited for complete pages")
+
+        let searchPage = ReaderPDFOCRSearchResult.Page(id: "0", rotation: 0, bounds: crop, lines: page.lines)
+        let folded = try await ReaderPDFOCRSearchResult.find("ENGLISH sentence gl", on: [searchPage])
+        precondition(folded.count == 1 && folded[0].hit.match == "English sentence g\u{0308}l"
+                     && folded[0].hasExactRegions
+                     && folded[0].regions == [ReaderPDFOCRWordSelection.bounds(of: 3..<10, in: english1)!,
+                                              ReaderPDFOCRWordSelection.bounds(of: 0..<12, in: english2)!])
+        let acrossParagraphs = try await ReaderPDFOCRSearchResult.find("gl. New", on: [searchPage])
+        precondition(acrossParagraphs.isEmpty)
+        let han = try await ReaderPDFOCRSearchResult.find("吹过河", on: [
+            .init(id: "1", rotation: 0, bounds: crop, lines: rows[1]),
+        ])
+        precondition(han.count == 1 && han[0].hasExactRegions
+                     && han[0].regions == [rows[1][0].bounds, rows[1][1].glyphs![0].bounds])
+        let wrapped = line("An inter\u{00AD}", page: 0, x: 48, y: 695, width: 92)
+        let continuation = line("operable system", page: 0, x: 48, y: 680, width: 150)
+        let softHyphen = try await ReaderPDFOCRSearchResult.find("interoperable", on: [
+            .init(id: "0", rotation: 0, bounds: crop, lines: [continuation, wrapped]),
+        ])
+        precondition(softHyphen.count == 1 && softHyphen[0].hasExactRegions
+                     && softHyphen[0].regions == [ReaderPDFOCRWordSelection.bounds(of: 3..<8, in: wrapped)!,
+                                                  ReaderPDFOCRWordSelection.bounds(of: 0..<8, in: continuation)!])
+        var legacy = english1
+        legacy.glyphs = nil
+        let fallback = try await ReaderPDFOCRSearchResult.find("English", on: [
+            .init(id: "0", rotation: 0, bounds: crop, lines: [legacy]),
+        ])
+        precondition(fallback.count == 1 && !fallback[0].hasExactRegions && fallback[0].regions == [legacy.bounds])
+        let repeated = line("English English", page: 0, x: 48, y: 600, width: 150)
+        let repeatedPage = ReaderPDFOCRSearchResult.Page(id: "0", rotation: 0, bounds: crop, lines: [repeated])
+        let occurrences = try await ReaderPDFOCRSearchResult.find("English", on: [repeatedPage])
+        let limited = try await ReaderPDFOCRSearchResult.find("English", on: [repeatedPage], limit: 1)
+        precondition(occurrences.count == 2 && occurrences[0].id != occurrences[1].id
+                     && occurrences[0].regions[0].maxX < occurrences[1].regions[0].minX
+                     && limited.map(\.id) == [occurrences[0].id])
+        print("PDF OCR search matched wrapped English and Chinese ranges, respected layout boundaries, and mapped repeated hits separately")
     }
 
     private static func checkPDFRecognitionRaster(source: URL) throws {

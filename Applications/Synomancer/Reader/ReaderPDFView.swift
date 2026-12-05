@@ -128,6 +128,9 @@ struct ReaderPDFView: View {
     @State private var ocrTask: Task<Void, Never>?
     @State private var ocrProgress: Double?
     @State private var ocrQuery = ""
+    @State private var ocrMatches: [ReaderPDFOCRSearchResult] = []
+    @State private var ocrSearchTask: Task<Void, Never>?
+    @State private var ocrSearchEnabled = false
     @State private var choosingOCRRegion = false
     @State private var regionStart: CGPoint?
     @State private var regionEnd: CGPoint?
@@ -296,6 +299,7 @@ struct ReaderPDFView: View {
         }
         .onChange(of: recognitionProfile) { _, _ in
             ocrTask?.cancel()
+            clearOCRSearchResults()
             pdfView.clearOCRSelection()
             recognizedWordWork?.task.cancel()
             wholeOCRPages.removeAll()
@@ -413,6 +417,7 @@ struct ReaderPDFView: View {
             document?.cancelFindString()
             textIndex.stop()
             ocrTask?.cancel()
+            clearOCRSearchResults()
             showingTranslation = false
             selectedTranslationText = ""
             privateRecognition?.cancel()
@@ -423,6 +428,7 @@ struct ReaderPDFView: View {
                 matches.removeAll()
                 query = ""
                 ocrQuery = ""
+                ocrSearchEnabled = false
             }
             preparingPrint?.cancel()
         }
@@ -1277,11 +1283,14 @@ struct ReaderPDFView: View {
                     .focused($searchFocused)
                     .onSubmit(search)
                     .task { searchFocused = true }
-                if isSearching || textIndex.isWorking {
+                if isSearching || textIndex.isWorking || ocrSearchTask != nil {
                     Button("Cancel") {
                         document?.cancelFindString()
                         isSearching = false
                         textIndex.cancel()
+                        ocrSearchEnabled = false
+                        ocrSearchTask?.cancel()
+                        ocrSearchTask = nil
                     }
                 }
                 Button("Search", action: search)
@@ -1318,16 +1327,18 @@ struct ReaderPDFView: View {
                         }
                     }
                 }
-                let lines = pageIDs.lazy.flatMap { recognizedPages[$0] ?? [] }
-                let recognized = if ocrQuery.isEmpty {
-                    Array(lines)
-                } else {
-                    Array(lines.filter { ReaderPDFRecognition.matches($0, query: ocrQuery) }.prefix(500))
-                }
-                if !recognized.isEmpty {
+                if canExtractText, ocrQuery.isEmpty, !recognizedPages.isEmpty {
                     Section("Scan Recognition") {
-                        ForEach(recognized) { line in
-                            ocrResult(line, navigate: didNavigate)
+                        ForEach(pageIDs.flatMap { recognizedPages[$0] ?? [] }) { line in
+                            ocrResult(line.text, excerpt: line.text, pageID: line.pageID, regions: [line.bounds],
+                                      exact: true, navigate: didNavigate)
+                        }
+                    }
+                } else if canExtractText, !ocrMatches.isEmpty {
+                    Section("Scan Recognition") {
+                        ForEach(ocrMatches) { result in
+                            ocrResult(result.hit.match, excerpt: result.hit.excerpt, pageID: result.pageID,
+                                      regions: result.regions, exact: result.hasExactRegions, navigate: didNavigate)
                         }
                     }
                 }
@@ -1385,38 +1396,48 @@ struct ReaderPDFView: View {
         isSearching = false
         query = ""
         ocrQuery = ""
+        ocrSearchEnabled = false
+        clearOCRSearchResults()
         matches.removeAll()
         textIndex.search("")
         sidebarSection = .search
     }
 
-    private func ocrResult(_ line: ReaderPDFRecognizedLine, navigate onNavigate: @escaping () -> Void) -> some View {
+    private func ocrResult(_ text: String, excerpt: String, pageID: String, regions: [CGRect], exact: Bool,
+                           navigate onNavigate: @escaping () -> Void) -> some View {
         Button {
-            guard let index = pageIDs.firstIndex(of: line.pageID), let page = document?.page(at: index) else { return }
-            navigate(recordingJump: true) { pdfView.go(to: line.bounds, on: page) }
+            guard canExtractText, let index = pageIDs.firstIndex(of: pageID),
+                  let page = document?.page(at: index) else { return }
+            let boxes = regions.map { $0.intersection(page.bounds(for: .cropBox)) }.filter { !$0.isEmpty }
+            guard !boxes.isEmpty else { return }
+            navigate(recordingJump: true) { pdfView.go(toOCRCitation: [.init(page: page, regions: boxes)]) }
             onNavigate()
         } label: {
             VStack(alignment: .leading) {
-                Text(line.text).lineLimit(3)
-                if let index = pageIDs.firstIndex(of: line.pageID) {
+                Text(excerpt).lineLimit(3)
+                if let index = pageIDs.firstIndex(of: pageID) {
                     Text("OCR · Page \(index + 1)").font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
         .contextMenu {
             Button("Copy Text") {
+                guard canExtractText else { return }
                 #if os(macOS)
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(line.text, forType: .string)
+                NSPasteboard.general.setString(text, forType: .string)
                 #else
-                UIPasteboard.general.string = line.text
+                UIPasteboard.general.string = text
                 #endif
             }
-            if canAnnotate {
+            if exact, canAnnotate {
                 Button("Highlight Text") {
-                    guard let index = pageIDs.firstIndex(of: line.pageID) else { return }
-                    persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: line.pageID,
-                                           bounds: line.bounds, kind: .highlight, contents: line.text)])
+                    guard let index = pageIDs.firstIndex(of: pageID) else { return }
+                    let highlights = regions.enumerated().map { offset, bounds in
+                        ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageID, bounds: bounds,
+                                      kind: .highlight, contents: offset == 0 ? text : "")
+                    }
+                    persist(highlights.filter(\.hasValidGeometry))
                 }
             }
         }
@@ -1601,6 +1622,7 @@ struct ReaderPDFView: View {
         recognizedWordWork?.task.cancel()
         wholeOCRPages.removeAll()
         recognizedPages.removeAll()
+        clearOCRSearchResults()
         latestRecognition.removeAll()
         protection = ReaderPDFEditing.protection(for: document)
         if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
@@ -1857,6 +1879,8 @@ struct ReaderPDFView: View {
     private func search() {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         ocrQuery = text
+        ocrSearchEnabled = !text.isEmpty
+        searchRecognizedText()
         document?.cancelFindString()
         matches.removeAll()
         if textIndex.unitCount > 0 {
@@ -1865,6 +1889,28 @@ struct ReaderPDFView: View {
         } else {
             isSearching = !text.isEmpty
             if !text.isEmpty { document?.beginFindString(text, withOptions: [.caseInsensitive]) }
+        }
+    }
+
+    private func clearOCRSearchResults() {
+        ocrSearchTask?.cancel()
+        ocrSearchTask = nil
+        ocrMatches = []
+    }
+
+    private func searchRecognizedText() {
+        clearOCRSearchResults()
+        guard ocrSearchEnabled, canExtractText, let document, !recognizedPages.isEmpty else { return }
+        let pages: [ReaderPDFOCRSearchResult.Page] = pageIDs.enumerated().compactMap { index, id in
+            guard let lines = recognizedPages[id], !lines.isEmpty, let page = document.page(at: index) else { return nil }
+            return .init(id: id, rotation: page.rotation, bounds: page.bounds(for: .cropBox), lines: lines)
+        }
+        let query = ocrQuery
+        ocrSearchTask = Task(priority: .userInitiated) {
+            defer { if !Task.isCancelled { ocrSearchTask = nil } }
+            guard let results = try? await ReaderPDFOCRSearchResult.find(query, on: pages),
+                  !Task.isCancelled, self.document === document else { return }
+            ocrMatches = results
         }
     }
 
@@ -1973,6 +2019,7 @@ struct ReaderPDFView: View {
         let profile = recognitionProfile
         let fileRevision = revision
         let session = privateRecognition
+        var addedRecognition = false
         for index in indices {
             try Task.checkCancellation()
             guard isTabActive, self.document === document, fingerprint == documentFingerprint,
@@ -2005,7 +2052,9 @@ struct ReaderPDFView: View {
                 throw CancellationError()
             }
             rememberWholeOCRPage(lines, id: id)
+            addedRecognition = addedRecognition || !lines.isEmpty
         }
+        if addedRecognition, ocrSearchEnabled { searchRecognizedText() }
     }
 
     private func rememberWholeOCRPage(_ lines: [ReaderPDFRecognizedLine], id: String) {
@@ -2034,6 +2083,7 @@ struct ReaderPDFView: View {
             guard self.document === document, fingerprint == documentFingerprint,
                   profile == recognitionProfile, !Task.isCancelled else { return }
             recognizedPages.merge(pages) { current, cached in ReaderPDFRecognition.merge(current, adding: cached) }
+            if ocrSearchEnabled { searchRecognizedText() }
         } catch { operationError = error.localizedDescription }
     }
 

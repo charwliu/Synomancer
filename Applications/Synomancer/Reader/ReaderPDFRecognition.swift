@@ -287,11 +287,6 @@ enum ReaderPDFRecognition {
         return request
     }
 
-    static func matches(_ line: ReaderPDFRecognizedLine, query: String) -> Bool {
-        let needle = normalized(query)
-        return !needle.isEmpty && normalized(line.text).contains(needle)
-    }
-
     static func sameLine(_ first: ReaderPDFRecognizedLine, _ second: ReaderPDFRecognizedLine) -> Bool {
         first.pageID == second.pageID && normalized(first.text) == normalized(second.text)
             && overlap(first.bounds, second.bounds) > 0.65
