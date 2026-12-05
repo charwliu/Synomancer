@@ -316,6 +316,8 @@ struct ReaderEPUBChapterBuilder {
         var language: String?
         var direction: String?
         var preservingWhitespace = false
+        var inSVG = false
+        var inSVGText = false
     }
 
     let reference: ReaderEPUBReference
@@ -372,13 +374,18 @@ struct ReaderEPUBChapterBuilder {
         }
         guard !Self.ignored.contains(name), node.attributes["hidden"] == nil else { return }
 
+        let isSVG = node.namespace == ReaderEPUBMarkup.svgNamespace || (node.namespace == nil && (name == "svg" || inherited.inSVG))
+        let svgText = isSVG && name == "text"
+        if inherited.inSVGText, ["title", "desc", "metadata"].contains(name) { return }
         var context = inherited
+        context.inSVG = isSVG
+        context.inSVGText = isSVG && (inherited.inSVGText || svgText)
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
-        let block = Self.isBlock(name) || (math && node.attributes["display"] == "block")
+        let block = Self.isBlock(name) || svgText || (math && node.attributes["display"] == "block")
         if block { text.finishParagraph() }
         let start = text.length
         let elementIndex = elements.count
@@ -393,7 +400,8 @@ struct ReaderEPUBChapterBuilder {
             let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
             return !local.hasPrefix("on") && !Self.urlAttributes.contains(local)
         }
-        elements.append(.init(path: path, name: name, namespace: node.namespace, attributes: attributes,
+        elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
+                              attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
                               image: image(for: node), auxiliaryText: auxiliaryText, range: start..<start))
         if math || formulaImage {

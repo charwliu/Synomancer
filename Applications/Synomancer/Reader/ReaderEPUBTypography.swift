@@ -45,6 +45,7 @@ struct ReaderEPUBTypography {
         var combination: Combination?
         var language: String?
         var color: String?
+        var svgFill: String?
     }
 
     private struct StyledElement {
@@ -112,8 +113,25 @@ struct ReaderEPUBTypography {
             let parent = Array(element.path.dropLast())
             let inherited = styles[parent] ?? initialStyle
             var style = Self.defaultStyle(for: element, inherited: inherited)
-            let declarations = stylesheet.declarations(for: element)
+            var declarations = stylesheet.declarations(for: element)
+            let svg = chapter.fixedMarkup && element.namespace == ReaderEPUBMarkup.svgNamespace
+            if svg {
+                let properties = element.attributes.filter {
+                    ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
+                     "text-decoration", "fill", "color"].contains($0.key)
+                }
+                declarations = properties.merging(declarations) { _, cssValue in cssValue }
+                for key in ["font-size", "letter-spacing"] {
+                    if let raw = declarations[key], Double(raw) != nil { declarations[key] = raw + "px" }
+                }
+                style.svgFill = declarations["fill"] ?? inherited.svgFill ?? "black"
+                style.underline = inherited.underline
+            }
             Self.apply(declarations, to: &style, inherited: inherited, baseSize: baseSize)
+            if svg, let authoredSize = declarations["font-size"],
+               let size = Self.length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
+                style.size = size
+            }
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
             if chapter.fixedMarkup, let color = declarations["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
             styles[element.path] = style
@@ -501,9 +519,15 @@ struct ReaderEPUBTypography {
         case .regular: 0
         case .wide: size * 0.055
         }
+        let color: String? = switch style.svgFill {
+        case "currentColor": style.color ?? "black"
+        case "none": "transparent"
+        case let fill?: fill
+        case nil: style.color
+        }
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
-            .init(kCTForegroundColorAttributeName as String): ReaderEPUBFixedPage.color(style.color)
+            .init(kCTForegroundColorAttributeName as String): ReaderEPUBFixedPage.color(color)
                 ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme)),
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),

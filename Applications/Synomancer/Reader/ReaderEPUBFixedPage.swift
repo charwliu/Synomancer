@@ -3,8 +3,13 @@ import Foundation
 
 /// Geometry uses the publication's top-left coordinate system until the page is drawn.
 struct ReaderEPUBFixedPage {
+    private static let svgInheritedStyles: Set<String> = ["fill", "stroke", "stroke-width", "fill-rule", "color",
+        "fill-opacity", "text-anchor", "direction", "dominant-baseline"]
+    private static let svgCoordinates = ["x", "y", "dx", "dy"]
+
     enum Content {
         case text(Range<Int>, CGRect)
+        case positionedText(PositionedText)
         case image(ReaderEPUBReference, CGRect)
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
@@ -12,7 +17,7 @@ struct ReaderEPUBFixedPage {
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
-            case .text, .fill: return false
+            case .text, .positionedText, .fill: return false
             case .image(_, let rect): return rect.contains(point)
             case .imageAlternative(let alternative):
                 return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
@@ -24,6 +29,12 @@ struct ReaderEPUBFixedPage {
                 return false
             }
         }
+    }
+
+    struct PositionedText {
+        let line: CTLine
+        var baseline: CGPoint
+        let transform: CGAffineTransform
     }
 
     struct ImageAlternative {
@@ -86,7 +97,23 @@ struct ReaderEPUBFixedPage {
     }
 
     static func dimensions(_ chapter: ReaderEPUBChapter, viewport: CGSize) -> CGSize? {
-        if let root = chapter.elements.first, root.name == "svg", let box = viewBox(root) { return box.size }
+        if let root = chapter.elements.first, root.name == "svg" {
+            let box = viewBox(root)
+            func authoredLength(_ attribute: String) -> CGFloat? {
+                guard let value = root.attributes[attribute], !value.hasSuffix("%"),
+                      let size = length(value), size > 0 else { return nil }
+                return size
+            }
+            let width = authoredLength("width")
+            let height = authoredLength("height")
+            if let width, let height { return CGSize(width: width, height: height) }
+            if let box {
+                let scale = width.map { $0 / box.width } ?? height.map { $0 / box.height } ?? 1
+                let size = CGSize(width: box.width * scale, height: box.height * scale)
+                guard size.width <= 32_768, size.height <= 32_768 else { return nil }
+                return size
+            }
+        }
         guard let viewportMeta = chapter.viewport else { return nil }
         var width: CGFloat?
         var height: CGFloat?
@@ -108,13 +135,28 @@ struct ReaderEPUBFixedPage {
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS) -> Bool {
         guard dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) != nil else { return false }
         let svgElements: Set<String> = ["svg", "g", "a", "image", "rect", "circle", "ellipse", "line", "polygon", "polyline",
-                                       "path", "title", "desc", "metadata"]
+                                       "path", "title", "desc", "metadata", "text", "tspan"]
+        var svgStyles: [[Int]: [String: String]] = [:]
+        var svgTextPaths = Set<[Int]>()
         return chapter.elements.allSatisfy { element in
             let style = css.declarations(for: element)
-            if element.namespace == "http://www.w3.org/2000/svg" || element.name == "svg" {
+            if element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg" {
                 guard svgElements.contains(element.name) else { return false }
                 if element.name == "path", let data = element.attributes["d"], path(data) == nil { return false }
                 if let transform = element.attributes["transform"], affine(transform) == nil { return false }
+                let parent = Array(element.path.dropLast())
+                let properties = svgProperties(element, css: style, inherited: svgStyles[parent] ?? [:])
+                svgStyles[element.path] = properties.filter { svgInheritedStyles.contains($0.key) }
+                if element.name == "text" || svgTextPaths.contains(parent) {
+                    guard supportsSVGText(element, properties: properties) else { return false }
+                    svgTextPaths.insert(element.path)
+                } else if element.name == "tspan" {
+                    return false
+                }
+                if ["clip-path", "filter", "opacity"].contains(where: {
+                    let value = element.attributes[$0]
+                    return value != nil && value != "none" && !($0 == "opacity" && value == "1")
+                }) { return false }
             }
             if ["table", "math", "canvas"].contains(element.name) { return false }
             if ["writing-mode", "-epub-writing-mode", "-webkit-writing-mode"].contains(where: {
@@ -126,6 +168,28 @@ struct ReaderEPUBFixedPage {
                 style[key] == nil || style[key] == "none" || (key == "opacity" && style[key] == "1")
             }
         }
+    }
+
+    private static func svgProperties(_ element: ReaderEPUBChapter.Element, css: [String: String],
+                                      inherited: [String: String]) -> [String: String] {
+        inherited.merging(element.attributes) { _, new in new }.merging(css) { _, new in new }
+    }
+
+    private static func supportsSVGText(_ element: ReaderEPUBChapter.Element, properties: [String: String]) -> Bool {
+        guard ["text", "tspan", "a"].contains(element.name),
+              element.name == "text" || (element.attributes["transform"] == nil && properties["display"] != "none"
+                                       && properties["visibility"] != "hidden"),
+              ["textLength", "textlength", "lengthAdjust", "lengthadjust", "rotate", "inline-size", "shape-inside",
+               "shape-subtract", "white-space"].allSatisfy({ properties[$0] == nil }),
+              svgCoordinates.allSatisfy({ properties[$0].map { length($0, relative: 1) != nil } ?? true }),
+              properties["stroke"].map({ $0 == "none" }) ?? true,
+              properties["fill-opacity"].map({ Double($0) == 1 }) ?? true,
+              properties["dominant-baseline"].map({ ["auto", "alphabetic"].contains($0) }) ?? true,
+              properties["alignment-baseline"].map({ ["auto", "baseline", "alphabetic"].contains($0) }) ?? true,
+              properties["baseline-shift"].map({ ["baseline", "0", "0px"].contains($0) }) ?? true,
+              properties["text-anchor"].map({ ["start", "middle", "end"].contains($0) }) ?? true else { return false }
+        let fill = properties["fill"] ?? "black"
+        return fill == "none" || color(fill == "currentColor" ? properties["color"] ?? "black" : fill) != nil
     }
 
     static func color(_ value: String?) -> CGColor? {
@@ -419,12 +483,15 @@ struct ReaderEPUBFixedPage {
                              inherited: [String: String], link inheritedLink: ReaderEPUBChapter.Link?,
                              viewport: CGSize, resources: Resources) throws -> [Layer] {
             try Task.checkCancellation()
-            let cssStyle = css.declarations(for: element)
-            guard cssStyle["display"] != "none", cssStyle["visibility"] != "hidden",
+            let style = svgProperties(element, css: css.declarations(for: element), inherited: inherited)
+            guard style["display"] != "none", style["visibility"] != "hidden",
                   !["title", "desc", "metadata"].contains(element.name) else { return [] }
-            let style = inherited.merging(element.attributes) { _, new in new }.merging(cssStyle) { _, new in new }
             let link = element.link ?? inheritedLink
             var map = (element.attributes["transform"].flatMap(affine) ?? .identity).concatenating(transform)
+            if element.name == "text" {
+                return try svgText(element, style: style, transform: map, clip: clip, link: link,
+                                   viewport: viewport, resources: resources)
+            }
             func x(_ key: String) -> CGFloat { length(element.attributes[key], relative: viewport.width) ?? 0 }
             func y(_ key: String) -> CGFloat { length(element.attributes[key], relative: viewport.height) ?? 0 }
             let origin = CGPoint(x: x("x"), y: y("y"))
@@ -480,11 +547,87 @@ struct ReaderEPUBFixedPage {
                 layers.append(Layer(content: .vector(mapped, fill: paint("fill"), stroke: paint("stroke"), width: width,
                                                      evenOdd: style["fill-rule"] == "evenodd"), clip: clip, link: link))
             }
-            let childPaint = style.filter { ["fill", "stroke", "stroke-width", "fill-rule", "color"].contains($0.key) }
+            let childPaint = style.filter { svgInheritedStyles.contains($0.key) }
             for child in children[element.path, default: []] {
                 layers += try svgNode(child, transform: map, clip: clip, inherited: childPaint, link: link, viewport: viewport,
                                       resources: resources)
             }
+            return layers
+        }
+
+        private func svgText(_ element: ReaderEPUBChapter.Element, style: [String: String],
+                             transform: CGAffineTransform, clip: CGRect, link: ReaderEPUBChapter.Link?,
+                             viewport: CGSize, resources: Resources) throws -> [Layer] {
+            let determinant = transform.a * transform.d - transform.b * transform.c
+            guard !element.range.isEmpty, determinant.isFinite, determinant != 0 else { return [] }
+            var positions: [(offset: Int, style: [String: String])] = [(element.range.lowerBound, style)]
+            func collect(_ parent: ReaderEPUBChapter.Element, style: [String: String]) throws {
+                try Task.checkCancellation()
+                for child in children[parent.path, default: []] where !child.range.isEmpty {
+                    let inherited = style.filter { svgInheritedStyles.contains($0.key) }
+                    let values = svgProperties(child, css: css.declarations(for: child), inherited: inherited)
+                    if svgCoordinates.contains(where: { values[$0] != nil }) {
+                        let start = child.range.lowerBound
+                        if positions.last?.offset == start {
+                            positions[positions.count - 1].style.merge(values) { _, new in new }
+                        } else {
+                            positions.append((start, values))
+                        }
+                    }
+                    try collect(child, style: values)
+                }
+            }
+            try collect(element, style: style)
+            let typesetter = CTFramesetterGetTypesetter(setter)
+
+            var layers: [Layer] = []
+            var chunk: [PositionedText] = []
+            var cursor = CGPoint.zero
+            var initialX: CGFloat = 0
+            var anchor: CGFloat = 0
+            var rightToLeft = false
+            func finishChunk() {
+                let offset = (cursor.x - initialX) * anchor
+                for var text in chunk {
+                    text.baseline.x -= offset
+                    layers.append(Layer(content: .positionedText(text), clip: clip, link: link))
+                }
+                chunk.removeAll(keepingCapacity: true)
+            }
+            for (index, position) in positions.enumerated() {
+                try Task.checkCancellation()
+                let limit = index + 1 < positions.count ? positions[index + 1].offset : element.range.upperBound
+                let range = resources.layoutRange(position.offset..<limit)
+                guard !range.isEmpty, range.upperBound <= text.length else { continue }
+                let value = text.attribute(.init(kCTFontAttributeName as String), at: range.lowerBound, effectiveRange: nil)
+                let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                let attributes = position.style
+                let x = length(attributes["x"], relative: viewport.width, em: em)
+                let y = length(attributes["y"], relative: viewport.height, em: em)
+                let dx = length(attributes["dx"], relative: viewport.width, em: em) ?? 0
+                let dy = length(attributes["dy"], relative: viewport.height, em: em) ?? 0
+                if index == 0 || x != nil || y != nil {
+                    finishChunk()
+                    cursor = CGPoint(x: (x ?? cursor.x) + dx, y: (y ?? cursor.y) + dy)
+                    initialX = cursor.x
+                    anchor = switch attributes["text-anchor"] {
+                    case "middle": 0.5
+                    case "end": 1
+                    default: 0
+                    }
+                    rightToLeft = attributes["direction"] == "rtl"
+                } else {
+                    cursor.x += dx
+                    cursor.y += dy
+                }
+                let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
+                let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+                guard advance.isFinite else { continue }
+                let baseline = CGPoint(x: rightToLeft ? cursor.x - advance : cursor.x, y: cursor.y)
+                chunk.append(PositionedText(line: line, baseline: baseline, transform: transform))
+                cursor.x += rightToLeft ? -advance : advance
+            }
+            finishChunk()
             return layers
         }
     }

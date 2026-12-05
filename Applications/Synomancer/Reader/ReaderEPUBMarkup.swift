@@ -2,6 +2,8 @@ import Foundation
 import libxml2
 
 final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
+    static let svgNamespace = "http://www.w3.org/2000/svg"
+
     final class Node {
         enum Content {
             case text(String)

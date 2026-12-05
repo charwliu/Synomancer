@@ -48,6 +48,8 @@ final class ReaderEPUBLayout {
         let bounds: CGRect
         let lines: [Line]
         fileprivate let frame: CTFrame?
+        fileprivate var transform: CGAffineTransform = .identity
+        fileprivate var clipInPage: CGRect?
     }
 
     struct Page {
@@ -370,7 +372,10 @@ final class ReaderEPUBLayout {
         if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
         let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
-        for column in columns where column.bounds.contains(point) {
+        for column in columns {
+            guard column.clipInPage?.contains(point) != false else { continue }
+            let point = point.applying(column.transform.inverted())
+            guard column.bounds.contains(point) else { continue }
             for line in column.lines where line.bounds.contains(point) {
                 if let formula = formulaPlacements(on: line).first(where: { $0.rect.contains(point) }) {
                     let along = line.mode == .horizontal ? point.x >= formula.rect.midX : point.y >= formula.rect.midY
@@ -538,9 +543,22 @@ final class ReaderEPUBLayout {
                 $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
             }.filter { !$0.isEmpty }
         }
-        let rectangles = selectionRects(for: selection, in: pages[index].columns)
-        if let fixed = pages[index].fixedDrawing { return rectangles.map { $0.applying(fixed.transform) } }
-        return rectangles
+        let page = pages[index]
+        if let fixed = page.fixedDrawing {
+            return fixedSelection(selection, columns: page.columns, drawing: fixed).map {
+                $0.rect.applying($0.transform).intersection($0.clip)
+            }.filter { !$0.isEmpty }
+        }
+        return selectionRects(for: selection, in: page.columns)
+    }
+
+    private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
+        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect)] {
+        columns.flatMap { column in
+            let transform = column.transform.concatenating(drawing.transform)
+            let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
+            return selectionRects(for: selection, in: [column]).map { (rect: $0, transform: transform, clip: clip) }
+        }
     }
 
     func selectionCaret(at offset: Int, edge: ReaderEPUBSpineSelection.Edge, onPage index: Int) -> SelectionCaret? {
@@ -666,8 +684,18 @@ final class ReaderEPUBLayout {
 
     private func drawHighlights(page index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
                                 table: Bool = false) {
-        func rects(_ range: Range<Int>) -> [CGRect] {
-            table ? tableSelectionRects(for: range, onPage: index) : selectionRects(for: range, onPage: index)
+        func fill(_ range: Range<Int>) {
+            if let fixed = pages[index].fixedDrawing {
+                for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed) {
+                    context.saveGState()
+                    context.clip(to: selection.clip)
+                    context.concatenate(selection.transform)
+                    context.fill(selection.rect)
+                    context.restoreGState()
+                }
+            } else {
+                context.fill(table ? tableSelectionRects(for: range, onPage: index) : selectionRects(for: range, onPage: index))
+            }
         }
         for highlight in highlights {
             let color: (CGFloat, CGFloat, CGFloat) = switch highlight.color {
@@ -677,11 +705,11 @@ final class ReaderEPUBLayout {
             case .pink: (0.94, 0.37, 0.62)
             }
             context.setFillColor(CGColor(red: color.0, green: color.1, blue: color.2, alpha: 0.40))
-            context.fill(rects(highlight.range))
+            fill(highlight.range)
         }
         if let selection {
             context.setFillColor(CGColor(red: 0.97, green: 0.77, blue: 0.19, alpha: 0.42))
-            context.fill(rects(selection))
+            fill(selection)
         }
     }
 
@@ -832,6 +860,13 @@ final class ReaderEPUBLayout {
             switch layer.content {
             case .text:
                 if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
+            case .positionedText(let positioned):
+                context.concatenate(positioned.transform)
+                context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
+                context.scaleBy(x: 1, y: -1)
+                context.textMatrix = .identity
+                context.textPosition = .zero
+                CTLineDraw(positioned.line, context)
             case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
             case .imageAlternative(let alternative):
                 context.concatenate(alternative.transform)
@@ -1677,6 +1712,13 @@ final class ReaderEPUBLayout {
         var columns: [Column] = []
         var textLayers: [Int: Column] = [:]
         for (index, layer) in page.layers.enumerated() {
+            if case .positionedText(let text) = layer.content {
+                let line = makeLine(text.line, baseline: text.baseline, mode: .horizontal)
+                guard layer.clip.intersects(line.bounds.applying(text.transform)) else { continue }
+                let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform, clipInPage: layer.clip)
+                columns.append(column)
+                continue
+            }
             guard case let .text(range, rect) = layer.content, !range.isEmpty else { continue }
             let clip = rect.intersection(layer.clip)
             guard !clip.isEmpty else { continue }

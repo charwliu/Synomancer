@@ -4114,6 +4114,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBMath(in: root)
         try checkNativeEPUBTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
+        try checkNativeEPUBSVGText(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -6217,6 +6218,105 @@ struct ReaderLibraryTests {
             if page.height > size.height { precondition(abs(pan.y + size.height / 2 - marker.y) < 0.01) }
         }
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
+    }
+
+    private static func checkNativeEPUBSVGText(in root: URL) throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="480" viewBox="40 20 600 480">
+          <g font-family="Helvetica" font-size="28" fill="#d00">
+            <text id="centered" x="280" y="104" text-anchor="middle"><title>Title metadata</title>Lake <tspan id="blue" fill="#00f" font-weight="bold">山河</tspan></text>
+            <text><tspan id="first" x="90" y="172">First line</tspan><tspan id="second" x="150" y="226" dx="8" dy="4">Second line</tspan></text>
+            <text x="340" y="164" text-anchor="end"><tspan id="beforeGap">One</tspan><tspan id="afterGap" dx="18">Two</tspan></text>
+            <a href="#centered"><g transform="translate(270 310) rotate(24)">
+              <text id="rotated" x="0" y="0" style="fill:currentColor;color:#080">Rotated words</text>
+            </g></a>
+            <text id="rtl" x="575" y="310" direction="rtl" text-anchor="start">كتاب</text>
+          </g>
+        </svg>
+        """
+        for standalone in [false, true] {
+            let viewportWidth: CGFloat = standalone ? 800 : 600
+            let inset = (viewportWidth - 600) / 2
+            let fixture = standalone ? svg.replacingOccurrences(of: #"width="600""#, with: #"width="800""#) : """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head>
+                <meta name="viewport" content="width=600,height=480"/></head><body>\(svg)</body></html>
+                """
+            let url = try makeEPUB(in: root, name: "Fixed SVG text \(standalone)", chapterMarkup: fixture,
+                                   fixedLayout: true, svgChapter: standalone)
+            let book = try ReaderEPUBPackage(file: url)
+            let chapter = try book.chapter(at: 0)
+            precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+            precondition(!chapter.text.string.contains("Title metadata"))
+            func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+
+            for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+                let appearance = ReaderWebAppearance(font: .sansSerif, textSize: 160, fixedZoom: zoom)
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 520, height: 420), appearance: appearance))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / viewportWidth
+                precondition(abs(page.height / scale - 480) < 0.01)
+                func selected(_ id: String) -> CGRect {
+                    layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1) }
+                }
+                func author(_ id: String) -> CGRect {
+                    selected(id).offsetBy(dx: -page.minX - inset * scale, dy: -page.minY)
+                        .applying(.init(scaleX: 1 / scale, y: 1 / scale))
+                }
+                let centered = author("centered")
+                precondition(abs(centered.midX - 240) < 1.5 && centered.height > 22)
+                precondition(abs(author("first").minX - 50) < 1)
+                precondition(abs(author("second").minX - 118) < 1)
+                precondition(abs(author("second").midY - author("first").midY - 58) < 1)
+                precondition(abs(author("afterGap").minX - author("beforeGap").maxX - 18) < 1.5)
+                precondition(abs(author("afterGap").maxX - 300) < 1.5)
+                precondition(abs(author("rtl").maxX - 535) < 1.5)
+
+                let rotated = selected("rotated")
+                let point = CGPoint(x: rotated.midX, y: rotated.midY)
+                guard let hit = layout.hit(at: point, onPage: 0), source("rotated").contains(hit.logicalOffset) else {
+                    preconditionFailure("Unable to hit the transformed SVG text")
+                }
+                precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
+                    == .book(ReaderEPUBReference(path: chapter.reference.path, fragment: "centered")))
+                precondition(layout.hit(at: CGPoint(x: rotated.minX + 1, y: rotated.maxY - 1), onPage: 0) == nil)
+                let anchor = ReaderEPUBAnchor.location(in: chapter, range: source("rotated"), revision: "fixture",
+                                                        spineID: book.spine[0].resource.id, sectionCount: 1)!
+                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture",
+                                                       requiringExactAnchor: true) == source("rotated"))
+
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func matchingPixels(in rect: CGRect, _ predicate: (UInt8, UInt8, UInt8) -> Bool) -> Int {
+                    let region = rect.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                    guard !region.isEmpty else { return 0 }
+                    var matches = 0
+                    for row in Int(region.minY)..<Int(region.maxY) {
+                        for column in Int(region.minX)..<Int(region.maxX) {
+                            let pixel = row * bitmap.bytesPerRow + column * 4
+                            if predicate(pixels[pixel], pixels[pixel + 1], pixels[pixel + 2]) { matches += 1 }
+                        }
+                    }
+                    return matches
+                }
+                precondition(matchingPixels(in: selected("centered")) { $0 > 140 && $1 < 70 && $2 < 70 } > 15)
+                precondition(matchingPixels(in: selected("blue")) { $0 < 70 && $1 < 70 && $2 > 180 } > 15)
+                precondition(matchingPixels(in: rotated) { $0 < 100 && $1 > 90 && $2 < 100 } > 15)
+                layout.draw(page: 0, in: bitmap, selection: source("rotated"))
+                let highlight: (UInt8, UInt8, UInt8) -> Bool = { $0 > 235 && $1 > 200 && $2 < 205 }
+                precondition(matchingPixels(in: rotated, highlight) > 15)
+                let corner = CGRect(x: rotated.minX + 1, y: rotated.maxY - 4, width: 3, height: 3)
+                precondition(matchingPixels(in: corner, highlight) == 0)
+            }
+        }
+        let complex = svg.replacingOccurrences(of: #"id="rotated""#, with: #"id="rotated" rotate="0 4 8""#)
+        let unsupported = try makeEPUB(in: root, name: "SVG per-glyph positioning", chapterMarkup: complex,
+                                       fixedLayout: true, svgChapter: true)
+        let publication = try ReaderEPUBPackage(file: unsupported)
+        let perGlyph = try publication.chapter(at: 0)
+        precondition(!ReaderEPUBLayout.supportsFixedMarkup(perGlyph, in: publication))
+        print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
     }
 
     private static func checkNativeEPUBFixedImageAlternatives(in root: URL) throws {
@@ -8564,9 +8664,11 @@ struct ReaderLibraryTests {
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
                                  notesLinear: Bool = false, navigationLists: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
-                                 fixedLayout: Bool = false, coverInSpine: Bool = false) throws -> URL {
+                                 fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false) throws -> URL {
         let source = root.appending(path: name)
         let target = root.appending(path: "\(name).epub")
+        let chapterPath = svgChapter ? "chapter.svg" : "chapter.xhtml"
+        let chapterType = svgChapter ? "image/svg+xml" : "application/xhtml+xml"
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
         try Data("application/epub+zip".utf8).write(to: source.appending(path: "mimetype"))
         try Data("""
@@ -8585,7 +8687,7 @@ struct ReaderLibraryTests {
                 \(fixedLayout ? #"<meta property="rendition:layout">pre-paginated</meta>"# : "")
               </metadata>
               <manifest>
-                <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="chapter" href="\(chapterPath)" media-type="\(chapterType)"/>
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
@@ -8597,7 +8699,7 @@ struct ReaderLibraryTests {
               </spine>
             </package>
             """.utf8).write(to: source.appending(path: "book.opf"))
-        let lists = navigationLists ?? #"<nav epub:type="toc"><ol><li><a href="chapter.xhtml">Chapter</a></li></ol></nav>"#
+        let lists = navigationLists ?? #"<nav epub:type="toc"><ol><li><a href="\#(chapterPath)">Chapter</a></li></ol></nav>"#
         let navigation = """
             <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
               <head><title>Contents</title></head>
@@ -8620,8 +8722,8 @@ struct ReaderLibraryTests {
         }
         if !omitChapter {
             let chapter = chapterMarkup ?? "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head><body><p>Sample text</p></body></html>"
-            try Data(chapter.utf8).write(to: source.appending(path: "chapter.xhtml"))
-            entries.append("chapter.xhtml")
+            try Data(chapter.utf8).write(to: source.appending(path: chapterPath))
+            entries.append(chapterPath)
         }
         if let notesMarkup {
             try Data(notesMarkup.utf8).write(to: source.appending(path: "notes.xhtml"))
