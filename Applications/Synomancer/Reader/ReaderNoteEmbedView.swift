@@ -21,15 +21,36 @@ struct ReaderNoteEmbedView: View {
     let trail: [UUID]
     let environment: ReaderNoteEmbedEnvironment
 
-    @State private var content: ReaderNoteEmbedContent?
+    @State private var cloud = ReaderCloudController.shared
+    @State private var loaded: (input: Input, content: ReaderNoteEmbedContent)?
     @State private var updating = false
     @State private var failure: String?
+    @State private var downloadRequest: DownloadRequest?
+    @State private var downloadError: String?
 
-    private struct Request: Equatable {
-        let refresh: UUID
+    private struct Input: Equatable {
         let revision: UUID
         let embed: ReaderNoteEmbed
         let source: Data
+    }
+
+    private struct Request: Equatable {
+        let refresh: UUID
+        let input: Input
+    }
+
+    private struct DownloadRequest: Equatable {
+        let input: Input
+        let account: UUID
+        let page: ReaderNotePDFEmbed
+    }
+
+    private var input: Input { .init(revision: origin.id, embed: embed, source: Data(source.utf8)) }
+
+    private func activeDownload(for input: Input) -> DownloadRequest? {
+        guard let downloadRequest, downloadRequest.input == input, downloadRequest.account == cloud.libraryRevision
+        else { return nil }
+        return downloadRequest
     }
 
     static func height(for embed: ReaderNoteEmbed, width: CGFloat) -> CGFloat {
@@ -37,8 +58,10 @@ struct ReaderNoteEmbedView: View {
     }
 
     var body: some View {
+        let input = self.input
+        let activeDownload = activeDownload(for: input)
         VStack(alignment: .leading, spacing: 0) {
-            switch content {
+            switch loaded?.input == input ? loaded?.content : nil {
             case let .note(destination, revision, range):
                 let link = ReaderNoteLinkBinding(source: 0..<0, destination: destination, revision: revision)
                 let target = link.map { ReaderNoteEmbedBinding.Target.note($0.targetNoteID, $0.targetBlock) }
@@ -52,6 +75,25 @@ struct ReaderNoteEmbedView: View {
                 }
                 Divider()
                 pdfImage(bytes)
+            case let .pdfNeedsDownload(title, page, anchor):
+                header(String(localized: "\(title) · Page \(page)"), icon: "doc.richtext", target: nil, open: nil)
+                Divider()
+                VStack(spacing: 8) {
+                    if activeDownload != nil {
+                        ProgressView("Downloading")
+                    } else if cloud.enabled {
+                        Button("Download PDF", systemImage: "icloud.and.arrow.down") {
+                            downloadRequest = .init(input: input, account: cloud.libraryRevision, page: anchor)
+                        }
+                        .accessibilityIdentifier("DownloadEmbeddedPDF")
+                    } else {
+                        Text("Enable iCloud Library to download this PDF.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .choose(let candidates):
                 placeholder("Choose an Embed Target")
                 Menu("Choose Target") {
@@ -76,8 +118,11 @@ struct ReaderNoteEmbedView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background, in: .rect(cornerRadius: 8))
         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary).allowsHitTesting(false) }
-        .task(id: Request(refresh: environment.refresh, revision: origin.id, embed: embed, source: Data(source.utf8))) {
-            await load()
+        .task(id: Request(refresh: environment.refresh, input: input)) {
+            await load(input)
+        }
+        .task(id: activeDownload) {
+            if let activeDownload { await downloadPDF(activeDownload) }
         }
         .alert("Could Not Associate Embed", isPresented: Binding(
             get: { failure != nil }, set: { if !$0 { failure = nil } }
@@ -86,10 +131,17 @@ struct ReaderNoteEmbedView: View {
         } message: {
             Text(failure ?? "")
         }
+        .alert("Could Not Download PDF", isPresented: Binding(
+            get: { downloadError != nil }, set: { if !$0 { downloadError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(downloadError ?? "")
+        }
     }
 
     private func header(_ title: String, icon: String,
-                        target: ReaderNoteEmbedBinding.Target?, open: @escaping () -> Void) -> some View {
+                        target: ReaderNoteEmbedBinding.Target?, open: (() -> Void)?) -> some View {
         HStack(spacing: 8) {
             Label(title, systemImage: icon)
                 .font(.callout.weight(.semibold))
@@ -104,11 +156,13 @@ struct ReaderNoteEmbedView: View {
                     .accessibilityIdentifier("SaveEmbedTarget")
                     .disabled(updating)
             }
-            Button("Open Source", systemImage: "arrow.up.right", action: open)
-                .labelStyle(.iconOnly)
-                .help("Open Source")
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("OpenEmbedSource")
+            if let open {
+                Button("Open Source", systemImage: "arrow.up.right", action: open)
+                    .labelStyle(.iconOnly)
+                    .help("Open Source")
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("OpenEmbedSource")
+            }
         }
         .padding(10)
     }
@@ -139,14 +193,29 @@ struct ReaderNoteEmbedView: View {
         }
     }
 
-    private func load() async {
+    private func load(_ input: Input) async {
         do {
             let result = try await environment.library.contentForNoteEmbed(embed, from: origin, source: source, trail: trail)
             guard !Task.isCancelled else { return }
-            content = result
+            loaded = (input, result)
         } catch {
-            if !Task.isCancelled { content = .unavailable }
+            if !Task.isCancelled { loaded = (input, .unavailable) }
         }
+    }
+
+    private func downloadPDF(_ request: DownloadRequest) async {
+        let library = environment.library
+        let controller = cloud
+        do {
+            try await library.downloadPDFForNoteEmbed(request.page) { file in
+                try await controller.download(file, library: library, account: request.account)
+            }
+            guard !Task.isCancelled else { return }
+            await load(request.input)
+        } catch {
+            if !Task.isCancelled { downloadError = error.localizedDescription }
+        }
+        if !Task.isCancelled { downloadRequest = nil }
     }
 
     private func confirm(_ target: ReaderNoteEmbedBinding.Target) {

@@ -276,6 +276,54 @@
         }
       }
     },
+    "Could Not Download PDF" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法下载 PDF"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法下載 PDF"
+          }
+        }
+      }
+    },
+    "Download PDF" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载 PDF"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下載 PDF"
+          }
+        }
+      }
+    },
+    "Enable iCloud Library to download this PDF." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "启用 iCloud 书库以下载此 PDF。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "啟用 iCloud 書庫以下載此 PDF。"
+          }
+        }
+      }
+    },
     "Could Not Link Mention" : {
       "localizations" : {
         "zh-Hans" : {

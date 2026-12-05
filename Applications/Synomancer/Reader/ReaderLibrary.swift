@@ -2336,19 +2336,41 @@ actor ReaderLibrary {
             return .note(destination, saved, slice.sourceSpan)
         case .pdf(let page):
             let partition = partitionRevision
-            guard let backing = try pdfForNoteEmbed(page) else { return .unavailable }
-            if backing.edition.book.requiresPassword { return .restricted }
-            try await Self.verifyCitedBookFile(backing.file, identity: backing.edition.file)
+            guard let edition = try pdfEditionForNoteEmbed(page), let index = pdfEmbedIndex(page, edition: edition)
+            else { return .unavailable }
+            if edition.book.requiresPassword { return .restricted }
+            let file: URL
+            do { file = try localPDFForNoteEmbed(edition) }
+            catch ReaderFailure.missingBook { return .pdfNeedsDownload(edition.book.title, index + 1, page) }
+            try await Self.verifyCitedBookFile(file, identity: edition.file)
             try Task.checkCancellation()
             guard partition == partitionRevision, try database.notePhase(origin.noteID) == .active,
-                  let verified = try pdfForNoteEmbed(page), verified.edition.file == backing.edition.file,
-                  verified.file == backing.file else { return .unavailable }
-            guard let pdf = PDFDocument(url: verified.file) else { return .unavailable }
+                  let verified = try pdfEditionForNoteEmbed(page), verified.file == edition.file,
+                  try localPDFForNoteEmbed(verified) == file else { return .unavailable }
+            if verified.book.requiresPassword { return .restricted }
+            guard let pdf = PDFDocument(url: file) else { return .unavailable }
             guard !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying else { return .restricted }
-            guard let index = pdfEmbedIndex(page, edition: verified.edition), index < pdf.pageCount,
+            guard pdfEmbedIndex(page, edition: verified) == index, index < pdf.pageCount,
                   let pageView = pdf.page(at: index), let image = Self.noteEmbedImage(pageView) else { return .unavailable }
-            return .pdf(verified.edition.book.title, index + 1, page, image)
+            return .pdf(verified.book.title, index + 1, page, image)
         }
+    }
+
+    func downloadPDFForNoteEmbed(_ page: ReaderNotePDFEmbed,
+                                 download: @Sendable (OfflineFile) async throws -> Void) async throws {
+        let partition = partitionRevision
+        guard let edition = try pdfEditionForNoteEmbed(page), pdfEmbedIndex(page, edition: edition) != nil
+        else { throw ReaderAINoteCitationError.editionUnavailable }
+        guard !edition.book.requiresPassword else { throw ReaderAINoteCitationError.protectedPDF }
+        let lease = try acquireReadingLease(for: page.book)
+        defer { withExtendedLifetime(lease) {} }
+        let request: OfflineFile = if case .pdf(let revision) = edition.content { .pdf(revision) }
+        else { .original(edition.book) }
+        try await ensureOfflineFile(request, download: download)
+        try Task.checkCancellation()
+        guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
+        guard let verified = try pdfEditionForNoteEmbed(page), verified.file == edition.file
+        else { throw ReaderAINoteCitationError.editionUnavailable }
     }
 
     func confirmNoteEmbed(_ target: ReaderNoteEmbedBinding.Target, occurrence: Range<Int>, in revisionID: UUID,
@@ -2429,21 +2451,23 @@ actor ReaderLibrary {
 
     private func canSaveEmbedBinding(_ target: ReaderNoteEmbedBinding.Target) throws -> Bool {
         guard case .pdf(let page) = target else { return true }
-        guard let backing = try pdfForNoteEmbed(page), !backing.edition.book.requiresPassword,
-              let pdf = PDFDocument(url: backing.file), !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying,
-              let index = pdfEmbedIndex(page, edition: backing.edition) else { return false }
+        guard let edition = try pdfEditionForNoteEmbed(page), !edition.book.requiresPassword,
+              let index = pdfEmbedIndex(page, edition: edition) else { return false }
+        let file: URL
+        do { file = try localPDFForNoteEmbed(edition) }
+        catch ReaderFailure.missingBook { return false }
+        guard let pdf = PDFDocument(url: file), !pdf.isLocked, !pdf.isEncrypted, pdf.allowsCopying else { return false }
         return index < pdf.pageCount
     }
 
-    private func pdfForNoteEmbed(_ page: ReaderNotePDFEmbed) throws -> (edition: ReaderCitedBookEdition, file: URL)? {
+    private func localPDFForNoteEmbed(_ edition: ReaderCitedBookEdition) throws -> URL {
+        if case .pdf(let revision) = edition.content { return try file(for: revision) }
+        return try file(for: edition.book)
+    }
+
+    private func pdfEditionForNoteEmbed(_ page: ReaderNotePDFEmbed) throws -> ReaderCitedBookEdition? {
         do {
-            let edition = try citedBookEdition(for: page.citation(label: "PDF"))
-            let url: URL
-            if case .pdf(let revision) = edition.content { url = try file(for: revision) }
-            else { url = try file(for: edition.book) }
-            return (edition, url)
-        } catch ReaderFailure.missingBook {
-            return nil
+            return try citedBookEdition(for: page.citation(label: "PDF"))
         } catch ReaderAINoteCitationError.sourceUnavailable {
             return nil
         } catch ReaderAINoteCitationError.editionUnavailable {

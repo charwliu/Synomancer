@@ -93,6 +93,7 @@ enum ReaderNoteEmbedContent: Sendable {
 
     case note(ReaderNoteWikiLink.Destination, ReaderNoteRevision, NSRange)
     case pdf(String, Int, ReaderNotePDFEmbed, Data)
+    case pdfNeedsDownload(String, Int, ReaderNotePDFEmbed)
     case choose([Candidate])
     case unavailable, restricted, cycle, nestingLimit
 }

@@ -197,6 +197,14 @@ final class ReaderCloudController {
         }
     }
 
+    func download(_ request: ReaderLibrary.OfflineFile, library: ReaderLibrary, account: UUID) async throws {
+        switch request {
+        case .original(let book): _ = try await file(for: book, library: library, account: account)
+        case .pdf(let revision): _ = try await file(for: revision, library: library, account: account)
+        case .epub(let edition): _ = try await file(for: edition, library: library, account: account)
+        }
+    }
+
     private func readingFile(_ fileID: DownloadKey.File, account: UUID, local: () async throws -> URL,
                              download: @escaping @MainActor (ReaderCloudSession) async throws -> URL) async throws -> URL {
         let token = generation
@@ -256,11 +264,7 @@ final class ReaderCloudController {
         let task = Task {
             try await library.prepareOfflineReading(scope) { [self] request in
                 try await checkDownload(token, account: account)
-                switch request {
-                case .original(let book): _ = try await file(for: book, library: library, account: account)
-                case .pdf(let revision): _ = try await file(for: revision, library: library, account: account)
-                case .epub(let edition): _ = try await file(for: edition, library: library, account: account)
-                }
+                try await download(request, library: library, account: account)
             }
         }
         offlineDownloads[key] = task

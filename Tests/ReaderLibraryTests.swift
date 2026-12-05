@@ -3931,11 +3931,13 @@ struct ReaderLibraryTests {
         try makePDF(file, pages: 3)
         let book = try await library.importBook(from: file)
         let pages = ReaderPDFAnchor.originalPages(count: 3)
-        let revision = try await library.savePDFRevision(from: file, bookID: book.id, expectedParent: nil, pages: pages)
         func note(_ title: String, _ markdown: String, privateNote: Bool = false) async throws -> ReaderNoteRevision {
             try await library.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil, title: title,
                                                source: Data(markdown.utf8), privateNote: privateNote)
         }
+        let originalNote = try await note("Embed from Original PDF", "![[Embedded Folio.pdf#page=3]]")
+        let originalCard = ReaderNoteEmbed.matches(in: originalNote.source)[0]
+        let revision = try await library.savePDFRevision(from: file, bookID: book.id, expectedParent: nil, pages: pages)
         let target = try await note("Public Atlas", "# Arrival\n\nBody 🧭 for the embedded section.\n\n# Elsewhere\n\nAnother section.")
         let privateSource = try await note("Private Atlas", "A restricted note.", privateNote: true)
         let raw = """
@@ -3988,6 +3990,66 @@ struct ReaderLibraryTests {
                                                             source: movedText, trail: [moved.noteID])
         guard case .pdf(_, 2, let retained, _) = movedPDF else { preconditionFailure("PDF embed retargeted after reorder") }
         precondition(retained == anchor)
+        let historicalFile = try await library.file(for: revision)
+        let archived = root.appending(path: "Archived Embedded Folio.pdf")
+        try FileManager.default.moveItem(at: historicalFile, to: archived)
+        let movedCard = ReaderNoteEmbed.matches(in: moved.source)[1]
+        func movedEmbed() async throws -> ReaderNoteEmbedContent {
+            try await library.contentForNoteEmbed(movedCard, from: moved, source: movedText, trail: [moved.noteID])
+        }
+        guard case .pdfNeedsDownload(let title, 2, let requested) = try await movedEmbed() else {
+            preconditionFailure("The missing historical PDF page had no download action")
+        }
+        precondition(title == book.title && requested == anchor)
+        do {
+            try await library.downloadPDFForNoteEmbed(requested) { request in
+                guard case .pdf(let historical) = request, historical == revision else {
+                    preconditionFailure("The download was redirected to another PDF edition")
+                }
+                _ = try await library.installCloudRevision(edited, for: historical)
+            }
+            preconditionFailure("Download accepted bytes from the current revision")
+        } catch ReaderFailure.invalidCloudData {}
+        guard case .pdfNeedsDownload(_, 2, let retry) = try await movedEmbed(), retry == requested else {
+            preconditionFailure("A failed download lost the original requested page")
+        }
+        try await library.downloadPDFForNoteEmbed(retry) { request in
+            guard case .pdf(let historical) = request, historical == revision else {
+                preconditionFailure("The retry requested a different PDF edition")
+            }
+            _ = try await library.installCloudRevision(archived, for: historical)
+        }
+        guard case .pdf(_, 2, let recovered, let thumbnail) = try await movedEmbed() else {
+            preconditionFailure("The newly downloaded PDF page did not render")
+        }
+        precondition(recovered == requested && thumbnail == bytes)
+        let originalFile = try await library.file(for: book)
+        try FileManager.default.removeItem(at: originalFile)
+        func originalEmbed() async throws -> ReaderNoteEmbedContent {
+            try await library.contentForNoteEmbed(originalCard, from: originalNote, source: originalNote.markdown,
+                                                  trail: [originalNote.noteID])
+        }
+        guard case .pdfNeedsDownload(_, 3, let original) = try await originalEmbed(), original.revision == nil else {
+            preconditionFailure("The original was confused with a downloaded revision")
+        }
+        try await library.downloadPDFForNoteEmbed(original) { request in
+            guard case .original(let source) = request, source.generation == book.generation else {
+                preconditionFailure("An embed of the original requested a revision instead")
+            }
+            _ = try await library.installCloudFile(file, for: source)
+        }
+        guard case .pdf(_, 3, let reopenedOriginal, _) = try await originalEmbed() else {
+            preconditionFailure("The downloaded original PDF page did not render")
+        }
+        precondition(reopenedOriginal == original && reopenedOriginal.pageID == pages[2])
+        try await library.setRemoved(true, for: book.id)
+        guard case .unavailable = try await movedEmbed() else { preconditionFailure("Deleted PDF remained embedded") }
+        do {
+            try await library.downloadPDFForNoteEmbed(requested) { _ in
+                preconditionFailure("A deleted PDF was requested again")
+            }
+            preconditionFailure("A deleted PDF was eligible for download")
+        } catch ReaderAINoteCitationError.editionUnavailable {}
         let protectedFile = root.appending(path: "Protected Embed.pdf")
         var box = CGRect(x: 0, y: 0, width: 240, height: 160)
         let protection = [kCGPDFContextOwnerPassword: "embeds-owner", kCGPDFContextAllowsCopying: false] as CFDictionary
@@ -4002,7 +4064,7 @@ struct ReaderLibraryTests {
                                                               source: noCopy.markdown, trail: [noCopy.noteID])
         guard case .restricted = restricted else { preconditionFailure("A protected PDF generated an embedded page image") }
         precondition(noCopy.embedBindings == nil)
-        print("Note embeds kept Markdown bytes, isolated private notes, stopped cycles, and preserved a permitted historical PDF page")
+        print("Note embeds preserved Markdown, privacy and cycles, retrieved the exact historical PDF after a failed download, and honored deletion")
     }
 
     private static func checkNoteLinkPreviews(in root: URL) async throws {
