@@ -1,9 +1,11 @@
 import SwiftUI
 
-struct ReaderAINoteCitationRequest: Identifiable {
+struct ReaderAINoteCitationRequest: Identifiable, Equatable {
     let id: UUID
     let reference: ReaderSourceCitation
     let finish: @MainActor (Bool) -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
 }
 
 struct ReaderAINoteCitationLoad: Hashable {
