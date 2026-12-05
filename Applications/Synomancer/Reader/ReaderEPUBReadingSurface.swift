@@ -29,6 +29,9 @@ struct ReaderEPUBReadingSurface: View {
     @State private var scroll = ScrollPosition(idType: ReaderEPUBContinuousPageID.self)
     @State private var atContinuousScrollEnd = false
     @State private var lastRecordedContinuousPage: ReaderEPUBContinuousPageID?
+    @State private var continuousRestore: ContinuousRestore?
+    @State private var continuousGeometry: ContinuousGeometry?
+    @State private var adjustingContinuousRestore: Task<Void, Never>?
     @State private var continuousScrollPhase: ScrollPhase = .idle
     @State private var scrollSettling: Task<Void, Never>?
     @State private var pan = ScrollPosition()
@@ -87,6 +90,7 @@ struct ReaderEPUBReadingSurface: View {
         .onPreferenceChange(PageFrames.self) { frames in
             pageFrames = frames
             if userScrolling { recordContinuousScroll() }
+            else { adjustContinuousRestoreWhenSettled() }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
             surfaceSize = size
@@ -417,8 +421,16 @@ struct ReaderEPUBReadingSurface: View {
         let id: ReaderEPUBContinuousPageID
     }
 
+    private struct ContinuousRestore {
+        let presentation: UUID
+        let page: ReaderEPUBContinuousPageID
+        let leadingOffset: CGFloat
+    }
+
     private struct ContinuousGeometry: Equatable {
         let offset: CGFloat
+        let scrollExtent: CGFloat
+        let viewportExtent: CGFloat
         let atEnd: Bool
     }
 
@@ -433,6 +445,7 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         let edge: UnitPoint = horizontal ? .leading : .top
+        let mountedSections = chapters.map { $0.chapter.spineIndex }
         return ScrollView(horizontal ? .horizontal : .vertical) {
             if horizontal {
                 LazyHStack(spacing: 0) {
@@ -452,11 +465,16 @@ struct ReaderEPUBReadingSurface: View {
         .scrollPosition($scroll, anchor: edge)
         .onScrollGeometryChange(for: ContinuousGeometry.self) { geometry in
             if horizontal {
-                let atEnd = rightToLeft ? geometry.visibleRect.minX <= 1 : geometry.visibleRect.maxX >= geometry.contentSize.width - 1
-                return ContinuousGeometry(offset: geometry.contentOffset.x, atEnd: atEnd)
+                // SwiftUI geometry uses logical coordinates for both layout directions.
+                return ContinuousGeometry(offset: geometry.visibleRect.minX,
+                                          scrollExtent: geometry.contentSize.width, viewportExtent: geometry.containerSize.width,
+                                          atEnd: geometry.visibleRect.maxX >= geometry.contentSize.width - 1)
             }
-            return ContinuousGeometry(offset: geometry.contentOffset.y, atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 1)
+            return ContinuousGeometry(offset: geometry.visibleRect.minY,
+                                      scrollExtent: geometry.contentSize.height, viewportExtent: geometry.containerSize.height,
+                                      atEnd: geometry.visibleRect.maxY >= geometry.contentSize.height - 1)
         } action: { old, value in
+            continuousGeometry = value
             atContinuousScrollEnd = value.atEnd
             // A Mac wheel or scrollbar can move the viewport without a trackpad scroll phase.
             if scroll.isPositionedByUser, old.offset != value.offset, continuousScrollPhase == .idle {
@@ -467,16 +485,31 @@ struct ReaderEPUBReadingSurface: View {
                     catch { return }
                     finishContinuousScroll()
                 }
+            } else {
+                adjustContinuousRestoreWhenSettled()
             }
         }
         .onChange(of: session.presentation, initial: true) { _, _ in
             scrollSettling?.cancel()
+            adjustingContinuousRestore?.cancel()
+            continuousRestore = nil
             userScrolling = false
             lastRecordedContinuousPage = nil
             session.setContinuousScrollActive(false)
             guard let current = session.layout else { return }
-            scroll.scrollTo(id: ReaderEPUBContinuousPageID(section: current.chapter.spineIndex, page: session.pageIndex),
-                            anchor: edge)
+            let page = ReaderEPUBContinuousPageID(section: current.chapter.spineIndex, page: session.pageIndex)
+            if let offset = session.readingOffset,
+               let leading = current.continuousLeadingOffset(forLogicalOffset: offset, onPage: page.page, mode: mode) {
+                continuousRestore = ContinuousRestore(presentation: session.presentation, page: page, leadingOffset: leading)
+            }
+            scroll.scrollTo(id: page, anchor: edge)
+        }
+        .onChange(of: mountedSections) { _, _ in
+            guard let restore = continuousRestore, restore.presentation == session.presentation else { return }
+            guard let current = session.layout else { return }
+            let key = PageAddress(layout: ObjectIdentifier(current), page: restore.page.page)
+            if pageFrames[key] == nil { scroll.scrollTo(id: restore.page, anchor: edge) }
+            adjustContinuousRestoreWhenSettled()
         }
         .onScrollPhaseChange { _, phase in
             continuousScrollPhase = phase
@@ -489,13 +522,48 @@ struct ReaderEPUBReadingSurface: View {
         .onDisappear {
             scrollSettling?.cancel()
             continuousScrollPhase = .idle
+            adjustingContinuousRestore?.cancel()
+            continuousGeometry = nil
+            continuousRestore = nil
             userScrolling = false
             session.setContinuousScrollActive(false)
         }
     }
 
+    private func adjustContinuousRestoreWhenSettled() {
+        guard continuousRestore != nil else { return }
+        adjustingContinuousRestore?.cancel()
+        adjustingContinuousRestore = Task { @MainActor in
+            do { try await Task.sleep(for: .milliseconds(65)) }
+            catch { return }
+            adjustContinuousRestore()
+        }
+    }
+
+    private func adjustContinuousRestore() {
+        guard let restore = continuousRestore, restore.presentation == session.presentation,
+              let layout = session.layout, layout.chapter.spineIndex == restore.page.section,
+              let mode = session.continuousWritingMode, let geometry = continuousGeometry,
+              let page = pageFrames[PageAddress(layout: ObjectIdentifier(layout), page: restore.page.page)] else { return }
+        // The lazy stack may estimate the positions of pages it has not measured yet.
+        let frame = layout.continuousFrame(onPage: restore.page.page, mode: mode).offsetBy(dx: page.minX, dy: page.minY)
+        let pageLeading: CGFloat
+        switch mode {
+        case .horizontal: pageLeading = frame.minY
+        case .verticalLeftToRight: pageLeading = frame.minX
+        case .verticalRightToLeft: pageLeading = geometry.viewportExtent - frame.maxX
+        }
+        let maximum = max(0, geometry.scrollExtent - geometry.viewportExtent)
+        let offset = min(maximum, max(0, geometry.offset + pageLeading + restore.leadingOffset))
+        guard abs(geometry.offset - offset) > 1 else { return }
+        if mode == .horizontal { scroll.scrollTo(y: offset) }
+        else { scroll.scrollTo(x: offset) }
+    }
+
     private func beginContinuousScroll() {
         guard !userScrolling else { return }
+        adjustingContinuousRestore?.cancel()
+        continuousRestore = nil
         userScrolling = true
         session.setContinuousScrollActive(true)
     }

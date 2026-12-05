@@ -8154,8 +8154,27 @@ struct ReaderLibraryTests {
             case .verticalLeftToRight: precondition(compact.minX == 0 && compact.width < viewport.width)
             }
             precondition(layout.firstVisibleOffset(onPage: 0, in: compact) == 0)
+            let saved = (chapter.text.string as NSString).range(of: "相接於下一章。").location
+            precondition(saved != NSNotFound)
+            guard let offset = layout.continuousLeadingOffset(forLogicalOffset: saved, onPage: 0, mode: mode) else {
+                preconditionFailure("A saved line in the middle of the page had no continuous scroll offset")
+            }
+            precondition(offset > 0)
+            precondition(layout.continuousLeadingOffset(forLogicalOffset: 0, onPage: 0, mode: mode) == nil)
+            var view = compact
+            switch mode {
+            case .horizontal:
+                view.origin.y += offset
+                view.size.height -= offset
+            case .verticalLeftToRight:
+                view.origin.x += offset
+                view.size.width -= offset
+            case .verticalRightToLeft:
+                view.size.width -= offset
+            }
+            precondition(layout.firstVisibleOffset(onPage: 0, in: view) == saved)
         }
-        print("Continuous EPUB kept ordered neighboring chapters and trimmed unused horizontal and vertical page ends")
+        print("Continuous EPUB kept ordered neighboring chapters, trimmed page ends and restored the saved line in all writing modes")
     }
 
     @MainActor

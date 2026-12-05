@@ -388,6 +388,26 @@ final class ReaderEPUBLayout {
         }
     }
 
+    func continuousLeadingOffset(forLogicalOffset offset: Int, onPage index: Int, mode: ReaderEPUBWritingMode) -> CGFloat? {
+        guard let range = logicalRange(onPage: index), offset > range.lowerBound, offset < range.upperBound,
+              pages[index].table == nil, pages[index].fixedDrawing == nil else { return nil }
+        let frame = continuousFrame(onPage: index, mode: mode)
+        let target = text.layoutOffset(forSource: offset, affinity: .after)
+        for column in pages[index].columns {
+            let clip = frame.intersection(column.clipInPage ?? frame)
+            for line in column.lines where line.layoutRange.contains(target) {
+                let bounds = line.bounds.applying(column.transform).intersection(clip)
+                guard !bounds.isEmpty else { continue }
+                switch mode {
+                case .horizontal: return bounds.minY - frame.minY
+                case .verticalLeftToRight: return bounds.minX - frame.minX
+                case .verticalRightToLeft: return frame.maxX - bounds.maxX
+                }
+            }
+        }
+        return nil
+    }
+
     func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
