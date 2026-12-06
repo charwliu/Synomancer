@@ -124,6 +124,12 @@ struct ReaderCloudDownloadCache: Sendable {
             .appending(path: originalStem, directoryHint: .isDirectory)
     }
 
+    static func noteAttachment(in root: URL, attachment: ReaderNoteAttachment) -> Self {
+        let directory = root.appending(path: directoryName, directoryHint: .isDirectory)
+            .appending(path: "note-attachment.\(attachment.id.uuidString).\(attachment.file.fingerprint)", directoryHint: .isDirectory)
+        return Self(directory: directory)
+    }
+
     var payload: URL { directory.appending(path: "Payload") }
     private var checkpoint: URL { directory.appending(path: "VerifiedChunks.json") }
 
@@ -312,11 +318,11 @@ struct ReaderCloudAssetTransfer: Sendable {
                                    confirm: { try await journal.ensureReadable(scope) }, use: use)
     }
 
-    func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
+    func withDownloadedNoteAttachment<Result: Sendable>(_ attachment: ReaderNoteAttachment, cache: ReaderCloudDownloadCache,
+                                                         use: @Sendable (URL) async throws -> Result) async throws -> Result {
         guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
-        try await withVerifiedFile(attachment.file, cache: nil, recordID: { noteRecordID(attachment, suffix: $0) }) { url in
-            try Self.publishCopy(from: url, to: destination)
-        }
+        return try await withVerifiedFile(attachment.file, cache: cache, recordID: { noteRecordID(attachment, suffix: $0) },
+                                          use: use)
     }
 
     static func publishCopy(from source: URL, to destination: URL) throws {

@@ -2453,6 +2453,11 @@ actor ReaderLibrary {
         return .init(workspace: workspace, url: target)
     }
 
+    func noteAttachmentDownloadCache(for attachment: ReaderNoteAttachment) throws -> ReaderCloudDownloadCache {
+        guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
+        return .noteAttachment(in: try root().standardizedFileURL, attachment: attachment)
+    }
+
     func reclaimableNoteAttachmentCaches(after cursor: UUID?, limit: Int) throws -> [ReaderNoteAttachment] {
         guard limit > 0 else { return [] }
         let candidates = try store().reclaimableNoteAttachments().sorted { $0.id.uuidString < $1.id.uuidString }
@@ -2460,7 +2465,9 @@ actor ReaderLibrary {
         for attachment in candidates where cursor.map({ attachment.id.uuidString > $0.uuidString }) ?? true {
             try Task.checkCancellation()
             let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename, createDirectory: false)
-            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+            let cache = try noteAttachmentDownloadCache(for: attachment)
+            guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+                || FileManager.default.fileExists(atPath: cache.directory.path) else { continue }
             cached.append(attachment)
             if cached.count == limit { break }
         }
@@ -2477,6 +2484,13 @@ actor ReaderLibrary {
             for attachment in verified {
                 try Task.checkCancellation()
                 guard candidates[attachment.id]?.sameFile(as: attachment) == true else { continue }
+                let cache = try noteAttachmentDownloadCache(for: attachment)
+                guard cache.claim() else { continue }
+                defer { cache.release() }
+                do {
+                    try FileManager.default.removeItem(at: cache.directory)
+                    changed = true
+                } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {}
                 let url = try noteAttachmentURL(id: attachment.id, filename: attachment.filename, createDirectory: false)
                 guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
                 let removed = try url.withUnsafeFileSystemRepresentation { path in

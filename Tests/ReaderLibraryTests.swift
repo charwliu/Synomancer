@@ -3636,6 +3636,15 @@ struct ReaderLibraryTests {
         let orphan = attachments.first { $0.id == references[1].id }!
         let oldURL = try await library.file(for: orphan)
         let snapshot = try await library.prepareNoteAttachmentPreview(orphan)
+        let orphanCache = try await library.noteAttachmentDownloadCache(for: orphan)
+        let sharedCache = try await library.noteAttachmentDownloadCache(for: shared)
+        func stageDownload(in cache: ReaderCloudDownloadCache) throws {
+            let file = try cache.openPayload()
+            defer { try? file.close() }
+            try file.write(contentsOf: bytes.prefix(12))
+        }
+        try stageDownload(in: orphanCache)
+        try stageDownload(in: sharedCache)
         let trashID = UUID()
         _ = try await library.savePersonalNote(noteID: trashID, revisionID: UUID(), baseID: nil,
                                                title: "Protected attachment", source: Data(shared.markdown.utf8))
@@ -3665,13 +3674,25 @@ struct ReaderLibraryTests {
         _ = try await library.savePersonalNote(noteID: newReference, revisionID: UUID(), baseID: nil,
                                                title: "Concurrent reference", source: Data(orphan.markdown.utf8))
         let removedDuringEdit = try await library.reclaimNoteAttachmentCaches(candidates)
-        precondition(!removedDuringEdit && FileManager.default.fileExists(atPath: oldURL.path))
+        precondition(!removedDuringEdit && FileManager.default.fileExists(atPath: oldURL.path)
+                     && FileManager.default.fileExists(atPath: orphanCache.payload.path))
         try await library.trashPersonalNote(newReference)
         let removedFromTrash = try await library.reclaimNoteAttachmentCaches(candidates)
         precondition(!removedFromTrash)
         try await library.retirePersonalNote(newReference)
+        precondition(orphanCache.claim())
+        let removedWhileDownloading = try await library.reclaimNoteAttachmentCaches(candidates)
+        orphanCache.release()
+        precondition(!removedWhileDownloading && FileManager.default.fileExists(atPath: orphanCache.payload.path))
         let removed = try await library.reclaimNoteAttachmentCaches(candidates)
-        precondition(removed && !FileManager.default.fileExists(atPath: oldURL.path))
+        precondition(removed && !FileManager.default.fileExists(atPath: oldURL.path)
+                     && !FileManager.default.fileExists(atPath: orphanCache.directory.path))
+        precondition(FileManager.default.fileExists(atPath: sharedCache.payload.path))
+        try stageDownload(in: orphanCache)
+        let interrupted = try await library.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        precondition(interrupted.map(\.id) == [orphan.id])
+        let removedPartialOnly = try await library.reclaimNoteAttachmentCaches(interrupted)
+        precondition(removedPartialOnly && !FileManager.default.fileExists(atPath: orphanCache.directory.path))
         precondition((try? Data(contentsOf: snapshot.url)) == bytes)
         let sharedURL = try await library.file(for: shared)
         precondition(FileManager.default.fileExists(atPath: sharedURL.path))

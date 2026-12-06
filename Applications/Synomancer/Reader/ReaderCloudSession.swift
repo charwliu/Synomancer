@@ -353,17 +353,25 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
     }
 
     func download(_ attachment: ReaderNoteAttachment) async throws -> URL {
-        let staged = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: staged) }
-        try await downloadNoteAttachment(attachment, to: staged)
-        return try await library.installNoteAttachment(staged, for: attachment)
+        try await withDownloadedNoteAttachment(attachment) { [library] staged in
+            try await library.installNoteAttachment(staged, for: attachment)
+        }
     }
 
     func downloadNoteAttachment(_ attachment: ReaderNoteAttachment, to destination: URL) async throws {
+        try await withDownloadedNoteAttachment(attachment) { staged in
+            try ReaderCloudAssetTransfer.publishCopy(from: staged, to: destination)
+        }
+    }
+
+    private func withDownloadedNoteAttachment<Result: Sendable>(_ attachment: ReaderNoteAttachment,
+                                                                 use: @Sendable (URL) async throws -> Result) async throws -> Result {
         guard !stopped else { throw ReaderFailure.cloudAccountChanged }
-        try await assets.transfer.downloadNoteAttachment(attachment, to: destination)
-        try await assets.validateAccount()
-        guard !stopped else { throw ReaderFailure.cloudAccountChanged }
+        let cache = try await library.noteAttachmentDownloadCache(for: attachment)
+        return try await assets.transfer.withDownloadedNoteAttachment(attachment, cache: cache) { [self] staged in
+            try await checkDownloadAccount()
+            return try await use(staged)
+        }
     }
 
     private func queueLegacyAsset(_ file: ReaderFileIdentity, for scope: ReaderBookGeneration) async {

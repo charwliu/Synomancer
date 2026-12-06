@@ -215,6 +215,9 @@ struct ReaderCloudAssetJournalTests {
                                                isImage: false, name: "Readings.pdf", revision: try .advancing())
         let source = root.appending(path: "Note attachment input")
         let target = root.appending(path: "Note attachment download")
+        let accountRoot = root.appending(path: "Attachment account")
+        let cache = ReaderCloudDownloadCache.noteAttachment(in: accountRoot, attachment: attachment)
+        let files = FileManager.default
         try bytes.write(to: source)
         let transfer = ReaderCloudAssetTransfer(journal: journal)
         await server.beforeNextChunkSave {
@@ -227,26 +230,65 @@ struct ReaderCloudAssetJournalTests {
         let partialManifest = try await transfer.hasNoteAttachmentManifest(attachment)
         precondition(!partialManifest)
         do {
-            try await transfer.downloadNoteAttachment(attachment, to: target)
+            try await transfer.withDownloadedNoteAttachment(attachment, cache: cache) { url in
+                try ReaderCloudAssetTransfer.publishCopy(from: url, to: target)
+            }
             preconditionFailure("An attachment without a manifest was downloaded")
         } catch ReaderFailure.cloudFileNotReady {}
+        precondition(!files.fileExists(atPath: cache.directory.path))
         try await transfer.ensureNoteAttachment(attachment, source: source)
         let completedManifest = try await transfer.hasNoteAttachmentManifest(attachment)
         precondition(completedManifest)
         var renamed = attachment
         renamed.name = "Renamed.pdf"
         try await transfer.ensureNoteAttachment(renamed, source: nil)
-        try await transfer.downloadNoteAttachment(renamed, to: target)
-        precondition((try? Data(contentsOf: target)) == bytes)
+        let prefix = "note-attachment.\(attachment.id.uuidString).\(file.fingerprint)."
+        let first = CKRecord.ID(recordName: prefix + "0", zoneID: journal.fileZone)
+        let last = CKRecord.ID(recordName: prefix + "1", zoneID: journal.fileZone)
+        await server.failNextBodyFetch(last)
+        do {
+            try await transfer.withDownloadedNoteAttachment(attachment, cache: cache) { url in
+                try ReaderCloudAssetTransfer.publishCopy(from: url, to: target)
+            }
+            preconditionFailure("An interrupted attachment was published")
+        } catch SimulatedAssetServer.Failure.interrupted {}
+        precondition(!files.fileExists(atPath: target.path))
+        let saved = try Data(contentsOf: cache.payload)
+        precondition(saved == bytes.prefix(ReaderCloudAssetJournal.chunkSize) && cache.verifiedChunks(maximum: 2) == [digest(saved)])
+        let otherAccount = ReaderCloudDownloadCache.noteAttachment(in: root.appending(path: "Other account"), attachment: attachment)
+        let sameBytes = ReaderNoteAttachment(id: UUID(), noteID: attachment.noteID, filename: attachment.filename,
+                                             file: file, isImage: false, name: attachment.name, revision: attachment.revision)
+        let otherAttachment = ReaderCloudDownloadCache.noteAttachment(in: accountRoot, attachment: sameBytes)
+        precondition(otherAccount.verifiedChunks(maximum: 2).isEmpty && otherAttachment.verifiedChunks(maximum: 2).isEmpty)
+
+        let reopened = ReaderCloudAssetTransfer(journal: journal)
+        do {
+            try await reopened.withDownloadedNoteAttachment(renamed, cache: cache) { _ in
+                throw ReaderFailure.insufficientStorage
+            }
+            preconditionFailure("An attachment whose local installation failed was published")
+        } catch ReaderFailure.insufficientStorage {}
+        precondition((try? Data(contentsOf: cache.payload)) == bytes && cache.verifiedChunks(maximum: 2).count == 2)
+        precondition(!files.fileExists(atPath: target.path))
+        try await reopened.withDownloadedNoteAttachment(renamed, cache: cache) { url in
+            try ReaderCloudAssetTransfer.publishCopy(from: url, to: target)
+        }
+        let firstFetches = await server.bodyFetchCount(first)
+        let lastFetches = await server.bodyFetchCount(last)
+        precondition((try? Data(contentsOf: target)) == bytes && firstFetches == 1 && lastFetches == 2)
+        precondition(!files.fileExists(atPath: cache.directory.path))
         let empty = ReaderNoteAttachment(id: UUID(), noteID: attachment.noteID, filename: "Empty.txt",
                                           file: .init(fingerprint: digest(Data()), bytes: 0), isImage: false,
                                           name: "Empty.txt", revision: try .advancing())
         try Data().write(to: source)
         try await transfer.ensureNoteAttachment(empty, source: source)
         let emptyDownload = root.appending(path: "Empty attachment download")
-        try await transfer.downloadNoteAttachment(empty, to: emptyDownload)
-        precondition((try? Data(contentsOf: emptyDownload)) == Data())
-        print("Note attachment transfer resumed across chunks and verified the immutable asset after renaming")
+        let emptyCache = ReaderCloudDownloadCache.noteAttachment(in: accountRoot, attachment: empty)
+        try await transfer.withDownloadedNoteAttachment(empty, cache: emptyCache) { url in
+            try ReaderCloudAssetTransfer.publishCopy(from: url, to: emptyDownload)
+        }
+        precondition((try? Data(contentsOf: emptyDownload)) == Data() && !files.fileExists(atPath: emptyCache.directory.path))
+        print("Note attachment downloads reused verified chunks across interruption, renaming and local publish failure")
     }
 
     private static func checkCatalogBeforeOriginal(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)
