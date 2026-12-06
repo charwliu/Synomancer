@@ -5,6 +5,7 @@ final class ReaderEPUBSVGResources {
     struct Document {
         let chapter: ReaderEPUBChapter
         let stylesheet: ReaderEPUBCSS
+        let children: [[Int]: [ReaderEPUBChapter.Element]]
         let hasIntrinsicDimensions: Bool
     }
 
@@ -50,7 +51,8 @@ final class ReaderEPUBSVGResources {
         let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
                                      fixedMarkup: true, fixedPageSize: fallback)
         guard chapter.elements.first != nil else { throw ReaderEPUBError.invalidPackage }
-        return Document(chapter: chapter, stylesheet: ReaderEPUBCSS(embeddedSVG: chapter),
+        let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
+        return Document(chapter: chapter, stylesheet: ReaderEPUBCSS(embeddedSVG: chapter), children: children,
                         hasIntrinsicDimensions: width != nil && height != nil)
     }
 }

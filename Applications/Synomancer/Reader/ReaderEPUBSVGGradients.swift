@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// Resolves paint servers from one publication document. Gradient coordinates stay
+/// Resolves paint servers from the reading document and its packaged SVG resources. Gradient coordinates stay
 /// in their own space until Core Graphics draws through the transformed path.
 final class ReaderEPUBSVGGradients {
     static let elementNames: Set<String> = ["lineargradient", "radialgradient"]
@@ -26,7 +26,7 @@ final class ReaderEPUBSVGGradients {
         let attributes: [String: String]
         let space: CGColorSpace
         let stops: [Stop]
-        let localTemplate: Bool
+        let supported: Bool
 
         var userSpace: Bool { attributes["gradientUnits"] == "userSpaceOnUse" }
         var spread: Spread { attributes["spreadMethod"].flatMap(Spread.init(rawValue:)) ?? .pad }
@@ -102,23 +102,26 @@ final class ReaderEPUBSVGGradients {
         }
     }
 
-    private let chapter: ReaderEPUBChapter
-    private let css: ReaderEPUBCSS
-    private let children: [[Int]: [ReaderEPUBChapter.Element]]
-    private var definitions: [String: Definition] = [:]
-    private var inheritedColors: [[Int]: [String: String]] = [:]
+    private struct Scope {
+        let chapter: ReaderEPUBChapter
+        let css: ReaderEPUBCSS
+        let children: [[Int]: [ReaderEPUBChapter.Element]]
+    }
 
-    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [ReaderEPUBChapter.Element]]) {
-        self.chapter = chapter
-        self.css = css
-        self.children = children
+    private let page: Scope
+    private let resources: ReaderEPUBSVGResources?
+    private var definitions: [ReaderEPUBReference: Definition] = [:]
+
+    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [ReaderEPUBChapter.Element]],
+         resources: ReaderEPUBSVGResources?) {
+        page = Scope(chapter: chapter, css: css, children: children)
+        self.resources = resources
     }
 
     func supportsPaint(_ source: String?, viewport: CGSize) -> Bool {
         guard let source, let address = ReaderEPUBCSS.address(in: source[...]) else { return true }
-        guard address.url.hasPrefix("#"), let fragment = address.url.dropFirst().removingPercentEncoding else { return false }
-        guard let definition = definition(for: fragment) else { return true }
-        guard definition.localTemplate else { return false }
+        guard let definition = definition(for: address.url) else { return true }
+        guard definition.supported else { return false }
         guard definition.radial, definition.spread != .pad, definition.stops.count > 1 else { return true }
         let (focus, focalRadius, center, radius) = definition.circles(
             in: definition.userSpace ? viewport : CGSize(width: 1, height: 1))
@@ -126,9 +129,9 @@ final class ReaderEPUBSVGGradients {
             || radius - focalRadius > hypot(center.x - focus.x, center.y - focus.y)
     }
 
-    func paint(for fragment: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
+    func paint(for address: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
                transform: CGAffineTransform) -> Paint? {
-        guard let definition = definition(for: fragment), definition.localTemplate else { return nil }
+        guard let definition = definition(for: address), definition.supported else { return nil }
         let attributes = definition.attributes
         let userSpace = definition.userSpace
         guard userSpace || (bounds.width > 0 && bounds.height > 0) else { return .empty }
@@ -199,40 +202,61 @@ final class ReaderEPUBSVGGradients {
         return shading.map { .shading($0, localMap.concatenating(transform)) }
     }
 
-    private func definition(for fragment: String) -> Definition? {
-        if let cached = definitions[fragment] { return cached }
-        guard let root = chapter.element(withFragment: fragment), isGradient(root) else { return nil }
+    private func scope(for reference: ReaderEPUBReference) -> Scope? {
+        if reference.path == page.chapter.reference.path { return page }
+        guard let document = try? resources?.document(for: reference) else { return nil }
+        return Scope(chapter: document.chapter, css: document.stylesheet, children: document.children)
+    }
+
+    private func definition(for address: String) -> Definition? {
+        guard let reference = ReaderEPUBReference(href: address, from: page.chapter.reference.path),
+              let fragment = reference.fragment else { return nil }
+        if let cached = definitions[reference] { return cached }
+        guard let rootScope = scope(for: reference), let root = rootScope.chapter.element(withFragment: fragment),
+              isGradient(root) else { return nil }
         let coordinates = root.name == "radialgradient" ? ["cx", "cy", "fx", "fy", "r", "fr"] : ["x1", "y1", "x2", "y2"]
         var attributes: [String: String] = [:]
         var stops: [ReaderEPUBChapter.Element] = []
-        var visited: Set<[Int]> = []
-        var localTemplate = true
-        var template: ReaderEPUBChapter.Element? = root
-        while let element = template, isGradient(element), visited.insert(element.path).inserted {
+        var stopScope = rootScope.css
+        var clonesStops = false
+        var visited: Set<ReaderEPUBReference> = []
+        var current = reference
+        var scope = rootScope
+        var element = root
+        while visited.insert(current).inserted {
+            if Task.isCancelled { return nil }
             let geometry = ["gradientUnits", "gradientTransform", "spreadMethod"] + (element.name == root.name ? coordinates : [])
-            let style = css.declarations(for: element)
+            let style = scope.css.declarations(for: element)
             for key in geometry where attributes[key] == nil {
                 attributes[key] = (key == "gradientTransform" ? style["transform"] : nil)
                     ?? element.attributes[key] ?? element.attributes[key.lowercased()]
             }
             if stops.isEmpty {
-                stops = children[element.path, default: []].filter { $0.name == "stop" && $0.namespace == ReaderEPUBMarkup.svgNamespace }
+                stops = scope.children[element.path, default: []].filter { $0.name == "stop" && $0.namespace == ReaderEPUBMarkup.svgNamespace }
+                stopScope = scope.css
+                clonesStops = current != reference
             }
-            guard let href = element.attributes["href"], !href.isEmpty else { break }
-            guard href.hasPrefix("#") else {
-                localTemplate = false
-                break
+            guard let href = element.attributes["href"], let next = ReaderEPUBReference(href: href, from: current.path),
+                  let target = next.fragment else { break }
+            if next.path != current.path {
+                // External SVG is parsed in secure static mode. Its templates can only reference that same document.
+                guard current.path == page.chapter.reference.path, let external = self.scope(for: next) else { break }
+                scope = external
             }
-            template = href.dropFirst().removingPercentEncoding.flatMap(chapter.element(withFragment:))
+            guard let template = scope.chapter.element(withFragment: target), isGradient(template) else { break }
+            current = next
+            element = template
         }
-        let inherited = colorStyle(at: root.path)
+        let inherited = colorStyle(at: root.path, in: rootScope)
         let linear = inherited["color-interpolation"]?.lowercased() == "linearrgb"
         let space = CGColorSpace(name: linear ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
         var offset: CGFloat = 0
         let colors = stops.map { stop -> Stop in
-            let style = stop.attributes.merging(css.declarations(for: stop)) { _, value in value }
-            let color = style["stop-color"] == "currentColor" ?
-                (style["color"] ?? inherited["color"]) : style["stop-color"]
+            let root = clonesStops ? stop.path : nil
+            let style = stop.attributes.merging(stopScope.declarations(for: stop, instanceRoot: root)) { _, value in value }
+            let color = if style["stop-color"] == "currentColor" {
+                style["color"].flatMap { $0 == "inherit" || $0 == "currentColor" ? nil : $0 } ?? inherited["color"]
+            } else { style["stop-color"] }
             let rgb = ReaderEPUBFixedPage.color(color) ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
             let alpha = ReaderEPUBFixedPage.length(style["stop-opacity"], relative: 1) ?? 1
             let position = ReaderEPUBFixedPage.length(stop.attributes["offset"], relative: 1) ?? 0
@@ -241,24 +265,26 @@ final class ReaderEPUBSVGGradients {
             components[3] *= min(1, max(0, alpha))
             return Stop(position: offset, components: components)
         }
+        let supported = attributes["gradientTransform"].map { $0 == "none" || ReaderEPUBFixedPage.affine($0) != nil } ?? true
         let definition = Definition(radial: root.name == "radialgradient", attributes: attributes, space: space, stops: colors,
-                                    localTemplate: localTemplate)
-        definitions[fragment] = definition
+                                    supported: supported)
+        definitions[reference] = definition
         return definition
     }
 
-    private func colorStyle(at path: [Int]) -> [String: String] {
-        if let cached = inheritedColors[path] { return cached }
-        var values = path.isEmpty ? [:] : colorStyle(at: Array(path.dropLast()))
-        if let element = chapter.element(at: path) {
-            let style = css.declarations(for: element)
-            for key in ["color", "color-interpolation"] {
+    private func colorStyle(at path: [Int], in scope: Scope) -> [String: String] {
+        var values: [String: String] = [:]
+        var path = path
+        while let element = scope.chapter.element(at: path) {
+            let style = scope.css.declarations(for: element)
+            for key in ["color", "color-interpolation"] where values[key] == nil {
                 if let value = style[key] ?? element.attributes[key], value != "inherit", value != "currentColor" {
                     values[key] = value
                 }
             }
+            if path.isEmpty || values.count == 2 { break }
+            path.removeLast()
         }
-        inheritedColors[path] = values
         return values
     }
 

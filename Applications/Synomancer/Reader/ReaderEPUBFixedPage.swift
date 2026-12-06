@@ -263,7 +263,7 @@ struct ReaderEPUBFixedPage {
         let sheet = CGRect(origin: .zero, size: size)
         let root = chapter.elements.first
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
-        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
+        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children)
         let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children)
         let composer = Composer(css: css, text: text, source: chapter.text.string as NSString,
@@ -438,7 +438,7 @@ struct ReaderEPUBFixedPage {
         let svgElements = svgShapeNames.union(["svg", "g", "defs", "use", "a", "image", "title", "desc", "metadata",
                                                "text", "tspan", "textpath", "stop", "clippath", "mask"]).union(ReaderEPUBSVGGradients.elementNames)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
-        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
+        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children)
         let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children)
         let clipTextReferences = Set(chapter.elements.compactMap { element -> [Int]? in
@@ -454,8 +454,8 @@ struct ReaderEPUBFixedPage {
         var clipTextPaths = Set<[Int]>()
         var maskDefinitions = Set<[Int]>()
         return chapter.elements.allSatisfy { element in
-            let style = css.declarations(for: element)
             let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg"
+            let style = isSVG ? css.svgDeclarations(for: element) : css.declarations(for: element)
             let parent = Array(element.path.dropLast())
             let clipText = isSVG && (clipTextPaths.contains(parent) || (element.name == "text"
                 && (clipDefinitions.contains(parent) || (clipTextReferences.contains(element.path) && !maskDefinitions.contains(parent)))))
@@ -500,7 +500,7 @@ struct ReaderEPUBFixedPage {
                           reference.namespace == ReaderEPUBMarkup.svgNamespace, svgShapeNames.contains(reference.name) else {
                         return false
                     }
-                    paintProperties = svgProperties(reference, css: css.declarations(for: reference),
+                    paintProperties = svgProperties(reference, css: css.svgDeclarations(for: reference),
                                                    inherited: svgStyles[element.path] ?? [:])
                 }
                 if svgShapeNames.contains(element.name) || element.name == "use" {
@@ -1254,7 +1254,7 @@ struct ReaderEPUBFixedPage {
                              parentOpacity: CGFloat = 1, maskChain: Set<[Int]> = [], isMaskSource: Bool = false,
                              rootViewport: (frame: CGRect, stretchesViewBox: Bool)? = nil) throws -> [Layer] {
             try Task.checkCancellation()
-            let style = svgProperties(element, css: css.declarations(for: element), inherited: inherited)
+            let style = svgProperties(element, css: css.svgDeclarations(for: element), inherited: inherited)
             guard isMaskSource || style["display"] != "none", style["visibility"] != "hidden",
                   isMaskSource || element.name != "mask",
                   !["title", "desc", "metadata", "defs", "stop", "clippath"].contains(element.name),
@@ -1361,7 +1361,7 @@ struct ReaderEPUBFixedPage {
                                               y: length(style["y"], relative: viewport.height) ?? 0)
                 clipSpace = local.concatenating(map)
                 map = (reference.attributes["transform"].flatMap(affine) ?? .identity).concatenating(clipSpace)
-                paintStyle = svgProperties(reference, css: css.declarations(for: reference),
+                paintStyle = svgProperties(reference, css: css.svgDeclarations(for: reference),
                                            inherited: style.filter { svgInheritedStyles.contains($0.key) })
                 vector = svgShape(reference, viewport: viewport)
             } else {
@@ -1799,8 +1799,7 @@ struct ReaderEPUBFixedPage {
             guard var value = style[key] else { return nil }
             let opacity = min(1, max(0, length(style["\(key)-opacity"], relative: 1) ?? 1))
             if let address = ReaderEPUBCSS.address(in: value[...]) {
-                if address.url.hasPrefix("#"), let fragment = address.url.dropFirst().removingPercentEncoding,
-                   let source = gradients.paint(for: fragment, bounds: path.boundingBoxOfPath,
+                if let source = gradients.paint(for: address.url, bounds: path.boundingBoxOfPath,
                                                 paintBounds: outline.boundingBoxOfPath, viewport: viewport,
                                                 opacity: opacity, transform: transform) {
                     if case .empty = source { return nil }

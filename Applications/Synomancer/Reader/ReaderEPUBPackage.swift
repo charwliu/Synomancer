@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// The original resource path and fragment are shared by the spine, navigation and future locators.
-struct ReaderEPUBReference: Equatable, Sendable {
+struct ReaderEPUBReference: Hashable, Sendable {
     let path: String
     let fragment: String?
     let sourceByte: Int?

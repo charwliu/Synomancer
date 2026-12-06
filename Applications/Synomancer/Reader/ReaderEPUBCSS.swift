@@ -255,6 +255,31 @@ struct ReaderEPUBCSS {
         resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
+    func svgDeclarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
+        let declarations = resolved(for: element)
+        var values = declarations.mapValues(\.value)
+        for key in ["fill", "stroke"] {
+            guard let declaration = declarations[key], declaration.path != chapter.reference.path,
+                  let address = Self.address(in: declaration.value[...]), !address.url.hasPrefix("#") else { continue }
+            if let reference = ReaderEPUBReference(href: address.url, from: declaration.path) {
+                let directoryDepth = chapter.reference.path.split(separator: "/").dropLast().count
+                let encodedPath = reference.path.split(separator: "/").map { Self.encodeURLComponent(String($0)) }.joined(separator: "/")
+                let path = String(repeating: "../", count: directoryDepth) + encodedPath
+                let fragment = reference.fragment.map { "#" + Self.encodeURLComponent($0) } ?? ""
+                values[key] = "url(\"\(path)\(fragment)\")\(address.rest)"
+            } else {
+                // Keep a resource that could not be resolved against the stylesheet invalid in the reading document.
+                values[key] = "url(\"about:invalid\")\(address.rest)"
+            }
+        }
+        return values
+    }
+
+    private static func encodeURLComponent(_ value: String) -> String {
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
+    }
+
     func background(for element: ReaderEPUBChapter.Element) -> ReaderEPUBReference? {
         let values = resolved(for: element)
         guard let declaration = values["background-image"] ?? values["background"],

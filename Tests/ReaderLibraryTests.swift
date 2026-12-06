@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
+        try await checkNativeEPUBSVGExternalGradients(in: root)
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
@@ -10989,23 +10990,122 @@ struct ReaderLibraryTests {
             let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "radial")!)
             precondition(anchor.map { abs($0.x - 270.0 / 600) < 0.001 && abs($0.y - 60.0 / 360) < 0.001 } == true)
         }
-        for (name, definition, paint) in [
-            ("Nested paint from another resource", "", "url(other.svg#colors)"),
-            ("Gradient template from another resource", "<linearGradient id=\"gradient\" href=\"other.svg#colors\"/>", "url(#gradient)"),
-            ("Radial repetition with an external focal circle",
-             "<radialGradient id=\"gradient\" fx=\"150%\" spreadMethod=\"repeat\"><stop/><stop offset=\"1\"/></radialGradient>",
-             "url(#gradient)")
-        ] {
-            let source = """
-            <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-              <defs>\(definition)</defs><rect width="150" height="150" fill="\(paint)"/>
-            </svg>
-            """
-            let fixture = try makeEPUB(in: root, name: name, chapterMarkup: source, fixedLayout: true, svgChapter: true)
-            let canOpenNative = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
-            precondition(!canOpenNative, "Unsupported gradient entered the native layout: \(name)")
-        }
+        let source = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+          <defs><radialGradient id="gradient" fx="150%" spreadMethod="repeat"><stop/><stop offset="1"/></radialGradient></defs>
+          <rect width="150" height="150" fill="url(#gradient)"/>
+        </svg>
+        """
+        let fixture = try makeEPUB(in: root, name: "Radial repetition with an external focal circle", chapterMarkup: source,
+                                   fixedLayout: true, svgChapter: true)
+        let canOpenNative = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
+        precondition(!canOpenNative, "Unsupported radial repetition entered the native layout")
         print("Native SVG gradients preserved local templates, color stops, coordinates, spread, paths and link geometry")
+    }
+
+    private static func checkNativeEPUBSVGExternalGradients(in root: URL) async throws {
+        let palette = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1080" height="900">
+          <style>.endpoint { stop-color: blue; } .transparent { stop-opacity: 50%; } #context .scoped { stop-color: #008000; }</style>
+          <defs color="red">
+            <linearGradient id="swatch墨"><stop stop-color="currentColor"/><stop offset="1" class="endpoint"/></linearGradient>
+            <linearGradient id="stroke" xlink:href="Colors%20and%20Stops.shape#swatch%E5%A2%A8" gradientUnits="userSpaceOnUse" x1="20" x2="26.6667%"/>
+            <linearGradient id="isolated" href="../blocked.svg#paint"/>
+            <linearGradient id="cycle" href="#loop"/><linearGradient id="loop" href="#cycle"/>
+            <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
+            <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
+          </defs>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3"/></filter>
+        </svg>
+        """
+        let blocked = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="46"><defs>
+          <linearGradient id="paint"><stop stop-color="blue"/></linearGradient>
+        </defs></svg>
+        """
+        let image = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="46">
+          <rect width="120" height="46" fill="url(../blocked.svg#paint) #008000"/>
+        </svg>
+        """
+        let stylesheet = """
+        .swatch { fill: url('../../art/Colors%20and%20Stops.shape#swatch%E5%A2%A8'); }
+        .swatch-stroke { stroke: url('../../art/Colors%20and%20Stops.shape#stroke'); }
+        .from-page { fill: url(#local); }
+        .endpoint { stop-color: #00ff00; }
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="390">
+          <style>@import 'styles/deep/book.css';</style>
+          <defs color="#00ff00">
+            <linearGradient id="vertical" href="art/Colors%20and%20Stops.shape#swatch%E5%A2%A8" gradientTransform="rotate(90)"/>
+            <radialGradient id="radial" href="art/Colors%20and%20Stops.shape#swatch%E5%A2%A8"/>
+            <linearGradient id="local"><stop stop-color="#f80"/></linearGradient>
+            <linearGradient id="cloned" href="art/Colors%20and%20Stops.shape#context"/>
+          </defs>
+          <a href="#destination"><rect id="direct" x="20" y="20" width="140" height="80" fill="url(art/Colors%20and%20Stops.shape#swatch%E5%A2%A8)"/></a>
+          <g class="swatch"><rect x="200" y="20" width="140" height="80"/></g>
+          <rect x="380" y="20" width="140" height="80" fill="url(#vertical)"/>
+          <path class="swatch-stroke" d="M20 165H160" fill="none" stroke-width="16"/>
+          <rect x="200" y="125" width="140" height="80" fill="url(#radial)"/>
+          <rect x="380" y="125" width="140" height="80" fill="url(art/Colors%20and%20Stops.shape#partial)"/>
+          <rect x="20" y="230" width="80" height="46" fill="url(does-not-exist.svg#paint) #123456"/>
+          <rect x="120" y="230" width="80" height="46" fill="url(https://example.invalid/paint.svg#paint) #aabbcc"/>
+          <rect x="220" y="230" width="80" height="46" fill="url(art/Colors%20and%20Stops.shape#isolated) red"/>
+          <rect x="320" y="230" width="80" height="46" fill="url(art/Colors%20and%20Stops.shape#cycle) red"/>
+          <rect x="420" y="230" width="80" height="46" class="from-page"/>
+          <image x="20" y="308" width="120" height="46" xlink:href="art/static.svg"/>
+          <rect x="160" y="308" width="80" height="46" fill="url(blocked.svg#paint)"/>
+          <text id="destination" x="300" y="340" font-size="20">Packaged gradient verified</text>
+          <rect x="260" y="350" width="80" height="33" fill="url(art/Colors%20and%20Stops.shape#context)"/>
+          <rect x="380" y="350" width="80" height="33" fill="url(#cloned)"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG packaged gradient paints", chapterMarkup: svg,
+                                stylesheet: stylesheet, stylesheetPath: "styles/deep/book.css", fixedLayout: true,
+                                svgChapter: true, svgImages: ["art/Colors and Stops.shape": palette, "art/static.svg": image, "blocked.svg": blocked])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 525, height: 340), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int], linked: Bool = false) {
+                let point = CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let color = (0..<3).map { Int(pixels[offset + $0]) }
+                precondition(zip(color, rgb).allSatisfy { abs($0 - $1) <= 13 },
+                             "Unexpected packaged gradient at \(x), \(y): \(color), expected \(rgb)")
+                let target: ReaderEPUBChapter.Link? = linked ? .book(.init(path: chapter.reference.path, fragment: "destination")) : nil
+                precondition(layout.graphicalLink(at: point, onPage: 0) == target)
+            }
+            check(55, 54, [191, 0, 64], linked: true)
+            check(125, 54, [64, 0, 191], linked: true)
+            check(235, 54, [191, 0, 64])
+            check(305, 54, [64, 0, 191])
+            check(445, 40, [0, 191, 64])
+            check(445, 80, [0, 64, 191])
+            check(125, 165, [64, 0, 191])
+            check(125, 153, [255, 255, 255])
+            check(305, 165, [0, 128, 127])
+            check(450, 165, [191, 128, 191])
+            check(60, 253, [18, 52, 86])
+            check(160, 253, [170, 187, 204])
+            check(260, 253, [255, 255, 255])
+            check(360, 253, [255, 255, 255])
+            check(460, 253, [255, 136, 0])
+            check(80, 330, [0, 128, 0])
+            check(200, 330, [0, 0, 255])
+            check(300, 365, [0, 128, 0])
+            check(420, 365, [0, 0, 255])
+        }
+        print("Native SVG gradients resolved packaged brushes, CSS URL bases, inherited stops and static-resource fallbacks")
     }
 
     private static func checkNativeEPUBSVGClips(in root: URL) async throws {
