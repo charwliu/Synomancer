@@ -1004,8 +1004,8 @@ final class ReaderEPUBLayout {
                     if text.alternative(at: range.location) != nil ||
                         formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) ||
                         combinations.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
-                    let lower = max(range.location, start)
-                    let upper = min(range.location + range.length, end)
+                    let lower = max(range.location, start, line.layoutRange.lowerBound)
+                    let upper = min(range.location + range.length, end, line.layoutRange.upperBound)
                     guard lower < upper else { continue }
                     let visual = line.mode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
                     if let visual {
@@ -1235,8 +1235,15 @@ final class ReaderEPUBLayout {
                 context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
                 context.scaleBy(x: 1, y: -1)
                 context.textMatrix = .identity
-                context.textPosition = .zero
-                CTLineDraw(positioned.line, context)
+                if let cluster = positioned.cluster {
+                    for slice in cluster.runs {
+                        context.textPosition = .zero
+                        CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
+                    }
+                } else {
+                    context.textPosition = .zero
+                    CTLineDraw(positioned.line, context)
+                }
             case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
             case .positionedImage(let image):
                 context.concatenate(image.transform)
@@ -2091,7 +2098,11 @@ final class ReaderEPUBLayout {
         var textLayers: [Int: Column] = [:]
         for (index, layer) in page.layers.enumerated() {
             if case .positionedText(let text) = layer.content {
-                let line = makeLine(text.line, baseline: text.baseline, mode: .horizontal)
+                let line = if let cluster = text.cluster {
+                    Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal, line: text.line)
+                } else {
+                    makeLine(text.line, baseline: text.baseline, mode: .horizontal)
+                }
                 guard layer.clip.intersects(line.bounds.applying(text.transform)) else { continue }
                 let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform, clipInPage: layer.clip)
                 columns.append(column)

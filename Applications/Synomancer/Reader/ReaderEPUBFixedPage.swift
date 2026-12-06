@@ -36,9 +36,21 @@ struct ReaderEPUBFixedPage {
     }
 
     struct PositionedText {
+        struct RunSlice {
+            let run: CTRun
+            var glyphs: Range<Int>
+        }
+
+        struct Cluster {
+            let range: Range<Int>
+            let bounds: CGRect
+            let runs: [RunSlice]
+        }
+
         let line: CTLine
         var baseline: CGPoint
         let transform: CGAffineTransform
+        var cluster: Cluster? = nil
     }
 
     struct PositionedImage {
@@ -223,9 +235,18 @@ struct ReaderEPUBFixedPage {
         guard ["text", "tspan", "a"].contains(element.name),
               element.name == "text" || (element.attributes["transform"] == nil && properties["display"] != "none"
                                        && properties["visibility"] != "hidden"),
-              ["textLength", "textlength", "lengthAdjust", "lengthadjust", "rotate", "inline-size", "shape-inside",
+              ["textLength", "textlength", "lengthAdjust", "lengthadjust", "inline-size", "shape-inside",
                "shape-subtract", "white-space"].allSatisfy({ properties[$0] == nil }),
-              svgCoordinates.allSatisfy({ properties[$0].map { length($0, relative: 1) != nil } ?? true }),
+              svgCoordinates.allSatisfy({ key in
+                  properties[key].map { value in
+                      let list = textList(value)
+                      return !list.isEmpty && list.allSatisfy { length(String($0), relative: 1) != nil }
+                  } ?? true
+              }),
+              properties["rotate"].map({ value in
+                  let list = textList(value)
+                  return !list.isEmpty && list.allSatisfy { textAngle($0) != nil }
+              }) ?? true,
               properties["stroke"].map({ $0 == "none" }) ?? true,
               properties["fill-opacity"].map({ Double($0) == 1 }) ?? true,
               properties["dominant-baseline"].map({ ["auto", "alphabetic"].contains($0) }) ?? true,
@@ -273,6 +294,15 @@ struct ReaderEPUBFixedPage {
 
     private static func numbers(_ source: String) -> [CGFloat] {
         source.split(whereSeparator: { $0.isWhitespace || $0 == "," }).compactMap { length(String($0)) }
+    }
+
+    private static func textList(_ value: String?) -> [Substring] {
+        value?.split(whereSeparator: { $0.isWhitespace || $0 == "," }) ?? []
+    }
+
+    private static func textAngle(_ value: Substring) -> CGFloat? {
+        guard let degrees = Double(value), degrees.isFinite else { return nil }
+        return CGFloat(degrees.truncatingRemainder(dividingBy: 360)) * .pi / 180
     }
 
     private static func viewBox(_ element: ReaderEPUBChapter.Element) -> CGRect? {
@@ -636,11 +666,13 @@ struct ReaderEPUBFixedPage {
             let determinant = transform.a * transform.d - transform.b * transform.c
             guard !element.range.isEmpty, determinant.isFinite, determinant != 0 else { return [] }
             var positions: [(offset: Int, style: [String: String])] = [(element.range.lowerBound, style)]
+            var nodes = [(element, style)]
             func collect(_ parent: ReaderEPUBChapter.Element, style: [String: String]) throws {
                 try Task.checkCancellation()
                 for child in children[parent.path, default: []] where !child.range.isEmpty {
                     let inherited = style.filter { svgInheritedStyles.contains($0.key) }
                     let values = svgProperties(child, css: css.declarations(for: child), inherited: inherited)
+                    nodes.append((child, values))
                     if svgCoordinates.contains(where: { values[$0] != nil }) {
                         let start = child.range.lowerBound
                         if positions.last?.offset == start {
@@ -654,6 +686,13 @@ struct ReaderEPUBFixedPage {
             }
             try collect(element, style: style)
             let typesetter = CTFramesetterGetTypesetter(setter)
+            if nodes.contains(where: { _, values in
+                values["rotate"] != nil || svgCoordinates.contains { textList(values[$0]).count > 1 }
+            }) {
+                return try svgPositionedClusters(in: element.range, nodes: nodes, typesetter: typesetter,
+                                                 transform: transform, clip: clip, link: link,
+                                                 viewport: viewport, resources: resources)
+            }
 
             var layers: [Layer] = []
             var chunk: [PositionedText] = []
@@ -705,6 +744,178 @@ struct ReaderEPUBFixedPage {
             finishChunk()
             return layers
         }
+
+        private struct TextPosition {
+            let source: Range<Int>
+            let layoutOffset: Int
+            var x: CGFloat?
+            var y: CGFloat?
+            var delta = CGPoint.zero
+            var angle: CGFloat = 0
+            var anchor: CGFloat = 0
+            var rightToLeft = false
+        }
+
+        private func svgPositionedClusters(in sourceRange: Range<Int>, nodes: [(ReaderEPUBChapter.Element, [String: String])],
+                                           typesetter: CTTypesetter, transform: CGAffineTransform, clip: CGRect,
+                                           link: ReaderEPUBChapter.Link?, viewport: CGSize, resources: Resources) throws -> [Layer] {
+            let range = resources.layoutRange(sourceRange)
+            guard !range.isEmpty, range.upperBound <= text.length else { return [] }
+            let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
+            let clusters = try Self.shapedClusters(on: line, in: range, string: text.string as NSString)
+            var entries: [TextPosition] = []
+            var offset = sourceRange.lowerBound
+            for scalar in source.substring(with: NSRange(sourceRange)).unicodeScalars {
+                let next = offset + (scalar.value > 0xffff ? 2 : 1)
+                let span = offset..<next
+                offset = next
+                switch scalar.value {
+                case 0x00ad, 0x061c, 0x200e...0x200f, 0x202a...0x202e, 0x2066...0x2069: continue
+                default: break
+                }
+                entries.append(.init(source: span, layoutOffset: resources.layoutRange(span).lowerBound))
+            }
+            func insertionIndex(for offset: Int) -> Int {
+                var low = 0
+                var high = entries.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if entries[mid].source.lowerBound < offset { low = mid + 1 }
+                    else { high = mid }
+                }
+                return low
+            }
+            for (node, style) in nodes {
+                try Task.checkCancellation()
+                let start = insertionIndex(for: node.range.lowerBound)
+                let end = insertionIndex(for: node.range.upperBound)
+                let lists = svgCoordinates.map { textList(style[$0]) }
+                let rotations = textList(style["rotate"]).compactMap(textAngle)
+                for index in start..<end {
+                    let ordinal = index - start
+                    let layout = entries[index].layoutOffset
+                    guard range.contains(layout) else { continue }
+                    let font = text.attribute(.init(kCTFontAttributeName as String), at: layout, effectiveRange: nil)
+                    let em = font.map { CTFontGetSize($0 as! CTFont) } ?? 16
+                    func coordinate(_ slot: Int, relative: CGFloat) -> CGFloat? {
+                        guard lists[slot].indices.contains(ordinal) else { return nil }
+                        return length(String(lists[slot][ordinal]), relative: relative, em: em)
+                    }
+                    if let x = coordinate(0, relative: viewport.width) { entries[index].x = x }
+                    if let y = coordinate(1, relative: viewport.height) { entries[index].y = y }
+                    if let dx = coordinate(2, relative: viewport.width) { entries[index].delta.x = dx }
+                    if let dy = coordinate(3, relative: viewport.height) { entries[index].delta.y = dy }
+                    if !rotations.isEmpty { entries[index].angle = rotations[min(ordinal, rotations.count - 1)] }
+                    entries[index].anchor = switch style["text-anchor"] {
+                    case "middle": 0.5
+                    case "end": 1
+                    default: 0
+                    }
+                    entries[index].rightToLeft = style["direction"] == "rtl"
+                }
+            }
+
+            // Pair shaping clusters with logical characters. Relative adjustments on a
+            // combining mark or the trailing part of a ligature carry to the next cluster.
+            var chunk: [(cluster: PositionedText.Cluster, origin: CGPoint, pivot: CGFloat, angle: CGFloat)] = []
+            var layers: [Layer] = []
+            var enclosing = CGRect.null
+            var cursor = CGPoint.zero
+            var originX: CGFloat = 0
+            var lineStart: CGFloat = 0
+            var anchor: CGFloat = 0
+            var anchorDirection = false
+            var entryIndex = 0
+            func finishChunk() {
+                guard !chunk.isEmpty else { return }
+                let shift = originX - (enclosing.minX + enclosing.width * anchor)
+                for (cluster, origin, pivot, angle) in chunk {
+                    let map = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
+                        .rotated(by: angle).translatedBy(x: -pivot, y: 0).concatenating(transform)
+                    layers.append(.init(content: .positionedText(.init(line: line, baseline: .zero, transform: map,
+                                                                         cluster: cluster)), clip: clip, link: link))
+                }
+                chunk.removeAll(keepingCapacity: true)
+                enclosing = .null
+            }
+            for cluster in clusters {
+                try Task.checkCancellation()
+                guard entryIndex < entries.count else { break }
+                while entryIndex + 1 < entries.count, entries[entryIndex].layoutOffset < cluster.range.lowerBound {
+                    cursor.x += entries[entryIndex].delta.x
+                    cursor.y += entries[entryIndex].delta.y
+                    entryIndex += 1
+                }
+                let entry = entries[entryIndex]
+                let pivot = entry.rightToLeft ? cluster.bounds.maxX : cluster.bounds.minX
+                if chunk.isEmpty || entry.x != nil || entry.y != nil {
+                    let trailing = enclosing.isNull ? cursor.x
+                        : (anchorDirection ? enclosing.minX : enclosing.maxX)
+                    finishChunk()
+                    anchorDirection = entry.rightToLeft
+                    anchor = entry.rightToLeft ? 1 - entry.anchor : entry.anchor
+                    lineStart = pivot
+                    cursor.x = entry.x ?? trailing
+                    cursor.y = entry.y ?? cursor.y
+                    originX = cursor.x + entry.delta.x
+                }
+                cursor.x += entry.delta.x
+                cursor.y += entry.delta.y
+                let origin = CGPoint(x: cursor.x + pivot - lineStart, y: cursor.y)
+                enclosing = enclosing.union(cluster.bounds.offsetBy(dx: origin.x - pivot, dy: origin.y))
+                chunk.append((cluster: cluster, origin: origin, pivot: pivot, angle: entry.angle))
+                entryIndex += 1
+            }
+            finishChunk()
+            return layers
+        }
+
+        private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString) throws
+            -> [PositionedText.Cluster] {
+            struct Shape {
+                var bounds = CGRect.null
+                var runs: [PositionedText.RunSlice] = []
+
+                mutating func append(_ run: CTRun, glyph: Int, bounds: CGRect) {
+                    self.bounds = self.bounds.union(bounds)
+                    if let last = runs.last, last.run === run, last.glyphs.upperBound == glyph {
+                        runs[runs.count - 1].glyphs = last.glyphs.lowerBound..<(glyph + 1)
+                    } else {
+                        runs.append(.init(run: run, glyphs: glyph..<(glyph + 1)))
+                    }
+                }
+            }
+            var shapes: [Int: Shape] = [:]
+            for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+                let count = CTRunGetGlyphCount(run)
+                guard count > 0 else { continue }
+                var indices = [CFIndex](repeating: 0, count: count)
+                var positions = [CGPoint](repeating: .zero, count: count)
+                var advances = [CGSize](repeating: .zero, count: count)
+                CTRunGetStringIndices(run, CFRange(), &indices)
+                CTRunGetPositions(run, CFRange(), &positions)
+                CTRunGetAdvances(run, CFRange(), &advances)
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
+                for glyph in 0..<count where range.contains(indices[glyph]) {
+                    if glyph.isMultiple(of: 256) { try Task.checkCancellation() }
+                    let offset = max(range.lowerBound, string.rangeOfComposedCharacterSequence(at: indices[glyph]).location)
+                    let position = positions[glyph]
+                    let advance = advances[glyph].width
+                    guard position.x.isFinite, position.y.isFinite, advance.isFinite else { continue }
+                    let bounds = CGRect(x: min(position.x, position.x + advance), y: -position.y - ascent,
+                                        width: abs(advance), height: ascent + descent)
+                    shapes[offset, default: .init()].append(run, glyph: glyph, bounds: bounds)
+                }
+            }
+            let starts = shapes.keys.sorted()
+            return starts.enumerated().map { index, start in
+                let end = index + 1 < starts.count ? starts[index + 1] : range.upperBound
+                let shape = shapes[start]!
+                return .init(range: start..<end, bounds: shape.bounds, runs: shape.runs)
+            }
+        }
     }
 
     private static func affine(_ source: String) -> CGAffineTransform? {
@@ -746,7 +957,7 @@ struct ReaderEPUBFixedPage {
             end = NSMaxRange(match.range)
         }
         guard string.substring(from: end).allSatisfy({ $0.isWhitespace || $0 == "," }) else { return nil }
-        let tokens = matches.map { string.substring(with: $0.range) }
+        var tokens = matches.map { string.substring(with: $0.range) }
         guard tokens.first?.uppercased() == "M" else { return nil }
         let path = CGMutablePath()
         var index = 0
@@ -776,12 +987,28 @@ struct ReaderEPUBFixedPage {
             case "H", "V": count = 1
             case "Q", "S": count = 4
             case "C": count = 6
+            case "A": count = 7
             default: return nil
             }
-            guard tokens.count - index >= count else { return nil }
-            let values = tokens[index..<(index + count)].compactMap { length($0) }
-            guard values.count == count else { return nil }
-            index += count
+            var values: [CGFloat] = []
+            for parameter in 0..<count {
+                guard index < tokens.count else { return nil }
+                let token = tokens[index]
+                if operation == "A", parameter == 3 || parameter == 4 {
+                    // Arc flags are single digits and can be adjacent to the next number.
+                    guard let flag = token.first, flag == "0" || flag == "1" else { return nil }
+                    values.append(flag == "1" ? 1 : 0)
+                    if token.count == 1 { index += 1 }
+                    else { tokens[index] = String(token.dropFirst()) }
+                } else {
+                    let value: CGFloat?
+                    if operation == "A", parameter == 2 { value = textAngle(token[...]) }
+                    else { value = length(token) }
+                    guard let value else { return nil }
+                    values.append(value)
+                    index += 1
+                }
+            }
             let base = relative ? current : .zero
             func point(_ i: Int) -> CGPoint { CGPoint(x: base.x + values[i], y: base.y + values[i + 1]) }
             func reflectedControl() -> CGPoint {
@@ -814,10 +1041,57 @@ struct ReaderEPUBFixedPage {
                 current = point(count - 2)
                 path.addQuadCurve(to: current, control: control)
                 lastControl = control
+            case "A":
+                let end = point(5)
+                guard appendArc(to: path, from: current, end: end, radii: CGSize(width: values[0], height: values[1]),
+                                rotation: values[2], large: values[3] == 1, sweep: values[4] == 1) else { return nil }
+                current = end
             default: return nil
             }
             previous = operation
         }
         return path
+    }
+
+    /// Converts SVG endpoint parameters to a transformed Core Graphics circular arc.
+    private static func appendArc(to path: CGMutablePath, from start: CGPoint, end: CGPoint, radii: CGSize,
+                                  rotation: CGFloat, large: Bool, sweep: Bool) -> Bool {
+        if start == end { return true }
+        var rx = abs(radii.width)
+        var ry = abs(radii.height)
+        if rx == 0 || ry == 0 {
+            path.addLine(to: end)
+            return true
+        }
+        let midpoint = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        let local = CGPoint(x: start.x - midpoint.x, y: start.y - midpoint.y)
+            .applying(CGAffineTransform(rotationAngle: -rotation))
+        var x = local.x / rx
+        var y = local.y / ry
+        let scale = hypot(x, y)
+        guard scale > 0, scale.isFinite else { return false }
+        if scale > 1 {
+            rx *= scale
+            ry *= scale
+            x /= scale
+            y /= scale
+        }
+        let side: CGFloat = large == sweep ? -1 : 1
+        let diagonal = min(1, scale)
+        let distance = side * sqrt(max(0, 1 - diagonal * diagonal))
+        let centerX = (y / diagonal) * distance
+        let centerY = (-x / diagonal) * distance
+        let center = CGPoint(x: centerX * rx, y: centerY * ry)
+            .applying(CGAffineTransform(rotationAngle: rotation))
+        guard rx.isFinite, ry.isFinite, center.x.isFinite, center.y.isFinite else { return false }
+        let begin = atan2(y - centerY, x - centerX)
+        let finish = atan2(-y - centerY, -x - centerX)
+        var delta = finish - begin
+        if sweep && delta < 0 { delta += 2 * .pi }
+        if !sweep && delta > 0 { delta -= 2 * .pi }
+        let ellipse = CGAffineTransform(translationX: midpoint.x + center.x, y: midpoint.y + center.y)
+            .rotated(by: rotation).scaledBy(x: rx, y: ry)
+        path.addRelativeArc(center: .zero, radius: 1, startAngle: begin, delta: delta, transform: ellipse)
+        return true
     }
 }

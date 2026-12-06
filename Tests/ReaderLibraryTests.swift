@@ -6259,7 +6259,8 @@ struct ReaderLibraryTests {
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
-        try checkNativeEPUBSVGText(in: root)
+        try await checkNativeEPUBSVGText(in: root)
+        try await checkNativeEPUBSVGArcs(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
@@ -9955,7 +9956,7 @@ struct ReaderLibraryTests {
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
     }
 
-    private static func checkNativeEPUBSVGText(in root: URL) throws {
+    private static func checkNativeEPUBSVGText(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="480" viewBox="40 20 600 480">
           <g font-family="Helvetica" font-size="28" fill="#d00">
@@ -10045,13 +10046,136 @@ struct ReaderLibraryTests {
                 precondition(matchingPixels(in: corner, highlight) == 0)
             }
         }
-        let complex = svg.replacingOccurrences(of: #"id="rotated""#, with: #"id="rotated" rotate="0 4 8""#)
-        let unsupported = try makeEPUB(in: root, name: "SVG per-glyph positioning", chapterMarkup: complex,
-                                       fixedLayout: true, svgChapter: true)
-        let publication = try ReaderEPUBPackage(file: unsupported)
-        let perGlyph = try publication.chapter(at: 0)
-        precondition(!ReaderEPUBLayout.supportsFixedMarkup(perGlyph, in: publication))
+        let positioned = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="420">
+          <g font-family="Helvetica" font-size="28" fill="#d00">
+            <text x="80,180 290" y="100 176 237" dx="0 8 -6" dy="0 -4 8" rotate="0,60 -30"><tspan id="a">A</tspan><tspan id="b" rotate="0">B</tspan><tspan id="c">C</tspan></text>
+            <text x="150 260 360" y="330" rotate="0 90"><tspan id="first">M</tspan><tspan id="second">M</tspan><tspan id="third">M</tspan></text>
+            <text x="65 230 400" y="64" dy="0 15 0" rotate="0"><tspan id="accent">A\u{0301}</tspan><tspan id="after">Z</tspan></text>
+            <text id="rtl" x="565" y="360" direction="rtl" rotate="0">كتاب</text>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "SVG per-glyph positioning", chapterMarkup: positioned,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "An EPUB with supported character positions must open through the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 500, height: 360), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+            func rect(_ id: String) -> CGRect {
+                layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1) }
+            }
+            func author(_ id: String) -> CGRect {
+                rect(id).offsetBy(dx: -page.minX, dy: -page.minY).applying(.init(scaleX: 1 / scale, y: 1 / scale))
+            }
+            func near(_ actual: CGFloat, _ expected: CGFloat, _ label: String) {
+                precondition(abs(actual - expected) < 1, "\(label): \(actual), expected \(expected)")
+            }
+            near(author("a").minX, 80, "first absolute x")
+            near(author("b").minX, 188, "nested angle override and relative x")
+            near(author("b").maxY - author("a").maxY, 72, "absolute and relative y")
+            precondition(author("c").minX < 284 && author("c").width > author("a").width)
+            near(author("second").midX - author("third").midX, -100, "last rotation repeated")
+            near(author("second").midY, author("third").midY, "rotated siblings have equal baselines")
+            near(author("after").minX, 400, "combining mark consumes its own x slot")
+            near(author("after").maxY - author("accent").maxY, 15, "relative adjustment carried beyond cluster")
+            near(author("rtl").maxX, 565, "RTL start anchor")
+
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            layout.draw(page: 0, in: selected, selection: source("second"))
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let selectedPixels = selected.data!.assumingMemoryBound(to: UInt8.self)
+            for id in ["a", "b", "c", "first", "second", "third", "accent", "after"] {
+                let box = rect(id).integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                let hit = layout.hit(at: CGPoint(x: box.midX, y: box.midY), onPage: 0)
+                precondition(hit.map { (source(id).lowerBound...source(id).upperBound).contains($0.logicalOffset) } == true,
+                             "Unable to hit \(id) at \(box)")
+                var ink = 0
+                var highlight = 0
+                for y in Int(box.minY)..<Int(box.maxY) {
+                    for x in Int(box.minX)..<Int(box.maxX) {
+                        let offset = y * bitmap.bytesPerRow + 4 * x
+                        let pixel = pixels.advanced(by: offset)
+                        if pixel[0] > 140 && pixel[1] < 70 && pixel[2] < 70 { ink += 1 }
+                        if (0..<3).contains(where: { abs(Int(pixel[$0]) - Int(selectedPixels[offset + $0])) > 12 }) {
+                            highlight += 1
+                        }
+                    }
+                }
+                precondition(ink > 15, "Could not find red glyph for \(id)")
+                precondition(id == "second" ? highlight > 15 : highlight == 0,
+                             "Unexpected highlight coverage for \(id): \(highlight) pixels")
+            }
+            let anchor = ReaderEPUBAnchor.location(in: chapter, range: source("second"), revision: "fixture",
+                                                    spineID: publication.spine[0].resource.id, sectionCount: 1)!
+            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture",
+                                                   requiringExactAnchor: true) == source("second"))
+        }
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
+    }
+
+    private static func checkNativeEPUBSVGArcs(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <g transform="translate(20 20)">
+            <a href="#disc"><path id="disc" fill="#ff0000" d="M60 120a40 40 0 0180 0 40 40 0 01-80 0Z"/></a>
+            <a href="#ellipse"><path id="ellipse" fill="#0000ff" d="M248.038 140A60 24 30 1 1 351.962 200 60 24 30 1 1 248.038 140Z"/></a>
+            <a href="#major"><path id="major" fill="#008000" d="M430 80A55 55 0 1 0 470 80Z"/></a>
+            <a href="#minor"><path id="minor" fill="#ff0000" d="M430 250A55 55 0 0 0 470 250Z"/></a>
+            <a href="#chord"><path id="chord" fill="none" stroke="#0000ff" stroke-width="8" d="M420 295A0 30 0 0 1 505 295A1 1 0 0 1 505 295"/></a>
+            <path id="corrected" fill="#ff0000" d="M60 260A20 10 0 0 1 140 260Z"/>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed SVG Elliptical Arcs", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + (20 + x) * scale, y: page.minY + (20 + y) * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func color(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+                let point = project(x, y)
+                let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                return Array(UnsafeBufferPointer(start: pixels.advanced(by: byte), count: 3))
+            }
+            func link(_ x: CGFloat, _ y: CGFloat) -> ReaderEPUBChapter.Link? {
+                layout.graphicalLink(at: project(x, y), onPage: 0)
+            }
+            for (x, y, id, expected) in [(100.0, 92.0, "disc", [255, 0, 0]), (100, 148, "disc", [255, 0, 0]),
+                                          (290, 186, "ellipse", [0, 0, 255]), (450, 133, "major", [0, 128, 0]),
+                                          (450, 252, "minor", [255, 0, 0]), (480, 295, "chord", [0, 0, 255])] {
+                let actual = color(x, y)
+                precondition(zip(actual, expected).allSatisfy { abs(Int($0) - $1) < 12 }, "Wrong arc fill at \(id): \(actual)")
+                precondition(link(x, y) == .book(.init(path: chapter.reference.path, fragment: id)))
+            }
+            precondition(color(100, 245)[0] > 240 && color(100, 245)[2] < 20)
+            for (x, y) in [(135.0, 85.0), (270, 205), (450, 230), (480, 306)] {
+                precondition(link(x, y) == nil)
+                precondition(color(x, y).allSatisfy { $0 > 245 })
+            }
+            let disc = chapter.element(withFragment: "disc")!
+            let center = layout.fixedGraphicPoint(for: disc)!
+            precondition(abs(center.x - 0.2) < 0.001 && abs(center.y - 140.0 / 360) < 0.001)
+        }
+        print("Fixed SVG arcs preserved both sweeps, rotated ellipses, corrected radii, compact flags and the same geometry for drawing, links and bookmarks")
     }
 
     private static func checkNativeEPUBSVGRaster(in root: URL) throws {
