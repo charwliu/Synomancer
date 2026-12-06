@@ -1480,18 +1480,7 @@ final class ReaderEPUBLayout {
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)
-            case let .vector(path, fill, stroke, width, evenOdd):
-                if let fill {
-                    context.setFillColor(fill)
-                    context.addPath(path)
-                    context.fillPath(using: evenOdd ? .evenOdd : .winding)
-                }
-                if let stroke, width > 0 {
-                    context.setStrokeColor(stroke)
-                    context.setLineWidth(width)
-                    context.addPath(path)
-                    context.strokePath()
-                }
+            case .vector(let vector): vector.draw(in: context)
             }
             context.restoreGState()
         }

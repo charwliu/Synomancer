@@ -4,7 +4,8 @@ import Foundation
 /// Geometry uses the publication's top-left coordinate system until the page is drawn.
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles: Set<String> = ["fill", "stroke", "stroke-width", "fill-rule", "color",
-        "fill-opacity", "text-anchor", "direction", "dominant-baseline"]
+        "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+        "stroke-dasharray", "stroke-dashoffset", "text-anchor", "direction", "dominant-baseline"]
     private static let svgCoordinates = ["x", "y", "dx", "dy"]
     private static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
 
@@ -15,7 +16,7 @@ struct ReaderEPUBFixedPage {
         case positionedImage(PositionedImage)
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
-        case vector(CGPath, fill: CGColor?, stroke: CGColor?, width: CGFloat, evenOdd: Bool)
+        case vector(Vector)
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
@@ -26,12 +27,37 @@ struct ReaderEPUBFixedPage {
                 return image.rect.contains(local) && image.clip?.contains(local) != false
             case .imageAlternative(let alternative):
                 return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
-            case .vector(let path, let fill, let stroke, let width, let evenOdd):
-                if fill != nil, path.contains(point, using: evenOdd ? .evenOdd : .winding) { return true }
-                if stroke != nil, width > 0 {
-                    return path.copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 4).contains(point)
-                }
-                return false
+            case .vector(let vector):
+                return vector.fill?.path.contains(point, using: vector.fillRule) == true
+                    || vector.stroke?.path.contains(point) == true
+            }
+        }
+    }
+
+    struct Vector {
+        struct Paint {
+            let path: CGPath
+            let color: CGColor
+        }
+
+        let fill: Paint?
+        let stroke: Paint?
+        let fillRule: CGPathFillRule
+
+        var bounds: CGRect {
+            (fill?.path.boundingBoxOfPath ?? .null).union(stroke?.path.boundingBoxOfPath ?? .null)
+        }
+
+        func draw(in context: CGContext) {
+            if let fill {
+                context.setFillColor(fill.color)
+                context.addPath(fill.path)
+                context.fillPath(using: fillRule)
+            }
+            if let stroke {
+                context.setFillColor(stroke.color)
+                context.addPath(stroke.path)
+                context.fillPath()
             }
         }
     }
@@ -85,12 +111,7 @@ struct ReaderEPUBFixedPage {
                 bounds = (image.clip.map { image.rect.intersection($0) } ?? image.rect).applying(image.transform)
             case .imageAlternative(let alternative):
                 bounds = CGRect(origin: .zero, size: alternative.size).applying(alternative.transform)
-            case let .vector(path, fill, stroke, width, _):
-                let filled = fill == nil ? CGRect.null : path.boundingBoxOfPath
-                let stroked = if stroke != nil && width > 0 {
-                    path.copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 4).boundingBoxOfPath
-                } else { CGRect.null }
-                bounds = filled.union(stroked)
+            case .vector(let vector): bounds = vector.bounds
             }
             return bounds.intersection(clip)
         }
@@ -421,8 +442,9 @@ struct ReaderEPUBFixedPage {
             reversed ? segments[0].origin : segments[segments.count - 1].end
         }
 
+        var length: CGFloat { segments[segments.count - 1].upperBound }
+
         func position(at advance: CGFloat, anchor: CGFloat) -> (point: CGPoint, angle: CGFloat)? {
-            let length = segments[segments.count - 1].upperBound
             var distance = offset + advance
             guard distance.isFinite else { return nil }
             if wraps {
@@ -737,14 +759,9 @@ struct ReaderEPUBFixedPage {
                 vector = svgShape(element, viewport: viewport)
             }
             var layers: [Layer] = []
-            if let vector, let mapped = vector.copy(using: &map), !mapped.isEmpty {
-                func paint(_ key: String) -> CGColor? {
-                    color(paintStyle[key] == "currentColor" ? paintStyle["color"] ?? "black" : paintStyle[key])
-                }
-                let scale = sqrt(abs(map.a * map.d - map.b * map.c))
-                let width = max(0, length(paintStyle["stroke-width"]) ?? 1) * scale
-                layers.append(Layer(content: .vector(mapped, fill: paint("fill"), stroke: paint("stroke"), width: width,
-                                                     evenOdd: paintStyle["fill-rule"] == "evenodd"), clip: clip, link: link))
+            if let vector, !vector.isEmpty {
+                let painting = svgVector(vector, style: paintStyle, transform: map, viewport: viewport)
+                layers.append(Layer(content: .vector(painting), clip: clip, link: link))
             }
             let childPaint = style.filter { svgInheritedStyles.contains($0.key) }
             for child in children[element.path, default: []] {
@@ -1057,6 +1074,58 @@ struct ReaderEPUBFixedPage {
                 return .init(range: start..<end, bounds: shape.bounds, runs: shape.runs)
             }
         }
+    }
+
+    private static func svgVector(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
+                                  viewport: CGSize) -> Vector {
+        var map = transform
+        func paint(_ key: String, path: CGPath) -> Vector.Paint? {
+            let value = style[key] == "currentColor" ? style["color"] ?? "black" : style[key]
+            guard let color = color(value), let mapped = path.copy(using: &map), !mapped.isEmpty else { return nil }
+            let opacity = length(style["\(key)-opacity"], relative: 1) ?? 1
+            return Vector.Paint(path: mapped, color: color.copy(alpha: color.alpha * min(1, max(0, opacity))) ?? color)
+        }
+        let fill = paint("fill", path: path)
+        let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
+        let width = length(style["stroke-width"], relative: diagonal) ?? 1
+        var stroke: Vector.Paint?
+        if width > 0, let strokeStyle = style["stroke"], strokeStyle != "none" {
+            let cap: CGLineCap = switch style["stroke-linecap"] {
+            case "round": .round
+            case "square": .square
+            default: .butt
+            }
+            let join: CGLineJoin = switch style["stroke-linejoin"] {
+            case "round": .round
+            case "bevel": .bevel
+            default: .miter
+            }
+            let limit = length(style["stroke-miterlimit"]).flatMap { $0 >= 1 ? $0 : nil } ?? 4
+            let centerline = dashedSVGPath(path, style: style, diagonal: diagonal)
+            let outline = centerline.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
+            stroke = paint("stroke", path: outline)
+        }
+        return Vector(fill: fill, stroke: stroke, fillRule: style["fill-rule"] == "evenodd" ? .evenOdd : .winding)
+    }
+
+    private static func dashedSVGPath(_ path: CGPath, style: [String: String], diagonal: CGFloat) -> CGPath {
+        let tokens = textList(style["stroke-dasharray"])
+        guard !tokens.isEmpty else { return path }
+        var pattern = tokens.compactMap { length(String($0), relative: diagonal) }
+        guard pattern.count == tokens.count, pattern.allSatisfy({ $0 >= 0 }),
+              let metric = TextPath(path: path, startOffset: nil, authorLength: nil, em: 16, reversed: false) else {
+            return path
+        }
+        let authorLength = length(style["pathLength"] ?? style["pathlength"])
+        let scale = authorLength.flatMap { $0 > 0 ? metric.length / $0 : nil } ?? 1
+        if !pattern.count.isMultiple(of: 2) { pattern += pattern }
+        pattern = pattern.map { $0 * scale }
+        let period = pattern.reduce(0, +)
+        guard period.isFinite, period > 0,
+              metric.length / period * CGFloat(pattern.count) <= 131_072 else { return path }
+        let offset = (length(style["stroke-dashoffset"], relative: diagonal) ?? 0) * scale
+        let phase = offset.isFinite ? offset.truncatingRemainder(dividingBy: period) : 0
+        return path.copy(dashingWithPhase: phase < 0 ? phase + period : phase, lengths: pattern)
     }
 
     private static func svgShape(_ element: ReaderEPUBChapter.Element, viewport: CGSize) -> CGPath? {

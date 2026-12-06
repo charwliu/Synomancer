@@ -6573,6 +6573,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
+        try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
@@ -10844,6 +10845,61 @@ struct ReaderLibraryTests {
             precondition(abs(center.x - 0.2) < 0.001 && abs(center.y - 140.0 / 360) < 0.001)
         }
         print("Fixed SVG arcs preserved both sweeps, rotated ellipses, corrected radii, compact flags and the same geometry for drawing, links and bookmarks")
+    }
+
+    private static func checkNativeEPUBSVGStrokes(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <g fill="none" stroke="#0000ff" stroke-width="20">
+            <a href="#scaled"><path id="scaled" stroke-linecap="round" transform="translate(20 10) scale(2 .5)" d="M10 100H90"/></a>
+            <a href="#miter"><path id="miter" d="M300 130L340 90L380 130"/></a>
+            <a href="#bevel"><path id="bevel" stroke-linejoin="bevel" d="M440 130L480 90L520 130"/></a>
+          </g>
+          <g fill="none" stroke="red" stroke-width="12" stroke-dasharray="20" stroke-linecap="square">
+            <a href="#dash"><path id="dash" d="M20 150H220"/></a>
+            <a href="#calibrated"><path id="calibrated" d="M20 210H220" pathLength="100" stroke-dashoffset="10" stroke-opacity="50%"/></a>
+          </g>
+          <a href="#translucent"><rect id="translucent" x="300" y="180" width="40" height="40" fill="blue" fill-opacity="0.5"/></a>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG stroke geometry", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, id: String?, rgb: [Int]) {
+                let point = CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let color = (0..<3).map { Int(pixels[offset + $0]) }
+                precondition(zip(color, rgb).allSatisfy { abs($0 - $1) < 12 },
+                             "Unexpected stroke color at \(x), \(y): \(color)")
+                let expected: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: point, onPage: 0) == expected,
+                             "Stroke hit did not match the painted path at \(x), \(y)")
+            }
+            check(26, 60, id: "scaled", rgb: [0, 0, 255])
+            check(36, 68, id: nil, rgb: [255, 255, 255])
+            check(340, 79, id: "miter", rgb: [0, 0, 255])
+            check(480, 79, id: nil, rgb: [255, 255, 255])
+            check(480, 90, id: "bevel", rgb: [0, 0, 255])
+            check(17, 150, id: "dash", rgb: [255, 0, 0])
+            check(52, 150, id: nil, rgb: [255, 255, 255])
+            check(63, 150, id: "dash", rgb: [255, 0, 0])
+            check(30, 210, id: "calibrated", rgb: [255, 127, 127])
+            check(55, 210, id: nil, rgb: [255, 255, 255])
+            check(90, 210, id: "calibrated", rgb: [255, 127, 127])
+            check(320, 200, id: "translucent", rgb: [127, 127, 255])
+        }
+        print("Native SVG strokes preserved caps, joins, calibrated dashes, opacity and exact link geometry")
     }
 
     private static func checkNativeEPUBSVGTextPath(in root: URL) async throws {
