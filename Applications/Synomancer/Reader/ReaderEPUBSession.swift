@@ -208,8 +208,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 return ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book)
             }
         case .mobi, .azw3:
-            guard let book = try? ReaderKindleFile(file: file) else { return false }
-            return !book.isFixedLayout
+            guard let original = try? ReaderKindleFile(file: file) else { return false }
+            if !original.isFixedLayout { return true }
+            guard original.usesKF8, let book = try? ReaderKF8ReflowPublication(file: original) else { return false }
+            return book.spine.indices.allSatisfy { index in
+                guard !Task.isCancelled, let chapter = try? book.chapter(at: index) else { return false }
+                return ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book)
+            }
         case .pdf:
             return false
         }
@@ -226,7 +231,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             ?? (address.pointsToText ? nil : ReaderPagePoint(x: 0.5, y: 0.5))
     }
     var curlsPages: Bool { appearance.pageTurnEffect != .instant }
-    var supportsFixedSpreads: Bool { package is ReaderEPUBPackage }
+    var supportsFixedSpreads: Bool { package?.supportsFixedSpreads == true }
     var supportsSpineSelection: Bool { package != nil && !fixed }
     var draggingSpineSelection: Bool { selectionDrag != nil }
     private var hasTextSelection: Bool { selection != nil || selectedLocation != nil }
@@ -450,10 +455,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func spreadPlan(at section: Int) -> ReaderEPUBSpread? {
         guard viewport.width > 0, viewport.height > 0,
               appearance.flow != .scrolled || continuousWritingMode == nil,
-              let epub = package as? ReaderEPUBPackage else { return nil }
+              let package, package.supportsFixedSpreads else { return nil }
         let columns = layoutConfiguration.columns
         if spreadPlansCache?.viewport != viewport || spreadPlansCache?.columns != columns {
-            spreadPlansCache = (viewport, columns, epub.fixedSpreads(viewport: viewport, columns: columns))
+            spreadPlansCache = (viewport, columns, package.fixedSpreads(viewport: viewport, columns: columns))
         }
         return spreadPlansCache?.plans[section]
     }
@@ -969,7 +974,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func updateProgressPagination() {
         guard !readOnly, appearance.flow == .paginated, let package, let sections = continuousSpine?.linear,
-              !fixed || (package as? ReaderEPUBPackage)?.layout != "pre-paginated" else {
+              !fixed || package.layout != "pre-paginated" else {
             if progressPagination != nil { resetProgressPagination() }
             return
         }
@@ -1368,7 +1373,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func section(for position: ReaderLocation, allowsChapterPath: Bool = true) -> Int? {
         guard let package else { return nil }
         if position.spineID?.hasPrefix("epub-spine:") == true {
-            return (package as? ReaderEPUBPackage)?.fixedSection(for: position, revision: revision)
+            return package.fixedSection(for: position, revision: revision)
         }
         let resource = position.resource.map { $0.precomposedStringWithCanonicalMapping }
         let resourceIndices = resource.flatMap { path in
@@ -1422,7 +1427,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             chapter.isFixedPage && (location.publicationRevision == nil || location.publicationRevision == revision)
                 && (0...1).contains(point.x) && (0...1).contains(point.y) ? point : nil
         }
-        if let point, location.selector == nil, location.quote == nil {
+        let legacyKindlePage = package is ReaderKF8ReflowPublication && location.publicationRevision == revision
+            && location.spineID == nil && location.resource == chapter.reference.path
+            && location.selector == "epubcfi(/6/\((chapter.spineIndex + 1) * 2))"
+        if let point, location.quote == nil, location.selector == nil || legacyKindlePage {
             guard section(for: location) == chapter.spineIndex else { return nil }
             return Address(section: chapter.spineIndex, point: point)
         }

@@ -172,7 +172,7 @@ struct ReaderEPUBFixedPage {
                 return size
             }
         }
-        guard let viewportMeta = chapter.viewport else { return nil }
+        guard let viewportMeta = chapter.viewport else { return chapter.fixedPageSize }
         var width: CGFloat?
         var height: CGFloat?
         for token in viewportMeta.split(whereSeparator: { $0 == "," || $0 == ";" }) {
@@ -186,7 +186,8 @@ struct ReaderEPUBFixedPage {
             default: break
             }
         }
-        guard let width, let height, width > 0, width <= 32_768, height > 0, height <= 32_768 else { return nil }
+        guard let width, let height, width > 0, width <= 32_768, height > 0, height <= 32_768
+            else { return chapter.fixedPageSize }
         return CGSize(width: width, height: height)
     }
 

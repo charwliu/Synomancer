@@ -50,6 +50,7 @@ protocol ReaderReflowPublication: Sendable {
     var language: String? { get }
     var readingDirection: String? { get }
     var layout: String? { get }
+    var supportsFixedSpreads: Bool { get }
 
     func contentResource(for item: ReaderEPUBPackage.SpineItem) -> ReaderEPUBPackage.Resource?
     func data(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
@@ -58,9 +59,14 @@ protocol ReaderReflowPublication: Sendable {
     func stylesheet(for reference: ReaderEPUBReference, limit: Int) throws -> String?
     func chapter(at index: Int) throws -> ReaderEPUBChapter
     func navigation() throws -> ReaderEPUBPackage.Navigation
+    func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread]
 }
 
 extension ReaderReflowPublication {
+    var supportsFixedSpreads: Bool { false }
+
+    func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread] { [:] }
+
     func data(for reference: ReaderEPUBReference) throws -> Data? {
         try data(for: reference, limit: ReaderEPUBArchive.resourceLimit)
     }
@@ -82,8 +88,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         case .epub: return try ReaderEPUBPackage(file: file)
         case .mobi, .azw3:
             let book = try ReaderKindleFile(file: file)
-            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
             if book.usesKF8 { return try ReaderKF8ReflowPublication(file: book) }
+            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
             return try ReaderMOBI6Publication(file: book)
         case .pdf: throw ReaderFailure.invalidFormat
         }
@@ -106,12 +112,12 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
         var fixedLocationID: String { "epub-spine:" + cfiSteps.map { String($0.index) }.joined(separator: "/") }
 
-        static func kindle(index: Int, id: String, mediaType: String, isLinear: Bool) -> SpineItem {
+        static func kindle(index: Int, id: String, mediaType: String, isLinear: Bool, properties: Set<String> = []) -> SpineItem {
             let resource = Resource(id: id, reference: ReaderEPUBReference(path: String(index)),
                                     mediaType: mediaType, properties: [], fallbackID: nil)
             // Old Kindle readers also used the section number in these virtual CFI steps.
             let steps = [ReaderEPUBCFI.Step(index: 6, id: nil), ReaderEPUBCFI.Step(index: (index + 1) * 2, id: nil)]
-            return SpineItem(resource: resource, elementID: nil, cfiSteps: steps, isLinear: isLinear, properties: [])
+            return SpineItem(resource: resource, elementID: nil, cfiSteps: steps, isLinear: isLinear, properties: properties)
         }
     }
 
@@ -130,6 +136,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     let spine: [SpineItem]
     let readingDirection: String?
     let layout: String?
+    var supportsFixedSpreads: Bool { true }
     let spread: String?
     let cover: ReaderEPUBReference?
 

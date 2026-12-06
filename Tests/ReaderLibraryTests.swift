@@ -6577,6 +6577,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
+        try await checkNativeFixedKindle(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBEditionScope(in: root)
@@ -11284,6 +11285,222 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBFixedSpreadCompletion(file, in: root, viewport: landscape, rightToLeft: direction == "rtl")
         }
         print("Fixed EPUB completion uses the visible final page in both reading directions")
+    }
+
+    private static func makeFixedKindle(in root: URL, hybrid: Bool) throws -> URL {
+        func write(_ value: Int, to output: inout Data, at offset: Int, width: Int = 4) {
+            let bytes = (0..<width).reversed().map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
+            output.replaceSubrange(offset..<(offset + width), with: bytes)
+        }
+        func encoded(_ value: Int, width: Int = 4) -> Data {
+            var bytes = Data(count: width)
+            write(value, to: &bytes, at: 0, width: width)
+            return bytes
+        }
+        func indexNumber(_ value: Int) -> [UInt8] {
+            if value < 128 { return [UInt8(value) | 0x80] }
+            return indexNumber(value >> 7).map { $0 & 0x7f } + [UInt8(value & 0x7f) | 0x80]
+        }
+        func entry(_ name: String, control: UInt8, fields: [Int]) -> Data {
+            Data([UInt8(name.utf8.count)] + Array(name.utf8) + [control] + fields.flatMap(indexNumber))
+        }
+        func indexRecords(tags: [UInt8], entries: [Data]) -> [Data] {
+            var header = Data(count: 56)
+            header.replaceSubrange(0..<4, with: "INDX".utf8)
+            write(56, to: &header, at: 4)
+            write(1, to: &header, at: 24)
+            write(65001, to: &header, at: 28)
+            write(entries.count, to: &header, at: 36)
+            header.append(contentsOf: "TAGX".utf8)
+            header.append(encoded(12 + tags.count))
+            header.append(encoded(1))
+            header.append(contentsOf: tags)
+            var table = Data(count: 28)
+            table.replaceSubrange(0..<4, with: "INDX".utf8)
+            write(28, to: &table, at: 4)
+            write(entries.count, to: &table, at: 24)
+            var offsets = Data()
+            for entry in entries {
+                offsets.append(encoded(table.count, width: 2))
+                table.append(entry)
+            }
+            write(table.count, to: &table, at: 20)
+            table.append(contentsOf: "IDXT".utf8)
+            table.append(offsets)
+            return [header, table]
+        }
+
+        let picture = root.appending(path: "Kindle fixed page art.png")
+        try makePublicationCover(picture)
+        let art = try Data(contentsOf: picture)
+        let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
+        let leading = #"<div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>"#
+        let trailing = #"<div id="caption" style="position:absolute;left:90px;top:150px;font-size:33px;">The western pier</div>"#
+        var bookText = Data()
+        var skeletons: [Data] = []
+        var fragments: [Data] = []
+        for (section, markup) in [cover, leading, trailing].enumerated() {
+            let pageSize = section == 2 ? #"<meta name="viewport" content="width=520,height=430"/>"# : ""
+            let prefix = Data(("<html><head>" + pageSize + #"</head><body style="margin:0">"#).utf8)
+            let skeleton = prefix + Data("</body></html>".utf8)
+            let body = Data(markup.utf8)
+            let start = bookText.count
+            skeletons.append(entry("SKEL\(section)", control: 0b11, fields: [1, start, skeleton.count]))
+            fragments.append(entry(String(start + prefix.count), control: 0b111, fields: [section, section, 0, body.count]))
+            bookText.append(skeleton)
+            bookText.append(body)
+        }
+        let oldText = Data("<html><body>Legacy branch only.</body></html>".utf8)
+        let kf8Header = hybrid ? 3 : 0
+        let artIndex = kf8Header + 6
+        func header(version: Int, textLength: Int, extended: [(Int, Data)]) -> Data {
+            var bytes = Data(count: 256)
+            write(1, to: &bytes, at: 0, width: 2)
+            write(textLength, to: &bytes, at: 4)
+            write(1, to: &bytes, at: 8, width: 2)
+            bytes.replaceSubrange(16..<20, with: "MOBI".utf8)
+            write(240, to: &bytes, at: 20)
+            write(65001, to: &bytes, at: 28)
+            write(version, to: &bytes, at: 36)
+            write(artIndex, to: &bytes, at: 108)
+            write(0x40, to: &bytes, at: 128)
+            if version == 8 {
+                write(Int(UInt32.max), to: &bytes, at: 244)
+                write(4, to: &bytes, at: 248)
+                write(2, to: &bytes, at: 252)
+            }
+            let values = extended.map { encoded($0.0) + encoded(8 + $0.1.count) + $0.1 }
+            bytes.append(contentsOf: "EXTH".utf8)
+            bytes.append(encoded(12 + values.reduce(0) { $0 + $1.count }))
+            bytes.append(encoded(values.count))
+            for value in values { bytes.append(value) }
+            return bytes
+        }
+        let firstSide = hybrid ? "facing-page-right" : "page-spread-left"
+        let lastSide = hybrid ? "page-spread-left" : "rendition:page-spread-right"
+        let package = """
+        <?xml version="1.0"?>
+        <metadata/><spine><itemref skelid="0" properties="rendition:page-spread-center"/>
+        <itemref skelid="1" properties="\(firstSide)"/><itemref skelid="2" properties="\(lastSide)"/></spine>
+        """
+        var resc = Data("RESC".utf8) + Data(count: 12)
+        resc.append(contentsOf: package.utf8)
+        let name = hybrid ? "Fixed Hybrid.mobi" : "Fixed Original.azw3"
+        let title = Data(name.utf8)
+        var records: [Data] = hybrid
+            ? [header(version: 6, textLength: oldText.count, extended: [(121, encoded(kf8Header)), (503, title)]),
+               oldText, Data("BOUNDARY".utf8)] : []
+        records.append(header(version: 8, textLength: bookText.count,
+                              extended: [(122, Data("true".utf8)), (126, Data("640x480".utf8)),
+                                         (527, Data((hybrid ? "rtl" : "ltr").utf8)), (503, title)]))
+        records.append(bookText)
+        records += indexRecords(tags: [1, 1, 1, 0, 6, 2, 2, 0], entries: skeletons)
+        records += indexRecords(tags: [3, 1, 1, 0, 4, 1, 2, 0, 6, 2, 4, 0], entries: fragments)
+        records += [art, resc]
+        var pdb = Data(count: 78 + records.count * 8 + 2)
+        pdb.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+        write(records.count, to: &pdb, at: 76, width: 2)
+        for (index, record) in records.enumerated() {
+            write(pdb.count, to: &pdb, at: 78 + index * 8)
+            pdb.append(record)
+        }
+        let file = root.appending(path: name)
+        try pdb.write(to: file)
+        return file
+    }
+
+    @MainActor
+    private static func checkNativeFixedKindle(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Fixed Kindle library"))
+        let portrait = CGSize(width: 450, height: 610)
+        let landscape = CGSize(width: 960, height: 660)
+        for hybrid in [false, true] {
+            let file = try makeFixedKindle(in: root, hybrid: hybrid)
+            let format: ReaderFormat = hybrid ? .mobi : .azw3
+            let original = try ReaderKindleFile(file: file)
+            precondition(original.isFixedLayout && original.originalResolution == CGSize(width: 640, height: 480))
+            precondition(original.headerRecord == (hybrid ? 3 : 0))
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            precondition(native, "Fixed Kindle did not qualify for the normal native entry point")
+            let package = try ReaderEPUBPackage.openReflow(file: file, format: format)
+            let book = try await library.importBook(from: file)
+            precondition(book.format == format && package.spine.count == 3 && package.layout == "pre-paginated")
+            let cover = try package.chapter(at: 0)
+            let leading = try package.chapter(at: 1)
+            let trailing = try package.chapter(at: 2)
+            precondition(cover.text.length == 0 && leading.text.string.contains("Copper harbor passage"))
+            precondition(leading.fixedMarkup && trailing.fixedMarkup)
+            let coverSize = try ReaderEPUBLayout.fixedDimensions(cover, in: package, viewport: portrait)
+            let trailingSize = try ReaderEPUBLayout.fixedDimensions(trailing, in: package, viewport: portrait)
+            precondition(coverSize == CGSize(width: 640, height: 480) && trailingSize == CGSize(width: 520, height: 430))
+            let spreads = package.fixedSpreads(viewport: landscape, columns: .automatic)
+            precondition(spreads[0] == nil && spreads[1] == spreads[2])
+            let authored = spreads[1]!
+            precondition(authored.left == (hybrid ? 2 : 1) && authored.right == (hybrid ? 1 : 2) && authored.joinsArtwork)
+            precondition(package.fixedSpreads(viewport: portrait, columns: .automatic).isEmpty)
+            let range = leading.element(withFragment: "caption")!.range
+            let textBookmark = ReaderEPUBAnchor.location(in: leading, range: range.lowerBound..<range.lowerBound,
+                                                         revision: book.id, spineID: package.spine[1].resource.id,
+                                                         sectionCount: 3)!
+            precondition(textBookmark.kf8Source != nil)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let config = ReaderEPUBLayout.Configuration(viewport: portrait, appearance: .init(fixedZoom: zoom))
+                let sheet = try ReaderEPUBLayout(package: package, chapter: leading, configuration: config)
+                let rect = sheet.fixedPageBounds(onPage: 0)!
+                let text = sheet.selectionRects(for: range, onPage: 0).first!
+                let scale = rect.width / 640
+                precondition(abs((text.minX - rect.minX) / scale - 110) < 1)
+                precondition(abs((text.minY - rect.minY) / scale - 116) < 4)
+                let hit = sheet.hit(at: CGPoint(x: text.midX, y: text.midY), onPage: 0)!
+                precondition(range.contains(hit.logicalOffset))
+                let bitmap = FormulaBitmap.make(size: sheet.pages[0].size)
+                let selected = FormulaBitmap.make(size: sheet.pages[0].size)
+                sheet.draw(page: 0, in: bitmap)
+                sheet.draw(page: 0, in: selected, selection: range)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
+                let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                var red = 0
+                var changed = 0
+                for y in Int(region.minY)..<Int(region.maxY) {
+                    for x in Int(region.minX)..<Int(region.maxX) {
+                        let offset = y * bitmap.bytesPerRow + x * 4
+                        if pixels[offset] > 150 && pixels[offset + 1] < 70 && pixels[offset + 2] < 70 { red += 1 }
+                        if abs(Int(pixels[offset + 2]) - Int(highlights[offset + 2])) > 15 { changed += 1 }
+                    }
+                }
+                precondition(red > 25 && changed > 25, "Positioned text or selection was not drawn")
+                let picture = try ReaderEPUBLayout(package: package, chapter: cover, configuration: config)
+                let image = FormulaBitmap.make(size: picture.pages[0].size)
+                picture.draw(page: 0, in: image)
+                let bounds = picture.fixedPageBounds(onPage: 0)!
+                let sample = Int(bounds.minY + 6) * image.bytesPerRow + Int(bounds.minX + 6) * 4
+                let rgba = image.data!.assumingMemoryBound(to: UInt8.self)
+                precondition(rgba[sample] < 80 && rgba[sample + 2] > 145, "Embedded Kindle art was not drawn")
+            }
+            let point = ReaderPagePoint(x: 0.32, y: 0.59)
+            let web = ReaderLocation(selector: "epubcfi(/6/2)", resource: "0", selectorVersion: 1,
+                                     publicationRevision: book.id, pagePoint: point)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(landscape)
+            var imageBookmark: ReaderLocation?
+            await session.open(file: file, book: book, edition: nil, initialPosition: web,
+                               appearance: .init(columns: .double),
+                               location: { value, _, _ in imageBookmark = value }, restored: nil, external: { _ in })
+            precondition(session.fixed && session.supportsFixedSpreads && session.layout?.chapter.spineIndex == 0)
+            precondition(session.fixedPagePoint == point && imageBookmark?.pagePoint == point)
+            precondition(imageBookmark.flatMap { package.fixedSection(for: $0, revision: book.id) } == 0)
+            let saved = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { saved.stop() }
+            saved.setViewport(landscape)
+            await saved.open(file: file, book: book, edition: nil, initialPosition: textBookmark,
+                             appearance: .init(columns: .double, fixedZoom: .actualSize),
+                             location: { _, _, _ in }, restored: nil, external: { _ in })
+            precondition(saved.layout?.chapter.spineIndex == 1 && saved.readingOffset == range.lowerBound)
+            precondition(saved.fixedSpread?.plan == authored && saved.fixedSpread?.layouts[2] != nil)
+        }
+        print("Native fixed Kindle used original dimensions, page images, authored spreads, shaped text and verified source positions")
     }
 
     @MainActor

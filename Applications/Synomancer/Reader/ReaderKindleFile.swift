@@ -57,6 +57,7 @@ struct ReaderKindleFile: Sendable {
         let coverOffsets: [Int]
         let kf8Records: KF8Records?
         let isFixedLayout: Bool
+        let originalResolution: CGSize?
         let readingDirection: String?
 
         init(_ bytes: Data, expectsKF8: Bool = false) throws {
@@ -108,7 +109,17 @@ struct ReaderKindleFile: Sendable {
             language = metadata.language ?? field(92).flatMap(Self.languageIdentifier)
             coverOffsets = [metadata.cover, metadata.thumbnail].compactMap { $0.flatMap(Self.recordIndex) }
             isFixedLayout = metadata.fixedLayout?.lowercased() == "true"
+            originalResolution = metadata.originalResolution.flatMap(Self.resolution)
             readingDirection = metadata.readingDirection?.lowercased()
+        }
+
+        private static func resolution(_ value: String) -> CGSize? {
+            let fields = value.lowercased().split(separator: "x", omittingEmptySubsequences: false)
+            guard fields.count == 2,
+                  let width = Double(fields[0].trimmingCharacters(in: .whitespaces)),
+                  let height = Double(fields[1].trimmingCharacters(in: .whitespaces)),
+                  (1...32_768).contains(width), (1...32_768).contains(height) else { return nil }
+            return CGSize(width: width, height: height)
         }
 
         private struct ExtendedMetadata {
@@ -119,6 +130,7 @@ struct ReaderKindleFile: Sendable {
             var cover: Int?
             var thumbnail: Int?
             var fixedLayout: String?
+            var originalResolution: String?
             var readingDirection: String?
         }
 
@@ -151,10 +163,11 @@ struct ReaderKindleFile: Sendable {
                     metadata.cover = bytes.kindleUInt32(at: payload)
                 case 202 where length == 12:
                     metadata.thumbnail = bytes.kindleUInt32(at: payload)
-                case 100, 122, 503, 524, 527:
+                case 100, 122, 126, 503, 524, 527:
                     if let value = metadataText(bytes, at: payload, length: length - 8, encoding: encoding) {
                         if type == 100, metadata.authors.count < 64 { metadata.authors.append(value) }
                         if type == 122 { metadata.fixedLayout = value }
+                        if type == 126 { metadata.originalResolution = value }
                         if type == 503 { metadata.title = value }
                         if type == 524, metadata.language == nil { metadata.language = String(value.prefix(128)) }
                         if type == 527 { metadata.readingDirection = value }
@@ -209,6 +222,7 @@ struct ReaderKindleFile: Sendable {
     var language: String? { header.language }
     var readingDirection: String? { header.readingDirection }
     var isFixedLayout: Bool { header.isFixedLayout }
+    var originalResolution: CGSize? { header.originalResolution }
     var kf8Records: KF8Records? { header.kf8Records }
     var recordCount: Int { offsets.count - 1 - headerRecord }
 
@@ -315,6 +329,22 @@ struct ReaderKindleFile: Sendable {
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         return try Self.record(resourceStart + index, from: input, offsets: offsets, limit: min(limit, Self.recordLimit))
+    }
+
+    func fixedLayoutSpineRecord() throws -> Data? {
+        let input = try FileHandle(forReadingFrom: file)
+        defer { try? input.close() }
+        let start = max(headerRecord + 1, resourceStart ?? headerRecord + 1)
+        guard start < offsets.count - 1 else { return nil }
+        for index in start..<(offsets.count - 1) {
+            try Task.checkCancellation()
+            guard offsets[index + 1] - offsets[index] >= 16 else { continue }
+            let prefix = try Self.read(input, at: offsets[index], count: 4)
+            if prefix.kindleMatches("RESC", at: 0) {
+                return try Self.record(index, from: input, offsets: offsets, limit: 4 * 1024 * 1024)
+            }
+        }
+        return nil
     }
 
     func metadata() throws -> ReaderPublicationMetadata {

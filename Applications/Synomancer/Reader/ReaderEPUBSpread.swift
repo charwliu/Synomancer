@@ -18,6 +18,13 @@ struct ReaderEPUBSpread: Equatable {
 
     var sections: [Int] { [left, right].compactMap { $0 }.sorted() }
 
+    static func side(for properties: Set<String>) -> Side? {
+        if !properties.isDisjoint(with: ["page-spread-center", "rendition:page-spread-center"]) { return .center }
+        if !properties.isDisjoint(with: ["page-spread-left", "rendition:page-spread-left", "facing-page-left"]) { return .left }
+        if !properties.isDisjoint(with: ["page-spread-right", "rendition:page-spread-right", "facing-page-right"]) { return .right }
+        return nil
+    }
+
     static func plan(_ items: [Item], rightToLeft: Bool) -> [Int: ReaderEPUBSpread] {
         var result: [Int: ReaderEPUBSpread] = [:]
         let leading: Side = rightToLeft ? .right : .left
@@ -165,7 +172,7 @@ struct ReaderEPUBFixedSpread {
     }
 }
 
-extension ReaderEPUBPackage {
+extension ReaderReflowPublication {
     func fixedSection(for location: ReaderLocation, revision: String) -> Int? {
         guard let point = location.pagePoint, (0...1).contains(point.x), (0...1).contains(point.y),
               let spineID = location.spineID, location.publicationRevision == nil || location.publicationRevision == revision else { return nil }
@@ -173,7 +180,9 @@ extension ReaderEPUBPackage {
             item.fixedLocationID == spineID && location.resource == contentResource(for: item)?.reference?.path
         }
     }
+}
 
+extension ReaderEPUBPackage {
     func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread] {
         guard columns != .single else { return [:] }
         let landscape = viewport.width > viewport.height
@@ -182,11 +191,7 @@ extension ReaderEPUBPackage {
         return ReaderEPUBSpread.plan(linear.map { index in
             let item = spine[index]
             let media = contentResource(for: item)
-            let side: ReaderEPUBSpread.Side?
-            if item.properties.contains("rendition:page-spread-center") { side = .center }
-            else if !item.properties.isDisjoint(with: ["page-spread-left", "rendition:page-spread-left"]) { side = .left }
-            else if !item.properties.isDisjoint(with: ["page-spread-right", "rendition:page-spread-right"]) { side = .right }
-            else { side = nil }
+            let side = ReaderEPUBSpread.side(for: item.properties)
             let permits: Bool
             let override = ["none", "both", "landscape", "portrait", "auto"].first { item.properties.contains("rendition:spread-\($0)") }
             switch override ?? spread {

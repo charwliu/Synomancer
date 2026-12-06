@@ -58,6 +58,7 @@ struct ReaderEPUBChapter: Sendable {
     let stylesheets: [Stylesheet]
     let imagePage: ReaderEPUBReference?
     let viewport: String?
+    let fixedPageSize: CGSize?
     let fixedMarkup: Bool
     var isFixedPage: Bool { fixedMarkup || imagePage != nil }
 
@@ -77,6 +78,7 @@ struct ReaderEPUBChapter: Sendable {
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
+                     fixedPageSize: CGSize?,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
@@ -87,6 +89,7 @@ struct ReaderEPUBChapter: Sendable {
         self.stylesheets = stylesheets
         self.imagePage = imagePage
         self.viewport = viewport
+        self.fixedPageSize = fixedPageSize
         self.fixedMarkup = fixedMarkup
         self.kindle = kindle
         self.kindleText = kindleText
@@ -351,11 +354,11 @@ struct ReaderEPUBChapterBuilder {
     }
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
-                         fixedMarkup: Bool = false, kindle: ReaderKF8Publication.Chapter? = nil,
+                         fixedMarkup: Bool = false, fixedPageSize: CGSize? = nil, kindle: ReaderKF8Publication.Chapter? = nil,
                          kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements, formulas: formulas,
                           stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, fixedMarkup: fixedMarkup,
-                          kindle: kindle, kindleText: kindleText)
+                          fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText)
     }
 
     private static let blocks: Set<String> = [
