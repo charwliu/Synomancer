@@ -185,7 +185,7 @@ struct ReaderEPUBFixedPage {
                                           layers: inout [Layer], in range: Range<Int>) {
             guard !range.isEmpty, opacity < 1 || clip != nil || mask != nil else { return }
             var bounds = opacity == 0 ? CGRect.null : layers[range].reduce(CGRect.null) { $0.union($1.paintBounds) }
-            if let mask { bounds = mask.layers.isEmpty ? .null : bounds.intersection(mask.bounds) }
+            if let mask { bounds = bounds.intersection(mask.bounds) }
             if bounds.isEmpty {
                 for index in range {
                     layers[index].skipsPainting = true
@@ -286,9 +286,14 @@ struct ReaderEPUBFixedPage {
             if resourceTextLayouts.count < 32 { resourceTextLayouts[path] = layout }
             return layout
         }
+        var remainingMaskNodes = ReaderEPUBSVGMasks.maximumExpandedNodes
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   clipTextLayout: resourceTextLayout(for:),
+                                  consumeMaskNode: {
+                                      guard remainingMaskNodes > 0 else { throw ReaderEPUBError.resourceLimit }
+                                      remainingMaskNodes -= 1
+                                  },
                                   maskComposer: { scope in
                                       let path = scope.chapter.reference.path
                                       if let cached = maskComposers[path] { return cached }
@@ -800,6 +805,7 @@ struct ReaderEPUBFixedPage {
         let alternativeText: (String, Int) -> NSAttributedString
         let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
+        let consumeMaskNode: () throws -> Void
         let maskComposer: (ReaderEPUBSVGResources.Scope) throws -> Composer
         let recordGraphicAnchor: ([Int], CGRect) -> Void
 
@@ -1278,6 +1284,7 @@ struct ReaderEPUBFixedPage {
                              parentOpacity: CGFloat = 1, maskChain: Set<ReaderEPUBReference> = [], isMaskSource: Bool = false,
                              rootViewport: (frame: CGRect, stretchesViewBox: Bool)? = nil) throws -> [Layer] {
             try Task.checkCancellation()
+            if !maskChain.isEmpty { try resources.consumeMaskNode() }
             let style = svgProperties(element, css: css.svgDeclarations(for: element), inherited: inherited)
             guard isMaskSource || style["display"] != "none", style["visibility"] != "hidden",
                   isMaskSource || element.name != "mask",
@@ -1427,22 +1434,27 @@ struct ReaderEPUBFixedPage {
 
         private func svgMask(_ style: [String: String], bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
                              clip: CGRect, resources: Resources, chain: Set<ReaderEPUBReference>) throws -> ReaderEPUBSVGMask? {
-            guard ReaderEPUBSVGMasks.usesMask(style) else { return nil }
-            guard let plan = masks.plan(for: style, objectBounds: bounds, viewport: viewport, transform: transform, visited: chain)
-            else { return .transparent }
-            let drawingClip = plan.region.boundingBoxOfPath.intersection(clip)
-            guard !drawingClip.isEmpty else { return .transparent }
-            let composer = if plan.scope.chapter.reference.path == textLayout.chapter.reference.path {
-                self
-            } else { try resources.maskComposer(plan.scope) }
-            var layers = try composer.svgNode(plan.element, transform: plan.transform, clip: drawingClip,
-                inherited: ReaderEPUBSVGMasks.inheritedPaint(for: plan.element, in: plan.scope, keys: svgInheritedStyles),
-                link: nil, viewport: plan.viewport, resources: resources, maskChain: chain.union([plan.reference]), isMaskSource: true)
-            for index in layers.indices {
-                layers[index].objectGeometry = nil
-                layers[index].anchorPaths = []
+            guard let plans = masks.plans(for: style, objectBounds: bounds, viewport: viewport,
+                                          transform: transform, visited: chain) else { return nil }
+            let sources = try plans.map { entry -> ReaderEPUBSVGMask.MaskLayer in
+                guard let plan = entry.plan else { return .init(content: nil, composite: entry.composite) }
+                let drawingClip = plan.region.boundingBoxOfPath.intersection(clip)
+                guard !drawingClip.isEmpty else { return .init(content: nil, composite: entry.composite) }
+                let composer = if plan.scope.chapter.reference.path == textLayout.chapter.reference.path {
+                    self
+                } else { try resources.maskComposer(plan.scope) }
+                var layers = try composer.svgNode(plan.element, transform: plan.transform, clip: drawingClip,
+                    inherited: ReaderEPUBSVGMasks.inheritedPaint(for: plan.element, in: plan.scope, keys: svgInheritedStyles),
+                    link: nil, viewport: plan.viewport, resources: resources, maskChain: chain.union([plan.reference]), isMaskSource: true)
+                for index in layers.indices {
+                    layers[index].objectGeometry = nil
+                    layers[index].anchorPaths = []
+                }
+                let content = ReaderEPUBSVGMask.Content(region: plan.region, mode: plan.mode, linearLuminance: plan.linearLuminance,
+                                                        layers: layers)
+                return .init(content: content, composite: entry.composite)
             }
-            return ReaderEPUBSVGMask(region: plan.region, mode: plan.mode, linearLuminance: plan.linearLuminance, layers: layers)
+            return ReaderEPUBSVGMask(sources: sources)
         }
     }
 

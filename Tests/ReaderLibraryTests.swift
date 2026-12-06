@@ -6581,6 +6581,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
+        try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
@@ -11677,8 +11678,6 @@ struct ReaderLibraryTests {
         }
         for (name, definitions, paint) in [
             ("CSS image", "", "mask=\"url(cover.png)\""),
-            ("layers", "<mask id=\"m\"><rect width=\"1\" height=\"1\"/></mask>",
-             "mask=\"url(#m), url(#m)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
             ("unsupported viewport size", "<mask id=\"m\"><svg width=\"calc(100% - 1px)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
              "mask=\"url(#m)\"")
@@ -11694,6 +11693,100 @@ struct ReaderLibraryTests {
             precondition(!opensNatively, "Unsupported mask entered native layout: \(name)")
         }
         print("Native SVG masks preserved alpha and luminance, object units, transforms, nested effects, bitmap sources and hit geometry")
+    }
+
+    private static func checkNativeEPUBSVGMaskLayers(in root: URL) async throws {
+        let address = "url('../../art/Masks, Book.shape#right')"
+        let rules = [
+            ("mask: url(#left), \(address);", [128, 32, 64]),
+            ("mask-image: url(#left), \(address); mask-composite: subtract;", [128, 223, 255]),
+            ("mask: intersect url(#left), \(address) alpha;", [255, 159, 255]),
+            ("mask: url(#left) exclude, \(address);", [128, 128, 64]),
+            ("mask: \(address) subtract, url(#left);", [255, 159, 64]),
+            ("mask-composite: subtract; mask: url(#left), \(address) intersect;", [128, 32, 64]),
+            ("mask-mode: luminance; mask: url(#left), \(address);", [128, 32, 64]),
+            ("mask: url(#left), \(address); mask-mode: alpha, luminance;", [128, 128, 255]),
+            ("mask: none subtract, \(address);", [255, 255, 255]),
+            ("mask: none, \(address);", [255, 64, 64]),
+            ("mask: none;", [0, 0, 0]),
+            ("mask-image: url('../../missing.shape#mask'), url(#left);", [128, 128, 255]),
+            ("mask: url(#left), \(address), url(#base); mask-mode: alpha, match-source;", [96, 24, 48]),
+            ("mask-image: url(#left), \(address), url(#base); mask-mode: alpha; mask-composite: subtract, add;", [159, 231, 255]),
+            ("mask-composite: intersect !important; mask: url(#left), \(address);", [255, 159, 255]),
+            ("mask: none, none;", [255, 255, 255])
+        ]
+        let stylesheet = rules.enumerated().map { index, rule in ".mask\(index) { \(rule.0) }" }.joined(separator: "\n")
+        let tiles = rules.indices.map { index in
+            """
+            <a href="#target"><rect class="mask\(index)" x="\(20 + 130 * (index % 4))" y="\(20 + 90 * (index / 4))"
+              width="110" height="60" fill="red"/></a>
+            """
+        }.joined(separator: "\n")
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="420">
+          <style>@import 'styles/deep/book.css';</style>
+          <defs>
+            <mask id="left" mask-type="alpha" maskContentUnits="objectBoundingBox" x="0" y="0" width=".65" height="1">
+              <rect width="1" height="1" opacity=".5"/>
+            </mask>
+            <mask id="base" maskContentUnits="objectBoundingBox"><rect width="1" height="1" opacity=".25"/></mask>
+          </defs>
+          \(tiles)
+          <rect id="target" x="20" y="381" width="15" height="15" fill="blue"/>
+        </svg>
+        """
+        let library = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><defs>
+          <mask id="right" mask-type="alpha" maskContentUnits="objectBoundingBox" x=".35" y="0" width=".65" height="1">
+            <rect width="1" height="1" opacity=".75"/>
+          </mask>
+        </defs></svg>
+        """
+        let file = try makeEPUB(in: root, name: "Layered SVG masks", chapterMarkup: svg, stylesheet: stylesheet,
+                                stylesheetPath: "styles/deep/book.css", fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/Masks, Book.shape": library])
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively, "Layered SVG masks should use native fixed-page layout")
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 480, height: 360), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            for (index, rule) in rules.enumerated() {
+                for (dx, value) in zip([18, 55, 92], rule.1) {
+                    let x = page.minX + CGFloat(20 + 130 * (index % 4) + dx) * scale
+                    let y = page.minY + CGFloat(50 + 90 * (index / 4)) * scale
+                    let offset = Int(y) * bitmap.bytesPerRow + Int(x) * 4
+                    let actual = (0..<3).map { Int(pixels[offset + $0]) }
+                    precondition(zip(actual, [255, value, value]).allSatisfy { abs($0 - $1) <= 7 },
+                                 "\(rule.0) at \(dx): expected red on white with green \(value), got \(actual)")
+                    precondition(layout.graphicalLink(at: CGPoint(x: x, y: y), onPage: 0) == target)
+                }
+            }
+        }
+        let doubled = (1...18).map { index in
+            """
+            <mask id="level\(index)"><rect width="60" height="60" fill="white"
+              style="mask: url(#level\(index - 1)), url(#level\(index - 1));"/></mask>
+            """
+        }.joined()
+        let explosive = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+          <defs><mask id="level0"><rect width="60" height="60" fill="white"/></mask>\(doubled)</defs>
+          <rect width="60" height="60" mask="url(#level18)"/>
+        </svg>
+        """
+        let oversized = try makeEPUB(in: root, name: "SVG mask expansion limit", chapterMarkup: explosive,
+                                     fixedLayout: true, svgChapter: true)
+        let acceptsExpansion = await ReaderEPUBSession.canOpenNative(file: oversized, format: .epub)
+        precondition(!acceptsExpansion, "An acyclic mask tree exceeded the native expansion budget")
+        print("Native SVG mask lists honored resource URLs, masking modes, CSS cascade and four bottom-up composite operators")
     }
 
     private static func checkNativeEPUBSVGExternalMasks(in root: URL) async throws {

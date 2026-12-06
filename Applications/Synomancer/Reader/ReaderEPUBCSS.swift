@@ -117,7 +117,7 @@ struct ReaderEPUBCSS {
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
-        "stop-color", "stop-opacity", "color-interpolation", "clip-rule", "mask", "mask-image", "mask-mode", "mask-type",
+        "stop-color", "stop-opacity", "color-interpolation", "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "dx", "dy", "rotate"]
 
     private let chapter: ReaderEPUBChapter
@@ -258,19 +258,27 @@ struct ReaderEPUBCSS {
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
         let declarations = resolved(for: element, instanceRoot: instanceRoot)
         var values = declarations.mapValues(\.value)
-        for key in ["fill", "stroke", "clip-path", "mask", "mask-image"] {
-            guard let declaration = declarations[key], declaration.path != chapter.reference.path,
-                  let address = Self.address(in: declaration.value[...]), !address.url.hasPrefix("#") else { continue }
-            if let reference = ReaderEPUBReference(href: address.url, from: declaration.path) {
+        func rebase(_ value: Substring, from path: String) -> String {
+            guard let address = Self.address(in: value), !address.url.hasPrefix("#") else { return String(value) }
+            if let reference = ReaderEPUBReference(href: address.url, from: path) {
                 let directoryDepth = chapter.reference.path.split(separator: "/").dropLast().count
                 let encodedPath = reference.path.split(separator: "/").map { Self.encodeURLComponent(String($0)) }.joined(separator: "/")
                 let path = String(repeating: "../", count: directoryDepth) + encodedPath
                 let fragment = reference.fragment.map { "#" + Self.encodeURLComponent($0) } ?? ""
-                values[key] = "url(\"\(path)\(fragment)\")\(address.rest)"
+                return "url(\"\(path)\(fragment)\")\(address.rest)"
             } else {
                 // Keep a resource that could not be resolved against the stylesheet invalid in the reading document.
                 let fragment = address.url.contains("#") ? "#resource" : ""
-                values[key] = "url(\"about:invalid\(fragment)\")\(address.rest)"
+                return "url(\"about:invalid\(fragment)\")\(address.rest)"
+            }
+        }
+        for key in ["fill", "stroke", "clip-path", "mask-image"] {
+            guard let declaration = declarations[key], declaration.path != chapter.reference.path else { continue }
+            let value = declaration.value[...]
+            if key == "mask-image" {
+                values[key] = Self.components(value, separatedBy: ",").map { rebase($0, from: declaration.path) }.joined(separator: ",")
+            } else {
+                values[key] = rebase(value, from: declaration.path)
             }
         }
         return values
@@ -360,15 +368,23 @@ struct ReaderEPUBCSS {
             var value = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
             let important = value.lowercased().hasSuffix("!important")
             if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
-            if !value.isEmpty {
+            guard !value.isEmpty else { continue }
+            let values: [String: String]
+            if property == "mask" {
+                values = ReaderEPUBSVGMasks.shorthand(value)
+                    ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add"]
+            } else {
+                values = [property: value]
+            }
+            for (key, value) in values {
                 let declaration = Declaration(value: value, important: important, path: path)
-                result[property] = result[property].map { preferred($0, declaration) } ?? declaration
+                result[key] = result[key].map { preferred($0, declaration) } ?? declaration
             }
         }
         return result
     }
 
-    private static func components(_ source: Substring, separatedBy separator: Character) -> [Substring] {
+    static func components(_ source: Substring, separatedBy separator: Character) -> [Substring] {
         var start = source.startIndex
         var components: [Substring] = []
         for index in boundaries(in: source, for: [separator]) {
