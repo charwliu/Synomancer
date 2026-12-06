@@ -190,7 +190,8 @@ struct ReaderEPUBFixedPage {
     let layers: [Layer]
     let graphicAnchors: [[Int]: CGRect]
 
-    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, viewport: CGSize,
+    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, definitionText: NSAttributedString,
+         viewport: CGSize,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          imageSize: @escaping (ReaderEPUBReference) -> CGSize?) throws {
@@ -203,6 +204,7 @@ struct ReaderEPUBFixedPage {
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children)
         let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children)
         let composer = Composer(css: css, text: text, source: chapter.text.string as NSString,
+                                definitionText: definitionText,
                                 children: children, size: size, gradients: gradients, clips: clips, masks: masks)
         var anchors: [[Int]: CGRect] = [:]
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
@@ -309,7 +311,7 @@ struct ReaderEPUBFixedPage {
                 let properties = svgProperties(element, css: style, inherited: svgStyles[parent] ?? [:])
                 guard clips.supports(properties["clip-path"]) else { return false }
                 if element.name == "mask" || maskDefinitions.contains(parent) {
-                    if ["text", "tspan", "textpath"].contains(element.name) { return false }
+                    if element.name == "svg" { return false }
                     maskDefinitions.insert(element.path)
                 }
                 guard masks.supports(properties) else { return false }
@@ -605,24 +607,31 @@ struct ReaderEPUBFixedPage {
         let css: ReaderEPUBCSS
         let text: NSAttributedString
         let source: NSString
+        let definitionText: NSAttributedString
+        let definitionSource: NSString
         let children: [[Int]: [ReaderEPUBChapter.Element]]
         let size: CGSize
         let gradients: ReaderEPUBSVGGradients
         let clips: ReaderEPUBSVGClips
         let masks: ReaderEPUBSVGMasks
         let setter: CTFramesetter
+        let definitionTypesetter: CTTypesetter?
 
-        init(css: ReaderEPUBCSS, text: NSAttributedString, source: NSString, children: [[Int]: [ReaderEPUBChapter.Element]],
+        init(css: ReaderEPUBCSS, text: NSAttributedString, source: NSString, definitionText: NSAttributedString,
+             children: [[Int]: [ReaderEPUBChapter.Element]],
              size: CGSize, gradients: ReaderEPUBSVGGradients, clips: ReaderEPUBSVGClips, masks: ReaderEPUBSVGMasks) {
             self.css = css
             self.text = text
             self.source = source
+            self.definitionText = definitionText
+            definitionSource = definitionText.string as NSString
             self.children = children
             self.size = size
             self.gradients = gradients
             self.clips = clips
             self.masks = masks
             setter = CTFramesetterCreateWithAttributedString(text)
+            definitionTypesetter = definitionText.length > 0 ? CTTypesetterCreateWithAttributedString(definitionText) : nil
         }
 
         private func ownsBox(_ element: ReaderEPUBChapter.Element) -> Bool {
@@ -1004,20 +1013,28 @@ struct ReaderEPUBFixedPage {
                              transform: CGAffineTransform, clip: CGRect, link: ReaderEPUBChapter.Link?,
                              viewport: CGSize, resources: Resources, opacity: CGFloat) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
-            guard !element.range.isEmpty, determinant.isFinite, determinant != 0 else { return [] }
-            var positions: [(offset: Int, style: [String: String])] = [(element.range.lowerBound, style)]
-            var nodes = [(element, style)]
+            let inDefinition = element.svgDefinitionRange != nil
+            let sourceRange = element.svgDefinitionRange ?? element.range
+            guard !sourceRange.isEmpty, determinant.isFinite, determinant != 0 else { return [] }
+            let text = inDefinition ? definitionText : self.text
+            let source = inDefinition ? definitionSource : self.source
+            let layoutRange: (Range<Int>) -> Range<Int> = inDefinition ? { $0 } : resources.layoutRange
+            guard let typesetter = inDefinition ? definitionTypesetter : CTFramesetterGetTypesetter(setter) else { return [] }
+            var positions: [(offset: Int, style: [String: String])] = [(sourceRange.lowerBound, style)]
+            var nodes = [(element, sourceRange, style)]
             var opacitySpans: [(range: Range<Int>, opacity: CGFloat)] = []
             func collect(_ parent: ReaderEPUBChapter.Element, style: [String: String], opacity: CGFloat) throws {
                 try Task.checkCancellation()
-                for child in children[parent.path, default: []] where !child.range.isEmpty {
+                for child in children[parent.path, default: []] {
+                    let range = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
+                    guard !range.isEmpty else { continue }
                     let inherited = style.filter { svgInheritedStyles.contains($0.key) }
                     let values = svgProperties(child, css: css.declarations(for: child), inherited: inherited)
-                    nodes.append((child, values))
+                    nodes.append((child, range, values))
                     let childOpacity = svgOpacity(values["opacity"], inheriting: opacity) ?? 1
-                    if childOpacity < 1 { opacitySpans.append((resources.layoutRange(child.range), childOpacity)) }
+                    if childOpacity < 1 { opacitySpans.append((layoutRange(range), childOpacity)) }
                     if svgCoordinates.contains(where: { values[$0] != nil }) {
-                        let start = child.range.lowerBound
+                        let start = range.lowerBound
                         if positions.last?.offset == start {
                             positions[positions.count - 1].style.merge(values) { _, new in new }
                         } else {
@@ -1028,12 +1045,12 @@ struct ReaderEPUBFixedPage {
                 }
             }
             try collect(element, style: style, opacity: opacity)
-            let typesetter = CTFramesetterGetTypesetter(setter)
-            if !opacitySpans.isEmpty || nodes.contains(where: { node, values in
+            if !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
-                var layers = try svgPositionedClusters(in: element.range, nodes: nodes, typesetter: typesetter,
+                var layers = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
+                                                       source: source, text: text, layoutRange: layoutRange,
                                                        transform: transform, clip: clip, link: link,
                                                        viewport: viewport, resources: resources)
                 if !opacitySpans.isEmpty {
@@ -1075,8 +1092,8 @@ struct ReaderEPUBFixedPage {
             }
             for (index, position) in positions.enumerated() {
                 try Task.checkCancellation()
-                let limit = index + 1 < positions.count ? positions[index + 1].offset : element.range.upperBound
-                let range = resources.layoutRange(position.offset..<limit)
+                let limit = index + 1 < positions.count ? positions[index + 1].offset : sourceRange.upperBound
+                let range = layoutRange(position.offset..<limit)
                 guard !range.isEmpty, range.upperBound <= text.length else { continue }
                 let value = text.attribute(.init(kCTFontAttributeName as String), at: range.lowerBound, effectiveRange: nil)
                 let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
@@ -1141,10 +1158,12 @@ struct ReaderEPUBFixedPage {
                             em: em, reversed: style["side"] == "right")
         }
 
-        private func svgPositionedClusters(in sourceRange: Range<Int>, nodes: [(ReaderEPUBChapter.Element, [String: String])],
-                                           typesetter: CTTypesetter, transform: CGAffineTransform, clip: CGRect,
+        private func svgPositionedClusters(in sourceRange: Range<Int>,
+                                           nodes: [(ReaderEPUBChapter.Element, Range<Int>, [String: String])],
+                                           typesetter: CTTypesetter, source: NSString, text: NSAttributedString,
+                                           layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
                                            link: ReaderEPUBChapter.Link?, viewport: CGSize, resources: Resources) throws -> [Layer] {
-            let range = resources.layoutRange(sourceRange)
+            let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return [] }
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
             let clusters = try Self.shapedClusters(on: line, in: range, string: text.string as NSString)
@@ -1158,7 +1177,7 @@ struct ReaderEPUBFixedPage {
                 case 0x00ad, 0x061c, 0x200e...0x200f, 0x202a...0x202e, 0x2066...0x2069: continue
                 default: break
                 }
-                entries.append(.init(source: span, layoutOffset: resources.layoutRange(span).lowerBound))
+                entries.append(.init(source: span, layoutOffset: layoutRange(span).lowerBound))
             }
             func insertionIndex(for offset: Int) -> Int {
                 var low = 0
@@ -1171,10 +1190,10 @@ struct ReaderEPUBFixedPage {
                 return low
             }
             var textPaths: [Int: TextPath] = [:]
-            for (nodeIndex, (node, style)) in nodes.enumerated() {
+            for (nodeIndex, (node, bounds, style)) in nodes.enumerated() {
                 try Task.checkCancellation()
-                let start = insertionIndex(for: node.range.lowerBound)
-                let end = insertionIndex(for: node.range.upperBound)
+                let start = insertionIndex(for: bounds.lowerBound)
+                let end = insertionIndex(for: bounds.upperBound)
                 let lists = svgCoordinates.map { textList(style[$0]) }
                 let rotations = textList(style["rotate"]).compactMap(textAngle)
                 if node.name == "textpath", start < end, range.contains(entries[start].layoutOffset) {

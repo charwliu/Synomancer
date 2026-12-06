@@ -24,6 +24,7 @@ struct ReaderEPUBChapter: Sendable {
         let image: ReaderEPUBReference?
         let auxiliaryText: ReaderEPUBText?
         var range: Range<Int>
+        var svgDefinitionRange: Range<Int>? = nil
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
         var isBlock: Bool { ReaderEPUBChapterBuilder.isBlock(name) }
@@ -52,6 +53,7 @@ struct ReaderEPUBChapter: Sendable {
     let spineIndex: Int
     let reference: ReaderEPUBReference
     let text: ReaderEPUBText
+    let svgDefinitionText: ReaderEPUBText
     let formulas: [ReaderEPUBFormula]
     let elements: [Element]
     let rubyReadings: [RubyReading]
@@ -76,7 +78,7 @@ struct ReaderEPUBChapter: Sendable {
     private let kindleText: ReaderKF8TextSource?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
-                     text: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
+                     text: ReaderEPUBText, svgDefinitionText: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
                      fixedPageSize: CGSize?,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
@@ -84,6 +86,7 @@ struct ReaderEPUBChapter: Sendable {
         self.packageSteps = packageSteps
         self.reference = reference
         self.text = text
+        self.svgDefinitionText = svgDefinitionText
         self.formulas = formulas
         self.elements = elements
         self.stylesheets = stylesheets
@@ -336,6 +339,7 @@ struct ReaderEPUBChapterBuilder {
     private let resolveReference: (String) -> ReaderEPUBReference?
     private let usesMobipocketAttributes: Bool
     private var text = ReaderEPUBTextBuilder()
+    private var svgDefinitionText = ReaderEPUBTextBuilder()
     private var elements: [ReaderEPUBChapter.Element] = []
     private var formulas: [ReaderEPUBFormula] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
@@ -356,7 +360,8 @@ struct ReaderEPUBChapterBuilder {
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
                          fixedMarkup: Bool = false, fixedPageSize: CGSize? = nil, kindle: ReaderKF8Publication.Chapter? = nil,
                          kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
-        ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(), elements: elements, formulas: formulas,
+        ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(),
+                          svgDefinitionText: svgDefinitionText.finish(), elements: elements, formulas: formulas,
                           stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, fixedMarkup: fixedMarkup,
                           fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText)
     }
@@ -400,8 +405,10 @@ struct ReaderEPUBChapterBuilder {
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
         let block = Self.isBlock(name) || svgText || (math && node.attributes["display"] == "block")
-        if block { text.finishParagraph() }
+        if svgText && context.inSVGDefinitions { svgDefinitionText.finishParagraph() }
+        if block && !context.inSVGDefinitions { text.finishParagraph() }
         let start = text.length
+        let definitionStart = svgDefinitionText.length
         let elementIndex = elements.count
         let isAuxiliary = name == "rt" || name == "annotation" || name == "annotation-xml"
         var auxiliaryText: ReaderEPUBText?
@@ -447,13 +454,20 @@ struct ReaderEPUBChapterBuilder {
                     // CFI counts only element siblings. Character data lies between two even steps.
                     if !context.inSVGDefinitions {
                         try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                    } else if context.inSVGText {
+                        try svgDefinitionText.append(value, at: path + [childIndex * 2 + 1],
+                                                     preservingWhitespace: context.preservingWhitespace)
                     }
                     previousChunkLength += value.utf16.count
                 }
             }
         }
         elements[elementIndex].range = text.contentRange(from: start)
-        if block { text.finishParagraph() }
+        if context.inSVGDefinitions {
+            let range = svgDefinitionText.contentRange(from: definitionStart)
+            if !range.isEmpty { elements[elementIndex].svgDefinitionRange = range }
+            if svgText { svgDefinitionText.finishParagraph() }
+        } else if block { text.finishParagraph() }
     }
 
     private static let urlAttributes: Set<String> = ["action", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]

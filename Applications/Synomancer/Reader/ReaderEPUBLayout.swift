@@ -288,6 +288,7 @@ final class ReaderEPUBLayout {
             var imageSizes: [String: CGSize] = [:]
             let layoutText = text
             let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
+                                                     definitionText: typography.svgDefinitionText,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) }) { reference in

@@ -6578,6 +6578,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
+        try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
@@ -11359,7 +11360,8 @@ struct ReaderLibraryTests {
             ("layers", "<mask id=\"m\"><rect width=\"1\" height=\"1\"/></mask>",
              "mask=\"url(#m), url(#m)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
-            ("text", "<mask id=\"m\"><text y=\"45\">Mask</text></mask>", "mask=\"url(#m)\"")
+            ("nested viewport", "<mask id=\"m\"><svg viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg></mask>",
+             "mask=\"url(#m)\"")
         ] {
             let source = """
             <svg xmlns="http://www.w3.org/2000/svg" width="150" height="150">
@@ -11372,6 +11374,69 @@ struct ReaderLibraryTests {
             precondition(!opensNatively, "Unsupported mask entered native layout: \(name)")
         }
         print("Native SVG masks preserved alpha and luminance, object units, transforms, nested effects, bitmap sources and hit geometry")
+    }
+
+    private static func checkNativeEPUBSVGTextMasks(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="420" height="310">
+          <style>
+            .large { font-family: Helvetica; font-size: 76px; font-weight: bold; }
+            .small { font-family: Helvetica; font-size: 42px; }
+          </style>
+          <defs>
+            <path id="slope" d="M 20 204 L 187 172"/>
+            <mask id="outline" mask-type="alpha" maskUnits="userSpaceOnUse" x="0" y="0" width="195" height="115">
+              <text class="large" x="38" y="88" rotate="8 -12" transform="translate(4 3)" fill="black">O<tspan opacity=".5">B</tspan></text>
+            </mask>
+            <mask id="light" maskUnits="userSpaceOnUse" x="0" y="123" width="195" height="106">
+              <g class="small" fill="#00ff00"><text><textPath href="#slope" startOffset="13">Notes</textPath></text></g>
+            </mask>
+            <mask id="unused"><text y="35">Hidden decoration</text></mask>
+          </defs>
+          <a href="#graphic"><rect id="graphic" x="0" y="0" width="195" height="115" fill="red" mask="url(#outline)"/></a>
+          <rect x="0" y="123" width="195" height="106" fill="red" mask="url(#light)"/>
+          <text class="large" x="38" y="88" rotate="8 -12" transform="translate(214 3)" fill="red">O<tspan opacity=".5">B</tspan></text>
+          <text class="small" transform="translate(210 0)" fill="red"><textPath href="#slope" startOffset="13">Notes</textPath></text>
+          <text x="15" y="278" font-size="24">Visible caption</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG text masks", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(chapter.searchPassages() == ["OB", "Notes", "Visible caption"])
+        precondition(chapter.svgDefinitionText.string.contains("Hidden decoration"))
+        let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            configuration: .init(viewport: .init(width: 420, height: 310), appearance: .init(fixedZoom: .actualSize)))
+        let page = layout.fixedPageBounds(onPage: 0)!
+        precondition(page.size == CGSize(width: 420, height: 310))
+        let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+        layout.draw(page: 0, in: bitmap)
+        let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        func green(_ x: Int, _ y: Int) -> Int {
+            let offset = (Int(page.minY) + y) * bitmap.bytesPerRow + 4 * (Int(page.minX) + x)
+            return Int(bytes[offset + 1])
+        }
+        for (height, coverage) in [(0..<115, 1.0), (123..<229, 0.7154)] {
+            var ink = 0
+            var mismatches = 0
+            for y in height {
+                for x in 0..<195 {
+                    let reference = green(x + 210, y)
+                    if reference < 200 { ink += 1 }
+                    let expected = 255 - Int((Double(255 - reference) * coverage).rounded())
+                    if abs(green(x, y) - expected) > 14 { mismatches += 1 }
+                }
+            }
+            precondition(ink > 500 && mismatches < 40, "SVG mask text differs from shaped reference: \(ink) ink, \(mismatches) pixels")
+        }
+        let graphicPoint = CGPoint(x: page.minX + 60, y: page.minY + 68)
+        precondition(layout.graphicalLink(at: graphicPoint, onPage: 0)
+                     == .book(.init(path: chapter.reference.path, fragment: "graphic")))
+        precondition(layout.sourceCharacter(at: graphicPoint, onPage: 0) == nil)
+        print("Native SVG text masks reused shaped glyphs, rotation, styled spans and path text without entering reading order")
     }
 
     private static func checkNativeEPUBSVGTextPath(in root: URL) async throws {

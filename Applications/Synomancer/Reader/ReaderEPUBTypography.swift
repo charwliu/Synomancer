@@ -91,6 +91,7 @@ struct ReaderEPUBTypography {
     }
 
     let attributed: NSAttributedString
+    let svgDefinitionText: NSAttributedString
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
@@ -176,13 +177,15 @@ struct ReaderEPUBTypography {
         let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
+        let definitionOutput = NSMutableAttributedString(string: chapter.fixedMarkup ? chapter.svgDefinitionText.string : "",
+                                                         attributes: defaults)
         for item in elements {
             try Task.checkCancellation()
             let element = item.element
             let parent = stylesByRange[Array(element.path.dropLast())] ?? documentStyle
             stylesByRange[element.path] = item.style
-            if !element.range.isEmpty, item.style != parent {
-                let range = NSRange(element.range)
+            let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
+            if definitionRange != nil || (!element.range.isEmpty && item.style != parent) {
                 var attributes = Self.attributes(for: item.style, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 // The inline language and font may change without changing the paragraph's alignment.
                 if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
@@ -191,7 +194,11 @@ struct ReaderEPUBTypography {
                         attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [item.style.direction.rawValue]
                     }
                 }
-                output.addAttributes(attributes, range: range)
+                if let definitionRange {
+                    definitionOutput.addAttributes(attributes, range: NSRange(definitionRange))
+                } else {
+                    output.addAttributes(attributes, range: NSRange(element.range))
+                }
             }
         }
         rubyGroups = try chapter.rubyReadings.map { reading in
@@ -213,6 +220,7 @@ struct ReaderEPUBTypography {
             try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
+        svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
     }
 
     func imageAlternative(_ value: String, at offset: Int, mode: ReaderEPUBWritingMode? = nil) -> NSMutableAttributedString {
