@@ -4068,6 +4068,9 @@ struct ReaderLibraryTests {
     }
 
     private static func checkPersonalNotes(in root: URL) async throws {
+        await checkMarkdownSourceScrolling()
+        await checkNoteListSummary()
+        await checkMarkdownDividers()
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
         try await checkPersonalNoteSearch(in: root)
@@ -4199,6 +4202,87 @@ struct ReaderLibraryTests {
         try await checkScannedBookExcerpts(in: root)
         try await checkAppendToPickedNote(in: root)
         print("Personal notes preserved exact Markdown, offline edits, revision replay, and backup records")
+    }
+
+    @MainActor
+    private static func checkMarkdownSourceScrolling() {
+        _ = NSApplication.shared
+        let source = String(repeating: "## 标题\n含有行内公式 $x^2$，这段文字在较窄的窗口会换行。\n\n", count: 480)
+            + "笔记末行 END"
+        let host = NSHostingView(rootView: ReaderRawMarkdownEditor(text: .constant(source), identifier: "MarkdownSource",
+                                                                   selection: .constant([NSRange(location: 0, length: 0)])))
+        let frame = NSRect(x: 0, y: 0, width: 600, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+
+        func findEditor(in view: NSView) -> NSTextView? {
+            view as? NSTextView ?? view.subviews.lazy.compactMap { findEditor(in: $0) }.first
+        }
+        let widths: [CGFloat] = [600, 280]
+        for width in widths {
+            window.setContentSize(NSSize(width: width, height: frame.height))
+            host.layoutSubtreeIfNeeded()
+            guard let editor = findEditor(in: host), let layout = editor.layoutManager, let container = editor.textContainer else {
+                preconditionFailure("Markdown source editor is missing")
+            }
+            precondition(editor.string.utf8.elementsEqual(source.utf8))
+            let last = NSRange(location: source.utf16.count - 1, length: 1)
+            layout.ensureLayout(for: container)
+            let glyphs = layout.glyphRange(forCharacterRange: last, actualCharacterRange: nil)
+            let tail = layout.boundingRect(forGlyphRange: glyphs, in: container)
+                .offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y)
+            editor.scrollRangeToVisible(last)
+            precondition(editor.visibleRect.contains(tail), "The last line of a long Markdown note is unreachable")
+        }
+        print("Markdown source scrolling reached the last line, including after window resizing")
+    }
+
+    private static func checkNoteListSummary() async {
+        let source = #"""
+        ## 概览
+
+        * **粗体**、*斜体*、`let x`、[链接](https://example.org) 和 $$\frac{1}{6}$$。
+        """#
+        let summary = await ReaderMarkdownDocument.listSummary(for: Data(source.utf8)).leading
+        let visible = String(summary.characters)
+        precondition(visible == "概览 • 粗体、斜体、let x、链接 和 (1)/(6)。", "Unexpected note summary: \(visible)")
+        func hasStyle(_ text: String, _ style: InlinePresentationIntent) -> Bool {
+            summary.runs.contains { run in
+                run.inlinePresentationIntent?.contains(style) == true && String(summary[run.range].characters).contains(text)
+            }
+        }
+        precondition(hasStyle("概览", .stronglyEmphasized) && hasStyle("粗体", .stronglyEmphasized)
+                     && hasStyle("斜体", .emphasized) && hasStyle("let x", .code))
+
+        let longBold = "**" + String(repeating: "甲", count: 250) + "**"
+        let shortened = await ReaderMarkdownDocument.listSummary(for: Data(longBold.utf8)).leading
+        precondition(String(shortened.characters) == String(repeating: "甲", count: 240))
+        precondition(shortened.runs.first?.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        print("Note list summaries preserved preview formatting and abbreviated rendered text")
+    }
+
+    private static func checkMarkdownDividers() async {
+        let markdown = "前文。\r\n\r\n---\r\n\r\n后文。"
+        let document = ReaderMarkdownDocument(markdown)
+        precondition(document.text == "前文。\n\u{FFFC}\n后文。")
+        precondition(document.blocks.map(\.kind) == [.paragraph, .thematicBreak, .paragraph])
+        let all = NSRange(location: 0, length: document.text.utf16.count)
+        precondition(document.translation(in: all) == "前文。\n后文。")
+        precondition(document.copyWithFormulas(in: all) == "前文。\n\n后文。")
+        let summary = await ReaderMarkdownDocument.listSummary(for: Data(markdown.utf8))
+        precondition(String(summary.leading.characters) == "前文。")
+        precondition(summary.followingRule.map { String($0.characters) } == "后文。")
+        let ruleOnly = await ReaderMarkdownDocument.listSummary(for: Data("---".utf8))
+        precondition(ruleOnly.leading.characters.isEmpty && ruleOnly.followingRule?.characters.isEmpty == true)
+
+        let other = ReaderMarkdownDocument("标题\n---\n\n~~~md\n---\n~~~\n\n***\n\n___")
+        precondition(other.blocks.map(\.kind) == [.header(level: 2), .codeBlock(languageHint: "md"), .thematicBreak, .thematicBreak])
+        precondition(other.text.contains("---"))
+        let list = ReaderMarkdownDocument("- 条目\n\n  ---\n\n- 下一条")
+        precondition(list.text == "•  条目\n\u{FFFC}\n•  下一条")
+        print("Markdown dividers occupied their own lines without exposing attachment characters in summaries")
     }
 
     private static func checkAppendToPickedNote(in root: URL) async throws {
@@ -7923,6 +8007,30 @@ struct ReaderLibraryTests {
 
     @MainActor
     private static func checkMarkdownMath() async throws {
+        checkBundledNoteMathFonts()
+        let list = [
+            #"* **童年**：画出总线段的 $$\frac{1}{6}$$。"#,
+            #"* **长胡子**：画出总线段的 $$\frac{1}{12}$$。"#,
+            #"* **结婚**：画出总线段的 $$\frac{1}{7}$$。"#,
+            "* **有孩子**：画出一段，标记为“5年”。",
+            "* **孩子去世到他去世**：画出一段，标记为“4年”。"
+        ].joined(separator: "\r\n")
+        let displayOnOneLine = #"$$\frac{1}{2}$$"#
+        let literal = #"代码 `$$x$$` 和转义 \$$y\$$。"#
+        let sample = [list, displayOnOneLine, literal].joined(separator: "\r\n\r\n")
+        let listPreview = ReaderMarkdownDocument(sample)
+        let listFormulas = listPreview.blocks.flatMap(\.runs).filter { $0.formula != nil }
+        precondition(listFormulas.compactMap { $0.formula?.expression?.linearText }
+                     == ["(1)/(6)", "(1)/(12)", "(1)/(7)", "(1)/(2)"])
+        precondition(listFormulas.compactMap { $0.formula?.display } == [false, false, false, true])
+        precondition(listPreview.text.split(separator: "\n").prefix(5).allSatisfy { $0.hasPrefix("•  ") && $0.hasSuffix("。") })
+        precondition(listPreview.text.contains("代码 $$x$$ 和转义 $$y$$。"))
+        let firstFormula = listPreview.editableBlock(at: listFormulas[0].range.lowerBound)
+        precondition(firstFormula?.text(in: sample) == #"$$\frac{1}{6}$$"#)
+        let syntaxFormulas = ReaderMarkdownSyntax.spans(in: sample).filter { $0.kind == .formula }
+        precondition(syntaxFormulas.map { (sample as NSString).substring(with: $0.range) }
+                     == [#"$$\frac{1}{6}$$"#, #"$$\frac{1}{12}$$"#, #"$$\frac{1}{7}$$"#, displayOnOneLine])
+
         let markdown = [
             #"样本记作 **$\bar{x}$**，指数为 \(e^{i\pi}\)。"#,
             #"价格从 $5 涨到 $10，转义 \$20。行内代码 `$c$` 保留字面。"#,
@@ -7985,6 +8093,39 @@ struct ReaderLibraryTests {
         layout.draw(in: bitmap, baseline: CGPoint(x: 20, y: 65))
         precondition(layout.ascent + layout.descent > 44 && FormulaBitmap.hasInk(buffer: bitmap))
         print("Markdown LaTeX formulas preserved the original source, selection text, fallback and native geometry")
+    }
+
+    @MainActor
+    private static func checkBundledNoteMathFonts() {
+        let fonts = ReaderNoteMathFonts.bundled
+        let size: CGFloat = 20
+        func name(_ text: String, style: ReaderEPUBMathExpression.TokenStyle, bold: Bool = false) -> String? {
+            fonts.font(for: text, style: style, size: size, bold: bold).map { CTFontCopyPostScriptName($0) as String }
+        }
+        precondition(name("123", style: .text) == "CMUSerif-Roman")
+        precondition(name("xα", style: .identifier) == "CMUSerif-Italic")
+        precondition(name("x", style: .bold) == "CMUSerif-Bold")
+        precondition(name("x", style: .identifier, bold: true) == "CMUSerif-BoldItalic")
+        precondition(name("∑∫≠∉", style: .operation) == "LatinModernMath-Regular")
+        precondition(name("中文", style: .text) == nil)
+
+        let formula = ReaderLaTeXMath.expression(#"\frac{x+\alpha}{2}+\sum_{i=1}^{n}\mathbf{v}"#, display: true)!
+        let bitmap = FormulaBitmap.make(size: CGSize(width: 280, height: 120))
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 280, height: 120))
+        let fallback = CTFontCreateWithName("Helvetica" as CFString, size, nil)
+        var selected = Set<String>()
+        let layout = ReaderEPUBMathLayout(formula, font: fallback, color: CGColor(gray: 0, alpha: 1), display: true) {
+            text, style, tokenSize in
+            guard let font = fonts.font(for: text, style: style, size: tokenSize, bold: false) else { return nil }
+            precondition(CTFontGetSize(font) == tokenSize)
+            selected.insert(CTFontCopyPostScriptName(font) as String)
+            return font
+        }
+        layout.draw(in: bitmap, baseline: CGPoint(x: 10, y: 55))
+        precondition(selected == ["CMUSerif-Roman", "CMUSerif-Italic", "CMUSerif-Bold", "LatinModernMath-Regular"])
+        precondition(FormulaBitmap.hasInk(buffer: bitmap))
+        print("Note math used the bundled Computer Modern glyphs and supplementary math symbols")
     }
 
     private static func makeSpineSelectionEPUB(in root: URL, changed: Bool = false) throws -> URL {

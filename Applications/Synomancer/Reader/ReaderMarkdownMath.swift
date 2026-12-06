@@ -61,13 +61,16 @@ struct ReaderMarkdownMath {
             if let opening = inline {
                 let middle = opening.range.upperBound..<token.range.lowerBound
                 if Self.isInlinePair(opening, token, in: text), !Self.overlaps(middle, in: code) {
-                    formulas.append(Self.formula(from: opening, to: token, in: text, display: false))
+                    let range = opening.range.lowerBound..<token.range.upperBound
+                    let display = opening.value == "$$" && Self.isStandalone(range, in: text)
+                    formulas.append(Self.formula(from: opening, to: token, in: text, display: display))
                     inline = nil
                     continue
                 }
             }
             let next = token.range.upperBound
-            if token.value == #"\("# || (token.value == "$" && next < text.length && !Self.isWhitespace(text.character(at: next))) {
+            if token.value == #"\("# || (token.value == "$$" && !token.standalone)
+                || (token.value == "$" && next < text.length && !Self.isWhitespace(text.character(at: next))) {
                 inline = token
             } else {
                 inline = nil
@@ -142,6 +145,7 @@ struct ReaderMarkdownMath {
         guard !middle.isEmpty,
               text.rangeOfCharacter(from: .newlines, range: NSRange(middle)).location == NSNotFound else { return false }
         if opener.value == #"\("# { return closer.value == #"\)"# }
+        if opener.value == "$$" { return closer.value == "$$" }
         guard closer.value == "$", !isWhitespace(text.character(at: middle.upperBound - 1)) else { return false }
         let after = closer.range.upperBound
         return after == text.length || !(48...57).contains(text.character(at: after))

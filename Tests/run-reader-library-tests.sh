@@ -9,6 +9,7 @@ app="$build_dir/ReaderLibraryTests.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
 /usr/bin/ditto "$reader_dir/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
 /usr/bin/ditto "$reader_dir/ReaderChineseLexicon.bundle" "$app/Resources/ReaderChineseLexicon.bundle"
+/usr/bin/ditto "$reader_dir/ReaderMathFonts.bundle" "$app/Resources/ReaderMathFonts.bundle"
 /usr/bin/ditto "$reader_dir/ReaderCodeSyntax.bundle" "$app/Resources/ReaderCodeSyntax.bundle"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,7 +25,7 @@ sources=(
     ReaderEbookPageFooter ReaderEbookPosition ReaderEPUBAnchor ReaderEPUBArchive ReaderEPUBCFI ReaderEPUBChapter ReaderEPUBCSS ReaderEPUBFixedPage ReaderEPUBImport ReaderEPUBLayout ReaderEPUBMarkup ReaderEPUBMath
     ReaderEPUBChapterLoader ReaderEPUBPackage ReaderEPUBPageView ReaderEPUBSession ReaderEPUBSpeech ReaderEPUBSpineSelection ReaderEPUBSpread ReaderEPUBTable ReaderEPUBText ReaderEPUBTypography ReaderExternalLink ReaderReflowSession
     ReaderKF8Publication ReaderKF8ReflowPublication ReaderKF8TextSource ReaderKindleCompression ReaderKindleFile ReaderKindleIndex
-    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderMarkupScanner
+    ReaderCodeHighlighter ReaderLaTeXMath ReaderMarkdownCode ReaderMarkdownMath ReaderMarkupScanner ReaderNoteMathFonts
     ReaderMOBI6Markup ReaderMOBI6Publication
     ReaderLibrary ReaderMarkdownDocument ReaderMarkdownFormatting ReaderMarkdownNotes ReaderMarkdownSyntax ReaderMarkdownTable ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting

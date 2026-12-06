@@ -562,7 +562,7 @@ struct ReaderMarkdownDocument {
     func copyWithFormulas(in range: NSRange) -> String? {
         guard let selection = validRange(range),
               blocks.contains(where: { block in
-                  block.range.overlaps(selection) && (block.table != nil
+                  block.range.overlaps(selection) && (block.table != nil || block.kind == .thematicBreak
                       || block.code != nil
                       || block.mermaid?.rendered == true
                       || block.runs.contains { $0.formula?.expression != nil && $0.range.overlaps(selection) })
@@ -570,14 +570,86 @@ struct ReaderMarkdownDocument {
         return readableText(in: selection, blocks: blocks)
     }
 
+    struct ListSummary: Sendable {
+        let leading: AttributedString
+        let followingRule: AttributedString?
+    }
+
+    @concurrent
+    static func listSummary(for source: Data) async -> ListSummary {
+        guard !Task.isCancelled else { return ListSummary(leading: AttributedString(), followingRule: nil) }
+        let document = Self(String(decoding: source, as: UTF8.self), inlineNoteImages: true)
+        return document.listSummary()
+    }
+
+    private func listSummary() -> ListSummary {
+        let preview = text as NSString
+        let inlineStyles: InlinePresentationIntent = [.stronglyEmphasized, .emphasized, .code, .strikethrough]
+        let limit = 240
+        var remaining = limit
+        var needsSpace = false
+        var summary = AttributedString()
+        var beforeRule: AttributedString?
+
+        func append(_ text: String, style: InlinePresentationIntent = []) {
+            var piece = ""
+            for character in text {
+                guard remaining > 0 else { break }
+                if character.isWhitespace {
+                    needsSpace = true
+                    continue
+                }
+                if needsSpace, !summary.characters.isEmpty || !piece.isEmpty {
+                    guard remaining > 1 else { remaining = 0; break }
+                    piece.append(" ")
+                    remaining -= 1
+                }
+                needsSpace = false
+                piece.append(character)
+                remaining -= 1
+            }
+            guard !piece.isEmpty else { return }
+            var formatted = AttributedString(piece)
+            if !style.isEmpty { formatted.inlinePresentationIntent = style }
+            summary.append(formatted)
+        }
+
+        for block in blocks where remaining > 0 {
+            if block.kind == .thematicBreak {
+                if beforeRule == nil {
+                    beforeRule = summary
+                    summary = AttributedString()
+                }
+                continue
+            }
+            needsSpace = true
+            append(preview.substring(with: NSRange(block.displayRange.lowerBound..<block.range.lowerBound)))
+            let blockStyle: InlinePresentationIntent
+            switch block.kind {
+            case .header, .tableHeaderRow: blockStyle = .stronglyEmphasized
+            case .codeBlock: blockStyle = .code
+            default: blockStyle = []
+            }
+            for run in block.runs where remaining > 0 {
+                let content = run.formula?.expression?.linearText ?? run.noteImage?.filename
+                    ?? preview.substring(with: NSRange(run.range))
+                append(content, style: run.style.intersection(inlineStyles).union(blockStyle))
+            }
+        }
+        if let beforeRule { return ListSummary(leading: beforeRule, followingRule: summary) }
+        return ListSummary(leading: summary, followingRule: nil)
+    }
+
     private func readableText(in range: Range<Int>, blocks: some Sequence<Block>) -> String {
         let string = text as NSString
         var output = ""
         var offset = range.lowerBound
         for block in blocks where block.range.overlaps(range) {
-            if let diagram = block.mermaid, diagram.rendered {
+            if block.kind == .thematicBreak || block.mermaid?.rendered == true {
                 output += string.substring(with: NSRange(offset..<block.range.lowerBound))
-                output += String(decoding: diagram.source, as: UTF8.self)
+                if let diagram = block.mermaid {
+                    output += String(decoding: diagram.source, as: UTF8.self)
+                }
                 offset = block.range.upperBound
                 continue
             }
@@ -673,7 +745,8 @@ struct ReaderMarkdownDocument {
             }
             let cell = components.first { if case .tableCell = $0.kind { true } else { false } }
             let intent = row ?? components.first ?? PresentationIntent(.paragraph, identity: 0).components[0]
-            var value = noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
+            let isRule = intent.kind == .thematicBreak
+            var value = isRule || noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
             var projected = position.flatMap { coordinates.range(for: $0) }
             if current != intent {
                 finishBlock()
@@ -681,7 +754,7 @@ struct ReaderMarkdownDocument {
                 current = intent
                 displayStart = offset
                 quoted = components.contains { $0.kind == .blockQuote }
-                if let list = components.first(where: { if case .listItem = $0.kind { true } else { false } }),
+                if !isRule, let list = components.first(where: { if case .listItem = $0.kind { true } else { false } }),
                    case .listItem(let ordinal) = list.kind {
                     let ordered = components.drop(while: { $0 != list }).dropFirst().first?.kind == .orderedList
                     if ordered { appendText("\(ordinal).  ") }

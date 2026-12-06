@@ -161,8 +161,10 @@ struct ReaderEPUBMathLayout {
     private let drawing: [Drawing]
     private let color: CGColor
 
-    init(_ expression: ReaderEPUBMathExpression, font: CTFont, color: CGColor, display: Bool) {
-        let renderer = Composer(font: font, color: color)
+    typealias TokenFont = (String, ReaderEPUBMathExpression.TokenStyle, CGFloat) -> CTFont?
+
+    init(_ expression: ReaderEPUBMathExpression, font: CTFont, color: CGColor, display: Bool, tokenFont: TokenFont? = nil) {
+        let renderer = Composer(font: font, color: color, tokenFont: tokenFont)
         let box = renderer.layout(expression, em: CTFontGetSize(font), display: display)
         width = max(1, box.width)
         ascent = max(1, box.ascent)
@@ -217,6 +219,7 @@ struct ReaderEPUBMathLayout {
     private struct Composer {
         let font: CTFont
         let color: CGColor
+        let tokenFont: TokenFont?
 
         func layout(_ expression: ReaderEPUBMathExpression, em: CGFloat, display: Bool = false) -> Box {
             let smaller = max(em * 0.72, min(em, 4))
@@ -250,13 +253,7 @@ struct ReaderEPUBMathLayout {
         }
 
         private func token(_ text: String, style: ReaderEPUBMathExpression.TokenStyle, em: CGFloat) -> Box {
-            let base = CTFontCreateCopyWithAttributes(font, em, nil, nil)
-            let traits: CTFontSymbolicTraits = switch style {
-            case .identifier, .italic: .italicTrait
-            case .bold: .boldTrait
-            default: []
-            }
-            let type = traits.isEmpty ? base : CTFontCreateCopyWithSymbolicTraits(base, em, nil, traits, traits) ?? base
+            let type = tokenFont?(text, style, em) ?? styledFont(style, em: em)
             let attributes: [NSAttributedString.Key: Any] = [
                 .init(kCTFontAttributeName as String): type,
                 .init(kCTForegroundColorAttributeName as String): color
@@ -267,6 +264,16 @@ struct ReaderEPUBMathLayout {
             let width = CGFloat(CTLineGetTypographicBounds(line, &ascent, &descent, nil))
             let pad = style == .operation && ![",", "."].contains(text) ? em * 0.11 : 0
             return Box(width: width + 2 * pad, ascent: ascent, descent: descent, drawing: [.text(line, CGPoint(x: pad, y: 0))])
+        }
+
+        private func styledFont(_ style: ReaderEPUBMathExpression.TokenStyle, em: CGFloat) -> CTFont {
+            let base = CTFontCreateCopyWithAttributes(font, em, nil, nil)
+            let traits: CTFontSymbolicTraits = switch style {
+            case .identifier, .italic: .italicTrait
+            case .bold: .boldTrait
+            default: []
+            }
+            return traits.isEmpty ? base : CTFontCreateCopyWithSymbolicTraits(base, em, nil, traits, traits) ?? base
         }
 
         private func group(_ boxes: [Box]) -> Box {

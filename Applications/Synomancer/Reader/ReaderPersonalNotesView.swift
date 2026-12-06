@@ -563,14 +563,16 @@ struct ReaderPersonalNotesView: View {
     }
 
     private func noteRow(_ note: ReaderPersonalNote, hit: ReaderNoteSearchHit? = nil) -> some View {
-        let excerpt = note.current.markdown.prefix(240).split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let tagNames = tags.filter { note.tagIDs.contains($0.id) }.map(\.name).joined(separator: " · ")
         let title = hit.map { $0.title.isEmpty ? String(localized: "Untitled Note") : $0.title } ?? note.displayTitle
-        let summary = hit.map { $0.id.target == .title ? "" : $0.snippet } ?? excerpt
         return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.headline).lineLimit(2)
-            if !summary.isEmpty {
-                Text(summary).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+            if let hit {
+                if hit.id.target != .title, !hit.snippet.isEmpty {
+                    Text(hit.snippet).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+            } else if !note.current.blocks.isEmpty {
+                ReaderNoteListSummary(revision: note.current)
             }
             HStack(spacing: 8) {
                 Text(note.current.modifiedAt, format: .dateTime.month().day().hour().minute())
@@ -1033,6 +1035,35 @@ struct ReaderPersonalNotesView: View {
                 guard account == cloud.libraryRevision else { return }
                 self.error = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct ReaderNoteListSummary: View {
+    let revision: ReaderNoteRevision
+    @State private var summary: (revision: UUID, content: ReaderMarkdownDocument.ListSummary)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let summary, summary.revision == revision.id {
+                let content = summary.content
+                let hasLeading = !content.leading.characters.isEmpty
+                if hasLeading {
+                    Text(content.leading).lineLimit(content.followingRule?.characters.isEmpty == false ? 1 : 2)
+                }
+                if let following = content.followingRule {
+                    Divider()
+                    if !following.characters.isEmpty { Text(following).lineLimit(hasLeading ? 1 : 2) }
+                }
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .task(id: revision.id) { [revision] in
+            guard summary?.revision != revision.id else { return }
+            let content = await ReaderMarkdownDocument.listSummary(for: revision.source)
+            guard !Task.isCancelled else { return }
+            summary = (revision.id, content)
         }
     }
 }

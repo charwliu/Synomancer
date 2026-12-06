@@ -110,6 +110,7 @@ struct ReaderMarkdownPreview: View {
                     perform(command)
                 }, passageFocus: passageFocus, passageReady: passageReady, shouldRevealPassage: shouldRevealPassage,
                                        noteImages: noteImages,
+                                       useComputerModern: true,
                                        noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
                                        openAICitation: openAICitation,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
@@ -516,6 +517,7 @@ private struct ReaderMarkdownTextView {
     var passageReady: (() -> Void)? = nil
     var shouldRevealPassage = true
     var noteImages: [UUID: URL] = [:]
+    var useComputerModern = false
     var noteLinks: [ReaderNoteWikiLink.Match] = []
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var makeNoteLinkPreview: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
@@ -721,6 +723,10 @@ private struct ReaderMarkdownTextView {
             result.addAttributes([.font: font(size: size, weight: weight, code: code, italic: false),
                                   .foregroundColor: foreground,
                                   .paragraphStyle: paragraph], range: NSRange(block.displayRange))
+            if block.kind == .thematicBreak {
+                result.addAttribute(.attachment, value: ReaderMarkdownRuleAttachment.make(), range: NSRange(block.range))
+                continue
+            }
             if let task = block.task, toggleTask != nil {
                 let range = NSRange(location: task.displayOffset, length: 1)
                 #if os(macOS)
@@ -748,7 +754,8 @@ private struct ReaderMarkdownTextView {
                 }
                 if let formula = run.formula, let expression = formula.expression {
                     let native = font(size: size, weight: strong, code: false, italic: false)
-                    result.addAttribute(.attachment, value: mathAttachment(expression, font: native, display: formula.display), range: range)
+                    let attachment = mathAttachment(expression, font: native, bold: strong == .semibold, display: formula.display)
+                    result.addAttribute(.attachment, value: attachment, range: range)
                     if formula.display {
                         let display = paragraph.mutableCopy() as! NSMutableParagraphStyle
                         display.alignment = .center
@@ -822,10 +829,15 @@ private struct ReaderMarkdownTextView {
         return attachment
     }
 
-    private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, display: Bool) -> NSTextAttachment {
+    private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, bold: Bool,
+                                display: Bool) -> NSTextAttachment {
         let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
         let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
-        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor, display: display)
+        let fonts = useComputerModern ? ReaderNoteMathFonts.bundled : nil
+        let tokenFont = fonts.map { faces -> ReaderEPUBMathLayout.TokenFont in
+            { text, style, size in faces.font(for: text, style: style, size: size, bold: bold) }
+        }
+        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor, display: display, tokenFont: tokenFont)
         let height = layout.ascent + layout.descent
         let scale = min(1, max(1, width - 38) / layout.width, 480 / height)
         let size = CGSize(width: ceil(layout.width * scale), height: ceil(height * scale))
@@ -850,6 +862,7 @@ private struct ReaderMarkdownTextView {
         guard let previous else { return true }
         return passageFocus != previous.passageFocus
             || document.revealedSource != previous.document.revealedSource
+            || useComputerModern != previous.useComputerModern
             || !document.hasSameAICitations(as: previous.document)
             || (openAICitation == nil) != (previous.openAICitation == nil)
             || noteLinks != previous.noteLinks
@@ -869,6 +882,43 @@ private struct ReaderMarkdownTextView {
         return PreviewFont(descriptor: descriptor.withSymbolicTraits(descriptor.symbolicTraits.union(.traitItalic)) ?? descriptor,
                            size: size)
         #endif
+    }
+}
+
+private final class ReaderMarkdownRuleAttachment: NSTextAttachment {
+    @MainActor
+    static func make() -> NSTextAttachment {
+        let attachment = ReaderMarkdownRuleAttachment()
+        let size = CGSize(width: 1, height: 1)
+        let color = PreviewColor.gray.withAlphaComponent(0.45)
+        #if os(macOS)
+        attachment.image = NSImage(size: size, flipped: true) { rect in
+            color.setFill()
+            rect.fill()
+            return true
+        }
+        #else
+        attachment.image = UIGraphicsImageRenderer(size: size).image { context in
+            context.cgContext.setFillColor(color.cgColor)
+            context.cgContext.fill(CGRect(origin: .zero, size: size))
+        }
+        #endif
+        return attachment
+    }
+
+    override func attachmentBounds(for textContainer: NSTextContainer?, proposedLineFragment fragment: CGRect,
+                                   glyphPosition position: CGPoint, characterIndex: Int) -> CGRect {
+        ruleBounds(width: fragment.width - 2 * (textContainer?.lineFragmentPadding ?? 0))
+    }
+
+    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: any NSTextLocation,
+                                   textContainer: NSTextContainer?, proposedLineFragment fragment: CGRect,
+                                   position: CGPoint) -> CGRect {
+        ruleBounds(width: fragment.width)
+    }
+
+    private func ruleBounds(width: CGFloat) -> CGRect {
+        CGRect(x: 0, y: 4, width: max(1, width), height: 1)
     }
 }
 
