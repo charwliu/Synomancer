@@ -2409,6 +2409,82 @@ struct ReaderLibraryTests {
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         try await checkPDFReadingEnd(source: url)
         try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
+        try await checkPDFFitPreservesReadingPoint()
+    }
+
+    @MainActor
+    private static func checkPDFFitPreservesReadingPoint() async throws {
+        let data = NSMutableData()
+        var box = CGRect(x: 0, y: 0, width: 560, height: 1_600)
+        let canvas = CGContext(consumer: CGDataConsumer(data: data)!, mediaBox: &box, nil)!
+        let sizes = [CGSize(width: 800, height: 72), CGSize(width: 95, height: 72),
+                     CGSize(width: 620, height: 2_800), CGSize(width: 348, height: 70),
+                     CGSize(width: 555, height: 64), CGSize(width: 620, height: 990)]
+        for size in sizes {
+            var pageBox = CGRect(origin: .zero, size: size)
+            let mediaBox = withUnsafeBytes(of: &pageBox) { Data($0) }
+            canvas.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
+            canvas.fill(CGRect(x: 15, y: 10, width: 80, height: 25))
+            canvas.endPDFPage()
+        }
+        canvas.closePDF()
+        let document = PDFDocument(data: data as Data)!
+        document.page(at: 1)?.rotation = 90
+        let page = document.page(at: 3)!
+        page.setBounds(CGRect(x: 15, y: 6, width: 295, height: 60), for: .cropBox)
+
+        let frame = CGRect(x: 80, y: 100, width: 660, height: 420)
+        let window = NSWindow(contentRect: frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        view.prepareNavigation {
+            view.document = document
+            view.applyReaderPageLayout(.singlePageContinuous)
+            view.autoScales = false
+        }
+
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(70))
+            for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
+        }
+
+        for fit in [ReaderPDFFitMode.width, .page] {
+            view.cancelReadingRestore()
+            window.setContentSize(frame.size)
+            view.layoutSubtreeIfNeeded()
+            view.prepareNavigation { view.go(to: page) }
+            view.fit(fit)
+            try await settle()
+            let lower = CGRect(x: 162, y: 11, width: 4, height: 4)
+            if fit == .width {
+                view.restoreReadingPage(page, region: lower) { precondition($0 == .visible) }
+            } else {
+                view.prepareNavigation { view.go(to: lower, on: page) }
+            }
+            try await settle()
+            guard let point = view.readingPagePoint(on: page), let region = view.readingRegion(for: point, on: page) else {
+                preconditionFailure("The PDF fit sample did not reach its cropped short page")
+            }
+            let oldScale = view.scaleFactor
+
+            window.setContentSize(CGSize(width: 950, height: 420))
+            view.layoutSubtreeIfNeeded()
+            try await settle()
+            precondition(view.isReadingPageVisible(page, region: region),
+                         "Refitting the enlarged PDF viewport dropped the visible point on a short page")
+            precondition(view.scaleFactor > oldScale && abs(view.scaleFactor - (view.fittedScale(for: page) ?? 0)) < 0.01)
+        }
+
+        view.zoomOut(nil)
+        let manual = view.scaleFactor
+        window.setContentSize(frame.size)
+        view.layoutSubtreeIfNeeded()
+        try await settle()
+        precondition(view.fitMode == nil && abs(view.scaleFactor - manual) < 0.01)
+        print("Automatic PDF refit preserved the visible point on a cropped short page and respected manual zoom")
     }
 
     @MainActor

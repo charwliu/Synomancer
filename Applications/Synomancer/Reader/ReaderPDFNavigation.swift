@@ -275,11 +275,13 @@ final class ReaderPDFNavigationView: PDFView {
         let target: ReadingTarget
         let document: PDFDocument
         let canProceed: (() -> Bool)?
+        let followsFit: Bool
         let finish: (ReadingRestoreResult) -> Void
     }
 
     private var pendingRestore: ReadingRestore?
     private var restoreTask: Task<Void, Never>?
+    private var confirmedReadingPoint: (page: PDFPage, point: ReaderPDFPagePoint)?
     private var readingViewportIsActive = true
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     private var observesPositionScroll = false
@@ -932,15 +934,23 @@ final class ReaderPDFNavigationView: PDFView {
         let page = readingFocusPage
         let anchor = page.flatMap { readingPagePoint(on: $0) }
         prepareNavigation { applyReaderPageLayout(mode) }
-        refreshFit()
-        // Keep an in-flight bookmark, resume or previous layout change anchored through this layout.
+        refreshFit(preservingReadingPoint: false)
+        restoreReadingPoint(anchor, on: page, finished: finished)
+    }
+
+    private func restoreReadingPoint(_ anchor: ReaderPDFPagePoint?, on page: PDFPage?, followsFit: Bool = false,
+                                     finished: @escaping () -> Void = {}) {
+        // An in-flight navigation or adjustment keeps its original target.
         guard pendingRestore == nil, let page, let anchor,
               let region = readingRegion(for: anchor, on: page),
               !isReadingPageVisible(page, region: region) else {
             finished()
             return
         }
-        restoreReadingPage(page, region: region) { _ in finished() }
+        restoreReadingTarget(.page(page, region: region), followsFit: followsFit) { [weak self] result in
+            if result == .visible { self?.confirmedReadingPoint = (page, anchor) }
+            finished()
+        }
     }
 
     func setReadingViewportActive(_ active: Bool) {
@@ -954,17 +964,19 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil, notifyOnReplacement: Bool = true,
-                              finished: @escaping (ReadingRestoreResult) -> Void) {
+                              followsFit: Bool = false, finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore(notify: notifyOnReplacement)
         guard let document, target.page.document === document else {
             finished(.unavailable)
             return
         }
-        pendingRestore = ReadingRestore(target: target, document: document, canProceed: canProceed, finish: finished)
+        pendingRestore = ReadingRestore(target: target, document: document, canProceed: canProceed,
+                                        followsFit: followsFit, finish: finished)
         scheduleRestoreIfLaidOut()
     }
 
     func cancelReadingRestore(notify: Bool = true) {
+        confirmedReadingPoint = nil
         let restore = pendingRestore
         pendingRestore = nil
         restoreTask?.cancel()
@@ -1166,6 +1178,9 @@ final class ReaderPDFNavigationView: PDFView {
         guard pendingRestore?.id == restore.id else { return }
         pendingRestore = nil
         restoreTask = nil
+        if result == .visible, let point = readingPagePoint(on: restore.target.page) {
+            confirmedReadingPoint = (restore.target.page, point)
+        }
         restore.finish(result)
     }
 
@@ -1175,7 +1190,11 @@ final class ReaderPDFNavigationView: PDFView {
         else { refreshFit() }
     }
 
-    func beginManualZoom() { fitMode = nil }
+    func beginManualZoom() {
+        fitMode = nil
+        confirmedReadingPoint = nil
+        if pendingRestore?.followsFit == true { cancelReadingRestore(notify: false) }
+    }
 
     func requestFitUpdate() {
         guard fitMode != nil, !fitNeedsUpdate, !isFitting else { return }
@@ -1187,9 +1206,20 @@ final class ReaderPDFNavigationView: PDFView {
         }
     }
 
-    func refreshFit() {
+    func refreshFit(preservingReadingPoint: Bool = true) {
         guard !isFitting, let page = currentPage, let scale = fittedScale(for: page) else { return }
         guard autoScales || abs(scale - scaleFactor) > 0.0001 else { return }
+        let readingPoint: (page: PDFPage, point: ReaderPDFPagePoint)?
+        if preservingReadingPoint && pendingRestore == nil {
+            // A short page reached by a jump can stay visible above PDFKit's current page.
+            if let confirmedReadingPoint, confirmedReadingPoint.page.document === document {
+                readingPoint = confirmedReadingPoint
+            } else {
+                readingPoint = readingPagePoint(on: page).map { (page, $0) }
+            }
+        } else {
+            readingPoint = nil
+        }
         isFitting = true
         defer { isFitting = false }
         let destination = currentDestination
@@ -1202,6 +1232,10 @@ final class ReaderPDFNavigationView: PDFView {
                 }
                 if currentPage !== page { go(to: page) }
             }
+        }
+        if let readingPoint {
+            layoutReadingViewport()
+            restoreReadingPoint(readingPoint.point, on: readingPoint.page, followsFit: true)
         }
     }
 
