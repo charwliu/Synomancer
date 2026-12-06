@@ -6569,6 +6569,7 @@ struct ReaderLibraryTests {
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
         try await checkNativeEPUBFixedMath(in: root)
+        try await checkNativeEPUBFixedTable(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -10363,6 +10364,114 @@ struct ReaderLibraryTests {
         guard let layout = session.layout, !layout.selectionRects(for: fraction, onPage: 0).isEmpty else {
             preconditionFailure("Library reading session did not show the first formula")
         }
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedTable(in root: URL) async throws {
+        let start = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <meta name="viewport" content="width=600,height=460"/>
+        </head><body>
+          <div style="position:absolute;left:40px;top:32px;width:500px;font-size:20px">
+            <p id="before">Before the illustrated table.</p>
+            <table style="display:table;width:400px;min-width:380px;height:200px;background-color:#f2f2f2">
+              <caption id="caption" style="padding:4px">Field observations</caption>
+              <thead><tr style="height:32px;background-color:#aed8ed">
+                <th id="header" colspan="2" style="display:table-cell;padding:5px">Station record</th>
+              </tr></thead>
+              <tbody>
+                <tr style="height:58px">
+                  <td id="site" rowspan="2" style="width:110px;padding:8px;background-color:#e2a3e6">
+                    <a href="chapter-2.xhtml#destination" style="color:#0055c4">West Pier</a>
+                  </td>
+                  <td style="width:160px;padding:6px">
+                    <math xmlns="http://www.w3.org/1998/Math/MathML" id="fraction"><mfrac><mn>13</mn><mn>29</mn></mfrac></math>
+                  </td>
+                </tr>
+                <tr><td id="photo-cell" style="padding:6px">
+                  <a href="chapter-2.xhtml#destination">
+                    <img id="photo" src="cover.png" alt="Station photo" style="width:36px;height:24px"/>
+                  </a>
+                  <p id="label">Camera log</p>
+                </td></tr>
+              </tbody>
+            </table>
+            <p id="after">After the illustrated table.</p>
+            <table><tbody><tr><td style="padding:4px;background-color:#7cbd72">
+              <img id="image-only" src="cover.png" alt="Station chart" style="width:120px;height:24px"/>
+            </td></tr></tbody></table>
+          </div>
+        </body></html>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=460"/></head>
+        <body><p id="destination" style="position:absolute;left:40px;top:40px;font-size:24px;color:#146500">Station destination</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed Table", chapterMarkup: start,
+                               additionalChapters: [next], fixedLayout: true)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: package))
+        let viewport = CGSize(width: 440, height: 370)
+        var previous: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+            func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
+            func rect(_ id: String) -> CGRect {
+                guard let bounds = layout.selectionRects(for: element(id).range, onPage: 0).first else {
+                    preconditionFailure("Fixed table missing the text bounds for \(id)")
+                }
+                return bounds
+            }
+            precondition(layout.pages.count == 1 && layout.pages[0].table == nil)
+            let table = layout.fixedPageBounds(onPage: 0)!
+            let scale = table.width / 600
+            precondition(rect("before").maxY <= rect("caption").minY && rect("caption").maxY <= rect("header").minY)
+            precondition(rect("site").minX < rect("fraction").minX && rect("fraction").maxY < rect("label").minY)
+            precondition(rect("label").maxY < rect("after").minY)
+            let fraction = rect("fraction")
+            precondition(layout.formula(at: CGPoint(x: fraction.midX, y: fraction.midY), onPage: 0)?.formula.range == element("fraction").range)
+            let site = rect("site")
+            let hit = layout.hit(at: CGPoint(x: site.midX, y: site.midY), onPage: 0)!
+            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            precondition(element("site").range.contains(hit.logicalOffset))
+            precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
+            let location = layout.fixedTextPoint(for: element("site").range.lowerBound, onPage: 0)!
+            if let previous {
+                precondition(abs(previous.x - location.x) < 0.0001 && abs(previous.y - location.y) < 0.0001)
+            }
+            previous = location
+            let photo = layout.fixedGraphicPoint(for: element("photo"))!
+            let photoCenter = CGPoint(x: table.minX + photo.x * table.width, y: table.minY + photo.y * table.height)
+            precondition(layout.imagePreview(at: photoCenter, onPage: 0) != nil)
+            precondition(layout.graphicalLink(at: photoCenter, onPage: 0) == target)
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: buffer)
+            func pixel(x: CGFloat, y: CGFloat) -> [UInt8] {
+                let bytes = buffer.data!.assumingMemoryBound(to: UInt8.self)
+                let index = Int(y) * buffer.bytesPerRow + Int(x) * 4
+                return Array(UnsafeBufferPointer(start: bytes + index, count: 3))
+            }
+            let headerFill = pixel(x: table.minX + 405 * scale, y: rect("header").midY)
+            let rowSpanFill = pixel(x: table.minX + 43 * scale, y: rect("label").midY)
+            precondition(Int(headerFill[2]) > Int(headerFill[0]) + 30 && Int(rowSpanFill[0]) > Int(rowSpanFill[1]) + 35,
+                         "Authored row and spanning cell colors did not cover their assigned rows")
+            let chart = layout.fixedGraphicPoint(for: element("image-only"))!
+            let cellFill = pixel(x: table.minX + 150 * scale, y: table.minY + chart.y * table.height - 14 * scale)
+            precondition(Int(cellFill[1]) > Int(cellFill[0]) + 40 && Int(cellFill[1]) > Int(cellFill[2]) + 40,
+                         "An image-only cell did not participate in column sizing")
+            precondition(FormulaBitmap.hasRule(in: fraction, buffer: buffer))
+        }
+        let library = ReaderLibrary(root: root.appending(path: "Fixed Table library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.layout?.chapter.element(withFragment: "photo") != nil)
+        print("Native fixed XHTML table spans, source selection, images, formulas, authored paint, and library opening passed")
     }
 
     private enum FormulaBitmap {
@@ -15863,7 +15972,13 @@ struct ReaderLibraryTests {
         let art = try Data(contentsOf: picture)
         let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
         let leading = #"<div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>"#
-        let trailing = #"<div id="caption" style="position:absolute;left:90px;top:150px;font-size:33px;">The western pier</div>"#
+        let trailing = """
+        <div id="caption" style="position:absolute;left:90px;top:150px;font-size:33px;">The western pier</div>
+        <table style="position:absolute;left:90px;top:218px;width:300px">
+          <tr><th colspan="2">Ledger</th></tr>
+          <tr><td id="tide">High tide</td><td id="reading">1.82 m</td></tr>
+        </table>
+        """
         var bookText = Data()
         var skeletons: [Data] = []
         var fragments: [Data] = []
@@ -16027,6 +16142,16 @@ struct ReaderLibraryTests {
                              location: { _, _, _ in }, restored: nil, external: { _ in })
             precondition(saved.layout?.chapter.spineIndex == 1 && saved.readingOffset == range.lowerBound)
             precondition(saved.fixedSpread?.plan == authored && saved.fixedSpread?.layouts[2] != nil)
+            let companion = saved.fixedSpread!.layouts[2]!
+            let tide = trailing.element(withFragment: "tide")!.range
+            let reading = trailing.element(withFragment: "reading")!.range
+            let tideRect = companion.selectionRects(for: tide, onPage: 0).first!
+            let readingRect = companion.selectionRects(for: reading, onPage: 0).first!
+            precondition(tideRect.maxX < readingRect.minX && abs(tideRect.minY - readingRect.minY) < 0.01)
+            let tableBookmark = ReaderEPUBAnchor.location(in: trailing, range: reading, revision: book.id,
+                spineID: package.spine[2].resource.id, sectionCount: 3)!
+            precondition(tableBookmark.kf8Source != nil)
+            precondition(ReaderEPUBAnchor.resolve(tableBookmark, in: trailing, revision: book.id) == reading)
         }
         print("Native fixed Kindle used original dimensions, page images, authored spreads, shaped text and verified source positions")
     }

@@ -17,6 +17,7 @@ struct ReaderEPUBTable {
 
     let element: ReaderEPUBChapter.Element
     let caption: ReaderEPUBChapter.Element?
+    let rows: [ReaderEPUBChapter.Element]
     let cells: [Cell]
     let rowCount: Int
     let columnCount: Int
@@ -40,7 +41,7 @@ struct ReaderEPUBTable {
         }
     }
 
-    private init?(element: ReaderEPUBChapter.Element, children: [[Int]: [ReaderEPUBChapter.Element]]) {
+    init?(element: ReaderEPUBChapter.Element, children: [[Int]: [ReaderEPUBChapter.Element]]) {
         let direct = children[element.path, default: []]
         self.element = element
         caption = direct.first { $0.name == "caption" }
@@ -54,7 +55,8 @@ struct ReaderEPUBTable {
             }
         }
         if !implicit.isEmpty { groups.append((implicit, false)) }
-        rowCount = groups.reduce(0) { $0 + $1.rows.count }
+        rows = groups.flatMap(\.rows)
+        rowCount = rows.count
         guard (1...4096).contains(rowCount) else { return nil }
 
         let maxColumns = 128
@@ -161,33 +163,8 @@ struct ReaderEPUBTableLayout {
         let string = text.string as NSString
         let reading = chapter.text.string as NSString
         let padding = self.padding
-        var minimum = [CGFloat](repeating: 44, count: table.columnCount)
-        var preferred = minimum
-        for cell in table.cells {
-            try Task.checkCancellation()
-            let range = layoutRange(cell.element.range)
-            let style = css.declarations(for: cell.element)
-            let metrics = Self.measure(range, text: text, string: string, padding: padding)
-            let requested = Self.width(style["width"] ?? cell.element.attributes["width"], available: available) ?? 0
-            let minWidth = Self.width(style["min-width"], available: available) ?? 0
-            Self.extend(&minimum, in: cell.columns, to: max(metrics.minimum, minWidth, fitColumn ? 0 : requested))
-            Self.extend(&preferred, in: cell.columns, to: max(metrics.preferred, minWidth, requested))
-        }
-        for index in preferred.indices { preferred[index] = max(minimum[index], preferred[index]) }
-        let base = minimum.reduce(0, +)
-        let natural = preferred.reduce(0, +)
-        let style = css.declarations(for: table.element)
-        let requested = Self.width(style["width"] ?? table.element.attributes["width"], available: available)
-        let floor = Self.width(style["min-width"], available: available) ?? 0
-        let preferredWidth = requested ?? min(available, natural)
-        let total = max(base, floor, fitColumn ? min(available, preferredWidth) : preferredWidth)
-        let room = total - base
-        let desire = natural - base
-        let widths = minimum.indices.map { index in
-            minimum[index] + (desire > 0 ? (preferred[index] - minimum[index]) * min(room, desire) / desire : 0)
-                + max(0, room - desire) / CGFloat(minimum.count)
-        }
-        let x = widths.reduce(into: [CGFloat(0)]) { $0.append($0.last! + $1) }
+        let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
+                                     layoutRange: layoutRange) { _ in 2 * padding }
         width = x.last!
         var captionLines: [ReaderEPUBLayout.Line] = []
         if let caption = table.caption {
@@ -195,7 +172,6 @@ struct ReaderEPUBTableLayout {
                                          width: width - 2 * padding, text: text, alignment: 0)
         }
         captionHeight = captionLines.last.map { $0.bounds.maxY + 2 * padding } ?? 0
-        var rowHeights = [CGFloat](repeating: 2 * padding + 5, count: table.rowCount)
         var measured: [[ReaderEPUBLayout.Line]] = []
         var tallest: CGFloat = 1
         for cell in table.cells {
@@ -209,14 +185,12 @@ struct ReaderEPUBTableLayout {
             let available = x[cell.columns.upperBound] - x[cell.column] - 2 * padding
             let lines = try Self.lines(in: layoutRange(cell.element.range), using: typesetter,
                                        string: string, width: available, text: text, alignment: alignment)
-            if cell.rowSpan == 1, let end = lines.last { rowHeights[cell.row] = max(rowHeights[cell.row], end.bounds.maxY + 2 * padding) }
             tallest = max(tallest, lines.map { $0.bounds.height }.max() ?? 0)
             measured.append(lines)
         }
-        for (cell, lines) in zip(table.cells, measured) where cell.rowSpan > 1 {
-            if let end = lines.last { Self.extend(&rowHeights, in: cell.rows, to: end.bounds.maxY + 2 * padding) }
-        }
-        let y = rowHeights.reduce(into: [captionHeight]) { $0.append($0.last! + $1) }
+        let rowHeights = [CGFloat](repeating: 2 * padding + 5, count: table.rowCount)
+        let heights = measured.map { $0.last.map { $0.bounds.maxY + 2 * padding } ?? 0 }
+        let y = Self.rowEdges(for: table, startingAt: captionHeight, requested: rowHeights, cellHeights: heights)
         rowEdges = Array(y.dropFirst())
         height = y.last!
         tallestLine = max(tallest, captionLines.map { $0.bounds.height }.max() ?? 0)
@@ -236,6 +210,57 @@ struct ReaderEPUBTableLayout {
                                          header: cell.header, repeatHeading: false, caption: false, headings: headings))
         }
         cells = placements
+    }
+
+    static func columnEdges(for table: ReaderEPUBTable, text: NSAttributedString, css: ReaderEPUBCSS,
+                            available: CGFloat, fitColumn: Bool, fixed: Bool = false, authoredWidth: CGFloat? = nil,
+                            layoutRange: (Range<Int>) -> Range<Int>,
+                            mediaWidth: (ReaderEPUBChapter.Element) -> CGFloat = { _ in 0 },
+                            horizontalPadding: (ReaderEPUBChapter.Element) -> CGFloat) throws -> [CGFloat] {
+        let string = text.string as NSString
+        let minimumTrack: CGFloat = fixed ? 1 : 44
+        var minimum = [CGFloat](repeating: minimumTrack, count: table.columnCount)
+        var preferred = minimum
+        for cell in table.cells {
+            try Task.checkCancellation()
+            let style = css.declarations(for: cell.element)
+            let padding = horizontalPadding(cell.element)
+            let metrics = measure(layoutRange(cell.element.range), text: text, string: string,
+                                  minimumTrack: minimumTrack, padding: padding)
+            let declared = width(style["width"] ?? cell.element.attributes["width"], available: available) ?? 0
+            let minWidth = width(style["min-width"], available: available) ?? 0
+            let requested = fixed && style["box-sizing"] != "border-box" && declared > 0 ? declared + padding : declared
+            let media = mediaWidth(cell.element) + (fixed ? padding : 0)
+            extend(&minimum, in: cell.columns, to: max(metrics.minimum, media, minWidth, fitColumn ? 0 : requested))
+            extend(&preferred, in: cell.columns, to: max(metrics.preferred, media, minWidth, requested))
+        }
+        for index in preferred.indices { preferred[index] = max(minimum[index], preferred[index]) }
+        let base = minimum.reduce(0, +)
+        let natural = preferred.reduce(0, +)
+        let style = css.declarations(for: table.element)
+        let requested = authoredWidth ?? width(style["width"] ?? table.element.attributes["width"], available: available)
+        let floor = width(style["min-width"], available: available) ?? 0
+        let preferredWidth = requested ?? min(available, natural)
+        let total = max(base, floor, fitColumn ? min(available, preferredWidth) : preferredWidth)
+        let room = total - base
+        let desire = natural - base
+        let widths = minimum.indices.map { index in
+            minimum[index] + (desire > 0 ? (preferred[index] - minimum[index]) * min(room, desire) / desire : 0)
+                + max(0, room - desire) / CGFloat(minimum.count)
+        }
+        return widths.reduce(into: [CGFloat(0)]) { $0.append($0.last! + $1) }
+    }
+
+    static func rowEdges(for table: ReaderEPUBTable, startingAt top: CGFloat, requested: [CGFloat],
+                         cellHeights: [CGFloat]) -> [CGFloat] {
+        var heights = requested
+        for (cell, height) in zip(table.cells, cellHeights) where cell.rowSpan == 1 {
+            heights[cell.row] = max(heights[cell.row], height)
+        }
+        for (cell, height) in zip(table.cells, cellHeights) where cell.rowSpan > 1 {
+            extend(&heights, in: cell.rows, to: height)
+        }
+        return heights.reduce(into: [top]) { $0.append($0.last! + $1) }
     }
 
     func fragments(height available: CGFloat) throws -> [Fragment] {
@@ -304,8 +329,9 @@ struct ReaderEPUBTableLayout {
         for index in range { values[index] += extra }
     }
 
-    private static func measure(_ range: Range<Int>, text: NSAttributedString, string: NSString, padding: CGFloat) -> CellMeasure {
-        guard !range.isEmpty else { return CellMeasure(minimum: 44, preferred: 44) }
+    private static func measure(_ range: Range<Int>, text: NSAttributedString, string: NSString,
+                                minimumTrack: CGFloat, padding: CGFloat) -> CellMeasure {
+        guard !range.isEmpty else { return CellMeasure(minimum: minimumTrack, preferred: minimumTrack) }
         let value = string.substring(with: NSRange(range))
         let sample = String(value.prefix(512))
         let attributes = text.attributes(at: range.lowerBound, effectiveRange: nil)
@@ -319,8 +345,8 @@ struct ReaderEPUBTableLayout {
         })
         let widest = tokens.map { measure(String($0.prefix(48))) }.max() ?? 0
         let natural = sample.split(separator: "\n").map { measure(String($0)) }.max() ?? 0
-        let minimum = max(44, min(220, widest + 2 * padding))
-        return CellMeasure(minimum: minimum, preferred: max(minimum, min(260, natural + 2 * padding)))
+        let minimum = max(minimumTrack, min(220, widest + padding))
+        return CellMeasure(minimum: minimum, preferred: max(minimum, min(260, natural + padding)))
     }
 
     private static func lines(in range: Range<Int>, using typesetter: CTTypesetter, string: NSString,
