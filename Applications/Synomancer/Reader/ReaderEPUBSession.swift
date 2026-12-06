@@ -725,6 +725,25 @@ final class ReaderEPUBSession: ReaderReflowSession {
         publish(reading: savesReadingPosition && !selecting)
     }
 
+    func tablePanned(on page: ReaderEPUBLayout, index: Int, in visible: CGRect, tableOffset: CGFloat,
+                     for presentation: UUID) {
+        guard ready, acceptsPageArrows, self.presentation == presentation, !selectionTurning, selectionDrag == nil,
+              page.pages.indices.contains(index), let table = page.pages[index].table,
+              table.needsHorizontalScroll, tableOffset.isFinite else { return }
+        let horizontalOffset = min(max(0, tableOffset), table.fragment.width - table.frame.width)
+        guard let offset = page.firstVisibleTextOffset(onPage: index, in: visible, tableOffset: horizontalOffset) else { return }
+        if continuousWritingMode != nil {
+            guard continuousLayouts.contains(where: { $0 === page }) else { return }
+            let pageID = ReaderEPUBContinuousPageID(section: page.chapter.spineIndex, page: index)
+            pageScrolled(to: pageID, visibleOffset: offset, reachedScrollEnd: continuousAtEnd && pageID == continuousLastPage)
+        } else {
+            guard page === layout, index == pageIndex, offset != address?.offset else { return }
+            cancelNavigation()
+            address?.offset = offset
+            publish(reading: true)
+        }
+    }
+
     private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true, preservingSelection: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         if !preservingSelection { clearSelection() }

@@ -5781,6 +5781,7 @@ struct ReaderLibraryTests {
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
         try checkNativeEPUBTables(in: root)
+        try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try checkNativeEPUBSVGText(in: root)
         try checkNativeEPUBSVGRaster(in: root)
@@ -8945,6 +8946,72 @@ struct ReaderLibraryTests {
                 (0..<buffer.width).contains { x in pixels[y * buffer.bytesPerRow + x * 4] < 120 }
             }
         }
+    }
+
+    @MainActor
+    private static func checkNativeEPUBTableResume(in root: URL) async throws {
+        let file = try makeEPUB(in: root, name: "Native table resume", chapterMarkup: """
+            <html><body><table style="min-width: 1400px">
+                <tr><td style="min-width: 400px">Left ledger text.</td>
+                    <td style="min-width: 400px">Middle ledger text.</td>
+                    <td id="right" style="min-width: 600px">Right edge retains its stable original text: the last column in the ledger contains the measured totals for every shipment.</td></tr>
+            </table><p>End of the ledger.</p></body></html>
+            """)
+        let library = ReaderLibrary(root: root.appending(path: "Table resume library"))
+        let book = try await library.importBook(from: file)
+        let size = CGSize(width: 330, height: 430)
+        let visible = CGRect(origin: .zero, size: size)
+        for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
+            var updates: [ReaderLocation] = []
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(size)
+            let appearance = ReaderWebAppearance(flow: flow, columns: .single)
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: appearance,
+                               location: { if $2 { updates.append($0) } }, restored: nil, external: { _ in })
+            guard let layout = session.layout, let table = layout.pages[session.pageIndex].table,
+                  let right = layout.chapter.element(withFragment: "right")?.range else {
+                throw ReaderFailure.storage("The wide test table did not open in the reading viewport.")
+            }
+            let index = session.pageIndex
+            let presentation = session.presentation
+            let offset = table.fragment.width - table.frame.width
+            precondition(table.needsHorizontalScroll && offset > 0)
+            session.showReadingViewport(visible, tableOffset: offset, for: presentation)
+            session.tablePanned(on: layout, index: index, in: visible, tableOffset: offset, for: UUID())
+            session.acceptsPageArrows = false
+            session.tablePanned(on: layout, index: index, in: visible, tableOffset: offset, for: presentation)
+            precondition(updates.isEmpty, "Measured or inactive table movements cannot change the saved position")
+            session.acceptsPageArrows = true
+            session.tablePanned(on: layout, index: index, in: visible, tableOffset: offset, for: presentation)
+            session.tablePanned(on: layout, index: index, in: visible, tableOffset: offset, for: presentation)
+            guard updates.count == 1, let saved = updates.first, let anchor = session.readingOffset else {
+                throw ReaderFailure.storage("Manual horizontal scrolling must save one table reading location.")
+            }
+            precondition(right.contains(anchor) && !session.canGoBack && session.presentation == presentation)
+            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible, tableOffset: 0) == false)
+            precondition(layout.readingAnchorVisibility(at: anchor, onPage: index, in: visible, tableOffset: offset) == true)
+            precondition(layout.continuousAnchorOffset(onPage: index, in: visible, tableOffset: offset) == anchor)
+
+            let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { reopened.stop() }
+            let resized = CGSize(width: 390, height: 490)
+            reopened.setViewport(resized)
+            var confirmed = false
+            await reopened.open(file: file, book: book, edition: nil, initialPosition: saved,
+                                appearance: .init(flow: flow, textSize: 145, columns: .single),
+                                location: { if $2 { updates.append($0) } }, restored: { confirmed = true }, external: { _ in })
+            guard let newLayout = reopened.layout,
+                  let reveal = newLayout.tableScrollOffset(for: anchor, onPage: reopened.pageIndex) else {
+                throw ReaderFailure.storage("The saved table location could not be revealed after reflow.")
+            }
+            let newViewport = CGRect(origin: .zero, size: resized)
+            reopened.showReadingViewport(newViewport, tableOffset: 0, for: reopened.presentation)
+            precondition(!confirmed)
+            reopened.showReadingViewport(newViewport, tableOffset: reveal, for: reopened.presentation)
+            precondition(confirmed && reopened.readingOffset == anchor && updates.count == 1)
+        }
+        print("Native EPUB table panning saved the visible source once and restored it after reflow in both reading modes")
     }
 
     private static func checkNativeEPUBTables(in root: URL) throws {

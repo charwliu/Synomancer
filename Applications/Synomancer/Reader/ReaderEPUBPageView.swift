@@ -48,7 +48,13 @@ struct ReaderEPUBPageView: View {
     var curlRight: Bool?
     var tableFocus: Int?
     var frameAddress: ReaderEPUBPageFrames.Address?
+    var onTablePan: ((CGFloat) -> Void)?
+    var positionWriter: ReaderReadingPositionWriter?
     @State private var tableScroll = ScrollPosition()
+    @State private var tableViewport = CGRect.zero
+    @State private var tableScrollPhase: ScrollPhase = .idle
+    @State private var tablePanOrigin: CGFloat?
+    @State private var tableScrollSettling: Task<Void, Never>?
 
     fileprivate var table: ReaderEPUBLayout.TablePage? {
         layout.pages.indices.contains(index) ? layout.pages[index].table : nil
@@ -113,8 +119,48 @@ struct ReaderEPUBPageView: View {
             }
                 .frame(width: table.frame.width, height: size.height)
                 .scrollPosition($tableScroll)
-                .onChange(of: frameAddress, initial: true) { _, _ in scrollTableToFocus() }
-                .onChange(of: tableFocus) { _, _ in scrollTableToFocus() }
+            .onChange(of: frameAddress, initial: true) { _, _ in
+                clearTablePan()
+                scrollTableToFocus()
+            }
+            .onChange(of: tableFocus) { _, _ in
+                if !tableScroll.isPositionedByUser { scrollTableToFocus() }
+            }
+            .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { old, visible in
+                tableViewport = visible
+                guard onTablePan != nil, tableScroll.isPositionedByUser, tableScrollPhase == .idle,
+                      old.size == visible.size, old.minX != visible.minX else { return }
+                if tablePanOrigin == nil { tablePanOrigin = old.minX }
+                tableScrollSettling?.cancel()
+                tableScrollSettling = Task { @MainActor in
+                    do { try await Task.sleep(for: .milliseconds(160)) }
+                    catch { return }
+                    finishTablePan(at: tableViewport.minX)
+                }
+            }
+            .onScrollPhaseChange { old, phase, context in
+                tableScrollPhase = phase
+                switch phase {
+                case .tracking, .interacting:
+                    tableScrollSettling?.cancel()
+                    if tablePanOrigin == nil, onTablePan != nil { tablePanOrigin = context.geometry.visibleRect.minX }
+                case .idle:
+                    if old == .interacting || old == .decelerating { finishTablePan(at: context.geometry.visibleRect.minX) }
+                    else { clearTablePan() }
+                case .decelerating:
+                    break
+                case .animating:
+                    clearTablePan()
+                @unknown default:
+                    clearTablePan()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
+                guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
+                finishTablePan(at: tableViewport.minX)
+            }
+            .onChange(of: onTablePan != nil) { _, active in if !active { clearTablePan() } }
+            .onDisappear { clearTablePan() }
         } else {
             accessibleTable(size: size, table: table)
         }
@@ -124,6 +170,18 @@ struct ReaderEPUBPageView: View {
         if let tableFocus, let x = layout.tableScrollOffset(for: tableFocus, onPage: index, rubyMatch: rubyMatch) {
             tableScroll.scrollTo(x: x)
         }
+    }
+
+    private func clearTablePan() {
+        tableScrollSettling?.cancel()
+        tableScrollSettling = nil
+        tablePanOrigin = nil
+    }
+
+    private func finishTablePan(at offset: CGFloat) {
+        defer { clearTablePan() }
+        guard let origin = tablePanOrigin, tableScroll.isPositionedByUser, abs(offset - origin) > 0.5 else { return }
+        onTablePan?(offset)
     }
 
     private func accessibleTable(size: CGSize, table: ReaderEPUBLayout.TablePage) -> some View {

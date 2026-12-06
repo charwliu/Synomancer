@@ -632,10 +632,12 @@ final class ReaderEPUBLayout {
         return first
     }
 
-    func continuousAnchorOffset(onPage index: Int, in rect: CGRect) -> Int? {
+    func continuousAnchorOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat? = nil) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
-        if let offset = firstVisibleOffset(onPage: index, in: rect) { return offset }
         let page = pages[index]
+        if page.table != nil {
+            if let offset = firstVisibleTextOffset(onPage: index, in: rect, tableOffset: tableOffset) { return offset }
+        } else if let offset = firstVisibleOffset(onPage: index, in: rect) { return offset }
         let hasVisibleMedia = [page.table?.frame, page.image?.rect, page.fixedDrawing?.rect]
             .compactMap { $0 }.contains(where: rect.intersects)
             || page.floatingImages.contains { rect.intersects($0.rect) }

@@ -284,6 +284,15 @@ struct ReaderEPUBReadingSurface: View {
         if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
         let address = pageAddress(in: layout, index: index)
         page.frameAddress = address
+        if acceptsArrows, layout.pages[index].table?.needsHorizontalScroll == true {
+            page.positionWriter = positionWriter
+            page.onTablePan = { offset in
+                guard let frame = pageFrames[address] else { return }
+                let visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
+                session.tablePanned(on: layout, index: index, in: visible, tableOffset: offset,
+                                    for: address.presentation)
+            }
+        }
         return page.background {
             GeometryReader { geometry in
                 // Page frames use uncropped page coordinates for selection and reading positions.
@@ -930,14 +939,14 @@ struct ReaderEPUBReadingSurface: View {
         guard let mode = session.continuousWritingMode else { return }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
-        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect)? in
+        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect, tableOffset: CGFloat?)? in
             guard !key.tableContent, key.presentation == session.presentation,
                   let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
             let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
             let page = ContinuousPage(layout: layout, id: .init(section: layout.chapter.spineIndex, page: key.page))
-            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY))
+            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY), pageFrames[key.table].map { -$0.minX })
         }
 
         // Short chapters can share a viewport before the scroll view has any scrollable distance.
@@ -950,13 +959,15 @@ struct ReaderEPUBReadingSurface: View {
             return (left.section, left.page) < (right.section, right.page)
         }
         if atEnd, let last = ordered.last, last.page.id == session.continuousLastPage {
-            let offset = last.page.layout.continuousAnchorOffset(onPage: last.page.id.page, in: last.local)
+            let offset = last.page.layout.continuousAnchorOffset(onPage: last.page.id.page, in: last.local,
+                                                                 tableOffset: last.tableOffset)
             session.pageScrolled(to: last.page.id, visibleOffset: offset, reachedScrollEnd: true)
             return
         }
         // Prefer the first visible content in reading order, skipping any exposed page margins.
         for item in ordered {
-            if let offset = item.page.layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local) {
+            if let offset = item.page.layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local,
+                                                                    tableOffset: item.tableOffset) {
                 session.pageScrolled(to: item.page.id, visibleOffset: offset, reachedScrollEnd: false)
                 return
             }
