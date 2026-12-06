@@ -6581,6 +6581,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
+        try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
@@ -11675,7 +11676,7 @@ struct ReaderLibraryTests {
             }
         }
         for (name, definitions, paint) in [
-            ("external", "", "mask=\"url(other.svg#x)\""),
+            ("CSS image", "", "mask=\"url(cover.png)\""),
             ("layers", "<mask id=\"m\"><rect width=\"1\" height=\"1\"/></mask>",
              "mask=\"url(#m), url(#m)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
@@ -11693,6 +11694,147 @@ struct ReaderLibraryTests {
             precondition(!opensNatively, "Unsupported mask entered native layout: \(name)")
         }
         print("Native SVG masks preserved alpha and luminance, object units, transforms, nested effects, bitmap sources and hit geometry")
+    }
+
+    private static func checkNativeEPUBSVGExternalMasks(in root: URL) async throws {
+        let library = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900" viewBox="0 0 1200 900">
+          <style>.linear { color-interpolation: linearRGB; } .stamp { font-family: Helvetica; font-size: 82px; }</style>
+          <defs transform="translate(220 350)">
+            <linearGradient id="shade"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
+            <clipPath id="window"><rect x="400" y="35" width="108" height="70"/></clipPath>
+            <rect id="prototype" x="382" y="20" width="152" height="120"/>
+            <mask id="opacity墨" maskContentUnits="objectBoundingBox">
+              <svg x="12.5%" y="10%" width="75%" height="80%" viewBox="0 0 20 10" preserveAspectRatio="none">
+                <rect width="10" height="10" fill="black" opacity=".5"/><rect x="10" width="10" height="10" fill="black"/>
+              </svg>
+            </mask>
+            <g class="linear"><mask id="fade" maskUnits="userSpaceOnUse" x="210" y="20" width="140" height="120">
+              <rect x="210" y="20" width="140" height="120" fill="url(#shade)"/>
+            </mask></g>
+            <mask id="inner" mask-type="alpha" maskUnits="userSpaceOnUse" x="382" y="20" width="152" height="120">
+              <rect x="382" y="20" width="76" height="120" fill="black" opacity=".5"/>
+              <rect x="458" y="20" width="76" height="120" fill="black"/>
+            </mask>
+            <mask id="nested" clip-path="url(#window)">
+              <g opacity=".5" mask="url(Mask%20Library.shape#inner)"><use href="#prototype" fill="white"/></g>
+            </mask>
+            <mask id="viewport" maskUnits="userSpaceOnUse" x="0" y="0" width="50%" height="100%">
+              <rect width="100%" height="100%" fill="white"/>
+            </mask>
+            <mask id="letter" mask-type="alpha" maskUnits="userSpaceOnUse" x="20" y="154" width="142" height="113">
+              <text class="stamp"><textPath method="stretch" path="M35 241H160">O</textPath></text>
+            </mask>
+            <mask id="isolated"><g mask="url(../neighbor.svg#solid)"><rect width="660" height="440" fill="white"/></g></mask>
+            <mask id="blocked-image"><image x="450" y="283" width="85" height="78" href="../cover.png" alt="Blocked"/></mask>
+            <mask id="cycle"><rect width="660" height="440" mask="url(#cycle)"/></mask>
+            <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
+          </defs>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3"/></filter>
+        </svg>
+        """
+        let neighbor = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="150" height="100"><defs>
+          <mask id="opacity墨" maskContentUnits="objectBoundingBox"><rect x=".25" width=".5" height="1" fill="white"/></mask>
+          <mask id="solid"><rect width="660" height="440" fill="white"/></mask>
+        </defs></svg>
+        """
+        let stylesheet = ".from-css { mask-image: url('../../art/Mask%20Library.shape#opacity%E5%A2%A8'); mask-mode: alpha; }"
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="660" height="440">
+          <style>@import 'styles/deep/book.css'; .stamp { font-size: 10px; }</style>
+          <defs>
+            <linearGradient id="shade"><stop stop-color="black"/></linearGradient>
+            <clipPath id="window"><rect width="1" height="1"/></clipPath>
+            <mask id="inner"/>
+            <mask id="opacity墨"/>
+          </defs>
+          <a href="#destination"><rect id="chip" class="from-css" x="20" y="20" width="160" height="120" fill="red"/></a>
+          <rect x="210" y="20" width="140" height="120" fill="blue" mask="url(art/Mask%20Library.shape#fade)"/>
+          <rect x="382" y="20" width="152" height="120" fill="#00ff00" mask="url(art/Mask%20Library.shape#nested)"/>
+          <a href="#destination"><rect x="20" y="154" width="142" height="113" fill="#ff8800" mask="url(art/Mask%20Library.shape#letter)"/></a>
+          <rect x="210" y="155" width="140" height="100" fill="#8800ff" mask="url(neighbor.svg#opacity%E5%A2%A8)"/>
+          <svg x="554" y="155" width="90" height="80" viewBox="0 0 45 40">
+            <rect width="45" height="40" fill="#8080ff" mask="url(art/Mask%20Library.shape#viewport)"/>
+          </svg>
+          <rect x="20" y="283" width="85" height="78" fill="red" mask="url(missing.svg#mask)"/>
+          <rect x="125" y="283" width="85" height="78" fill="red" mask="url(https://example.invalid/m.svg#mask)"/>
+          <rect x="230" y="283" width="85" height="78" fill="red" mask="url(art/Mask%20Library.shape#isolated)"/>
+          <rect x="335" y="283" width="85" height="78" fill="green" mask="url(neighbor.svg#solid)"/>
+          <rect x="450" y="283" width="85" height="78" fill="red" mask="url(art/Mask%20Library.shape#blocked-image)"/>
+          <text x="22" y="411" id="destination">Packaged mask verified</text>
+        </svg>
+        """
+        let assets = ["art/Mask Library.shape": library, "neighbor.svg": neighbor]
+        let file = try makeEPUB(in: root, name: "Native SVG packaged masks", chapterMarkup: svg, stylesheet: stylesheet,
+                                stylesheetPath: "styles/deep/book.css", fixedLayout: true, svgChapter: true, svgImages: assets)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(chapter.text.string.trimmingCharacters(in: .whitespacesAndNewlines) == "Packaged mask verified")
+        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 520, height: 360), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 660
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: page.minX + x * scale, y: page.minY + y * scale) }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func rgb(_ sample: CGPoint) -> [Int] {
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                return (0..<3).map { Int(pixels[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let actual = rgb(point(x, y))
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 8 }, "Unexpected packaged mask at \(x), \(y): \(actual)")
+            }
+            let white = [255, 255, 255]
+            check(35, 72, white)
+            check(65, 72, [255, 128, 128])
+            check(135, 72, [255, 0, 0])
+            check(169, 72, white)
+            check(245, 75, [122, 122, 255])
+            check(315, 75, [242, 242, 255])
+            check(420, 65, [191, 255, 191])
+            check(488, 65, [128, 255, 128])
+            check(394, 65, white)
+            check(488, 113, white)
+            check(230, 190, white)
+            check(275, 190, [136, 0, 255])
+            check(580, 190, [128, 128, 255])
+            check(620, 190, white)
+            check(60, 320, white)
+            check(160, 320, white)
+            check(275, 320, white)
+            check(365, 320, [0, 128, 0])
+            check(480, 320, white)
+            let ink = (158..<263).flatMap { y in
+                (24..<161).map { point(CGFloat($0), CGFloat(y)) }.filter { rgb($0) == [255, 136, 0] }
+            }
+            precondition(ink.count > 400)
+            let hole = CGPoint(x: (ink.map(\.x).min()! + ink.map(\.x).max()!) / 2,
+                               y: (ink.map(\.y).min()! + ink.map(\.y).max()!) / 2)
+            precondition(rgb(hole) == white)
+            precondition(layout.graphicalLink(at: hole, onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(65, 72), onPage: 0) == link)
+            let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "chip")!)!
+            precondition(abs(anchor.x - 100.0 / 660) < 0.001 && abs(anchor.y - 80.0 / 440) < 0.001)
+        }
+        for id in ["cycle", "unsupported"] {
+            let markup = """
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+              <rect width="80" height="80" mask="url(art/Mask%20Library.shape#\(id))"/>
+            </svg>
+            """
+            let fixture = try makeEPUB(in: root, name: "SVG packaged mask \(id)", chapterMarkup: markup,
+                                       fixedLayout: true, svgChapter: true, svgImages: assets)
+            let accepts = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
+            precondition(!accepts)
+        }
+        print("Native SVG masks resolved packaged compositing, scoped text and effects, link geometry, and blocked subresources")
     }
 
     private static func checkNativeEPUBSVGNestedViewports(in root: URL) async throws {

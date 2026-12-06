@@ -258,7 +258,7 @@ struct ReaderEPUBCSS {
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
         let declarations = resolved(for: element, instanceRoot: instanceRoot)
         var values = declarations.mapValues(\.value)
-        for key in ["fill", "stroke", "clip-path"] {
+        for key in ["fill", "stroke", "clip-path", "mask", "mask-image"] {
             guard let declaration = declarations[key], declaration.path != chapter.reference.path,
                   let address = Self.address(in: declaration.value[...]), !address.url.hasPrefix("#") else { continue }
             if let reference = ReaderEPUBReference(href: address.url, from: declaration.path) {
@@ -269,7 +269,8 @@ struct ReaderEPUBCSS {
                 values[key] = "url(\"\(path)\(fragment)\")\(address.rest)"
             } else {
                 // Keep a resource that could not be resolved against the stylesheet invalid in the reading document.
-                values[key] = "url(\"about:invalid\")\(address.rest)"
+                let fragment = address.url.contains("#") ? "#resource" : ""
+                values[key] = "url(\"about:invalid\(fragment)\")\(address.rest)"
             }
         }
         return values

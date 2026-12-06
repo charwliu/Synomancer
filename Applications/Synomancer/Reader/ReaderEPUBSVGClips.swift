@@ -5,17 +5,8 @@ import Foundation
 /// the union so overlapping children never cancel each other or fill one another's holes.
 final class ReaderEPUBSVGClips {
     typealias Element = ReaderEPUBChapter.Element
+    typealias Scope = ReaderEPUBSVGResources.Scope
     typealias TextGeometry = (Scope, Element, Element?, [String: String], CGSize) throws -> (outline: CGPath, cells: CGPath)
-    struct Scope {
-        let chapter: ReaderEPUBChapter
-        let css: ReaderEPUBCSS
-        let children: [[Int]: [Element]]
-
-        func properties(of element: Element, instanceRoot: [Int]? = nil) -> [String: String] {
-            let declarations = css.svgDeclarations(for: element, instanceRoot: instanceRoot)
-            return element.attributes.merging(declarations) { _, value in value }
-        }
-    }
 
     private static let inheritedKeys = ["clip-rule", "visibility", "text-anchor", "direction", "dominant-baseline"]
     private let page: Scope
@@ -33,6 +24,11 @@ final class ReaderEPUBSVGClips {
 
     func supports(_ value: String?) -> Bool {
         supports(value, in: page, visited: [])
+    }
+
+    func localDefinition(_ value: String?) -> Element? {
+        guard let definition = definition(value, in: page), definition.reference.path == page.chapter.reference.path else { return nil }
+        return definition.element
     }
 
     private func supports(_ value: String?, in scope: Scope, visited: Set<ReaderEPUBReference>) -> Bool {
@@ -190,7 +186,7 @@ final class ReaderEPUBSVGClips {
             // Packaged resources are parsed in secure static mode and resolve their own fragments locally.
             guard scope.chapter.reference.path == page.chapter.reference.path,
                   let document = try? resources?.document(for: reference) else { return nil }
-            target = Scope(chapter: document.chapter, css: document.stylesheet, children: document.children)
+            target = document.scope
         }
         guard let element = target.chapter.element(withFragment: fragment),
               element.name == "clippath", element.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }

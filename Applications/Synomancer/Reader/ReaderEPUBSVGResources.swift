@@ -7,6 +7,19 @@ final class ReaderEPUBSVGResources {
         let stylesheet: ReaderEPUBCSS
         let children: [[Int]: [ReaderEPUBChapter.Element]]
         let hasIntrinsicDimensions: Bool
+
+        var scope: Scope { Scope(chapter: chapter, css: stylesheet, children: children) }
+    }
+
+    struct Scope {
+        let chapter: ReaderEPUBChapter
+        let css: ReaderEPUBCSS
+        let children: [[Int]: [ReaderEPUBChapter.Element]]
+
+        func properties(of element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
+            let declarations = css.svgDeclarations(for: element, instanceRoot: instanceRoot)
+            return element.attributes.merging(declarations) { _, value in value }
+        }
     }
 
     private final class Entry {

@@ -95,12 +95,15 @@ struct ReaderEPUBSVGMask {
     }
 }
 
-/// Resolves same-document SVG mask sources without treating the definition as book text or page artwork.
+/// Resolves SVG masks without treating their definitions as book text or page artwork.
 final class ReaderEPUBSVGMasks {
     typealias Element = ReaderEPUBChapter.Element
     typealias Mode = ReaderEPUBSVGMask.Mode
+    typealias Scope = ReaderEPUBSVGResources.Scope
 
     struct Plan {
+        let reference: ReaderEPUBReference
+        let scope: Scope
         let element: Element
         let region: CGPath
         let transform: CGAffineTransform
@@ -111,20 +114,18 @@ final class ReaderEPUBSVGMasks {
 
     private enum Source {
         case none
-        case local(String, Mode?)
+        case reference(String, Mode?)
         case unsupported
     }
 
     private static let maximumDepth = 64
-    private let chapter: ReaderEPUBChapter
-    private let css: ReaderEPUBCSS
-    private let children: [[Int]: [Element]]
-    private var validated = Set<[Int]>()
+    private let page: Scope
+    private let resources: ReaderEPUBSVGResources?
+    private var validated: [ReaderEPUBReference: CGSize] = [:]
 
-    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [Element]]) {
-        self.chapter = chapter
-        self.css = css
-        self.children = children
+    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [Element]], resources: ReaderEPUBSVGResources?) {
+        page = Scope(chapter: chapter, css: css, children: children)
+        self.resources = resources
     }
 
     static func usesMask(_ properties: [String: String]) -> Bool {
@@ -132,21 +133,21 @@ final class ReaderEPUBSVGMasks {
         return true
     }
 
-    func supports(_ properties: [String: String]) -> Bool {
-        supports(properties, visited: [])
+    func supports(_ properties: [String: String], viewport: CGSize) -> Bool {
+        supports(properties, in: page, viewport: viewport, visited: [])
     }
 
     func needsObjectBounds(_ properties: [String: String]) -> Bool {
-        guard case .local(let fragment, _) = Self.source(properties), let element = element(for: fragment) else { return false }
-        return usesObjectBounds(element) || usesObjectContent(element)
+        guard case .reference(let address, _) = Self.source(properties), let definition = definition(address, in: page) else { return false }
+        return usesObjectBounds(definition.element) || Self.usesObjectContent(definition.element)
     }
 
-    func inheritedPaint(for element: Element, keys: Set<String>) -> [String: String] {
+    static func inheritedPaint(for element: Element, in scope: Scope, keys: Set<String>) -> [String: String] {
         var paint: [String: String] = ["fill": "black", "stroke": "none"]
         for count in 0..<element.path.count {
             let path = Array(element.path.prefix(count))
-            guard let ancestor = chapter.element(at: path) else { continue }
-            for (key, value) in properties(for: ancestor) where keys.contains(key) && value != "inherit" {
+            guard let ancestor = scope.chapter.element(at: path) else { continue }
+            for (key, value) in scope.properties(of: ancestor) where keys.contains(key) && value != "inherit" {
                 paint[key] = value
             }
         }
@@ -154,13 +155,14 @@ final class ReaderEPUBSVGMasks {
     }
 
     func plan(for properties: [String: String], objectBounds: CGRect, viewport: CGSize,
-              transform: CGAffineTransform, visited: Set<[Int]>) -> Plan? {
-        guard case .local(let fragment, let overwrite) = Self.source(properties), let element = element(for: fragment),
-              visited.count < Self.maximumDepth, !visited.contains(element.path) else { return nil }
+              transform: CGAffineTransform, visited: Set<ReaderEPUBReference>) -> Plan? {
+        guard case .reference(let address, let overwrite) = Self.source(properties),
+              let (reference, scope, element) = definition(address, in: page),
+              visited.count < Self.maximumDepth, !visited.contains(reference) else { return nil }
         let objectRegion = usesObjectBounds(element)
-        let objectContent = usesObjectContent(element)
+        let objectContent = Self.usesObjectContent(element)
         guard !(objectRegion || objectContent) || !objectBounds.isEmpty else { return nil }
-        let style = self.properties(for: element)
+        let style = scope.properties(of: element)
         let size = objectRegion ? CGSize(width: 1, height: 1) : viewport
         let x = ReaderEPUBFixedPage.length(style["x"] ?? "-10%", relative: size.width) ?? 0
         let y = ReaderEPUBFixedPage.length(style["y"] ?? "-10%", relative: size.height) ?? 0
@@ -175,42 +177,69 @@ final class ReaderEPUBSVGMasks {
         let rect = CGRect(x: x, y: y, width: width, height: height)
         let region = ReaderEPUBSVGClips.map(CGPath(rect: rect, transform: nil), through: regionTransform)
         let mode = overwrite ?? style["mask-type"].flatMap(Mode.init(rawValue:)) ?? .luminance
-        let linear = inheritedColorInterpolation(at: element.path) == "linearrgb"
-        return Plan(element: element, region: region, transform: objectContent ? fractionToPage : transform,
+        let linear = inheritedColorInterpolation(at: element.path, in: scope) == "linearrgb"
+        return Plan(reference: reference, scope: scope, element: element, region: region, transform: objectContent ? fractionToPage : transform,
                     viewport: objectContent ? CGSize(width: 1, height: 1) : viewport, mode: mode, linearLuminance: linear)
     }
 
-    private func supports(_ properties: [String: String], visited: Set<[Int]>) -> Bool {
+    private func supports(_ properties: [String: String], in origin: Scope, viewport: CGSize, visited: Set<ReaderEPUBReference>) -> Bool {
         switch Self.source(properties) {
         case .none: return true
         case .unsupported: return false
-        case .local(let fragment, _):
-            guard let element = element(for: fragment) else { return true }
-            guard visited.count < Self.maximumDepth, !visited.contains(element.path) else { return false }
-            if visited.isEmpty, validated.contains(element.path) { return true }
-            let own = self.properties(for: element)
+        case .reference(let address, _):
+            guard let (reference, scope, element) = definition(address, in: origin) else { return true }
+            guard visited.count < Self.maximumDepth, !visited.contains(reference), !Task.isCancelled else { return false }
+            let contentViewport = Self.usesObjectContent(element) ? CGSize(width: 1, height: 1) : viewport
+            if visited.isEmpty, validated[reference] == contentViewport { return true }
+            let own = scope.properties(of: element)
             if let type = own["mask-type"], Mode(rawValue: type) == nil { return false }
-            if let units = unit("maskUnits", in: element), !["objectBoundingBox", "userSpaceOnUse"].contains(units) { return false }
-            if let units = unit("maskContentUnits", in: element), !["objectBoundingBox", "userSpaceOnUse"].contains(units) { return false }
+            if let units = Self.unit("maskUnits", in: element), !["objectBoundingBox", "userSpaceOnUse"].contains(units) { return false }
+            if let units = Self.unit("maskContentUnits", in: element), !["objectBoundingBox", "userSpaceOnUse"].contains(units) { return false }
             // There is no author transform on the SVG 1.1 mask source. Transforms on its graphics are handled by the SVG compositor.
             if let transform = own["transform"], transform != "none" { return false }
-            let next = visited.union([element.path])
-            if !supports(own, visited: next) || !supportsChildren(of: element, visited: next) { return false }
-            if visited.isEmpty { validated.insert(element.path) }
+            let next = visited.union([reference])
+            if !supports(own, in: scope, viewport: contentViewport, visited: next)
+                || !supportsChildren(of: element, in: scope, viewport: contentViewport, visited: next) { return false }
+            if scope.chapter.reference.path != origin.chapter.reference.path,
+               !ReaderEPUBFixedPage.supportsMaskContent(in: scope, root: element, viewport: contentViewport) { return false }
+            if visited.isEmpty { validated[reference] = contentViewport }
             return true
         }
     }
 
-    private func supportsChildren(of parent: Element, visited: Set<[Int]>) -> Bool {
-        for child in children[parent.path, default: []] {
+    private func supportsChildren(of parent: Element, in scope: Scope, viewport: CGSize, visited: Set<ReaderEPUBReference>) -> Bool {
+        for child in scope.children[parent.path, default: []] {
             if ["defs", "mask", "clippath", "title", "desc", "metadata"].contains(child.name) { continue }
-            if !supports(properties(for: child), visited: visited) { return false }
+            if !supports(scope.properties(of: child), in: scope, viewport: viewport, visited: visited) { return false }
             if child.name == "use", let href = child.attributes["href"], href.hasPrefix("#"),
-               let reference = href.dropFirst().removingPercentEncoding.flatMap(chapter.element(withFragment:)),
-               !supports(properties(for: reference), visited: visited) { return false }
-            if !supportsChildren(of: child, visited: visited) { return false }
+               let reference = href.dropFirst().removingPercentEncoding.flatMap(scope.chapter.element(withFragment:)),
+               !supports(scope.properties(of: reference), in: scope, viewport: viewport, visited: visited) { return false }
+            if !supportsChildren(of: child, in: scope, viewport: viewport, visited: visited) { return false }
         }
         return true
+    }
+
+    func elementsUsed(by root: Element, clips: ReaderEPUBSVGClips) -> Set<[Int]> {
+        var paths: Set<[Int]> = []
+        func visit(_ element: Element) {
+            guard !Task.isCancelled, paths.insert(element.path).inserted else { return }
+            let properties = page.properties(of: element)
+            if case .reference(let address, _) = Self.source(properties),
+               let (reference, _, mask) = definition(address, in: page), reference.path == page.chapter.reference.path {
+                visit(mask)
+            }
+            if let clip = clips.localDefinition(properties["clip-path"]) { visit(clip) }
+            if element.name == "use", let fragment = properties["href"], fragment.hasPrefix("#"),
+               let shape = fragment.dropFirst().removingPercentEncoding.flatMap(page.chapter.element(withFragment:)) {
+                visit(shape)
+            }
+            for child in page.children[element.path, default: []]
+                where !["defs", "mask", "clippath", "title", "desc", "metadata"].contains(child.name) {
+                visit(child)
+            }
+        }
+        visit(root)
+        return paths
     }
 
     private static func source(_ properties: [String: String]) -> Source {
@@ -220,44 +249,50 @@ final class ReaderEPUBSVGMasks {
         guard image == nil || shorthand == nil else { return .unsupported }
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if value == "none" { return .none }
-        guard let address = ReaderEPUBCSS.address(in: value[...]), address.url.hasPrefix("#"),
-              let fragment = address.url.dropFirst().removingPercentEncoding else { return .unsupported }
+        guard let address = ReaderEPUBCSS.address(in: value[...]), address.url.contains("#") else { return .unsupported }
         let suffix = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
         if !suffix.isEmpty && (image != nil || properties["mask-mode"] != nil) { return .unsupported }
         let suppliedMode = suffix.isEmpty ? properties["mask-mode"] : suffix
         if let suppliedMode, suppliedMode != "match-source" {
             guard let mode = Mode(rawValue: suppliedMode) else { return .unsupported }
-            return .local(fragment, mode)
+            return .reference(address.url, mode)
         }
-        return .local(fragment, nil)
+        return .reference(address.url, nil)
     }
 
-    private func element(for fragment: String) -> Element? {
-        guard let element = chapter.element(withFragment: fragment),
+    private func definition(_ address: String, in origin: Scope) -> (reference: ReaderEPUBReference, scope: Scope, element: Element)? {
+        guard let reference = ReaderEPUBReference(href: address, from: origin.chapter.reference.path),
+              let fragment = reference.fragment else { return nil }
+        let target: Scope
+        if reference.path == origin.chapter.reference.path {
+            target = origin
+        } else {
+            // A referenced SVG is static. Its own references stay within that file.
+            guard origin.chapter.reference.path == page.chapter.reference.path,
+                  let document = try? resources?.document(for: reference) else { return nil }
+            target = document.scope
+        }
+        guard let element = target.chapter.element(withFragment: fragment),
               element.namespace == ReaderEPUBMarkup.svgNamespace, element.name == "mask" else { return nil }
-        return element
+        return (reference, target, element)
     }
 
-    private func properties(for element: Element) -> [String: String] {
-        element.attributes.merging(css.declarations(for: element)) { _, value in value }
-    }
-
-    private func unit(_ key: String, in element: Element) -> String? {
+    private static func unit(_ key: String, in element: Element) -> String? {
         element.attributes[key] ?? element.attributes[key.lowercased()]
     }
 
     private func usesObjectBounds(_ element: Element) -> Bool {
-        unit("maskUnits", in: element) != "userSpaceOnUse"
+        Self.unit("maskUnits", in: element) != "userSpaceOnUse"
     }
 
-    private func usesObjectContent(_ element: Element) -> Bool {
+    static func usesObjectContent(_ element: Element) -> Bool {
         unit("maskContentUnits", in: element) == "objectBoundingBox"
     }
 
-    private func inheritedColorInterpolation(at path: [Int]) -> String? {
+    private func inheritedColorInterpolation(at path: [Int], in scope: Scope) -> String? {
         var path = path
-        while let element = chapter.element(at: path) {
-            if let value = properties(for: element)["color-interpolation"]?.lowercased(), value != "inherit" {
+        while let element = scope.chapter.element(at: path) {
+            if let value = scope.properties(of: element)["color-interpolation"]?.lowercased(), value != "inherit" {
                 return value
             }
             if path.isEmpty { break }
