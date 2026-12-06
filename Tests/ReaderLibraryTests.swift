@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
+        try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
@@ -11677,7 +11678,7 @@ struct ReaderLibraryTests {
             }
         }
         for (name, definitions, paint) in [
-            ("CSS image", "", "mask=\"url(cover.png)\""),
+            ("CSS gradient", "", "style=\"mask-image:linear-gradient(black, white)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
             ("unsupported viewport size", "<mask id=\"m\"><svg width=\"calc(100% - 1px)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
              "mask=\"url(#m)\"")
@@ -11787,6 +11788,110 @@ struct ReaderLibraryTests {
         let acceptsExpansion = await ReaderEPUBSession.canOpenNative(file: oversized, format: .epub)
         precondition(!acceptsExpansion, "An acyclic mask tree exceeded the native expansion budget")
         print("Native SVG mask lists honored resource URLs, masking modes, CSS cascade and four bottom-up composite operators")
+    }
+
+    private static func checkNativeEPUBCSSBitmapMasks(in root: URL) async throws {
+        let image = root.appending(path: "css-mask-pixels.png")
+        let source = CGContext(data: nil, width: 40, height: 20, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for (rect, gray, alpha) in [(CGRect(x: 0, y: 10, width: 20, height: 10), 1.0, 1.0),
+                                    (CGRect(x: 20, y: 10, width: 20, height: 10), 0, 1),
+                                    (CGRect(x: 0, y: 0, width: 20, height: 10), 1, 0.5)] {
+            source.setFillColor(CGColor(gray: gray, alpha: alpha))
+            source.fill(rect)
+        }
+        let png = CGImageDestinationCreateWithURL(image as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(png, source.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(png))
+
+        let stylesheet = """
+        .center { mask: url('../../cover.png') center/80px 40px no-repeat; }
+        .luma { mask-mode: luminance; }
+        .repeat { mask-image: url('../../cover.png'); mask-size: 40px 20px; mask-repeat: repeat-x; mask-mode: luminance; }
+        .space { mask: url('../../cover.png') 0 0 /40px 20px space no-repeat; }
+        .round { mask: url('../../cover.png') 0 0 /32px auto round no-repeat luminance; }
+        .mixed { mask: url('../../cover.png') center/100% 100% no-repeat intersect, url(#left); }
+        .content { mask: url('../../cover.png') 0 0 / 100% 100% no-repeat content-box; }
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="530" height="300">
+          <style>@import 'styles/deep/book.css';</style>
+          <defs><mask id="left" maskContentUnits="objectBoundingBox">
+            <rect width=".5" height="1" fill="white" opacity=".5"/>
+          </mask></defs>
+          <a href="#target"><rect class="center" x="20" y="20" width="100" height="70" fill="red"/></a>
+          <rect class="center luma" x="145" y="20" width="100" height="70" fill="red"/>
+          <rect class="repeat" x="270" y="20" width="100" height="70" fill="red"/>
+          <rect class="space" x="395" y="20" width="100" height="70" fill="red"/>
+          <rect class="round" x="20" y="120" width="100" height="70" fill="red"/>
+          <g transform="translate(265 120) rotate(90)">
+            <rect width="100" height="70" fill="red" style="mask:url(cover.png) 0 0 /40px 20px no-repeat"/>
+          </g>
+          <rect class="mixed" x="270" y="120" width="100" height="70" fill="red"/>
+          <rect x="395" y="120" width="100" height="70" fill="red"
+                style="mask:url('https://example.invalid/cover.png')"/>
+          <rect x="20" y="225" width="100" height="55" fill="red" stroke="red" stroke-width="12"
+                style="mask:url(cover.png) center / 120px 75px no-repeat fill-box no-clip"/>
+          <rect x="145" y="225" width="100" height="55" fill="red" stroke="red" stroke-width="12"
+                style="mask:url(cover.png) center / 120px 75px no-repeat fill-box"/>
+          <rect x="270" y="225" width="100" height="55" fill="red"
+                style="mask:url(cover.png) 0 0 / .0001px 20px space no-repeat"/>
+          <rect id="target" x="470" y="245" width="20" height="20" fill="blue"/>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Fixed XHTML mask</title>
+          <meta name="viewport" content="width=530,height=300"/>
+          <link rel="stylesheet" href="styles/deep/book.css"/>
+        </head><body style="margin:0">
+          <div class="content" style="position:absolute; left:100px; top:80px; width:100px;
+              height:80px; padding:10px; box-sizing:border-box; background-color:red"/>
+        </body></html>
+        """
+        typealias Sample = (x: Int, y: Int, green: Int)
+        let svgSamples: [Sample] = [(50, 44, 0), (91, 44, 0), (53, 62, 128), (90, 62, 255), (24, 54, 255),
+                                    (174, 44, 0), (217, 44, 255),
+                                    (280, 25, 0), (305, 25, 255), (320, 25, 0), (280, 35, 128), (280, 45, 255),
+                                    (405, 25, 0), (443, 25, 255), (466, 25, 0),
+                                    (29, 125, 0), (45, 125, 255), (62, 125, 0), (29, 133, 128),
+                                    (260, 130, 0), (250, 130, 128), (250, 150, 255),
+                                    (293, 143, 128), (293, 170, 191), (343, 143, 255),
+                                    (410, 135, 255), (16, 236, 0), (141, 236, 255), (300, 231, 0), (300, 251, 255)]
+        let htmlSamples: [Sample] = [(105, 104, 255), (120, 104, 0), (173, 104, 0), (120, 133, 128), (173, 133, 255)]
+        for (markup, isSVG, samples) in [(svg, true, svgSamples), (html, false, htmlSamples)] {
+            let file = try makeEPUB(in: root, name: "Positioned CSS image mask \(isSVG)", chapterMarkup: markup,
+                                    stylesheet: stylesheet, stylesheetPath: "styles/deep/book.css",
+                                    fixedLayout: true, svgChapter: isSVG, coverImage: image)
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            precondition(native, "Packaged bitmaps should be available in the native CSS mask path")
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 460, height: 260), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 530
+                func point(_ x: Int, _ y: Int) -> CGPoint {
+                    CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
+                }
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                for (x, y, expected) in samples {
+                    let point = point(x, y)
+                    let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                    let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(actual, [255, expected, expected]).allSatisfy { abs($0 - $1) <= 8 },
+                                 "CSS image mask at \(x),\(y) (SVG: \(isSVG), \(zoom)): \(actual), expected green \(expected)")
+                }
+                if isSVG {
+                    precondition(layout.graphicalLink(at: point(90, 62), onPage: 0)
+                                 == .book(.init(path: chapter.reference.path, fragment: "target")))
+                }
+            }
+        }
+        print("Fixed CSS bitmap masks preserved image alpha and luminance, tiling, geometry, SVG composition and link geometry")
     }
 
     private static func checkNativeEPUBSVGExternalMasks(in root: URL) async throws {

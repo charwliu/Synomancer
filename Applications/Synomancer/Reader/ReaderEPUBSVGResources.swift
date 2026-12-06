@@ -36,6 +36,11 @@ final class ReaderEPUBSVGResources {
         documents.countLimit = 32
     }
 
+    func maskImage(_ url: String, from source: String) -> (address: ReaderEPUBReference, isSVG: Bool)? {
+        guard let reference = publication.styleResource(url, from: source), reference.fragment == nil else { return nil }
+        return (reference, publication.isSVGImage(reference))
+    }
+
     func document(for reference: ReaderEPUBReference) throws -> Document? {
         try Task.checkCancellation()
         guard publication.isSVGImage(reference) else { return nil }

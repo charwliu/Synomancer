@@ -31,12 +31,20 @@ struct ReaderEPUBSVGMask {
     }
 
     struct Content {
+        enum Artwork {
+            case svg([ReaderEPUBFixedPage.Layer])
+            case image(ReaderEPUBMaskImage.Tiles, ReaderEPUBReference)
+        }
+
         let region: CGPath
         let mode: Mode
         let linearLuminance: Bool
-        let layers: [ReaderEPUBFixedPage.Layer]
+        let artwork: Artwork
 
-        var bounds: CGRect { layers.isEmpty ? .null : region.boundingBoxOfPath }
+        var bounds: CGRect {
+            if case .svg(let layers) = artwork, layers.isEmpty { return .null }
+            return region.boundingBoxOfPath
+        }
     }
 
     struct MaskLayer {
@@ -57,8 +65,9 @@ struct ReaderEPUBSVGMask {
         for (index, source) in sources.reversed().enumerated() {
             let content = source.content?.bounds ?? .null
             bounds = index == 0 ? content : source.composite.bounds(source: content, destination: bounds)
-            if let layers = source.content?.layers, !layers.isEmpty {
-                rasterPasses += 1
+            guard let artwork = source.content?.artwork, !content.isEmpty else { continue }
+            rasterPasses += 1
+            if case .svg(let layers) = artwork {
                 for nested in layers.lazy.flatMap(\.groupsStarting).compactMap(\.mask) {
                     depth = max(depth, nested.depth + 1)
                     rasterPasses += nested.rasterPasses
@@ -71,7 +80,8 @@ struct ReaderEPUBSVGMask {
     }
 
     func apply(in context: CGContext, within source: CGRect, pixelLimit: Int?,
-               draw: ([ReaderEPUBFixedPage.Layer], CGContext, CGFloat, Int) -> Void) -> Bool {
+               drawSVG: ([ReaderEPUBFixedPage.Layer], CGContext, CGFloat, Int) -> Void,
+               drawImage: (ReaderEPUBReference, CGRect, CGContext, CGFloat) -> Void) -> Bool {
         let rect = source.intersection(bounds).intersection(context.boundingBoxOfClipPath)
         guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite else { return false }
         let transform = context.userSpaceToDeviceSpaceTransform
@@ -109,7 +119,15 @@ struct ReaderEPUBSVGMask {
                 bitmap.addPath(content.region)
                 bitmap.clip()
             }
-            draw(content.layers, bitmap, max(CGFloat(width) / rect.width, CGFloat(height) / rect.height), limit)
+            let scale = max(CGFloat(width) / rect.width, CGFloat(height) / rect.height)
+            switch content.artwork {
+            case .svg(let layers):
+                drawSVG(layers, bitmap, scale, limit)
+            case .image(let tiles, let reference):
+                tiles.draw(in: bitmap, limit: limit) { tile, canvas, decodeSize in
+                    drawImage(reference, tile, canvas, decodeSize)
+                }
+            }
             bitmap.restoreGState()
             coverage.withUnsafeMutableBytes { output in
                 let pixels = output.bindMemory(to: UInt8.self)
@@ -161,13 +179,266 @@ struct ReaderEPUBSVGMask {
     }
 }
 
+/// The positioning and painting rectangles for a CSS mask image are in the target's local space.
+struct ReaderEPUBMaskImage {
+    enum Box: String {
+        case border = "border-box", padding = "padding-box", content = "content-box"
+        case fill = "fill-box", stroke = "stroke-box", view = "view-box", noClip = "no-clip"
+    }
+
+    enum Geometry {
+        case svg(fill: CGRect, stroke: CGRect, viewport: CGRect)
+        case html(border: CGRect, content: CGRect)
+
+        func rect(for box: Box) -> CGRect {
+            switch self {
+            case let .svg(fill, stroke, viewport):
+                switch box {
+                case .border, .stroke: return stroke
+                case .view: return viewport
+                default: return fill
+                }
+            case let .html(border, content):
+                // Native fixed XHTML currently lays out padding but has no CSS border decoration.
+                return box == .content || box == .fill ? content : border
+            }
+        }
+    }
+
+    enum Repeat: String {
+        case repeatImage = "repeat", noRepeat = "no-repeat", space, round
+
+        static func pair(_ value: String) -> (Self, Self)? {
+            let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
+            if parts == ["repeat-x"] { return (.repeatImage, .noRepeat) }
+            if parts == ["repeat-y"] { return (.noRepeat, .repeatImage) }
+            guard (1...2).contains(parts.count), let first = Self(rawValue: parts[0]),
+                  let last = Self(rawValue: parts[parts.count - 1]) else { return nil }
+            return (first, last)
+        }
+    }
+
+    struct Position {
+        struct Anchor {
+            let edge: CGFloat
+            var length: String?
+            var fromEnd = false
+
+            func offset(freeSpace: CGFloat, em: CGFloat) -> CGFloat {
+                let extra = ReaderEPUBFixedPage.length(length, relative: freeSpace, em: em) ?? 0
+                return freeSpace * edge + (fromEnd ? -extra : extra)
+            }
+        }
+        let x: Anchor
+        let y: Anchor
+
+        static func parse(_ value: String) -> Position? {
+            let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
+            let center = Anchor(edge: 0.5)
+            func horizontal(_ token: String) -> Anchor? {
+                switch token {
+                case "left": return Anchor(edge: 0)
+                case "right": return Anchor(edge: 1)
+                case "center": return center
+                default: return nil
+                }
+            }
+            func vertical(_ token: String) -> Anchor? {
+                switch token {
+                case "top": return Anchor(edge: 0)
+                case "bottom": return Anchor(edge: 1)
+                case "center": return center
+                default: return nil
+                }
+            }
+            func length(_ token: String) -> Anchor? {
+                ReaderEPUBMaskImage.isLength(token) ? Anchor(edge: 0, length: token) : nil
+            }
+            if parts.count == 1 {
+                if let x = horizontal(parts[0]) ?? length(parts[0]) { return Position(x: x, y: center) }
+                if let y = vertical(parts[0]) { return Position(x: center, y: y) }
+            }
+            if parts.count == 2 {
+                if let x = horizontal(parts[0]) ?? length(parts[0]),
+                   let y = vertical(parts[1]) ?? length(parts[1]) { return Position(x: x, y: y) }
+                if let y = vertical(parts[0]), let x = horizontal(parts[1]) { return Position(x: x, y: y) }
+            }
+            guard (3...4).contains(parts.count) else { return nil }
+            var x: Anchor?
+            var y: Anchor?
+            var centers = 0
+            var index = 0
+            while index < parts.count {
+                let token = parts[index]
+                index += 1
+                if token == "center" {
+                    centers += 1
+                } else {
+                    guard var anchor = horizontal(token) ?? vertical(token) else { return nil }
+                    if index < parts.count, ReaderEPUBMaskImage.isLength(parts[index]) {
+                        anchor.length = parts[index]
+                        anchor.fromEnd = anchor.edge == 1
+                        index += 1
+                    }
+                    if horizontal(token) != nil {
+                        guard x == nil else { return nil }
+                        x = anchor
+                    } else {
+                        guard y == nil else { return nil }
+                        y = anchor
+                    }
+                }
+            }
+            guard (x == nil ? 1 : 0) + (y == nil ? 1 : 0) == centers else { return nil }
+            return Position(x: x ?? center, y: y ?? center)
+        }
+    }
+
+    enum Size {
+        case cover, contain, dimensions(String?, String?)
+
+        static func parse(_ value: String) -> Size? {
+            if value == "cover" { return .cover }
+            if value == "contain" { return .contain }
+            let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard (1...2).contains(parts.count),
+                  parts.allSatisfy({ $0 == "auto" || ReaderEPUBMaskImage.isLength($0, negative: false) }) else { return nil }
+            let width = parts.first.flatMap { $0 == "auto" ? nil : $0 }
+            let height = parts.dropFirst().first.flatMap { $0 == "auto" ? nil : $0 }
+            return .dimensions(width, height)
+        }
+
+        func resolve(natural: CGSize, in box: CGRect, em: CGFloat, repeatX: Repeat, repeatY: Repeat) -> CGSize {
+            let size: CGSize
+            var autoWidth = false
+            var autoHeight = false
+            switch self {
+            case .cover, .contain:
+                let ratios = [box.width / natural.width, box.height / natural.height]
+                let scale = if case .cover = self { ratios.max()! } else { ratios.min()! }
+                size = CGSize(width: natural.width * scale, height: natural.height * scale)
+            case let .dimensions(x, y):
+                let width = ReaderEPUBFixedPage.length(x, relative: box.width, em: em)
+                let height = ReaderEPUBFixedPage.length(y, relative: box.height, em: em)
+                autoWidth = x == nil
+                autoHeight = y == nil
+                size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
+                              height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
+            }
+            guard size.width > 0, size.height > 0 else { return .zero }
+            var width = size.width
+            var height = size.height
+            if repeatX == .round { width = box.width / max(1, (box.width / width).rounded()) }
+            if repeatY == .round { height = box.height / max(1, (box.height / height).rounded()) }
+            if repeatX == .round, repeatY != .round, autoHeight { height *= width / size.width }
+            if repeatY == .round, repeatX != .round, autoWidth { width *= height / size.height }
+            return CGSize(width: width, height: height)
+        }
+    }
+
+    static func isLength(_ value: String, negative: Bool = true) -> Bool {
+        guard value.hasSuffix("%") || ["px", "pt", "em"].contains(where: value.hasSuffix) || Double(value) == 0,
+              let length = ReaderEPUBFixedPage.length(value, relative: 100) else { return false }
+        return negative || length >= 0
+    }
+
+    let origin: Box
+    let clip: Box
+    let position: Position
+    let size: Size
+    let horizontal: Repeat
+    let vertical: Repeat
+
+    /// A repeating image is rasterized once in local coordinates, then tiled by Core Graphics.
+    struct Tiles {
+        let first: CGRect
+        let tileSize: CGSize
+        let region: CGPath
+        let transform: CGAffineTransform
+
+        func draw(in context: CGContext, limit: Int, paint: (CGRect, CGContext, CGFloat) -> Void) {
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.concatenate(transform)
+            let device = context.userSpaceToDeviceSpaceTransform
+            let scaleX = hypot(device.a, device.b)
+            let scaleY = hypot(device.c, device.d)
+            let decodeSize = max(first.width * scaleX, first.height * scaleY)
+            guard scaleX.isFinite, scaleY.isFinite, decodeSize.isFinite else { return }
+            if tileSize == .zero {
+                paint(first, context, decodeSize)
+                return
+            }
+            // A period below one sample needs a raster representation at the device's sampling rate.
+            let period = CGSize(width: max(tileSize.width, 1 / scaleX), height: max(tileSize.height, 1 / scaleY))
+            guard period.width.isFinite, period.height.isFinite else { return }
+            let targetWidth = max(1, period.width * scaleX)
+            let targetHeight = max(1, period.height * scaleY)
+            guard targetWidth.isFinite, targetHeight.isFinite else { return }
+            let factor = min(1, 4096 / targetWidth, 4096 / targetHeight,
+                             sqrt(CGFloat(limit) / targetWidth / targetHeight))
+            let width = max(1, Int((targetWidth * factor).rounded(.down)))
+            let height = max(1, Int((targetHeight * factor).rounded(.down)))
+            guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
+                  let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: sRGB,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+            bitmap.translateBy(x: 0, y: CGFloat(height))
+            bitmap.scaleBy(x: CGFloat(width) / period.width, y: -CGFloat(height) / period.height)
+            let sampledImage = CGSize(width: (first.width / tileSize.width) * period.width,
+                                      height: (first.height / tileSize.height) * period.height)
+            paint(CGRect(origin: .zero, size: sampledImage), bitmap, max(1, decodeSize * factor))
+            guard let image = bitmap.makeImage() else { return }
+            context.translateBy(x: first.minX, y: first.minY + period.height)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(image, in: CGRect(origin: .zero, size: period), byTiling: true)
+        }
+    }
+
+    func tiles(natural: CGSize, geometry: Geometry, transform: CGAffineTransform, visible: CGRect, em: CGFloat) -> Tiles? {
+        let positioning = geometry.rect(for: origin)
+        let determinant = transform.a * transform.d - transform.b * transform.c
+        guard !positioning.isEmpty, natural.width > 0, natural.height > 0,
+              determinant.isFinite, determinant != 0 else { return nil }
+        let local = visible.applying(transform.inverted())
+        var painting = clip == .noClip ? local : geometry.rect(for: clip).intersection(local)
+        let tile = size.resolve(natural: natural, in: positioning, em: em, repeatX: horizontal, repeatY: vertical)
+        guard tile.width > 0, tile.height > 0, tile.width.isFinite, tile.height.isFinite else { return nil }
+
+        func axis(_ repeatMode: Repeat, _ anchor: Position.Anchor, start: CGFloat, extent: CGFloat, tile: CGFloat)
+            -> (first: CGFloat, step: CGFloat?) {
+            if repeatMode == .space {
+                let count = (extent / tile).rounded(.down)
+                if count >= 2 { return (start, max(tile, (extent - tile) / (count - 1))) }
+            }
+            let aligned = start + anchor.offset(freeSpace: extent - tile, em: em)
+            return (aligned, repeatMode == .repeatImage || repeatMode == .round ? tile : nil)
+        }
+        let x = axis(horizontal, position.x, start: positioning.minX, extent: positioning.width, tile: tile.width)
+        let y = axis(vertical, position.y, start: positioning.minY, extent: positioning.height, tile: tile.height)
+        guard x.first.isFinite, y.first.isFinite else { return nil }
+        let first = CGRect(origin: CGPoint(x: x.first, y: y.first), size: tile)
+        if x.step == nil {
+            painting = painting.intersection(CGRect(x: first.minX, y: painting.minY, width: tile.width, height: painting.height))
+        }
+        if y.step == nil {
+            painting = painting.intersection(CGRect(x: painting.minX, y: first.minY, width: painting.width, height: tile.height))
+        }
+        guard !painting.isEmpty else { return nil }
+        let repeating = x.step != nil || y.step != nil
+        let tileSize = repeating ? CGSize(width: x.step ?? tile.width, height: y.step ?? tile.height) : .zero
+        return Tiles(first: first, tileSize: tileSize,
+                     region: ReaderEPUBSVGClips.map(CGPath(rect: painting, transform: nil), through: transform), transform: transform)
+    }
+}
+
 /// Resolves SVG masks without treating their definitions as book text or page artwork.
 final class ReaderEPUBSVGMasks {
     typealias Element = ReaderEPUBChapter.Element
     typealias Mode = ReaderEPUBSVGMask.Mode
     typealias Scope = ReaderEPUBSVGResources.Scope
 
-    struct Plan {
+    struct DefinitionPlan {
         let reference: ReaderEPUBReference
         let scope: Scope
         let element: Element
@@ -178,10 +449,16 @@ final class ReaderEPUBSVGMasks {
         let linearLuminance: Bool
     }
 
+    enum Plan {
+        case svg(DefinitionPlan)
+        case image(ReaderEPUBReference, Mode, ReaderEPUBMaskImage)
+    }
+
     private struct LayerReference {
         let address: String?
         let mode: Mode?
         let composite: ReaderEPUBSVGMask.Composite
+        let image: ReaderEPUBMaskImage
     }
 
     private enum Source {
@@ -214,7 +491,9 @@ final class ReaderEPUBSVGMasks {
     func needsObjectBounds(_ properties: [String: String]) -> Bool {
         guard case .layers(let layers) = Self.source(properties) else { return false }
         return layers.contains {
-            guard let address = $0.address, let definition = definition(address, in: page) else { return false }
+            guard let address = $0.address else { return false }
+            if !address.contains("#") { return true }
+            guard let definition = definition(address, in: page) else { return false }
             return usesObjectBounds(definition.element) || Self.usesObjectContent(definition.element)
         }
     }
@@ -238,9 +517,14 @@ final class ReaderEPUBSVGMasks {
         case .unsupported: return []
         case .layers(let layers):
             return layers.map { layer in
-                let plan = layer.address.flatMap {
-                    self.plan(for: $0, mode: layer.mode, objectBounds: objectBounds, viewport: viewport,
-                              transform: transform, visited: visited)
+                let plan = layer.address.flatMap { address -> Plan? in
+                    if !address.contains("#") {
+                        guard let reference = resources?.maskImage(address, from: page.chapter.reference.path),
+                              !reference.isSVG else { return nil }
+                        return .image(reference.address, layer.mode ?? .alpha, layer.image)
+                    }
+                    return self.plan(for: address, mode: layer.mode, objectBounds: objectBounds, viewport: viewport,
+                                     transform: transform, visited: visited).map(Plan.svg)
                 }
                 return (plan, layer.composite)
             }
@@ -248,7 +532,7 @@ final class ReaderEPUBSVGMasks {
     }
 
     private func plan(for address: String, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
-                      transform: CGAffineTransform, visited: Set<ReaderEPUBReference>) -> Plan? {
+                      transform: CGAffineTransform, visited: Set<ReaderEPUBReference>) -> DefinitionPlan? {
         guard let (reference, scope, element) = definition(address, in: page),
               visited.count < Self.maximumDepth, !visited.contains(reference) else { return nil }
         let objectRegion = usesObjectBounds(element)
@@ -270,8 +554,10 @@ final class ReaderEPUBSVGMasks {
         let region = ReaderEPUBSVGClips.map(CGPath(rect: rect, transform: nil), through: regionTransform)
         let mode = mode ?? style["mask-type"].flatMap(Mode.init(rawValue:)) ?? .luminance
         let linear = inheritedColorInterpolation(at: element.path, in: scope) == "linearrgb"
-        return Plan(reference: reference, scope: scope, element: element, region: region, transform: objectContent ? fractionToPage : transform,
-                    viewport: objectContent ? CGSize(width: 1, height: 1) : viewport, mode: mode, linearLuminance: linear)
+        return DefinitionPlan(reference: reference, scope: scope, element: element, region: region,
+                              transform: objectContent ? fractionToPage : transform,
+                              viewport: objectContent ? CGSize(width: 1, height: 1) : viewport,
+                              mode: mode, linearLuminance: linear)
     }
 
     private func supports(_ properties: [String: String], in origin: Scope, viewport: CGSize, visited: Set<ReaderEPUBReference>) -> Bool {
@@ -281,6 +567,9 @@ final class ReaderEPUBSVGMasks {
         case .layers(let layers):
             return layers.allSatisfy {
                 guard let address = $0.address else { return true }
+                if !address.contains("#") {
+                    return resources?.maskImage(address, from: origin.chapter.reference.path)?.isSVG != true
+                }
                 return supports(address, in: origin, viewport: viewport, visited: visited)
             }
         }
@@ -348,15 +637,18 @@ final class ReaderEPUBSVGMasks {
     }
 
     static func shorthand(_ value: String) -> [String: String]? {
-        var images: [String] = []
-        var modes: [String] = []
-        var operations: [String] = []
+        var output: [String: [String]] = [:]
         for component in ReaderEPUBCSS.components(value[...], separatedBy: ",") {
             var remaining = component.drop(while: \.isWhitespace)
             guard !remaining.isEmpty else { return nil }
             var image: String?
             var mode: String?
             var operation: String?
+            var position: [String] = []
+            var size: [String] = []
+            var repetition: [String] = []
+            var boxes: [ReaderEPUBMaskImage.Box] = []
+            var sawSizeSeparator = false
             while !remaining.isEmpty {
                 if let address = ReaderEPUBCSS.address(in: remaining) {
                     guard image == nil else { return nil }
@@ -364,7 +656,13 @@ final class ReaderEPUBSVGMasks {
                     remaining = address.rest.drop(while: \.isWhitespace)
                     continue
                 }
-                let token = remaining.prefix(while: { !$0.isWhitespace })
+                if remaining.first == "/" {
+                    guard !sawSizeSeparator, !position.isEmpty else { return nil }
+                    sawSizeSeparator = true
+                    remaining = remaining.dropFirst().drop(while: \.isWhitespace)
+                    continue
+                }
+                let token = remaining.prefix(while: { !$0.isWhitespace && $0 != "/" })
                 let keyword = token.lowercased()
                 switch keyword {
                 case "none" where image == nil: image = keyword
@@ -374,16 +672,37 @@ final class ReaderEPUBSVGMasks {
                 case "add", "subtract", "intersect", "exclude":
                     guard operation == nil else { return nil }
                     operation = keyword
-                default: return nil
+                case "repeat", "no-repeat", "repeat-x", "repeat-y", "space", "round":
+                    repetition.append(keyword)
+                default:
+                    if let box = ReaderEPUBMaskImage.Box(rawValue: keyword) {
+                        boxes.append(box)
+                    } else if sawSizeSeparator {
+                        size.append(keyword)
+                    } else {
+                        position.append(keyword)
+                    }
                 }
                 remaining = remaining.dropFirst(token.count).drop(while: \.isWhitespace)
             }
-            images.append(image ?? "none")
-            modes.append(mode ?? "match-source")
-            operations.append(operation ?? "add")
+            let positionValue = position.isEmpty ? "0% 0%" : position.joined(separator: " ")
+            let sizeValue = size.isEmpty ? "auto" : size.joined(separator: " ")
+            let repeatValue = repetition.isEmpty ? "repeat" : repetition.joined(separator: " ")
+            guard !sawSizeSeparator || !size.isEmpty,
+                  ReaderEPUBMaskImage.Position.parse(positionValue) != nil,
+                  ReaderEPUBMaskImage.Size.parse(sizeValue) != nil,
+                  ReaderEPUBMaskImage.Repeat.pair(repeatValue) != nil,
+                  boxes.count <= 2, boxes.filter({ $0 == .noClip }).count <= 1 else { return nil }
+            let origin = boxes.first(where: { $0 != .noClip }) ?? .border
+            let clip = boxes.contains(.noClip) ? ReaderEPUBMaskImage.Box.noClip : (boxes.last ?? .border)
+            for (key, value) in ["mask-image": image ?? "none", "mask-mode": mode ?? "match-source",
+                                 "mask-composite": operation ?? "add", "mask-position": positionValue,
+                                 "mask-size": sizeValue, "mask-repeat": repeatValue,
+                                 "mask-origin": origin.rawValue, "mask-clip": clip.rawValue] {
+                output[key, default: []].append(value)
+            }
         }
-        return ["mask-image": images.joined(separator: ","), "mask-mode": modes.joined(separator: ","),
-                "mask-composite": operations.joined(separator: ",")]
+        return output.mapValues { $0.joined(separator: ",") }
     }
 
     private static func source(_ properties: [String: String]) -> Source {
@@ -400,20 +719,38 @@ final class ReaderEPUBSVGMasks {
         let modes = keywords("mask-mode", default: "match-source")
         let operationNames = keywords("mask-composite", default: "add")
         let operations = operationNames.compactMap(ReaderEPUBSVGMask.Composite.init(rawValue:))
+        let positions = keywords("mask-position", default: "0% 0%")
+        let sizes = keywords("mask-size", default: "auto")
+        let repetitions = keywords("mask-repeat", default: "repeat")
+        let origins = keywords("mask-origin", default: "border-box")
+        let clips = keywords("mask-clip", default: "border-box")
+        let parsedPositions = positions.compactMap(ReaderEPUBMaskImage.Position.parse)
+        let parsedSizes = sizes.compactMap(ReaderEPUBMaskImage.Size.parse)
+        let parsedRepetitions = repetitions.compactMap(ReaderEPUBMaskImage.Repeat.pair)
+        let parsedOrigins = origins.compactMap(ReaderEPUBMaskImage.Box.init(rawValue:))
+        let parsedClips = clips.compactMap(ReaderEPUBMaskImage.Box.init(rawValue:))
         guard modes.allSatisfy({ $0 == "match-source" || Mode(rawValue: $0) != nil }),
-              operations.count == operationNames.count else { return .unsupported }
+              operations.count == operationNames.count,
+              parsedPositions.count == positions.count, parsedSizes.count == sizes.count,
+              parsedRepetitions.count == repetitions.count, parsedOrigins.count == origins.count,
+              !parsedOrigins.contains(.noClip), parsedClips.count == clips.count else { return .unsupported }
+        func value<T>(at index: Int, in list: [T]) -> T { list[index % list.count] }
         var layers: [LayerReference] = []
         for (index, image) in imageList.enumerated() {
             let url: String?
             if image.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "none" {
                 url = nil
             } else {
-                guard let address = ReaderEPUBCSS.address(in: image), address.url.contains("#"),
+                guard let address = ReaderEPUBCSS.address(in: image),
                       address.rest.allSatisfy(\.isWhitespace) else { return .unsupported }
                 url = address.url
             }
-            layers.append(LayerReference(address: url, mode: Mode(rawValue: modes[index % modes.count]),
-                                         composite: operations[index % operations.count]))
+            let (horizontal, vertical) = value(at: index, in: parsedRepetitions)
+            let image = ReaderEPUBMaskImage(origin: value(at: index, in: parsedOrigins), clip: value(at: index, in: parsedClips),
+                                           position: value(at: index, in: parsedPositions), size: value(at: index, in: parsedSizes),
+                                           horizontal: horizontal, vertical: vertical)
+            layers.append(LayerReference(address: url, mode: Mode(rawValue: value(at: index, in: modes)),
+                                         composite: value(at: index, in: operations), image: image))
         }
         return .layers(layers)
     }

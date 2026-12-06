@@ -274,7 +274,9 @@ Mac 阅读窗口与 iPad 模拟器从书库打开文字裁剪样书，核对了�
 
 固定页支持引用同一文档或 EPUB 书包内独立 SVG 的 `mask`。蒙版范围和内容可分别使用目标图形的包围盒或引用处的 SVG 坐标。CSS 相对路径基于声明所在的样式表。独立 SVG 以静态方式解析，内部渐变、裁剪、图形引用与嵌套蒙版在同一文件中解析，引用失效的蒙版按全透明覆盖率合成。Core Graphics 复用原生图形、渐变、图片、排版后的文字和嵌套组合绘制蒙版，再按透明度或亮度计算覆盖率。亮度支持 sRGB 与线性 RGB，`mask-mode` 可覆盖源蒙版的 `mask-type`。覆盖率在目标组已合成后应用，绘制时按可见范围及设备像素生成蒙版。蒙版文字按定义文件的内嵌样式排版，支持逐字旋转与 `textPath`，并保存在独立绘制文本中。正文阅读顺序、搜索和选区使用书页原文。图形书签和链接保留原有几何，裁剪路径继续限制点击。[SVG 蒙版规则](https://www.w3.org/TR/css-masking-1/#svg-masks) · [蒙版覆盖率计算](https://www.w3.org/TR/css-masking-1/#mask-processing)
 
-CSS 可通过 `mask` 或 `mask-image` 为一个固定页图形指定多个书内 SVG 蒙版。各层先按 `mask-mode` 转成覆盖率，再从最底层向上合成，支持 `add`、`subtract`、`intersect` 和 `exclude`。整组覆盖率一次性用于正文。列表中的 `none` 和失效引用视为透明层，单独的 `none` 关闭蒙版。逐层解析 CSS 相对地址，并限制引用展开量、离屏分辨率和像素处理量。CSS 位图蒙版、渐变图像蒙版及其定位仍待覆盖。 [CSS 蒙版图层合成规则](https://www.w3.org/TR/css-masking-1/#the-mask-composite)
+CSS 可通过 `mask` 或 `mask-image` 为固定页图形或独立排版的 XHTML 元素指定多个书内蒙版，SVG `mask` 引用和位图可在同一个列表里使用。各层先按 `mask-mode` 转成覆盖率，再从最底层向上合成，支持 `add`、`subtract`、`intersect` 和 `exclude`。整组覆盖率一次性用于正文。列表中的 `none` 和失效引用视为透明层，单独的 `none` 关闭蒙版。逐层解析 CSS 相对地址，并限制引用展开量、离屏分辨率和像素处理量。 [CSS 蒙版图层合成规则](https://www.w3.org/TR/css-masking-1/#the-mask-composite)
+
+位图默认用透明度作为覆盖率，可指定亮度模式。位图支持 `mask-position`、`mask-size`、`mask-repeat`、`mask-origin` 和 `mask-clip`。SVG 的定位和裁切以填充、描边边界或 SVG 视口为基准，再随图形一起变换。固定 XHTML 使用实际排出的盒子和内边距。铺排支持单轴及双轴重复、等距间隔和整张平铺缩放。渐变图像及直接把独立 SVG 图片用作 CSS 蒙版仍待覆盖。 [CSS 蒙版图像及定位规则](https://www.w3.org/TR/css-masking-1/#positioned-masks)
 
 跨文件蒙版回归核对适页和原尺寸的透明度、线性亮度、嵌套裁剪、字形镂空、链接与书签位置，并验证同名定义、无效及循环引用和静态资源的文件范围。Mac 绘图回归与双端 Release 构建通过。iPad 模拟器从书库打开样书并核对截图，点击蒙版覆盖的图形到达第 2 页。
 

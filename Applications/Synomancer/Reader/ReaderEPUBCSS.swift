@@ -118,6 +118,7 @@ struct ReaderEPUBCSS {
         "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
+        "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "dx", "dy", "rotate"]
 
     private let chapter: ReaderEPUBChapter
@@ -267,6 +268,7 @@ struct ReaderEPUBCSS {
                 let fragment = reference.fragment.map { "#" + Self.encodeURLComponent($0) } ?? ""
                 return "url(\"\(path)\(fragment)\")\(address.rest)"
             } else {
+                if publication?.styleResource(address.url, from: path) != nil { return String(value) }
                 // Keep a resource that could not be resolved against the stylesheet invalid in the reading document.
                 let fragment = address.url.contains("#") ? "#resource" : ""
                 return "url(\"about:invalid\(fragment)\")\(address.rest)"
@@ -372,7 +374,8 @@ struct ReaderEPUBCSS {
             let values: [String: String]
             if property == "mask" {
                 values = ReaderEPUBSVGMasks.shorthand(value)
-                    ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add"]
+                    ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add", "mask-position": "0% 0%",
+                        "mask-size": "auto", "mask-repeat": "repeat", "mask-origin": "border-box", "mask-clip": "border-box"]
             } else {
                 values = [property: value]
             }
