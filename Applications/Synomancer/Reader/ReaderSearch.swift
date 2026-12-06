@@ -8,9 +8,13 @@ struct ReaderSearchDocument: Sendable {
     let format: ReaderFormat
     var generation = 0
     var textVersion: Int?
+    var languagePreferences: [String] = []
 
     // Advance the affected formats when passage boundaries or normalization change.
-    var key: String { "\(textVersion ?? (format == .pdf ? 1 : 2)):\(keySuffix)" }
+    var key: String {
+        let languages = languagePreferences.isEmpty ? "" : "@\(languagePreferences.joined(separator: ","))"
+        return "\(textVersion ?? (format == .pdf ? 1 : 2))\(languages):\(keySuffix)"
+    }
     var matchingVersions: String { "*:\(keySuffix)" }
 
     private var keySuffix: String {

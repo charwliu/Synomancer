@@ -794,7 +794,7 @@ struct ReaderEPUBFixedPage {
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
                          maskContent: (root: ReaderEPUBChapter.Element, viewport: CGSize)? = nil) -> Bool {
         guard let size = maskContent?.viewport ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
-        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata",
+        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata",
                                                "text", "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
             .union(ReaderEPUBSVGGradients.elementNames)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }

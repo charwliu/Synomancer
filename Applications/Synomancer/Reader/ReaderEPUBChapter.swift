@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 5
+    static let searchTextVersion = 6
 
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
@@ -326,6 +326,8 @@ extension ReaderEPUBPackage {
 }
 
 struct ReaderEPUBChapterBuilder {
+    static let preferredSVGLanguages = Locale.preferredLanguages.map(normalizedLanguage)
+
     struct Context {
         var language: String?
         var direction: String?
@@ -339,6 +341,7 @@ struct ReaderEPUBChapterBuilder {
     let reference: ReaderEPUBReference
     private let resolveReference: (String) -> ReaderEPUBReference?
     private let usesMobipocketAttributes: Bool
+    private let svgLanguages: [String]
     private var text = ReaderEPUBTextBuilder()
     private var svgDefinitionText = ReaderEPUBTextBuilder()
     private var elements: [ReaderEPUBChapter.Element] = []
@@ -348,9 +351,11 @@ struct ReaderEPUBChapterBuilder {
     private var hasViewport = false
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
+         preferredSVGLanguages: [String] = ReaderEPUBChapterBuilder.preferredSVGLanguages,
          resolveReference: ((String) -> ReaderEPUBReference?)? = nil) {
         self.reference = reference
         self.usesMobipocketAttributes = usesMobipocketAttributes
+        self.svgLanguages = preferredSVGLanguages.map(Self.normalizedLanguage)
         self.resolveReference = resolveReference ?? { ReaderEPUBReference(href: $0, from: reference.path) }
     }
 
@@ -379,6 +384,39 @@ struct ReaderEPUBChapterBuilder {
         "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
     ]
 
+    private static let nonGraphicSVGChildren: Set<String> = ["defs", "desc", "metadata", "script", "style", "title"]
+    private static let svgExtensions: Set<String> = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"]
+
+    private static func normalizedLanguage(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-").lowercased()
+    }
+
+    private func matchesSVGConditions(_ node: ReaderEPUBMarkup.Node, supportsEmbeddedMarkup: Bool) -> Bool {
+        if let required = node.attributes["requiredExtensions"] ?? node.attributes["requiredextensions"] {
+            let extensions = required.split(whereSeparator: \.isWhitespace)
+            guard supportsEmbeddedMarkup, !extensions.isEmpty,
+                  extensions.allSatisfy({ Self.svgExtensions.contains(String($0)) }) else { return false }
+        }
+        if let required = node.attributes["systemLanguage"] ?? node.attributes["systemlanguage"] {
+            return required.split(separator: ",").contains { entry in
+                let tag = Self.normalizedLanguage(String(entry))
+                return !tag.isEmpty && svgLanguages.contains { $0 == tag || $0.hasPrefix(tag + "-") }
+            }
+        }
+        return true
+    }
+
+    private mutating func readBypassedSVGStyles(_ node: ReaderEPUBMarkup.Node) throws {
+        try Task.checkCancellation()
+        let name = node.name.lowercased()
+        guard !Self.ignored.contains(name) else { return }
+        if name == "style" || name == "link" {
+            readHeadContent(node)
+        } else {
+            for child in node.children { try readBypassedSVGStyles(child) }
+        }
+    }
+
     private mutating func visit(_ node: ReaderEPUBMarkup.Node, path: [Int], inherited: Context,
                                 surroundingText: (before: ReaderEPUBPoint, after: ReaderEPUBPoint)? = nil) throws {
         try Task.checkCancellation()
@@ -396,6 +434,20 @@ struct ReaderEPUBChapterBuilder {
         let isSVG = node.namespace == ReaderEPUBMarkup.svgNamespace || (node.namespace == nil && (name == "svg" || inherited.inSVG))
         let embedsMarkup = name == "foreignobject"
         if embedsMarkup, !isSVG || !inherited.fixedMarkup || inherited.inSVGDefinitions { return }
+        let evaluatesSVGConditions = isSVG && inherited.fixedMarkup
+        let supportsEmbeddedMarkup = !inherited.inSVGDefinitions
+        let includeSVGContent = !evaluatesSVGConditions || matchesSVGConditions(node, supportsEmbeddedMarkup: supportsEmbeddedMarkup)
+        if !includeSVGContent {
+            try readBypassedSVGStyles(node)
+            // Keep an empty SVG page's root for dimensions and viewport resolution.
+            if !path.isEmpty { return }
+        }
+        let switchesArtwork = evaluatesSVGConditions && name == "switch"
+        let selectedBranch = switchesArtwork && includeSVGContent ? node.children.first { child in
+            (child.namespace == nil || child.namespace == ReaderEPUBMarkup.svgNamespace)
+                && !Self.nonGraphicSVGChildren.contains(child.name.lowercased())
+                && matchesSVGConditions(child, supportsEmbeddedMarkup: supportsEmbeddedMarkup)
+        } : nil
         let svgText = isSVG && name == "text"
         if inherited.inSVGText, ["title", "desc", "metadata"].contains(name) { return }
         var context = inherited
@@ -437,6 +489,7 @@ struct ReaderEPUBChapterBuilder {
                               attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
                               image: image(for: node), auxiliaryText: auxiliaryText, range: start..<start))
+        guard includeSVGContent else { return }
         if math || formulaImage {
             let formula = try readFormula(node, path: path, display: block, surroundingText: surroundingText)
             formulas.append(formula)
@@ -452,20 +505,26 @@ struct ReaderEPUBChapterBuilder {
                 switch item {
                 case .element(let child):
                     childIndex += 1
-                    let step = childIndex * 2
-                    let before = ReaderEPUBPoint(path: path + [step - 1], offset: previousChunkLength)
-                    let after = ReaderEPUBPoint(path: path + [step + 1], offset: 0)
-                    try visit(child, path: path + [step], inherited: context, surroundingText: (before, after))
+                    if switchesArtwork, child !== selectedBranch, child.name.lowercased() != "defs" {
+                        try readBypassedSVGStyles(child)
+                    } else {
+                        let step = childIndex * 2
+                        let before = ReaderEPUBPoint(path: path + [step - 1], offset: previousChunkLength)
+                        let after = ReaderEPUBPoint(path: path + [step + 1], offset: 0)
+                        try visit(child, path: path + [step], inherited: context, surroundingText: (before, after))
+                    }
                     previousChunkLength = 0
                 case .text(let value):
                     // CFI counts only element siblings. Character data lies between two even steps.
+                    previousChunkLength += value.utf16.count
+                    // A switch's direct character data is outside its selected artwork.
+                    guard !switchesArtwork else { continue }
                     if !context.inSVGDefinitions {
                         try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
                     } else if context.inSVGText {
                         try svgDefinitionText.append(value, at: path + [childIndex * 2 + 1],
                                                      preservingWhitespace: context.preservingWhitespace)
                     }
-                    previousChunkLength += value.utf16.count
                 }
             }
         }

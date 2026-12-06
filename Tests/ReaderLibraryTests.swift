@@ -6573,6 +6573,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedTableBorders(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
+        try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -10582,6 +10583,125 @@ struct ReaderLibraryTests {
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.layout?.selectionRects(for: element("first").range, onPage: 0).isEmpty == false)
         print("Native fixed table collapse, shared-edge conflicts, spanning gaps, separate spacing, RTL and source links passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGConditionalArtwork(in root: URL) async throws {
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml" width="540" height="360">
+          <switch transform="translate(20 20)">
+            <g requiredExtensions="urn:missing:paint">
+              <style>.preferred { fill: #137033; }</style>
+              <path d="This unsupported branch must never be validated"/>
+              <text x="10" y="85">Unavailable artwork</text>
+            </g>
+            <title>Painting alternatives</title>
+            <g systemLanguage="zh-Hant, EN" id="english">
+              <a href="chapter-2.xhtml#destination"><rect id="swatch" class="preferred" width="110" height="45"/></a>
+              <text x="0" y="79">English inscription</text>
+            </g>
+            <g systemLanguage="fr" id="french">
+              <rect width="110" height="45" fill="#de5010"/>
+              <text x="0" y="79">Inscription française</text>
+            </g>
+            <g id="alternative">
+              <rect width="110" height="45" fill="#104ecc"/>
+              <text x="0" y="79">Common inscription</text>
+            </g>
+          </switch>
+          <switch transform="translate(165 20)">
+            <foreignObject requiredExtensions="http://www.w3.org/1999/xhtml http://www.w3.org/1998/Math/MathML"
+                           width="140" height="58">
+              <h:div style="width:140px;height:45px;background:#e29016">Native alternative</h:div>
+            </foreignObject>
+            <rect width="140" height="58" fill="#bb00bb"/>
+          </switch>
+          <switch transform="translate(340 20)">
+            <rect display="none" width="120" height="45" fill="red"/>
+            <rect width="120" height="45" fill="blue"/>
+          </switch>
+          <g systemLanguage="x-reader-unsupported"><path d="Another bypassed unsupported graphic"/></g>
+          <switch><rect requiredExtensions="" x="450" y="120" width="70" height="40" fill="red"/></switch>
+          <image href="art/conditional.svg" x="20" y="175" width="120" height="70"/>
+          <text id="following" x="20" y="285">Unchanged source position</text>
+        </svg>
+        """
+        let image = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="70">
+          <switch>
+            <path requiredExtensions="urn:missing:image" d="Unsupported"/>
+            <rect width="120" height="70" fill="#682398"/>
+          </switch>
+        </svg>
+        """
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/></head>
+          <body><p id="destination">Destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG conditional artwork", chapterMarkup: markup,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/conditional.svg": image])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let reference = ReaderEPUBReference(path: "chapter.svg")
+        let source = try ReaderEPUBMarkup.read(publication.data(for: reference)!)
+        let library = ReaderLibrary(root: root.appending(path: "Conditional search"))
+        var followingSelector: String?
+        for (language, active, text, expected) in [
+            ("en-GB", "english", "English inscription", [19, 112, 51]),
+            ("fr-CA", "french", "Inscription française", [222, 80, 16]),
+            ("de-DE", "alternative", "Common inscription", [16, 78, 204])
+        ] {
+            var builder = ReaderEPUBChapterBuilder(reference: reference, preferredSVGLanguages: [language])
+            try builder.read(source, publicationLanguage: publication.language, fixedMarkup: true)
+            let chapter = builder.finish(spineIndex: 0, packageSteps: publication.spine[0].cfiSteps, imagePage: nil, fixedMarkup: true)
+            let passages = chapter.searchPassages()
+            precondition(passages.first == text && passages.contains("Native alternative"))
+            precondition(!passages.contains("Unavailable artwork") && !passages.contains("Painting alternatives"))
+            for other in ["english", "french", "alternative"] where other != active {
+                precondition(chapter.element(withFragment: other) == nil)
+            }
+            let unchanged = chapter.element(withFragment: "following")!.range
+            let selector = chapter.selector(for: unchanged)!
+            if let followingSelector { precondition(selector == followingSelector) }
+            followingSelector = selector
+            let document = ReaderSearchDocument(bookID: "conditional", fingerprint: "synthetic", format: .epub,
+                                                textVersion: ReaderEPUBChapter.searchTextVersion, languagePreferences: [language])
+            let indexed = try await library.indexedSearchUnits(for: document)
+            precondition(indexed.isEmpty)
+            try await library.indexSearchUnit(0, passages: passages, in: document)
+            let hits = try await library.searchIndexedText("inscription", in: document, unit: nil, limit: 8)
+            precondition(hits.count == 1 && chapter.searchTarget(for: hits[0]) != nil)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 480, height: 330), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 540
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                }
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                    let p = point(x, y), offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                    let actual = (0..<3).map { Int(pixels[offset + $0]) }
+                    precondition(actual == expected, "Wrong conditional artwork at \(x),\(y) for \(language): \(actual)")
+                }
+                check(60, 35, expected)
+                check(280, 47, [226, 144, 22])
+                check(380, 45, [255, 255, 255])
+                check(480, 140, [255, 255, 255])
+                check(80, 200, [104, 35, 152])
+                let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+                precondition(layout.graphicalLink(at: point(60, 35), onPage: 0) == (active == "english" ? target : nil))
+                let label = chapter.elements.first { $0.name == "text" && chapter.element(at: Array($0.path.dropLast()))?.id == active }!
+                precondition(!layout.selectionRects(for: label.range, onPage: 0).isEmpty)
+            }
+        }
+        print("Native SVG conditional artwork preserved language and extension alternatives, original CFI paths, drawing, links, selection and search")
     }
 
     @MainActor
@@ -16145,7 +16265,10 @@ struct ReaderLibraryTests {
         <meta name="viewport" content="width=520,height=430"><img recindex="0001"
            style="position:absolute;left:22px;top:35px;width:120px;height:240px">
         <svg style="position:absolute;left:240px;top:40px" width="160" height="140" viewBox="0 0 160 140">
-          <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
+          <switch>
+            <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
+            <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
+          </switch>
         </svg><mbp:pagebreak/></body></html>
         """
         let destinationByte = try legacyMOBIBytes(opening).count
@@ -16162,6 +16285,7 @@ struct ReaderLibraryTests {
         let middle = try package.chapter(at: 1)
         let last = try package.chapter(at: 2)
         precondition(middle.text.string == "Café on the western pier")
+        precondition(!last.text.string.contains("Inactive MOBI text"))
         let viewport = CGSize(width: 450, height: 520)
         let firstSize = try ReaderEPUBLayout.fixedDimensions(first, in: package, viewport: viewport)
         let lastSize = try ReaderEPUBLayout.fixedDimensions(last, in: package, viewport: viewport)
@@ -16337,7 +16461,15 @@ struct ReaderLibraryTests {
         try makePublicationCover(picture)
         let art = try Data(contentsOf: picture)
         let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
-        let leading = #"<div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>"#
+        let leading = """
+        <div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>
+        <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70" style="position:absolute;left:25px;top:310px">
+          <switch>
+            <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
+            <rect width="60" height="40" fill="#0067c0"/>
+          </switch>
+        </svg>
+        """
         let trailing = """
         <div id="caption" style="position:absolute;left:90px;top:150px;font-size:33px;">The western pier</div>
         <table style="position:absolute;left:90px;top:218px;width:300px">
@@ -16438,6 +16570,7 @@ struct ReaderLibraryTests {
             let leading = try package.chapter(at: 1)
             let trailing = try package.chapter(at: 2)
             precondition(cover.text.length == 0 && leading.text.string.contains("Copper harbor passage"))
+            precondition(!leading.text.string.contains("Inactive Kindle text"))
             precondition(leading.fixedMarkup && trailing.fixedMarkup)
             let coverSize = try ReaderEPUBLayout.fixedDimensions(cover, in: package, viewport: portrait)
             let trailingSize = try ReaderEPUBLayout.fixedDimensions(trailing, in: package, viewport: portrait)
@@ -16468,6 +16601,8 @@ struct ReaderLibraryTests {
                 sheet.draw(page: 0, in: selected, selection: range)
                 let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
                 let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
+                let artwork = Int(rect.minY + 330 * scale) * bitmap.bytesPerRow + Int(rect.minX + 50 * scale) * 4
+                precondition([pixels[artwork], pixels[artwork + 1], pixels[artwork + 2]] == [0, 103, 192])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
                 var red = 0
                 var changed = 0

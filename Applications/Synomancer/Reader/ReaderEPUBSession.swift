@@ -2210,7 +2210,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func openIndex(_ package: any ReaderReflowPublication, book: ReaderBook, format: ReaderFormat) {
         let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: format,
-                                            generation: book.generation.number, textVersion: ReaderEPUBChapter.searchTextVersion)
+                                            generation: book.generation.number, textVersion: ReaderEPUBChapter.searchTextVersion,
+                                            languagePreferences: ReaderEPUBChapterBuilder.preferredSVGLanguages)
         textIndex.open(.init(document: document, unitCount: package.spine.count, library: library) { [readingLease] index in
             let chapter = try await Self.readChapter(index, package, lease: readingLease)
             return chapter.searchPassages()

@@ -246,6 +246,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)
 
+固定版式书页和书包内独立 SVG 支持 `switch` 条件分支。阅读器按文档顺序选取符合系统语言和所需扩展的第一个图形分支。语言支持区域和文字子标签匹配，扩展支持静态 XHTML 与 MathML。绘制、选区、链接和正文检索共用选中的分支，保留该分支在原件中的 CFI 路径。重启后系统语言发生变化时，阅读器按当前语言重新建立正文索引。 [SVG 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing)
+
 固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 Core Text 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
 
 固定页横排 SVG 使用 `dominant-baseline` 与 `alignment-baseline` 指定字母、居中、悬挂、表意文字和数学基线，以及文字顶边或底边。Core Text 提供字形与字体基线度量，旧版 SVG 的 `text-before-edge` 和 `text-after-edge` 分别对齐文字顶边和底边。`baseline-shift` 支持上标、下标、长度与基于行高的百分比。嵌套偏移相加，后续文字沿用各自的基线。路径文字沿曲线法线应用偏移，绘制、裁剪、选区和链接共用位移后的字形几何。 [SVG 基线规则](https://www.w3.org/TR/SVG2/text.html#DominantBaselineProperty) · [CSS 基线偏移](https://www.w3.org/TR/css-inline-3/#baseline-shift-property)
