@@ -87,19 +87,21 @@ final class ReaderEPUBSVGClips {
     }
 
     func path(for value: String?, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
-              geometry: ReaderEPUBMaskImage.Geometry? = nil, margin: CGRect? = nil, em: CGFloat = 16,
+              geometry: ReaderEPUBMaskImage.Geometry? = nil, margin: CGRect? = nil, coordinates: ReaderEPUBClipCoordinates,
               textGeometry: TextGeometry) throws -> CGPath? {
         if let basic = value.flatMap(ReaderEPUBBasicClip.init), let geometry {
-            return Self.map(basic.path(in: geometry, margin: margin, em: em), through: transform)
+            return Self.map(basic.path(in: geometry, margin: margin, coordinates: coordinates), through: transform)
         }
-        return try path(for: value, in: page, bounds: bounds, viewport: viewport, transform: transform, visited: [], textGeometry: textGeometry)
+        return try path(for: value, in: page, bounds: bounds, viewport: viewport, transform: transform, visited: [],
+                        coordinates: coordinates, textGeometry: textGeometry)
     }
 
     private func path(for value: String?, in scope: Scope, bounds: CGRect, viewport: CGSize,
-                      transform: CGAffineTransform, visited: Set<ReaderEPUBReference>, textGeometry: TextGeometry) throws -> CGPath? {
+                      transform: CGAffineTransform, visited: Set<ReaderEPUBReference>,
+                      coordinates: ReaderEPUBClipCoordinates, textGeometry: TextGeometry) throws -> CGPath? {
         if let basic = value.flatMap(ReaderEPUBBasicClip.init) {
             return Self.map(basic.path(in: .svg(fill: bounds, stroke: bounds, viewport: CGRect(origin: .zero, size: viewport)),
-                                       margin: nil, em: 16), through: transform)
+                                       margin: nil, coordinates: coordinates), through: transform)
         }
         guard let (reference, scope, element) = definition(value, in: scope), visited.count < 64,
               !visited.contains(reference) else { return nil }
@@ -119,18 +121,19 @@ final class ReaderEPUBSVGClips {
         for child in scope.children[element.path, default: []] where !Self.descriptive(child) {
             try Task.checkCancellation()
             if let shape = try silhouette(of: child, in: scope, viewport: coordinateSize, inherited: inherited, visited: next,
-                                          textGeometry: textGeometry) {
+                                          pageViewport: coordinates.pageViewport, textGeometry: textGeometry) {
                 rawBounds = rawBounds.union(shape.bounds)
                 outline = outline.isEmpty ? shape.path : outline.union(shape.path)
             }
         }
         try clip(&outline, to: style["clip-path"], in: scope, bounds: rawBounds, viewport: coordinateSize, visited: next,
+                 pageViewport: coordinates.pageViewport, rightToLeft: Self.rightToLeft(element, style: style, in: scope),
                  textGeometry: textGeometry)
         return Self.map(outline, through: map)
     }
 
     private func silhouette(of element: Element, in scope: Scope, viewport: CGSize, inherited: [String: String],
-                            visited: Set<ReaderEPUBReference>,
+                            visited: Set<ReaderEPUBReference>, pageViewport: CGSize,
                             textGeometry: TextGeometry) throws
         -> (path: CGPath, bounds: CGRect)? {
         let style = scope.properties(of: element)
@@ -159,15 +162,17 @@ final class ReaderEPUBSVGClips {
         }
         let rule: CGPathFillRule = Self.cascaded("clip-rule", in: [shapeStyle, style, inherited]) == "evenodd" ? .evenOdd : .winding
         var result = outline.normalized(using: rule)
+        let hostDirection = Self.rightToLeft(element, style: style, in: scope)
+        let direction = Self.direction(shapeStyle["direction"] ?? shapeStyle["dir"]) ?? hostDirection
         try clip(&result, to: shapeStyle["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
-                 textGeometry: textGeometry)
+                 pageViewport: pageViewport, rightToLeft: direction, textGeometry: textGeometry)
         var map = affine(style)
         if reference != nil {
             let referenceTransform = affine(shapeStyle)
             result = Self.map(result, through: referenceTransform)
             raw = Self.map(raw, through: referenceTransform)
             try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
-                     textGeometry: textGeometry)
+                     pageViewport: pageViewport, rightToLeft: hostDirection, textGeometry: textGeometry)
             let translation = CGAffineTransform(
                 translationX: ReaderEPUBFixedPage.length(style["x"], relative: viewport.width) ?? 0,
                 y: ReaderEPUBFixedPage.length(style["y"], relative: viewport.height) ?? 0)
@@ -177,11 +182,38 @@ final class ReaderEPUBSVGClips {
     }
 
     private func clip(_ outline: inout CGPath, to value: String?, in scope: Scope, bounds: CGRect, viewport: CGSize,
-                      visited: Set<ReaderEPUBReference>, textGeometry: TextGeometry) throws {
+                      visited: Set<ReaderEPUBReference>, pageViewport: CGSize, rightToLeft: Bool, textGeometry: TextGeometry) throws {
+        let coordinates = ReaderEPUBClipCoordinates(pageViewport: pageViewport, em: 16, rightToLeft: rightToLeft)
         if let clip = try path(for: value, in: scope, bounds: bounds, viewport: viewport, transform: .identity, visited: visited,
-                               textGeometry: textGeometry) {
+                               coordinates: coordinates, textGeometry: textGeometry) {
             outline = outline.intersection(clip)
         }
+    }
+
+    func rightToLeft(_ element: Element, style: [String: String]) -> Bool {
+        Self.rightToLeft(element, style: style, in: page)
+    }
+
+    private static func direction(_ value: String?) -> Bool? {
+        switch value {
+        case "rtl": return true
+        case "ltr", "initial": return false
+        default: return nil
+        }
+    }
+
+    private static func rightToLeft(_ element: Element, style: [String: String], in scope: Scope) -> Bool {
+        if let known = direction(style["direction"] ?? element.attributes["direction"] ?? element.attributes["dir"]) {
+            return known
+        }
+        var path = element.path
+        while !path.isEmpty {
+            path.removeLast()
+            guard let parent = scope.chapter.element(at: path) else { break }
+            let own = scope.css.declarations(for: parent)["direction"] ?? parent.attributes["direction"] ?? parent.attributes["dir"]
+            if let known = direction(own) { return known }
+        }
+        return false
     }
 
     private func address(_ value: String) -> String? {
@@ -283,16 +315,16 @@ private struct ReaderEPUBBasicClip {
             case "closest-side": self = .closest
             case "farthest-side": self = .farthest
             default:
-                guard let value = Length(source, nonnegative: true) else { return nil }
+                guard let value = Length(source, nonnegative: true, allowsViewportUnits: true) else { return nil }
                 self = .length(value)
             }
         }
 
-        func resolve(edges: [CGFloat], relative: CGFloat, em: CGFloat) -> CGFloat {
+        func resolve(edges: [CGFloat], relative: CGFloat, coordinates: ReaderEPUBClipCoordinates) -> CGFloat {
             switch self {
             case .closest: edges.min() ?? 0
             case .farthest: edges.max() ?? 0
-            case .length(let length): length.resolve(relative: relative, em: em)
+            case .length(let length): coordinates.length(length, relative: relative)
             }
         }
     }
@@ -306,7 +338,7 @@ private struct ReaderEPUBBasicClip {
             guard (1...2).contains(sides.count) else { return nil }
             func radii(_ side: Substring) -> [Length]? {
                 let tokens = ReaderEPUBCSS.words(in: side)
-                let lengths = tokens.compactMap { Length(String($0), nonnegative: true) }
+                let lengths = tokens.compactMap { Length(String($0), nonnegative: true, allowsViewportUnits: true) }
                 guard (1...4).contains(lengths.count), lengths.count == tokens.count else { return nil }
                 return Self.expand(lengths)
             }
@@ -320,9 +352,9 @@ private struct ReaderEPUBBasicClip {
             return [values[0], second, values.count > 2 ? values[2] : values[0], values.count > 3 ? values[3] : second]
         }
 
-        func path(in rect: CGRect, em: CGFloat) -> CGPath {
-            var x = horizontal.map { $0.resolve(relative: rect.width, em: em) }
-            var y = vertical.map { $0.resolve(relative: rect.height, em: em) }
+        func path(in rect: CGRect, coordinates: ReaderEPUBClipCoordinates) -> CGPath {
+            var x = horizontal.map { coordinates.length($0, relative: rect.width) }
+            var y = vertical.map { coordinates.length($0, relative: rect.height) }
             let sides = [(rect.width, x[0] + x[1]), (rect.width, x[3] + x[2]),
                          (rect.height, y[0] + y[3]), (rect.height, y[1] + y[2])]
             let factor = sides.reduce(CGFloat(1)) { $1.1 > 0 ? min($0, $1.0 / $1.1) : $0 }
@@ -387,7 +419,7 @@ private struct ReaderEPUBBasicClip {
             let radii = radiusTokens.compactMap { Radius(String($0)) }
             guard radii.count == radiusTokens.count, radii.isEmpty || radii.count == (name == "circle" ? 1 : 2),
                   let position = ReaderEPUBMaskImage.Position.parse(at == tokens.endIndex ? "center" :
-                    tokens[(at + 1)...].joined(separator: " "), allowsCalculations: true) else { return nil }
+                    tokens[(at + 1)...].joined(separator: " "), forBasicShape: true) else { return nil }
             return .ellipse(radii.first ?? .closest, name == "ellipse" ? (radii.last ?? .closest) : nil, position)
         case "inset", "rect", "xywh":
             let round = tokens.firstIndex(of: "round") ?? tokens.endIndex
@@ -399,7 +431,8 @@ private struct ReaderEPUBBasicClip {
             for (index, value) in values.enumerated() {
                 if name == "rect", value == "auto" { lengths.append(nil) }
                 else {
-                    guard let length = Length(value, nonnegative: name == "xywh" && index >= 2) else { return nil }
+                    guard let length = Length(value, nonnegative: name == "xywh" && index >= 2,
+                                              allowsViewportUnits: true) else { return nil }
                     lengths.append(length)
                 }
             }
@@ -424,7 +457,8 @@ private struct ReaderEPUBBasicClip {
             var vertices: [(Length, Length)] = []
             for part in parts {
                 let point = ReaderEPUBCSS.words(in: part[...])
-                guard point.count == 2, let x = Length(String(point[0])), let y = Length(String(point[1])) else { return nil }
+                guard point.count == 2, let x = Length(String(point[0]), allowsViewportUnits: true),
+                      let y = Length(String(point[1]), allowsViewportUnits: true) else { return nil }
                 vertices.append((x, y))
             }
             return .polygon(vertices, rule)
@@ -433,16 +467,16 @@ private struct ReaderEPUBBasicClip {
         }
     }
 
-    func path(in geometry: ReaderEPUBMaskImage.Geometry, margin: CGRect?, em: CGFloat) -> CGPath {
+    func path(in geometry: ReaderEPUBMaskImage.Geometry, margin: CGRect?, coordinates: ReaderEPUBClipCoordinates) -> CGPath {
         let frame = (usesMargin ? margin : nil) ?? geometry.rect(for: box)
         guard !frame.isNull, !frame.isInfinite else { return CGMutablePath() }
         func length(_ value: Length, _ relative: CGFloat) -> CGFloat {
-            value.resolve(relative: relative, em: em)
+            coordinates.length(value, relative: relative)
         }
         func rectangle(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ corners: Corners?) -> CGPath {
             guard width > 0, height > 0 else { return CGMutablePath() }
             let rect = CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: height)
-            return corners?.path(in: rect, em: em) ?? CGPath(rect: rect, transform: nil)
+            return corners?.path(in: rect, coordinates: coordinates) ?? CGPath(rect: rect, transform: nil)
         }
         switch shape {
         case .box:
@@ -462,14 +496,15 @@ private struct ReaderEPUBBasicClip {
             return rectangle(length(values[0], frame.width), length(values[1], frame.height),
                              length(values[2], frame.width), length(values[3], frame.height), corners)
         case let .ellipse(horizontal, vertical, position):
-            let x = position.x.offset(freeSpace: frame.width, em: em)
-            let y = position.y.offset(freeSpace: frame.height, em: em)
+            let center = coordinates.position(position, in: frame.size)
+            let x = center.x, y = center.y
             let horizontalEdges = [abs(x), abs(frame.width - x)]
             let verticalEdges = [abs(y), abs(frame.height - y)]
             let rx = vertical == nil
-                ? horizontal.resolve(edges: horizontalEdges + verticalEdges, relative: hypot(frame.width, frame.height) / sqrt(2), em: em)
-                : horizontal.resolve(edges: horizontalEdges, relative: frame.width, em: em)
-            let ry = vertical?.resolve(edges: verticalEdges, relative: frame.height, em: em) ?? rx
+                ? horizontal.resolve(edges: horizontalEdges + verticalEdges, relative: hypot(frame.width, frame.height) / sqrt(2),
+                                     coordinates: coordinates)
+                : horizontal.resolve(edges: horizontalEdges, relative: frame.width, coordinates: coordinates)
+            let ry = vertical?.resolve(edges: verticalEdges, relative: frame.height, coordinates: coordinates) ?? rx
             guard rx > 0, ry > 0 else { return CGMutablePath() }
             return CGPath(ellipseIn: CGRect(x: frame.minX + x - rx, y: frame.minY + y - ry, width: 2 * rx, height: 2 * ry), transform: nil)
         case let .polygon(vertices, rule):
@@ -481,7 +516,7 @@ private struct ReaderEPUBBasicClip {
         case let .path(path):
             return ReaderEPUBSVGClips.map(path, through: CGAffineTransform(translationX: frame.minX, y: frame.minY))
         case let .shape(shape):
-            return shape.path(in: frame, em: em)
+            return shape.path(in: frame, coordinates: coordinates)
         }
     }
 }

@@ -1,6 +1,25 @@
 import CoreGraphics
 import Foundation
 
+struct ReaderEPUBClipCoordinates {
+    let pageViewport: CGSize
+    let em: CGFloat
+    let rightToLeft: Bool
+
+    func length(_ value: ReaderEPUBCSSMeasurement, relative: CGFloat) -> CGFloat {
+        value.resolve(relative: relative, em: em, viewport: pageViewport)
+    }
+
+    func position(_ anchor: ReaderEPUBMaskImage.Position.Anchor, relative: CGFloat) -> CGFloat {
+        anchor.offset(freeSpace: relative, em: em, viewport: pageViewport, rightToLeft: rightToLeft)
+    }
+
+    func position(_ position: ReaderEPUBMaskImage.Position, in box: CGSize) -> CGPoint {
+        CGPoint(x: self.position(position.x, relative: box.width),
+                y: self.position(position.y, relative: box.height))
+    }
+}
+
 /// A CSS shape() path resolved in the local space of its reference box.
 struct ReaderEPUBCSSShape {
     private enum Origin: String {
@@ -12,28 +31,29 @@ struct ReaderEPUBCSSShape {
         case offset(ReaderEPUBCSSMeasurement, ReaderEPUBCSSMeasurement, Origin)
 
         init?(_ tokens: [String], relative: Bool, control: Bool = false) {
-            if !relative, let position = ReaderEPUBMaskImage.Position.parse(tokens.joined(separator: " "), allowsCalculations: true) {
+            if !relative, let position = ReaderEPUBMaskImage.Position.parse(tokens.joined(separator: " "), forBasicShape: true) {
                 self = .position(position)
                 return
             }
             guard tokens.count == 2 || (control && tokens.count == 4 && tokens[2] == "from"),
-                  let x = ReaderEPUBCSSMeasurement(tokens[0]), let y = ReaderEPUBCSSMeasurement(tokens[1]),
+                  let x = ReaderEPUBCSSMeasurement(tokens[0], allowsViewportUnits: true),
+                  let y = ReaderEPUBCSSMeasurement(tokens[1], allowsViewportUnits: true),
                   let origin = tokens.count == 4 ? Origin(rawValue: tokens[3]) : .start else { return nil }
             self = .offset(x, y, origin)
         }
 
-        func resolve(in box: CGSize, em: CGFloat, start: CGPoint, end: CGPoint = .zero) -> CGPoint {
+        func resolve(in box: CGSize, coordinates: ReaderEPUBClipCoordinates, start: CGPoint, end: CGPoint = .zero) -> CGPoint {
             switch self {
             case .position(let position):
-                return CGPoint(x: position.x.offset(freeSpace: box.width, em: em), y: position.y.offset(freeSpace: box.height, em: em))
+                return coordinates.position(position, in: box)
             case let .offset(x, y, origin):
                 let reference: CGPoint = switch origin {
                 case .start: start
                 case .end: end
                 case .origin: .zero
                 }
-                return CGPoint(x: reference.x + x.resolve(relative: box.width, em: em),
-                               y: reference.y + y.resolve(relative: box.height, em: em))
+                return CGPoint(x: reference.x + coordinates.length(x, relative: box.width),
+                               y: reference.y + coordinates.length(y, relative: box.height))
             }
         }
     }
@@ -56,9 +76,10 @@ struct ReaderEPUBCSSShape {
             while let item = remaining.popFirst() {
                 switch item {
                 case "of":
-                    guard radii == nil, let first = remaining.popFirst(), let radius = ReaderEPUBCSSMeasurement(first) else { return nil }
+                    guard radii == nil, let first = remaining.popFirst(),
+                          let radius = ReaderEPUBCSSMeasurement(first, allowsViewportUnits: true) else { return nil }
                     radii = [radius]
-                    if let next = remaining.first, let second = ReaderEPUBCSSMeasurement(next) {
+                    if let next = remaining.first, let second = ReaderEPUBCSSMeasurement(next, allowsViewportUnits: true) {
                         radii?.append(second)
                         remaining = remaining.dropFirst()
                     }
@@ -83,20 +104,20 @@ struct ReaderEPUBCSSShape {
             self.large = large ?? false
         }
 
-        func radii(in box: CGSize, em: CGFloat) -> CGSize {
+        func radii(in box: CGSize, coordinates: ReaderEPUBClipCoordinates) -> CGSize {
             guard let vertical else {
-                let radius = horizontal.resolve(relative: hypot(box.width, box.height) / sqrt(2), em: em)
+                let radius = coordinates.length(horizontal, relative: hypot(box.width, box.height) / sqrt(2))
                 return CGSize(width: radius, height: radius)
             }
-            return CGSize(width: horizontal.resolve(relative: box.width, em: em),
-                          height: vertical.resolve(relative: box.height, em: em))
+            return CGSize(width: coordinates.length(horizontal, relative: box.width),
+                          height: coordinates.length(vertical, relative: box.height))
         }
     }
 
     private enum Command {
         case move(Point)
         case line(Point)
-        case axis(ReaderEPUBCSSMeasurement, horizontal: Bool, relative: Bool)
+        case axis(ReaderEPUBMaskImage.Position.Anchor, horizontal: Bool, relative: Bool)
         case curve(Point, Point, Point?)
         case smooth(Point, Point?)
         case arc(Point, Arc)
@@ -143,10 +164,14 @@ struct ReaderEPUBCSSShape {
             case "hline", "vline":
                 guard coordinate.count == 1, let token = coordinate.first else { return nil }
                 let horizontal = tokens[0] == "hline"
-                let keywords = horizontal ? ["left": "0%", "center": "50%", "right": "100%"]
-                                          : ["top": "0%", "center": "50%", "bottom": "100%"]
-                guard let length = ReaderEPUBCSSMeasurement(relative ? token : (keywords[token] ?? token)) else { return nil }
-                self = .axis(length, horizontal: horizontal, relative: relative)
+                let anchor: ReaderEPUBMaskImage.Position.Anchor?
+                if let length = ReaderEPUBCSSMeasurement(token, allowsViewportUnits: true) {
+                    anchor = .init(edge: 0, length: length)
+                } else if !relative, !token.hasPrefix("inline-"), !token.hasPrefix("block-") {
+                    anchor = ReaderEPUBMaskImage.Position.anchor(token, axis: horizontal ? .x : .y, logical: true)
+                } else { anchor = nil }
+                guard let anchor else { return nil }
+                self = .axis(anchor, horizontal: horizontal, relative: relative)
             case "arc":
                 guard let boundary = coordinate.firstIndex(where: Arc.keywords.contains),
                       let end = Point(Array(coordinate[..<boundary]), relative: relative),
@@ -183,9 +208,9 @@ struct ReaderEPUBCSSShape {
         fillRule = rule
     }
 
-    func path(in box: CGRect, em: CGFloat) -> CGPath {
+    func path(in box: CGRect, coordinates: ReaderEPUBClipCoordinates) -> CGPath {
         let path = CGMutablePath()
-        var current = start.resolve(in: box.size, em: em, start: .zero)
+        var current = start.resolve(in: box.size, coordinates: coordinates, start: .zero)
         var subpathStart = current
         var previous: Control?
         path.move(to: current)
@@ -194,7 +219,7 @@ struct ReaderEPUBCSSShape {
             let control = previous
             previous = nil
             func resolve(_ point: Point, end: CGPoint = .zero) -> CGPoint {
-                point.resolve(in: box.size, em: em, start: start, end: end)
+                point.resolve(in: box.size, coordinates: coordinates, start: start, end: end)
             }
             func reflect(_ point: CGPoint) -> CGPoint {
                 CGPoint(x: 2 * start.x - point.x, y: 2 * start.y - point.y)
@@ -207,9 +232,9 @@ struct ReaderEPUBCSSShape {
             case .line(let point):
                 current = resolve(point)
                 path.addLine(to: current)
-            case let .axis(length, horizontal, relative):
-                if horizontal { current.x = (relative ? start.x : 0) + length.resolve(relative: box.width, em: em) }
-                else { current.y = (relative ? start.y : 0) + length.resolve(relative: box.height, em: em) }
+            case let .axis(anchor, horizontal, relative):
+                if horizontal { current.x = (relative ? start.x : 0) + coordinates.position(anchor, relative: box.width) }
+                else { current.y = (relative ? start.y : 0) + coordinates.position(anchor, relative: box.height) }
                 path.addLine(to: current)
             case let .curve(end, first, second):
                 current = resolve(end)
@@ -236,8 +261,8 @@ struct ReaderEPUBCSSShape {
                 }
             case let .arc(end, arc):
                 current = resolve(end)
-                guard ReaderEPUBFixedPage.appendArc(to: path, from: start, end: current, radii: arc.radii(in: box.size, em: em),
-                    rotation: arc.rotation?.resolve(relative: 0, em: em) ?? 0, large: arc.large, sweep: arc.sweep) else {
+                guard ReaderEPUBFixedPage.appendArc(to: path, from: start, end: current, radii: arc.radii(in: box.size, coordinates: coordinates),
+                    rotation: arc.rotation.map { $0.resolve(relative: 0, em: coordinates.em) } ?? 0, large: arc.large, sweep: arc.sweep) else {
                     return CGMutablePath()
                 }
             case .close:

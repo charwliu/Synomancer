@@ -224,41 +224,50 @@ struct ReaderEPUBMaskImage {
     }
 
     struct Position {
+        enum Axis {
+            case x, y
+        }
+
         struct Anchor {
             let edge: CGFloat
             var length: ReaderEPUBCSSMeasurement?
             var fromEnd = false
+            var mirrorsInRightToLeft = false
 
-            func offset(freeSpace: CGFloat, em: CGFloat) -> CGFloat {
-                let extra = length?.resolve(relative: freeSpace, em: em) ?? 0
-                return freeSpace * edge + (fromEnd ? -extra : extra)
+            func offset(freeSpace: CGFloat, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false) -> CGFloat {
+                let extra = length?.resolve(relative: freeSpace, em: em, viewport: viewport) ?? 0
+                let mirrored = rightToLeft && mirrorsInRightToLeft
+                return freeSpace * (mirrored ? 1 - edge : edge) + (fromEnd != mirrored ? -extra : extra)
             }
         }
         let x: Anchor
         let y: Anchor
 
-        static func parse(_ value: String, allowsCalculations: Bool = false) -> Position? {
+        static func anchor(_ token: String, axis: Axis, logical: Bool) -> Anchor? {
+            switch (token, axis) {
+            case ("center", _): return Anchor(edge: 0.5)
+            case ("left", .x), ("top", .y): return Anchor(edge: 0)
+            case ("right", .x), ("bottom", .y): return Anchor(edge: 1)
+            default: break
+            }
+            guard logical else { return nil }
+            switch (token, axis) {
+            case ("x-start", .x), ("inline-start", .x): return Anchor(edge: 0, mirrorsInRightToLeft: true)
+            case ("x-end", .x), ("inline-end", .x): return Anchor(edge: 1, mirrorsInRightToLeft: true)
+            case ("y-start", .y), ("block-start", .y): return Anchor(edge: 0)
+            case ("y-end", .y), ("block-end", .y): return Anchor(edge: 1)
+            default: return nil
+            }
+        }
+
+        static func parse(_ value: String, forBasicShape: Bool = false) -> Position? {
             let parts = ReaderEPUBCSS.words(in: value[...]).map { $0.lowercased() }
             let center = Anchor(edge: 0.5)
-            func horizontal(_ token: String) -> Anchor? {
-                switch token {
-                case "left": return Anchor(edge: 0)
-                case "right": return Anchor(edge: 1)
-                case "center": return center
-                default: return nil
-                }
-            }
-            func vertical(_ token: String) -> Anchor? {
-                switch token {
-                case "top": return Anchor(edge: 0)
-                case "bottom": return Anchor(edge: 1)
-                case "center": return center
-                default: return nil
-                }
-            }
+            func horizontal(_ token: String) -> Anchor? { anchor(token, axis: .x, logical: forBasicShape) }
+            func vertical(_ token: String) -> Anchor? { anchor(token, axis: .y, logical: forBasicShape) }
             func measurement(_ token: String) -> ReaderEPUBCSSMeasurement? {
-                guard allowsCalculations || ReaderEPUBMaskImage.isLength(token) else { return nil }
-                return ReaderEPUBCSSMeasurement(token)
+                guard forBasicShape || ReaderEPUBMaskImage.isLength(token) else { return nil }
+                return ReaderEPUBCSSMeasurement(token, allowsViewportUnits: forBasicShape)
             }
             func length(_ token: String) -> Anchor? {
                 measurement(token).map { Anchor(edge: 0, length: $0) }
@@ -268,9 +277,20 @@ struct ReaderEPUBMaskImage {
                 if let y = vertical(parts[0]) { return Position(x: center, y: y) }
             }
             if parts.count == 2 {
+                if forBasicShape, parts.allSatisfy({ ["start", "center", "end"].contains($0) }) {
+                    let y = vertical(parts[0] == "center" ? "center" : "block-" + parts[0])!
+                    let x = horizontal(parts[1] == "center" ? "center" : "inline-" + parts[1])!
+                    return Position(x: x, y: y)
+                }
                 if let x = horizontal(parts[0]) ?? length(parts[0]),
                    let y = vertical(parts[1]) ?? length(parts[1]) { return Position(x: x, y: y) }
                 if let y = vertical(parts[0]), let x = horizontal(parts[1]) { return Position(x: x, y: y) }
+            }
+            if forBasicShape, parts.count == 4, ["start", "end"].contains(parts[0]), ["start", "end"].contains(parts[2]),
+               let dy = measurement(parts[1]), let dx = measurement(parts[3]) {
+                let y = Anchor(edge: parts[0] == "end" ? 1 : 0, length: dy, fromEnd: parts[0] == "end")
+                let x = Anchor(edge: parts[2] == "end" ? 1 : 0, length: dx, fromEnd: parts[2] == "end", mirrorsInRightToLeft: true)
+                return Position(x: x, y: y)
             }
             guard (3...4).contains(parts.count) else { return nil }
             var x: Anchor?

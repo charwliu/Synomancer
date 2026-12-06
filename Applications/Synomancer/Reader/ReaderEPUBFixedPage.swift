@@ -411,7 +411,7 @@ struct ReaderEPUBFixedPage {
             return layout
         }
         var remainingResourceNodes = ReaderEPUBSVGMasks.maximumExpandedNodes
-        let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
+        let resources = Resources(pageViewport: size, layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   legacyPageImage: legacyPageImage,
                                   clipTextLayout: resourceTextLayout(for:),
@@ -769,6 +769,12 @@ struct ReaderEPUBFixedPage {
                                       inherited: [String: String]) -> [String: String] {
         let attributes = ReaderEPUBSVGMarkers.presentationAttributes(element.attributes)
         var properties = inherited.merging(attributes) { _, new in new }.merging(css) { _, new in new }
+        if let direction = css["direction"] ?? attributes["direction"] ?? attributes["dir"] {
+            switch direction {
+            case "rtl", "ltr", "initial": properties["direction"] = direction
+            default: properties["direction"] = inherited["direction"]
+            }
+        }
         let effect = css["vector-effect"] ?? attributes["vector-effect"]
         properties["vector-effect"] = effect == "inherit" ? inherited["vector-effect"] : effect
         if let order = properties["paint-order"], order == "inherit" || order == "unset" || order == "revert" {
@@ -1041,6 +1047,7 @@ struct ReaderEPUBFixedPage {
     }
 
     private struct Resources {
+        let pageViewport: CGSize
         let layoutRange: (Range<Int>) -> Range<Int>
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
@@ -1487,7 +1494,8 @@ struct ReaderEPUBFixedPage {
                                            height: max(0, rect.height + margin.top + margin.bottom))
                     pathClip = try clipPath(for: source, bounds: border, viewport: rect.size,
                                            transform: CGAffineTransform(translationX: rect.minX, y: rect.minY),
-                                           geometry: geometry, margin: marginBox, em: filterStyle(for: element).em, resources: resources)
+                                           geometry: geometry, margin: marginBox, em: filterStyle(for: element).em,
+                                           rightToLeft: clips.rightToLeft(element, style: style), resources: resources)
                     if let pathClip {
                         for index in layers.indices { layers[index].intersectClip(pathClip) }
                     }
@@ -1572,9 +1580,10 @@ struct ReaderEPUBFixedPage {
 
         func svg(_ element: ReaderEPUBChapter.Element, in rect: CGRect, clip: CGRect,
                  link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false) throws -> [Layer] {
-            try svgNode(element, transform: .identity, clip: clip.intersection(rect),
-                        inherited: ["fill": "black", "stroke": "none"], link: link,
-                        viewport: rect.size, resources: resources, rootViewport: (rect, stretchesViewBox))
+            let direction = clips.rightToLeft(element, style: css.svgDeclarations(for: element)) ? "rtl" : "ltr"
+            return try svgNode(element, transform: .identity, clip: clip.intersection(rect),
+                           inherited: ["fill": "black", "stroke": "none", "direction": direction], link: link,
+                           viewport: rect.size, resources: resources, rootViewport: (rect, stretchesViewBox))
         }
 
         private func svgNode(_ element: ReaderEPUBChapter.Element, transform: CGAffineTransform, clip: CGRect,
@@ -1665,7 +1674,7 @@ struct ReaderEPUBFixedPage {
                 if let source = style["clip-path"], source != "none",
                    let path = try clipPath(for: source, bounds: objectBounds, viewport: viewport,
                                            transform: clipSpace, geometry: clipGeometry, em: filterStyle(for: element).em,
-                                           resources: resources) {
+                                           rightToLeft: style["direction"] == "rtl", resources: resources) {
                     groupClip = groupClip.map { $0.intersection(path) } ?? path
                 }
                 if let path = groupClip {
@@ -1919,9 +1928,10 @@ struct ReaderEPUBFixedPage {
 
         private func clipPath(for value: String, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
                               geometry: ReaderEPUBMaskImage.Geometry, margin: CGRect? = nil, em: CGFloat,
-                              resources: Resources) throws -> CGPath? {
-            try clips.path(for: value, bounds: bounds, viewport: viewport, transform: transform,
-                           geometry: geometry, margin: margin, em: em) { scope, text, host, style, viewport in
+                              rightToLeft: Bool, resources: Resources) throws -> CGPath? {
+            let coordinates = ReaderEPUBClipCoordinates(pageViewport: resources.pageViewport, em: em, rightToLeft: rightToLeft)
+            return try clips.path(for: value, bounds: bounds, viewport: viewport, transform: transform,
+                                  geometry: geometry, margin: margin, coordinates: coordinates) { scope, text, host, style, viewport in
                 try resources.clipTextLayout(scope).clipGeometry(for: text, host: host, style: style, viewport: viewport)
             }
         }

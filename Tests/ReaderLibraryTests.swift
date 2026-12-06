@@ -6590,6 +6590,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGExternalClips(in: root)
         try await checkNativeEPUBCSSShapeClips(in: root)
         try await checkNativeEPUBCSSCalculatedClips(in: root)
+        try await checkNativeEPUBCSSViewportClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
@@ -13034,6 +13035,106 @@ struct ReaderLibraryTests {
             precondition(!supportsMalformed, "Accepted malformed clip \(value)")
         }
         print("Native calculated clips matched responsive path commands, arithmetic, reference boxes, hit holes and original text selection")
+    }
+
+    private static func checkNativeEPUBCSSViewportClips(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350">
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+          <a href="chapter-2.xhtml#destination">
+            <rect x="20" y="23" width="180" height="100" fill="blue"
+              clip-path="inset(calc(1vh + 6.5px) 0 0 calc(10vw + 10%))"/>
+          </a>
+          <svg x="230" y="30" width="160" height="110" viewBox="0 0 80 55">
+            <rect width="80" height="55" fill="red" clip-path="rect(0 10vi 100% 0)"/>
+          </svg>
+          <rect x="440" y="30" width="120" height="85" fill="#008000"
+            clip-path="xywh(0 0 min(10svw, 12lvmin) max(8dvh, 12vb) round 1vmax)"/>
+          <rect x="30" y="150" width="120" height="80" fill="red"
+            clip-path="circle(14px at inline-start 20px block-start 25px)"/>
+          <g direction="rtl">
+            <rect x="190" y="150" width="120" height="80" fill="blue"
+              clip-path="circle(14px at inline-start 20px block-start 25px)"/>
+            <rect x="350" y="150" width="120" height="80" fill="#008000"
+              clip-path="shape(from start 10px end 12px, hline to x-start, vline to y-end, hline to 12px, close)"/>
+            <rect x="30" y="255" width="120" height="60" fill="blue"
+              clip-path="shape(from start start, hline by -5vw, vline by 8vh, hline to x-start, close)"/>
+            <rect x="190" y="255" width="120" height="60" fill="red" direction="ltr"
+              clip-path="shape(from start start, hline by 5vw, vline by 8vh, hline to x-start, close)"/>
+          </g>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body dir="rtl" style="margin:0">
+            <div id="destination" style="position:absolute;left:20px;top:30px;width:160px;height:90px;background-color:blue;
+              clip-path:circle(calc(4vmin + 2px) at x-start 5vw y-start 7vh)"/>
+            <div style="position:absolute;left:230px;top:30px;width:160px;height:90px;background-color:red;direction:ltr;
+              clip-path:circle(16px at x-start 5vw y-end 7vh)"/>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS viewport clips", chapterMarkup: svg, additionalChapters: [html],
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Viewport clips should be supported by the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let white = [255, 255, 255]
+        let blue = [0, 0, 255]
+        let red = [255, 0, 0]
+        let green = [0, 128, 0]
+        for index in 0...1 {
+            let chapter = try publication.chapter(at: index)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: canvas)
+                let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: Int, _ y: Int) -> CGPoint {
+                    CGPoint(x: page.minX + CGFloat(x) * page.width / 600, y: page.minY + CGFloat(y) * page.height / 350)
+                }
+                func check(_ x: Int, _ y: Int, _ expected: [Int]) {
+                    let sample = point(x, y)
+                    let offset = Int(sample.y) * canvas.bytesPerRow + Int(sample.x) * 4
+                    let observed = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(observed, expected).allSatisfy { abs($0 - $1) <= 6 },
+                                 "Viewport clip sample on chapter \(index + 1) at \(x),\(y): \(observed), expected \(expected)")
+                }
+                if index == 0 {
+                    check(106, 55, blue)
+                    check(91, 55, white)
+                    check(106, 29, white)
+                    check(340, 60, red)
+                    check(360, 60, white)
+                    check(475, 65, green)
+                    check(487, 65, white)
+                    check(475, 77, white)
+                    check(50, 175, red)
+                    check(130, 175, white)
+                    check(290, 175, blue)
+                    check(210, 175, white)
+                    check(366, 179, green)
+                    check(356, 179, white)
+                    check(380, 154, white)
+                    check(133, 270, blue)
+                    check(113, 270, white)
+                    check(207, 270, red)
+                    check(227, 270, white)
+                    precondition(layout.graphicalLink(at: point(106, 55), onPage: 0) ==
+                                 .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+                    precondition(layout.graphicalLink(at: point(91, 55), onPage: 0) == nil)
+                } else {
+                    check(150, 54, blue)
+                    check(50, 54, white)
+                    check(260, 94, red)
+                    check(360, 94, white)
+                }
+            }
+        }
+        print("Native viewport clips matched authored viewport, reference boxes, logical edges, direction and link geometry")
     }
 
     private static func checkNativeEPUBSVGExternalClips(in root: URL) async throws {

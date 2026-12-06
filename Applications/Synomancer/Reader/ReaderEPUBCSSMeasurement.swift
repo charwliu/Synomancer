@@ -8,7 +8,15 @@ struct ReaderEPUBCSSMeasurement {
 
     private enum Unit: String {
         case px, pt, em, rem, pc, inch = "in", cm, mm, q, percent = "%"
+        case vw, vh, vi, vb, vmin, vmax
         case deg, rad, grad, turn
+
+        static func parse(_ source: String, allowsViewportUnits: Bool) -> Unit? {
+            let name = allowsViewportUnits && ["s", "l", "d"].contains(String(source.prefix(1))) && source.dropFirst().hasPrefix("v")
+                ? String(source.dropFirst()) : source
+            guard let unit = Unit(rawValue: name), allowsViewportUnits || !unit.rawValue.hasPrefix("v") else { return nil }
+            return unit
+        }
 
         var dimension: Dimension {
             switch self {
@@ -17,7 +25,7 @@ struct ReaderEPUBCSSMeasurement {
             }
         }
 
-        func factor(relative: Double, em: Double) -> Double {
+        func factor(relative: Double, em: Double, viewport: CGSize?) -> Double {
             switch self {
             case .percent: relative / 100
             case .em: em
@@ -28,6 +36,11 @@ struct ReaderEPUBCSSMeasurement {
             case .cm: 96 / 2.54
             case .mm: 96 / 25.4
             case .q: 96 / 101.6
+            // Fixed pages have a single intrinsic viewport and a horizontal inline axis.
+            case .vw, .vi: viewport.map { Double($0.width) / 100 } ?? .nan
+            case .vh, .vb: viewport.map { Double($0.height) / 100 } ?? .nan
+            case .vmin: viewport.map { Double(min($0.width, $0.height)) / 100 } ?? .nan
+            case .vmax: viewport.map { Double(max($0.width, $0.height)) / 100 } ?? .nan
             case .deg: .pi / 180
             case .grad: .pi / 200
             case .turn: 2 * .pi
@@ -45,13 +58,13 @@ struct ReaderEPUBCSSMeasurement {
         case operation(String, Value, Value)
         case comparison(Comparison, [Value])
 
-        func resolve(relative: Double, em: Double) -> Double {
+        func resolve(relative: Double, em: Double, viewport: CGSize? = nil) -> Double {
             switch self {
             case let .literal(value, unit):
-                return value * (unit?.factor(relative: relative, em: em) ?? 1)
+                return value * (unit?.factor(relative: relative, em: em, viewport: viewport) ?? 1)
             case let .operation(op, left, right):
-                let lhs = left.resolve(relative: relative, em: em)
-                let rhs = right.resolve(relative: relative, em: em)
+                let lhs = left.resolve(relative: relative, em: em, viewport: viewport)
+                let rhs = right.resolve(relative: relative, em: em, viewport: viewport)
                 switch op {
                 case "+": return lhs + rhs
                 case "-": return lhs - rhs
@@ -59,7 +72,7 @@ struct ReaderEPUBCSSMeasurement {
                 default: return lhs / rhs
                 }
             case let .comparison(comparison, children):
-                let values = children.map { $0.resolve(relative: relative, em: em) }
+                let values = children.map { $0.resolve(relative: relative, em: em, viewport: viewport) }
                 guard !values.contains(where: \.isNaN) else { return .nan }
                 switch comparison {
                 case .min: return values.min()!
@@ -153,7 +166,7 @@ struct ReaderEPUBCSSMeasurement {
     private let value: Value
     private let nonnegative: Bool
 
-    init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false) {
+    init?(_ source: String, dimension: Dimension = .length, nonnegative: Bool = false, allowsViewportUnits: Bool = false) {
         guard source.utf8.count <= 4096 else { return nil }
         let text = source as NSString
         let matches = Self.tokenPattern.matches(in: source, range: NSRange(location: 0, length: text.length))
@@ -171,7 +184,8 @@ struct ReaderEPUBCSSMeasurement {
                 let unit: Unit?
                 if match.range(at: 2).location == NSNotFound { unit = nil }
                 else {
-                    guard let parsed = Unit(rawValue: text.substring(with: match.range(at: 2)).lowercased()) else { return nil }
+                    guard let parsed = Unit.parse(text.substring(with: match.range(at: 2)).lowercased(),
+                                                  allowsViewportUnits: allowsViewportUnits) else { return nil }
                     unit = parsed
                 }
                 term = Term(value: .literal(number, unit), dimension: unit?.dimension ?? .number)
@@ -193,8 +207,8 @@ struct ReaderEPUBCSSMeasurement {
         self.nonnegative = nonnegative
     }
 
-    func resolve(relative: CGFloat, em: CGFloat) -> CGFloat {
-        let result = value.resolve(relative: Double(relative), em: Double(em))
+    func resolve(relative: CGFloat, em: CGFloat, viewport: CGSize? = nil) -> CGFloat {
+        let result = value.resolve(relative: Double(relative), em: Double(em), viewport: viewport)
         if result.isNaN { return 0 }
         return CGFloat(min(1_000_000, max(nonnegative ? 0 : -1_000_000, result)))
     }
