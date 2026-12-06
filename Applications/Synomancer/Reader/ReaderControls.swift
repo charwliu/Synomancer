@@ -37,6 +37,14 @@ struct ReaderPageEdgeControls: View {
     var reportedVisibility: Binding<Bool>? = nil
     let turnRight: (Bool) -> Void
 
+    private var usesEdgeTaps: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
     #if os(macOS)
     private enum Side: Hashable { case left, right }
     @Environment(\.readerPageArrowInk) private var arrowInk
@@ -57,7 +65,7 @@ struct ReaderPageEdgeControls: View {
             Spacer(minLength: 0)
             arrow(onRight: true)
         }
-        .padding(.horizontal, Self.edgePadding)
+        .padding(.horizontal, usesEdgeTaps ? 0 : Self.edgePadding)
         .padding(.trailing, trailingInset)
         .frame(maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
@@ -117,17 +125,25 @@ struct ReaderPageEdgeControls: View {
         return Button {
             turnRight(onRight)
         } label: {
-            Image(systemName: onRight ? "chevron.right" : "chevron.left")
-                .font(.system(size: 15, weight: .semibold))
-                .frame(width: 34, height: 34)
-                .background(.regularMaterial, in: Circle())
-                .overlay { Circle().strokeBorder(.primary.opacity(0.12)) }
-                .frame(width: Self.buttonSize, height: Self.buttonSize)
-                .contentShape(Circle())
+            if usesEdgeTaps {
+                Color.clear
+                    .frame(width: Self.buttonSize)
+                    .frame(maxHeight: .infinity)
+                    .contentShape(Rectangle())
+            } else {
+                Image(systemName: onRight ? "chevron.right" : "chevron.left")
+                    .font(.system(size: 15, weight: .semibold))
+                    .frame(width: 34, height: 34)
+                    .background(.regularMaterial, in: Circle())
+                    .overlay { Circle().strokeBorder(.primary.opacity(0.12)) }
+                    .frame(width: Self.buttonSize, height: Self.buttonSize)
+                    .contentShape(Circle())
+            }
         }
         .buttonStyle(.plain)
         .opacity(enabled ? 1 : 0.35)
         .disabled(!enabled)
+        .allowsHitTesting(enabled || !usesEdgeTaps)
         .help(Text(title))
         .accessibilityLabel(Text(title))
         #endif
@@ -233,6 +249,7 @@ private struct ReaderPageEdgePointerTracking: NSViewRepresentable {
 
 struct ReaderPageArrowKeys: ViewModifier {
     let enabled: Bool
+    var spaceTurnsRight: Bool? = nil
     let turn: (Bool) -> Void
     @FocusState private var focused: Bool
 
@@ -241,11 +258,14 @@ struct ReaderPageArrowKeys: ViewModifier {
             .focusable(enabled)
             .focused($focused)
             .focusEffectDisabled()
-            .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
+            .onKeyPress(keys: spaceTurnsRight == nil ? [.leftArrow, .rightArrow] : [.leftArrow, .rightArrow, .space],
+                        phases: [.down, .repeat]) { press in
                 guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
                     return .ignored
                 }
-                if press.phase == .down { turn(press.key == .rightArrow) }
+                if press.phase == .down {
+                    turn(press.key == .space ? spaceTurnsRight == true : press.key == .rightArrow)
+                }
                 return .handled
             }
             .onChange(of: enabled, initial: true) { _, active in focused = active }
@@ -253,11 +273,16 @@ struct ReaderPageArrowKeys: ViewModifier {
 }
 
 #if os(iOS)
-final class ReaderPageKeySurface: UIView {
+class ReaderPageKeySurface: UIView {
     private var turn: ((Bool) -> Void)?
+    private var spaceTurnsRight: Bool?
 
-    init(_ content: UIView) {
-        super.init(frame: .zero)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+    }
+
+    convenience init(_ content: UIView) {
+        self.init(frame: .zero)
         content.translatesAutoresizingMaskIntoConstraints = false
         addSubview(content)
         NSLayoutConstraint.activate([
@@ -274,7 +299,9 @@ final class ReaderPageKeySurface: UIView {
 
     override var keyCommands: [UIKeyCommand]? {
         guard turn != nil, !hasEditingField(self) else { return super.keyCommands }
-        return [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow].map { input in
+        var inputs = [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
+        if spaceTurnsRight != nil { inputs.append(" ") }
+        return inputs.map { input in
             let command = UIKeyCommand(input: input, modifierFlags: [], action: #selector(turnPage(_:)))
             command.wantsPriorityOverSystemBehavior = true
             command.allowsAutomaticMirroring = false
@@ -282,9 +309,10 @@ final class ReaderPageKeySurface: UIView {
         }
     }
 
-    func configure(_ action: ((Bool) -> Void)?) {
+    func configure(_ action: ((Bool) -> Void)?, spaceTurnsRight: Bool? = nil) {
         let shouldFocus = turn == nil && action != nil
         turn = action
+        self.spaceTurnsRight = spaceTurnsRight
         if action == nil, isFirstResponder { resignFirstResponder() }
         if shouldFocus { focusAfterLayout() }
     }
@@ -308,7 +336,12 @@ final class ReaderPageKeySurface: UIView {
     }
 
     @objc private func turnPage(_ command: UIKeyCommand) {
-        if !hasEditingField(self) { turn?(command.input == UIKeyCommand.inputRightArrow) }
+        guard !hasEditingField(self) else { return }
+        if command.input == " " {
+            if let spaceTurnsRight { turn?(spaceTurnsRight) }
+        } else {
+            turn?(command.input == UIKeyCommand.inputRightArrow)
+        }
     }
 }
 #endif

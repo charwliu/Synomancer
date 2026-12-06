@@ -3,9 +3,16 @@ import SwiftUI
 extension EnvironmentValues {
     @Entry var readerTabIsActive = true
     @Entry var readerTabBar: ReaderTabBar? = nil
+    @Entry var readerNavigationToggle: ReaderNavigationToggle? = nil
     @Entry var readerBookToolbar: ReaderBookToolbar? = nil
     @Entry var readerPDFRevisionWrites: ReaderPDFRevisionWrites? = nil
 }
+
+#if os(macOS)
+extension EnvironmentValues {
+    @Entry var readerTabBarHeight: CGFloat = 0
+}
+#endif
 
 struct ReaderBookToolbar: View {
     let continueLatest: (() -> Void)?
@@ -14,8 +21,17 @@ struct ReaderBookToolbar: View {
     var addBookmark: () -> Void
     let switchEdition: (() -> Void)?
     let switchingEdition: Bool
+    var isBookmarked = false
+
+    var bookmarkIcon: String { isBookmarked ? "bookmark.fill" : "bookmark" }
 
     var body: some View {
+        otherActions
+        bookmarkButton
+    }
+
+    @ViewBuilder
+    var otherActions: some View {
         if switchingEdition {
             ProgressView().controlSize(.small).accessibilityLabel("Opening Reading Edition")
         } else if let switchEdition {
@@ -29,8 +45,27 @@ struct ReaderBookToolbar: View {
         } else if let resume = continueOther ?? continueLatest {
             Button("Continue from Other Device", systemImage: "rectangle.on.rectangle", action: resume)
         }
-        Button("Add Bookmark", systemImage: "bookmark", action: addBookmark)
+    }
+
+    var bookmarkButton: some View {
+        Button("Add Bookmark", systemImage: bookmarkIcon, action: addBookmark)
+            .foregroundStyle(isBookmarked ? AnyShapeStyle(Color.red) : AnyShapeStyle(.foreground))
+            .accessibilityAddTraits(isBookmarked ? .isSelected : [])
+            .accessibilityIdentifier("ReaderAddBookmark")
             .disabled(!canBookmark)
+    }
+}
+
+struct ReaderImmersiveBookmark: View {
+    var body: some View {
+        Image(systemName: "bookmark.fill")
+            .foregroundStyle(.red)
+            .frame(width: 28, height: 28)
+            .background(.primary.opacity(0.10), in: .circle)
+            .accessibilityLabel("Bookmark")
+            .accessibilityAddTraits(.isSelected)
+            .accessibilityIdentifier("ReaderImmersiveBookmark")
+            .allowsHitTesting(false)
     }
 }
 
@@ -62,6 +97,26 @@ struct ReaderTabBar: View {
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityLabel("Reading Tabs")
+    }
+
+    var navigationMenu: some View {
+        Menu("Open Books", systemImage: "books.vertical") {
+            Button("Library", systemImage: "books.vertical") { select(.library) }
+            Divider()
+            ForEach(tabs.books) { book in
+                Button { select(.book(book.id)) } label: {
+                    if tabs.selection == .book(book.id) {
+                        Label(book.title, systemImage: "checkmark")
+                    } else {
+                        Text(book.title)
+                    }
+                }
+            }
+            if case .book(let id) = tabs.selection {
+                Divider()
+                Button("Close Tab", systemImage: "xmark") { close(id) }
+            }
+        }
     }
 
     private func tab(_ selection: ReaderTabs.Selection, title: String, icon: String?) -> some View {
@@ -96,5 +151,62 @@ struct ReaderTabBar: View {
         }
         .frame(maxWidth: 220)
         .background(selected ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.05), in: .rect(cornerRadius: 6))
+    }
+}
+
+struct ReaderNavigationToggle: View {
+    let isVisible: Bool
+    let toggle: () -> Void
+
+    var body: some View {
+        Button("Reading Navigation", systemImage: "sidebar.leading", action: toggle)
+            .help(isVisible ? "Hide Reading Navigation" : "Show Reading Navigation")
+            .accessibilityValue(isVisible ? "Shown" : "Hidden")
+    }
+}
+
+struct ReaderOpenBooksSidebar: View {
+    let tabs: ReaderTabs
+    let select: (ReaderTabs.Selection) -> Void
+    let close: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Button { select(.library) } label: {
+                Label("Library", systemImage: "books.vertical")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .padding(14)
+            Divider()
+            List {
+                Section("Open Books") {
+                    ForEach(tabs.books) { book in
+                        let selected = tabs.selection == .book(book.id)
+                        HStack(spacing: 6) {
+                            Button { select(.book(book.id)) } label: {
+                                Label(book.title, systemImage: book.format == .pdf ? "doc.richtext" : "book.closed")
+                                    .lineLimit(2)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(.rect)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            Button { close(book.id) } label: {
+                                Image(systemName: "xmark").font(.caption)
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Close \(book.title)")
+                        }
+                        .listRowBackground(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+        }
+        .background(.background)
+        .accessibilityIdentifier("OpenBooksSidebar")
     }
 }

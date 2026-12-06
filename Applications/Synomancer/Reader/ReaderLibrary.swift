@@ -2048,8 +2048,15 @@ actor ReaderLibrary {
     }
 
     func deleteBookmark(_ id: String) throws {
+        try deleteBookmarks([id])
+    }
+
+    func deleteBookmarks(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
         let database = try store()
-        try database.transaction { try database.remove(.bookmark, id: id) }
+        try database.transaction {
+            for id in ids.sorted() { try database.remove(.bookmark, id: id) }
+        }
     }
 
     func pdfMarks(for bookID: String) throws -> [ReaderPDFMark] {
@@ -2194,8 +2201,15 @@ actor ReaderLibrary {
     }
 
     func deleteTextMark(_ id: String) throws {
+        try deleteTextMarks([id])
+    }
+
+    func deleteTextMarks(_ ids: Set<String>) throws {
+        guard !ids.isEmpty else { return }
         let database = try store()
-        try database.transaction { try database.remove(.textMark, id: id) }
+        try database.transaction {
+            for id in ids.sorted() { try database.remove(.textMark, id: id) }
+        }
     }
 
     func personalNotes() throws -> [ReaderPersonalNote] {

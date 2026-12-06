@@ -23,6 +23,8 @@ struct ReaderEbookPageFooter: View {
     let goForward: () -> Void
     var paperInk: Color? = nil
     var showsDetails = true
+    var showsRemaining = true
+    var trailingControlsInset: CGFloat = 0
 
     #if os(macOS)
     private enum HistoryFocus: Hashable { case back, forward }
@@ -61,7 +63,7 @@ struct ReaderEbookPageFooter: View {
                 Spacer(minLength: 0)
                 if canGoForward {
                     historyButton(position?.nextPage, advances: true)
-                } else if displaysDetails, let remaining = position?.pagesRemaining {
+                } else if displaysDetails && showsRemaining, let remaining = position?.pagesRemaining {
                     let detail = remaining == 1 ? Text("1 page left in chapter") : Text("\(remaining) pages left in chapter")
                     let label = compact ? Text("\(remaining) left") : detail
                     label.monospacedDigit()
@@ -69,6 +71,7 @@ struct ReaderEbookPageFooter: View {
                 }
             }
             .padding(.horizontal, 12)
+            .padding(.trailing, trailingControlsInset)
             .frame(height: geometry.size.height)
         }
         .font(.caption)

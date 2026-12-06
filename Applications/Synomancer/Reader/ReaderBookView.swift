@@ -63,7 +63,9 @@ struct ReaderBookView: View {
             } else if loadedRevision == cloud.libraryRevision, let catalogPreview {
                 catalogReader(catalogPreview)
             } else {
+                #if os(iOS)
                 if let tabBar { tabBar }
+                #endif
                 openingBook
             }
         }
@@ -220,12 +222,21 @@ struct ReaderBookView: View {
         }, remove: { bookmark in
             Task {
                 do {
-                    try await library.deleteBookmark(bookmark.id)
-                    bookmarks.removeAll { $0.id == bookmark.id }
-                    notify()
+                    try await deleteBookmarks([bookmark.id])
                 } catch { self.error = error.localizedDescription }
             }
+        }, removeMultiple: { ids in
+            try await deleteBookmarks(ids)
         })
+    }
+
+    private func deleteBookmarks(_ selection: Set<String>) async throws {
+        let ids = selection.intersection(bookmarks.map(\.id))
+        guard !ids.isEmpty else { return }
+        let request = loadID
+        try await library.deleteBookmarks(ids)
+        if request == loadID { bookmarks.removeAll { ids.contains($0.id) } }
+        notify()
     }
 
     private func load(keepingEdition: Bool = false) async {

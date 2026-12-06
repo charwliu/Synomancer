@@ -1,9 +1,29 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+
+extension EnvironmentValues {
+    @Entry var readerOpenBooksSidebar: ReaderOpenBooksSidebar? = nil
+}
+#endif
+
+extension EnvironmentValues {
+    @Entry var readerPublicationSelection: Binding<Set<String>>? = nil
+}
+
+struct ReaderPublicationDeletion {
+    let ids: Set<String>
+    let remove: @MainActor (Set<String>) async throws -> Void
+}
 
 enum ReaderSidebarSection: String, CaseIterable, Identifiable {
     case contents, bookmarks, annotations, ai, pages, search
 
     var id: Self { self }
+
+    var isPublicationNavigation: Bool {
+        self == .contents || self == .bookmarks || self == .annotations
+    }
 
     var title: String {
         switch self {
@@ -76,17 +96,28 @@ struct ReaderSearchStatus: View {
 struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Binding var section: ReaderSidebarSection?
     let sections: [ReaderSidebarSection]
+    var publicationTitle: String? = nil
+    var publicationTheme: ReaderWebAppearance.Theme = .light
+    var publicationPosition: String? = nil
+    var publicationPrintPages: Binding<Bool>? = nil
+    var publicationDeletion: ((ReaderSidebarSection) -> ReaderPublicationDeletion?)? = nil
+    var spreadChapterTitle: String? = nil
+    var independentAI: Binding<Bool>? = nil
+    var usesGroupedDocumentToolbar = false
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
     @ViewBuilder let tools: () -> Tools
     @Environment(\.readerTabIsActive) private var isActive
     @Environment(\.readerTabBar) private var tabBar
     @Environment(\.readerBookToolbar) private var bookToolbar
+    @Environment(\.readerNavigationToggle) private var navigationToggle
     @Environment(\.readerControls) private var controls
     @Environment(\.layoutDirection) private var layoutDirection
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    #elseif os(iOS)
+    @Environment(\.readerOpenBooksSidebar) private var openBooksSidebar
     #endif
     @State private var width: CGFloat = 0
     @State private var preferredWidth: CGFloat?
@@ -103,51 +134,268 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #endif
     }
 
+    private var usesLeadingDocumentPanel: Bool {
+        #if os(macOS)
+        publicationTitle == nil
+        #else
+        false
+        #endif
+    }
+
+    private var controlsVisible: Bool { isActive && controls?.hidden != true }
+
+    private var showsPublicationNavigator: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && isVisible && publicationTitle != nil
+            && section?.isPublicationNavigation == true
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
-        HStack(spacing: 0) {
-            readerColumn.environment(\.layoutDirection, layoutDirection)
-            if let section, isVisible, width > 0 {
-                resizeHandle
-                sidebar(section)
-                    .frame(width: sidebarWidth)
-                    .frame(maxHeight: .infinity, alignment: .top)
-                    .background(.background, ignoresSafeAreaEdges: .vertical)
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                if usesLeadingDocumentPanel, let section, isVisible, width > 0 {
+                    panelColumn(section, leading: true)
+                }
+                readerColumn
                     .environment(\.layoutDirection, layoutDirection)
+                    .accessibilityHidden(showsPublicationNavigator)
+
+                if usesLeadingDocumentPanel {
+                    if independentAI?.wrappedValue == true, isVisible, width > 0 {
+                        Divider()
+                        panelView(.ai, close: { independentAI?.wrappedValue = false }, showsSections: false)
+                            .frame(width: min(350, width * 0.34))
+                    }
+                } else if let section, isVisible, width > 0, !showsPublicationNavigator {
+                    panelColumn(section, leading: false)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        #if os(iOS)
+        .overlay {
+            if showsPublicationNavigator, let publicationTitle, let current = section {
+                ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
+                                           printPages: publicationPrintPages, deletion: publicationDeletion?(current),
+                                           sections: sections.filter(\.isPublicationNavigation),
+                                           current: current, select: { section = $0 }, close: { section = nil }) {
+                    panel(current) { if section == current { section = nil } }
+                }
+                .environment(\.layoutDirection, layoutDirection)
+                .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
+            }
+        }
+        #endif
         #if os(macOS)
         .toolbar {
             if isActive, controls?.hidden != true {
                 ToolbarItem(placement: .principal) {
-                    ReaderWindowToolbarStrip { toolbarItems }
+                    ReaderWindowToolbarStrip {
+                        if publicationTitle != nil {
+                            HStack(spacing: 12) {
+                                publicationNavigation
+                                publicationTools
+                            }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                            .menuIndicator(.hidden)
+                        } else {
+                            toolbarItems
+                        }
+                    }
                 }
             }
         }
         #endif
     }
 
+    @ViewBuilder
     private var readerColumn: some View {
-        VStack(spacing: 0) {
-            #if !os(macOS)
-            if isActive, controls?.hidden != true { toolbar }
-            #endif
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            if let publicationTitle {
+                VStack(spacing: 0) {
+                    publicationHeader(publicationTitle)
+                    reader()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .topLeading) { openBooksNavigation }
+                }
+                .background(publicationChromeBackground, ignoresSafeAreaEdges: .vertical)
+            } else {
+                reader()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .overlay(alignment: .topLeading) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            readerHeader
+                            openBooksNavigation
+                        }
+                    }
+                    .background(.background, ignoresSafeAreaEdges: .top)
+            }
+        } else {
+            VStack(spacing: 0) {
+                readerHeader
+                reader().frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        #else
+        reader().frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
+    }
+
+    #if os(iOS)
+    @ViewBuilder
+    private var openBooksNavigation: some View {
+        if let openBooksSidebar { openBooksSidebar.frame(width: 190) }
+    }
+
+    @ViewBuilder
+    private var readerHeader: some View {
+        if let publicationTitle, isActive {
+            publicationHeader(publicationTitle)
+        } else if controlsVisible {
+            toolbar
             if let tabBar { tabBar }
-            reader().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func publicationHeader(_ title: String) -> some View {
+        let isPad = UIDevice.current.userInterfaceIdiom == .pad
+        let titleInset: CGFloat = isPad ? 32 : 0
+        return Group {
+            if controlsVisible {
+                ViewThatFits(in: .horizontal) {
+                    if let spreadChapterTitle {
+                        ReaderSpreadTitlebarLayout {
+                            publicationNavigation
+                            publicationPageTitle(title)
+                            publicationPageTitle(spreadChapterTitle)
+                            publicationTools
+                        }
+                    } else {
+                        HStack(spacing: 12) {
+                            publicationNavigation
+                            publicationPageTitle(title)
+                                .frame(maxWidth: .infinity)
+                            publicationTools
+                        }
+                    }
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 12) {
+                            publicationNavigation
+                            publicationPageTitle(title)
+                            if let spreadChapterTitle { publicationPageTitle(spreadChapterTitle) }
+                            publicationTools
+                        }
+                        .environment(\.layoutDirection, spreadChapterTitle == nil ? layoutDirection : .leftToRight)
+                    }
+                    .scrollIndicators(.hidden)
+                }
+                .accessibilityIdentifier("ReaderToolbar")
+            } else {
+                HStack(spacing: 12) {
+                    publicationPageTitle(title)
+                        .padding(.horizontal, titleInset)
+                        .frame(maxWidth: .infinity)
+                    if let spreadChapterTitle {
+                        publicationPageTitle(spreadChapterTitle)
+                            .padding(.horizontal, titleInset)
+                            .frame(maxWidth: .infinity)
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if isPad, isActive, bookToolbar?.isBookmarked == true {
+                        ReaderImmersiveBookmark()
+                    }
+                }
+                .environment(\.layoutDirection, .leftToRight)
+            }
+        }
+        .font(.subheadline)
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .foregroundStyle(publicationTheme == .dark ? Color.white : Color.black)
+        .background(publicationChromeBackground)
+    }
+
+    private func publicationPageTitle(_ title: String) -> some View {
+        Text(title).lineLimit(1).foregroundStyle(.secondary)
+    }
+
+    private var publicationChromeBackground: Color {
+        switch publicationTheme {
+        case .light: .white
+        case .paper: Color(red: 0.98, green: 0.94, blue: 0.85)
+        case .dark: Color(white: 0.10)
+        }
+    }
+    #endif
+
+    private var publicationNavigation: some View {
+        #if os(iOS)
+        let ink: Color = publicationTheme == .dark ? .white : .black
+        #else
+        let ink = Color.primary
+        #endif
+        return HStack(spacing: 12) {
+            if let tabBar { tabBar.navigationMenu }
+            if let navigationToggle { navigationToggle }
+            ForEach(sections.filter { $0 != .ai }) { item in
+                Button(item.title, systemImage: item.icon) { section = section == item ? nil : item }
+                    .foregroundStyle(section == item ? Color.accentColor : ink)
+            }
+        }
+    }
+
+    private var publicationTools: some View {
+        HStack(spacing: 12) {
+            tools()
+            if let bookToolbar {
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .pad {
+                    bookToolbar.otherActions
+                    bookToolbar.bookmarkButton
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .padding(.leading, 4)
+                } else {
+                    bookToolbar
+                }
+                #else
+                bookToolbar
+                #endif
+            }
         }
     }
 
     #if !os(macOS)
     private var toolbar: some View {
-        ScrollView(.horizontal) {
-            toolbarItems
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
+        #if os(iOS)
+        let grouped = usesGroupedDocumentToolbar && UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        let grouped = false
+        #endif
+        return Group {
+            if grouped {
+                tools()
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    toolbarItems
+                    ScrollView(.horizontal) { toolbarItems }
+                        .scrollIndicators(.hidden)
+                        .scrollBounceBehavior(.basedOnSize)
+                }
+            }
         }
-        .scrollIndicators(.hidden)
-        .scrollBounceBehavior(.basedOnSize)
         .fixedSize(horizontal: false, vertical: true)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
@@ -156,7 +404,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     #endif
 
     private var toolbarItems: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
+            #if os(iOS)
+            if let tabBar {
+                Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
+            }
+            #endif
+            if let navigationToggle { navigationToggle }
             if let bookToolbar { bookToolbar }
             tools()
             #if os(macOS)
@@ -166,51 +420,76 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
     }
 
-    private var resizeHandle: some View {
-        Rectangle().fill(.quaternary)
+    private func panelColumn(_ current: ReaderSidebarSection, leading: Bool) -> some View {
+        HStack(spacing: 0) {
+            if !leading { resizeHandle(leading: false) }
+            panelView(current, close: { section = nil }, showsSections: true)
+                .frame(width: sidebarWidth)
+            if leading { resizeHandle(leading: true) }
+        }
+    }
+
+    private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
+        sidebar(current, close: close, showsSections: showsSections)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(.background, ignoresSafeAreaEdges: .vertical)
+            .environment(\.layoutDirection, layoutDirection)
+    }
+
+    private func resizeHandle(leading: Bool) -> some View {
+        let direction: CGFloat = leading ? 1 : -1
+        return (Rectangle().fill(.quaternary)
             .frame(width: 1)
             .ignoresSafeArea(.container, edges: .vertical)
             .frame(width: 10)
             .contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
-                .updating($adjustment) { value, offset, _ in offset = -value.translation.width }
-                .onEnded { value in preferredWidth = clamped(baseWidth - value.translation.width) })
+                .updating($adjustment) { value, offset, _ in offset = direction * value.translation.width }
+                .onEnded { value in preferredWidth = clamped(baseWidth + direction * value.translation.width) })
             .accessibilityLabel("Reader Sidebar Width")
             .accessibilityValue("\(Int(sidebarWidth))")
             .accessibilityAdjustableAction { direction in
                 if direction == .increment { preferredWidth = clamped(baseWidth + 24) }
                 if direction == .decrement { preferredWidth = clamped(baseWidth - 24) }
-            }
+            })
     }
 
-    private func sidebar(_ current: ReaderSidebarSection) -> some View {
-        let selected = Binding(get: { section ?? current }, set: { section = $0 })
+    private func sidebar(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
+        let selected = Binding<ReaderSidebarSection?>(
+            get: { section.flatMap { sections.contains($0) ? $0 : nil } },
+            set: { if let value = $0 { section = value } }
+        )
         let compact = sidebarWidth < 210
         return VStack(spacing: 0) {
             HStack {
-                if compact {
-                    Picker("Reader Sections", selection: selected) {
+                if compact && showsSections {
+                    Menu {
                         ForEach(sections) { item in
-                            Label(item.title, systemImage: item.icon).tag(item)
+                            Button { section = item } label: {
+                                Label(item.title, systemImage: item.icon)
+                            }
                         }
+                    } label: {
+                        Label(current.title, systemImage: current.icon)
                     }
-                    .labelsHidden()
-                    .pickerStyle(.menu)
+                    .accessibilityLabel("Reader Sections")
                 } else {
                     Label(current.title, systemImage: current.icon).font(.headline)
                 }
                 Spacer()
-                Button("Close Reader Sidebar", systemImage: "xmark") { section = nil }
+                Button("Close Reader Sidebar", systemImage: "xmark", action: close)
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
             }
             .padding([.horizontal, .top], 12)
-            if !compact {
+            if !compact && showsSections {
                 Picker("Reader Sections", selection: selected) {
                     ForEach(sections) { item in
-                        Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(item)
+                        Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(Optional(item))
                     }
                 }
                 .pickerStyle(.segmented)
@@ -225,47 +504,339 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {
-        let maximum = min(470, max(0, (width - 10) * 0.5))
+        let maximum = min(470, max(0, (width - 10) * (independentAI?.wrappedValue == true ? 0.31 : 0.5)))
         return min(max(min(248, maximum), proposed), maximum)
     }
 }
+
+#if os(iOS)
+private struct ReaderPublicationNavigator<Content: View>: View {
+    let title: String
+    let position: String?
+    let printPages: Binding<Bool>?
+    let deletion: ReaderPublicationDeletion?
+    let sections: [ReaderSidebarSection]
+    let current: ReaderSidebarSection
+    let select: (ReaderSidebarSection) -> Void
+    let close: () -> Void
+    @ViewBuilder let content: () -> Content
+    @State private var selecting = false
+    @State private var selection: Set<String> = []
+    @State private var deleting = false
+    @State private var deletionError: String?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let safeArea = geometry.safeAreaInsets
+            let shortEdge = min(size.width + safeArea.leading + safeArea.trailing,
+                                size.height + safeArea.top + safeArea.bottom)
+            let width = min(928, shortEdge - 40, size.width - 32)
+            let height = size.height - 24
+            ZStack {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .onTapGesture { if !deleting { close() } }
+                    .accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    VStack(spacing: 3) {
+                        Text(title)
+                            .font(.title3.weight(.semibold))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                            .accessibilityAddTraits(.isHeader)
+                        positionLabel
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 44)
+                    .overlay(alignment: .topLeading) {
+                        Button("Close", systemImage: "xmark", action: close)
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.circle)
+                            .keyboardShortcut(.cancelAction)
+                    }
+                    .overlay(alignment: .topTrailing) {
+                        if let deletion {
+                            selectionButton(isEmpty: deletion.ids.isEmpty)
+                        }
+                    }
+                    .padding(20)
+                    HStack(spacing: 8) {
+                        ForEach(sections) { item in
+                            Button { select(item) } label: {
+                                VStack(spacing: 8) {
+                                    Label(item == .annotations ? String(localized: "Highlights") : item.title,
+                                          systemImage: item.icon)
+                                        .lineLimit(1)
+                                        .font(.subheadline.weight(item == current ? .semibold : .regular))
+                                        .frame(maxWidth: .infinity, minHeight: 30)
+                                    Rectangle()
+                                        .fill(item == current ? Color.accentColor : .clear)
+                                        .frame(height: 2)
+                                }
+                                .contentShape(Rectangle())
+                                .foregroundStyle(item == current ? Color.accentColor : Color.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(item == current ? .isSelected : [])
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    Divider()
+                    content()
+                        .environment(\.readerPublicationSelection, selecting && deletion != nil ? $selection : nil)
+                        .listStyle(.plain)
+                        .scrollContentBackground(.hidden)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if selecting, deletion != nil { selectionFooter }
+                }
+                .disabled(deleting)
+                .frame(width: max(1, width), height: max(1, height))
+                .background(.background)
+                .clipShape(.rect(cornerRadius: 24))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 24).strokeBorder(.quaternary)
+                        .allowsHitTesting(false)
+                }
+                .shadow(color: .black.opacity(0.18), radius: 24, y: 8)
+                .accessibilityElement(children: .contain)
+                .accessibilityAddTraits(.isModal)
+                .accessibilityIdentifier("ReaderPublicationNavigator")
+            }
+        }
+        .onChange(of: current) { _, _ in endSelection() }
+        .onChange(of: deletion?.ids) { _, ids in
+            guard let ids, !ids.isEmpty else { endSelection(); return }
+            selection.formIntersection(ids)
+        }
+        .alert("Could Not Delete Items", isPresented: Binding(get: { deletionError != nil },
+                                                             set: { if !$0 { deletionError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(deletionError ?? "")
+        }
+    }
+
+    private func selectionButton(isEmpty: Bool) -> some View {
+        let title: LocalizedStringKey = selecting ? "Done" : "Select Items"
+        return Button(title, systemImage: selecting ? "checkmark" : "checklist") {
+            if selecting { endSelection() }
+            else { selecting = true }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .disabled(isEmpty && !selecting)
+        .accessibilityIdentifier("ReaderPublicationSelectionMode")
+    }
+
+    private var selectionFooter: some View {
+        VStack(spacing: 0) {
+            Divider()
+            Text("\(selection.count) selected")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, minHeight: 52)
+                .padding(.horizontal, 56)
+                .overlay(alignment: .trailing) {
+                    Button("Delete Selected Items", systemImage: "trash", role: .destructive, action: deleteSelection)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.bordered)
+                        .buttonBorderShape(.circle)
+                        .disabled(selection.isEmpty)
+                        .padding(.trailing, 16)
+                }
+        }
+    }
+
+    private func endSelection() {
+        selecting = false
+        selection.removeAll()
+    }
+
+    private func deleteSelection() {
+        guard !deleting, let deletion else { return }
+        let ids = selection.intersection(deletion.ids)
+        guard !ids.isEmpty else { return }
+        deleting = true
+        Task {
+            defer { deleting = false }
+            do {
+                try await deletion.remove(ids)
+                selection.subtract(ids)
+            } catch {
+                deletionError = error.localizedDescription
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var positionLabel: some View {
+        if current == .contents, let printPages {
+            Menu {
+                Picker("Navigation", selection: printPages) {
+                    Text("Contents").tag(false)
+                    Text("Print Pages").tag(true)
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(position ?? current.title)
+                    Image(systemName: "chevron.down").imageScale(.small)
+                }
+                .font(.footnote)
+            }
+            .menuIndicator(.hidden)
+        } else if let position {
+            Text(position).font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct ReaderSpreadTitlebarLayout: Layout {
+    private let spacing: CGFloat = 12
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let controlsWidth = max(subviews[0].sizeThatFits(.unspecified).width, subviews[3].sizeThatFits(.unspecified).width)
+        return CGSize(width: max(proposal.width ?? 0, 2 * (controlsWidth + spacing + 72)), height: 44)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let navigationWidth = subviews[0].sizeThatFits(.unspecified).width
+        let toolsWidth = subviews[3].sizeThatFits(.unspecified).width
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .unspecified)
+        subviews[3].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .unspecified)
+        placeTitle(subviews[1], near: bounds.minX + bounds.width / 4, y: bounds.midY,
+                   between: bounds.minX + navigationWidth + spacing, and: bounds.midX - spacing / 2)
+        placeTitle(subviews[2], near: bounds.maxX - bounds.width / 4, y: bounds.midY,
+                   between: bounds.midX + spacing / 2, and: bounds.maxX - toolsWidth - spacing)
+    }
+
+    private func placeTitle(_ title: LayoutSubview, near center: CGFloat, y: CGFloat,
+                            between left: CGFloat, and right: CGFloat) {
+        let width = min(title.sizeThatFits(.unspecified).width, max(0, right - left))
+        let x = min(max(center - width / 2, left), right - width)
+        title.place(at: CGPoint(x: x, y: y), anchor: .leading, proposal: ProposedViewSize(width: width, height: 44))
+    }
+}
+#endif
 
 @MainActor
 struct ReaderBookmarkPanel {
     let bookmarks: [ReaderBookmark]
     var select: ((ReaderBookmark) -> Void)?
     var remove: ((ReaderBookmark) -> Void)?
+    var removeMultiple: (@MainActor (Set<String>) async throws -> Void)?
 
     @ViewBuilder
-    func content(afterSelection: @escaping () -> Void = {}, interactive: Bool = true) -> some View {
+    func content(afterSelection: @escaping () -> Void = {}, interactive: Bool = true,
+                 publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))? = nil) -> some View {
         if bookmarks.isEmpty {
             ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
         } else {
             List(bookmarks.sorted { $0.createdAt > $1.createdAt }) { bookmark in
                 if interactive, let select {
-                    Button(bookmark.title) {
+                    ReaderPublicationSelectableRow(id: bookmark.id, action: {
                         select(bookmark)
                         afterSelection()
-                    }
-                    .contextMenu {
+                    }) {
+                        label(bookmark, publicationDetails: publicationDetails)
+                    } menu: {
                         if let remove {
                             Button("Remove Bookmark", role: .destructive) { remove(bookmark) }
                         }
                     }
                 } else {
-                    Text(bookmark.title)
+                    label(bookmark, publicationDetails: publicationDetails)
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func label(_ bookmark: ReaderBookmark,
+                       publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))?) -> some View {
+        if let details = publicationDetails?(bookmark.location) {
+            ReaderPublicationRow(page: details.page, date: bookmark.createdAt) {
+                Text(details.chapter ?? bookmark.title)
+            }
+        } else {
+            Text(bookmark.title)
+        }
+    }
+}
+
+struct ReaderPublicationSelectableRow<Label: View, Menu: View>: View {
+    let id: String
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let menu: () -> Menu
+    @Environment(\.readerPublicationSelection) private var selection
+
+    var body: some View {
+        if let selection {
+            let selected = selection.wrappedValue.contains(id)
+            Button {
+                if selected { selection.wrappedValue.remove(id) }
+                else { selection.wrappedValue.insert(id) }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                        .accessibilityHidden(true)
+                    label()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        } else {
+            Button(action: action, label: label)
+                .contextMenu { menu() }
+        }
+    }
+}
+
+struct ReaderPublicationRow<Label: View>: View {
+    var page: Int? = nil
+    var date: Date? = nil
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                label()
+                if let date {
+                    Group {
+                        if Calendar.current.isDateInToday(date) { Text("Today") }
+                        else { Text(date, format: .dateTime.year().month(.abbreviated).day()) }
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let page {
+                Text(page, format: .number)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(Text("Page \(page)"))
+            }
+        }
+        .padding(.vertical, 5)
+        .contentShape(Rectangle())
     }
 }
 
 struct ReaderBookMarkLabel: View {
     let mark: ReaderTextMark
+    var showsColor = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(mark.location.quote ?? String(localized: "Highlighted Text")).lineLimit(3)
+            Text(mark.location.quote ?? String(localized: "Highlighted Text"))
+                .lineLimit(3)
+                .background(showsColor ? Color(cgColor: mark.color.epubColor(alpha: 0.30)) : .clear)
             if !mark.note.isEmpty {
                 Text(mark.note).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }

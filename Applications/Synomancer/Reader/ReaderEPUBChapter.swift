@@ -60,6 +60,14 @@ struct ReaderEPUBChapter: Sendable {
     let viewport: String?
     let fixedMarkup: Bool
     var isFixedPage: Bool { fixedMarkup || imagePage != nil }
+
+    var standaloneIllustration: Element? {
+        guard !isFixedPage, text.length == 0, formulas.isEmpty else { return nil }
+        let illustrations = elements.filter { $0.image != nil }
+        guard illustrations.count == 1, let image = illustrations.first, image.name == "img",
+              !elements.contains(where: { $0.link != nil && image.path.starts(with: $0.path) }) else { return nil }
+        return image
+    }
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]

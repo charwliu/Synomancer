@@ -28,6 +28,8 @@ struct ReaderEPUBPageView: View {
     var onTextHit: ((ReaderEPUBLayout.Hit, ReaderPagePoint?) -> Void)?
     var onGraphicalLink: ((ReaderEPUBChapter.Link, ReaderPagePoint?) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
+    var onOpenImage: ((ReaderEPUBLayout.ImagePreview) -> Void)?
+    var onOpenTable: ((ReaderEPUBTableLayout.Fragment) -> Void)?
     var onBlankHit: (() -> Void)?
     var onOpenFormula: ((ReaderEPUBLayout.EmbeddedFormula) -> Void)?
     var onSelection: ((Range<Int>?, Int?) -> Void)?
@@ -37,8 +39,11 @@ struct ReaderEPUBPageView: View {
     var onReadFromHere: ((Int) -> Void)?
     var onWordPress: ((CGPoint) -> Void)?
     var onWordPressEnd: ((Bool) -> Void)?
-    #if os(macOS)
+    #if os(macOS) || os(iOS)
     var onArrowKey: ((Bool) -> Void)?
+    var spaceTurnsRight: Bool?
+    #endif
+    #if os(macOS)
     var onShowContextActions: ((_ isSelected: Bool, _ highlightIDs: [String], _ windowPoint: CGPoint,
                                 _ lookup: (() -> Void)?) -> Bool)?
     var onDictionaryLookup: (() -> Void)?
@@ -67,6 +72,13 @@ struct ReaderEPUBPageView: View {
                 ZStack(alignment: .topLeading) {
                     Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
                         .onTapGesture { onBlankHit?() }
+                        #if os(iOS)
+                        .gesture(DragGesture(minimumDistance: 24).onEnded { drag in
+                            let movement = drag.translation
+                            guard abs(movement.width) > abs(movement.height) else { return }
+                            onSwipe?(movement.width < 0)
+                        }, including: onSwipe == nil ? .none : .all)
+                        #endif
                     tableContent(table)
                         .position(x: table.frame.midX - (viewportCrop?.minX ?? 0),
                                   y: table.frame.midY - (viewportCrop?.minY ?? 0))
@@ -97,6 +109,21 @@ struct ReaderEPUBPageView: View {
                 }
                 ForEach(layout.expandableFormulas(onPage: index)) { formula in
                     Button(formula.formula.description) { onOpenFormula?(formula) }
+                }
+                if let onOpenTable {
+                    if let table {
+                        Button("Open Table") { onOpenTable(table.whole) }
+                    } else {
+                        ForEach(layout.pages[index].inlineTables, id: \.whole.source) { table in
+                            let caption = table.whole.cells.first(where: \.caption).map(layout.tableCellText) ?? ""
+                            Button {
+                                onOpenTable(table.whole)
+                            } label: {
+                                if caption.isEmpty { Text("Open Table") }
+                                else { Text(verbatim: caption) }
+                            }
+                        }
+                    }
                 }
             }
     }
@@ -212,8 +239,25 @@ struct ReaderEPUBPageView: View {
             return
         }
         let original = uncroppedPoint(point)
+        let hit = textHit(point)
         let pagePoint = layout.imagePoint(at: original, onPage: index)
-        if let hit = textHit(point) { onTextHit?(hit, pagePoint) }
+        if let onOpenTable, let table = layout.tablePreview(at: original, onPage: index) {
+            if let hit, layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil {
+                onTextHit?(hit, pagePoint)
+            } else {
+                onOpenTable(table)
+            }
+            return
+        }
+        if table == nil, let image = layout.imagePreview(at: original, onPage: index) {
+            if let link = layout.graphicalLink(at: original, onPage: index) {
+                onGraphicalLink?(link, pagePoint)
+            } else {
+                onOpenImage?(image)
+            }
+            return
+        }
+        if let hit { onTextHit?(hit, pagePoint) }
         else if let link = layout.graphicalLink(at: original, onPage: index) { onGraphicalLink?(link, pagePoint) }
         else if let pagePoint { onImageHit?(pagePoint) }
         else { onBlankHit?() }
@@ -241,7 +285,9 @@ struct ReaderEPUBPageView: View {
     func word(at point: CGPoint, character: Range<Int>?) -> Range<Int>? {
         if let formula = formula(at: point) { return formula.formula.range }
         guard let hit = textHit(point), !hit.isRuby else { return nil }
-        let bounds = table.flatMap { _ in layout.tableCell(at: point, onPage: index)?.source.range } ?? 0..<layout.chapter.text.length
+        let cell = table == nil ? layout.inlineTableCell(at: uncroppedPoint(point), onPage: index)
+            : layout.tableCell(at: point, onPage: index)
+        let bounds = cell?.source.range ?? 0..<layout.chapter.text.length
         guard !bounds.isEmpty else { return nil }
         let position = min(character?.lowerBound ?? hit.logicalOffset, bounds.upperBound - 1)
         return layout.chapter.word(at: position, in: bounds)
@@ -391,9 +437,14 @@ private struct ReaderEPUBPlatformPage: NSViewRepresentable {
         }
 
         override func keyDown(with event: NSEvent) {
-            if let turn = page?.onArrowKey, [123, 124].contains(event.keyCode),
+            let right: Bool? = switch event.keyCode {
+            case 123: false
+            case 124: true
+            default: event.charactersIgnoringModifiers == " " ? page?.spaceTurnsRight : nil
+            }
+            if let turn = page?.onArrowKey, let right,
                event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty {
-                if !event.isARepeat { turn(event.keyCode == 124) }
+                if !event.isARepeat { turn(right) }
                 return
             }
             super.keyDown(with: event)
@@ -515,7 +566,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         view.setNeedsDisplay()
     }
 
-    final class Surface: UIView {
+    final class Surface: ReaderPageKeySurface {
         private var page: ReaderEPUBPageView?
         private var selectedWord: (word: Range<Int>, displayed: Range<Int>)?
         private weak var curl: ReaderWebPageCurl?
@@ -523,8 +574,9 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         func configure(_ next: ReaderEPUBPageView) {
             let previous = page
             page = next
+            configure(next.onArrowKey, spaceTurnsRight: next.spaceTurnsRight)
             for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
-                gesture.isEnabled = next.onSwipe != nil
+                gesture.isEnabled = next.onSwipe != nil && next.table?.needsHorizontalScroll != true
             }
             guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
             curl?.finish()
@@ -551,6 +603,7 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         }
 
         @objc func didTap(_ gesture: UITapGestureRecognizer) {
+            focusReader()
             page?.hit(gesture.location(in: self))
         }
 

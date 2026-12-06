@@ -36,6 +36,7 @@ struct ReaderEPUBReadingSurface: View {
     @State private var fixedScrollSettling: Task<Void, Never>?
     @State private var userScrolling = false
     @State private var expandedFormula: ReaderEPUBFormulaDetail?
+    @State private var expandedMedia: ReaderEPUBMediaDetail?
     @State private var showingTranslation = false
     @State private var translationText = ""
     @State private var pageFrames: [ReaderEPUBPageFrames.Address: CGRect] = [:]
@@ -61,6 +62,24 @@ struct ReaderEPUBReadingSurface: View {
     @State private var handleDragOffset = CGSize.zero
     #endif
 
+    private var usesUIKitPageKeys: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && (pageMode || (session.fixed && session.continuousWritingMode == nil))
+        #else
+        false
+        #endif
+    }
+
+    private var spaceTurnsRight: Bool? {
+        #if os(iOS)
+        return usesUIKitPageKeys ? session.progress?.rightToLeft != true : nil
+        #elseif os(macOS)
+        return (pageMode || session.fixed) ? session.progress?.rightToLeft != true : nil
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         GeometryReader { geometry in
             Group {
@@ -68,8 +87,15 @@ struct ReaderEPUBReadingSurface: View {
                     if session.fixed && (pageMode || session.continuousWritingMode == nil) {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
-                        page(layout, index: session.pageIndex)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        ZStack(alignment: .topLeading) {
+                            page(layout, index: session.pageIndex)
+                            if let continuation = session.visibleContinuation {
+                                page(continuation.layout, index: 0, crop: continuation.frame, joinsSpread: true)
+                                    .position(x: continuation.frame.midX, y: continuation.frame.midY)
+                            }
+                        }
+                        .frame(width: layout.pages[session.pageIndex].size.width, height: layout.pages[session.pageIndex].size.height)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
                         continuous(layout)
                     }
@@ -162,8 +188,14 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         .coordinateSpace(name: Self.selectionSpace)
         .onDisappear { finishDrag(cancelled: true) }
-        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: session.turnWithArrow))
+        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && !usesUIKitPageKeys, spaceTurnsRight: spaceTurnsRight,
+                                      turn: session.turnWithArrow))
         .sheet(item: $expandedFormula) { $0 }
+        #if os(iOS)
+        .fullScreenCover(item: $expandedMedia) { $0 }
+        #else
+        .sheet(item: $expandedMedia) { $0 }
+        #endif
         .translationPresentation(isPresented: $showingTranslation, text: translationText,
                                  attachmentAnchor: .point(.bottom))
         .onChange(of: showingTranslation) { _, visible in
@@ -216,8 +248,8 @@ struct ReaderEPUBReadingSurface: View {
         #endif
     }
 
-    private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil) -> some View {
-        let continuous = crop != nil
+    private func page(_ layout: ReaderEPUBLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false) -> some View {
+        let continuous = crop != nil && !joinsSpread
         var page = ReaderEPUBPageView(layout: layout, index: index, viewportCrop: crop)
         page.selection = session.selectionRange(in: layout)
         page.highlights = session.displayedHighlights(in: layout)
@@ -244,9 +276,14 @@ struct ReaderEPUBReadingSurface: View {
         }
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
+        if acceptsArrows {
+            page.onOpenImage = { image in expandedMedia = .image(ReaderEPUBImageDetail(preview: image)) }
+            page.onOpenTable = { table in expandedMedia = .table(ReaderEPUBTableDetail(layout: layout, table: table)) }
+        }
         #if os(macOS)
         if acceptsArrows {
             page.onArrowKey = session.turnWithArrow
+            page.spaceTurnsRight = spaceTurnsRight
             page.onShowContextActions = presentContextActions
             page.onSelectLookupWord = { session.selectLookupWord($0, on: layout, index: index) }
             page.onDictionaryLookup = {
@@ -256,6 +293,10 @@ struct ReaderEPUBReadingSurface: View {
         }
         #endif
         #if os(iOS)
+        if acceptsArrows, usesUIKitPageKeys, !continuous, joinsSpread || (layout === session.layout && index == session.pageIndex) {
+            page.onArrowKey = session.turnWithArrow
+            page.spaceTurnsRight = spaceTurnsRight
+        }
         if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
             page.onWordPressEnd = { cancelled in
@@ -277,11 +318,12 @@ struct ReaderEPUBReadingSurface: View {
                 session.readAloudFromContext(at: offset, on: layout)
             }
         }
-        if acceptsArrows, !continuous, session.fixed ? fixedFitsHorizontally : pageMode,
-           layout.pages[index].table?.needsHorizontalScroll != true {
+        if acceptsArrows, !continuous, session.fixed ? fixedFitsHorizontally : pageMode {
             page.onSwipe = { session.turnWithArrow($0) }
         }
-        if pageMode, !session.fixed, layout.pages[index].table == nil, session.curlsPages { page.curlRight = session.pageTurnRight }
+        if pageMode, !joinsSpread, !session.fixed, layout.pages[index].table == nil, session.curlsPages {
+            page.curlRight = session.pageTurnRight
+        }
         let address = pageAddress(in: layout, index: index)
         page.frameAddress = address
         if acceptsArrows, layout.pages[index].table?.needsHorizontalScroll == true {
@@ -332,7 +374,7 @@ struct ReaderEPUBReadingSurface: View {
             layouts = session.fixedSpread.map { Array($0.layouts.values) } ?? [layout]
         } else if pageMode {
             mode = nil
-            layouts = [layout]
+            layouts = [layout] + [session.visibleContinuation?.layout].compactMap { $0 }
         } else {
             mode = session.continuousWritingMode ?? layout.writingMode
             layouts = session.continuousLayouts.isEmpty ? [layout] : session.continuousLayouts
@@ -343,6 +385,7 @@ struct ReaderEPUBReadingSurface: View {
                   page.pages.indices.contains(key.page) else { return nil }
             let viewport = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
             let content = mode.map { page.continuousFrame(onPage: key.page, mode: $0) }
+                ?? (session.visibleContinuation?.layout === page ? session.visibleContinuation?.frame : nil)
                 ?? CGRect(origin: .zero, size: page.pages[key.page].size)
             let visible = viewport.intersection(content)
             guard !visible.isEmpty else { return nil }
@@ -599,7 +642,7 @@ struct ReaderEPUBReadingSurface: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(edge == .start ? Text("Selection Start") : Text("Selection End"))
                         .accessibilityAdjustableAction { direction in
-                            guard let layout = session.layout else { return }
+                            guard let section = session.selectionBounds?[edge].section, let layout = visibleLayout(for: section) else { return }
                             switch direction {
                             case .increment: session.adjustSelectionByCharacter(edge, forward: true, on: layout)
                             case .decrement: session.adjustSelectionByCharacter(edge, forward: false, on: layout)
@@ -621,8 +664,8 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func visibleCaret(for edge: ReaderEPUBSpineSelection.Edge, in viewport: CGRect) -> ReaderEPUBLayout.SelectionCaret? {
-        guard acceptsArrows, session.supportsSpineSelection, let layout = session.layout,
-              let point = session.selectionBounds?[edge], point.section == layout.chapter.spineIndex else { return nil }
+        guard acceptsArrows, session.supportsSpineSelection, let point = session.selectionBounds?[edge],
+              let layout = visibleLayout(for: point.section) else { return nil }
         let identity = ObjectIdentifier(layout)
         for (key, rect) in pageFrames where key.layout == identity && rect.intersects(viewport) {
             if let caret = layout.selectionCaret(at: point.offset, edge: edge, onPage: key.page)?.translated(by: rect.origin),
@@ -633,7 +676,7 @@ struct ReaderEPUBReadingSurface: View {
 
     private func moveHandle(_ identity: ReaderEPUBSpineSelection.Edge, caret: ReaderEPUBLayout.SelectionCaret?, drag: DragGesture.Value) {
         if grabbedHandle == nil {
-            guard let layout = session.layout, let caret, !trackingDrag,
+            guard let section = session.selectionBounds?[identity].section, let layout = visibleLayout(for: section), let caret, !trackingDrag,
                   session.beginSelectionAdjustment(identity, on: layout) else { return }
             grabbedHandle = identity
             trackingDrag = true
@@ -658,6 +701,10 @@ struct ReaderEPUBReadingSurface: View {
     }
 
     private func selectionPage(at position: CGPoint) -> (layout: ReaderEPUBLayout, index: Int, point: CGPoint)? {
+        if let continuation = session.visibleContinuation, let hit = pagePoint(at: position, in: continuation.layout),
+           continuation.frame.contains(hit.point) {
+            return (continuation.layout, hit.index, hit.point)
+        }
         let layouts = session.continuousWritingMode == nil ? [session.layout].compactMap { $0 } : session.continuousLayouts
         for layout in layouts where !layout.chapter.isFixedPage {
             if let hit = pagePoint(at: position, in: layout), layout.pages[hit.index].table == nil,
@@ -666,6 +713,12 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         return nil
+    }
+
+    private func visibleLayout(for section: Int) -> ReaderEPUBLayout? {
+        if session.layout?.chapter.spineIndex == section { return session.layout }
+        let continuation = session.visibleContinuation?.layout
+        return continuation?.chapter.spineIndex == section ? continuation : nil
     }
 
     private func updateDrag(from origin: CGPoint, to current: CGPoint, beginsAtWord: Bool) {
@@ -686,7 +739,7 @@ struct ReaderEPUBReadingSurface: View {
     private func beginWordSelection(at point: CGPoint, index: Int, in layout: ReaderEPUBLayout) {
         guard acceptsArrows, !trackingDrag else { return }
         session.interactWithContinuousPage(layout, index: index)
-        guard session.layout === layout else { return }
+        guard session.layout === layout || session.visibleContinuation?.layout === layout else { return }
         let page = ReaderEPUBPageView(layout: layout, index: index)
         let character = page.sourceCharacter(at: point)
         let pressedOffset = character?.lowerBound
@@ -981,6 +1034,7 @@ struct ReaderEPUBReadingSurface: View {
         let layout: ReaderEPUBLayout
         let index: Int
         let center: CGPoint
+        var clip: CGRect?
 
         var section: Int { layout.chapter.spineIndex }
     }
@@ -995,8 +1049,14 @@ struct ReaderEPUBReadingSurface: View {
             }
             return (spread.geometry.canvas, pages)
         }
-        let size = layout.pages[index].size
-        return (size, [.init(layout: layout, index: index, center: CGPoint(x: size.width / 2, y: size.height / 2))])
+        let page = layout.pages[index]
+        let size = page.size
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        var pages = [PagePlacement(layout: layout, index: index, center: center)]
+        if let continuation = page.continuation {
+            pages.append(PagePlacement(layout: continuation.layout, index: 0, center: center, clip: continuation.frame))
+        }
+        return (size, pages)
     }
 
     private func canStartPageTurn(_ right: Bool) -> Bool {
@@ -1045,7 +1105,7 @@ struct ReaderEPUBReadingSurface: View {
             paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)
                 ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
-            return Sheet(placement: page, origin: origin, selection: isCurrent ? session.selection : nil,
+            return Sheet(placement: page, origin: origin, selection: session.selectionRange(in: page.layout),
                          highlights: session.displayedHighlights(in: page.layout),
                          rubyMatch: isCurrent ? session.rubySearchMatch : nil)
         }
@@ -1063,8 +1123,10 @@ struct ReaderEPUBReadingSurface: View {
             for sheet in sheets {
                 context.saveGState()
                 context.translateBy(x: sheet.origin.x, y: sheet.origin.y)
+                if let clip = sheet.placement.clip { context.clip(to: clip) }
                 sheet.placement.layout.draw(page: sheet.placement.index, in: context, selection: sheet.selection,
-                                            highlights: sheet.highlights, rubyMatch: sheet.rubyMatch)
+                                            highlights: sheet.highlights, rubyMatch: sheet.rubyMatch,
+                                            fillsPaper: sheet.placement.clip == nil)
                 context.restoreGState()
             }
         }
@@ -1204,6 +1266,163 @@ struct ReaderEPUBReadingSurface: View {
             return layout.pages[session.pageIndex].size.width <= layout.configuration.viewport.width + 0.5
         }
         return false
+    }
+}
+
+private enum ReaderEPUBMediaDetail: View, Identifiable {
+    case image(ReaderEPUBImageDetail)
+    case table(ReaderEPUBTableDetail)
+
+    nonisolated var id: UUID {
+        switch self {
+        case .image(let image): image.id
+        case .table(let table): table.id
+        }
+    }
+
+    var body: some View {
+        switch self {
+        case .image(let image): image
+        case .table(let table): table
+        }
+    }
+}
+
+private struct ReaderEPUBTableDetail: View {
+    let layout: ReaderEPUBLayout
+    let table: ReaderEPUBTableLayout.Fragment
+    nonisolated let id = UUID()
+    @Environment(\.dismiss) private var dismiss
+
+    private let tileHeight: CGFloat = 480
+    private let margin: CGFloat = 16
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geometry in
+                let scale = min(1.75, max(1, (geometry.size.width - 2 * margin) / table.width))
+                ScrollView([.horizontal, .vertical]) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(0..<Int(ceil(table.height / tileHeight)), id: \.self) { index in
+                            tile(at: CGFloat(index) * tileHeight, scale: scale)
+                        }
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityChildren {
+                        ForEach(table.cells.filter { !$0.lines.isEmpty }, id: \.source.path) { cell in
+                            Text(layout.tableCellText(cell))
+                        }
+                    }
+                    .padding(margin)
+                    .frame(minWidth: geometry.size.width)
+                }
+            }
+            .background(Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme)))
+            .navigationTitle("Table")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", systemImage: "checkmark") { dismiss() }
+                        .labelStyle(.iconOnly)
+                }
+            }
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+        }
+        #if os(macOS)
+        .frame(minWidth: 640, minHeight: 480)
+        .onExitCommand { dismiss() }
+        #endif
+    }
+
+    private func tile(at y: CGFloat, scale: CGFloat) -> some View {
+        let height = min(tileHeight, table.height - y)
+        return Canvas { context, _ in
+            context.withCGContext { canvas in
+                canvas.scaleBy(x: scale, y: scale)
+                canvas.translateBy(x: 0, y: -y)
+                canvas.clip(to: CGRect(x: 0, y: y, width: table.width, height: height))
+                layout.drawTablePreview(table, in: canvas)
+            }
+        }
+        .frame(width: table.width * scale, height: height * scale)
+    }
+}
+
+private struct ReaderEPUBImageDetail: View, Identifiable {
+    let preview: ReaderEPUBLayout.ImagePreview
+    nonisolated let id = UUID()
+    @Environment(\.dismiss) private var dismiss
+    @State private var image: CGImage?
+    @State private var finished = false
+    @State private var isFullScreen = false
+    @State private var scale: CGFloat = 1
+    @GestureState private var magnification: CGFloat = 1
+
+    var body: some View {
+        ZStack {
+            (isFullScreen ? Color.black : Color.white).ignoresSafeArea()
+            if let image {
+                GeometryReader { geometry in
+                    let fit = min(geometry.size.width / CGFloat(image.width), geometry.size.height / CGFloat(image.height))
+                    let zoom = min(4, max(1, scale * magnification))
+                    ScrollView([.horizontal, .vertical]) {
+                        Image(image, scale: 1, label: preview.description.isEmpty ? Text("Image") : Text(verbatim: preview.description))
+                            .resizable()
+                            .frame(width: CGFloat(image.width) * fit * zoom, height: CGFloat(image.height) * fit * zoom)
+                            .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
+                            .contentShape(Rectangle())
+                            .onTapGesture { isFullScreen.toggle() }
+                            .accessibilityAction(named: isFullScreen ? Text("Show Image Controls") : Text("Show Full Screen")) {
+                                isFullScreen.toggle()
+                            }
+                    }
+                    .simultaneousGesture(MagnifyGesture()
+                        .updating($magnification) { value, state, _ in state = value.magnification }
+                        .onEnded { scale = min(4, max(1, scale * $0.magnification)) })
+                }
+                .padding(.horizontal, isFullScreen ? 0 : 18)
+            } else if finished {
+                Text("Image unavailable")
+            } else {
+                ProgressView()
+            }
+        }
+        .foregroundStyle(isFullScreen ? Color.white : Color.black)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if !isFullScreen {
+                Text("Image")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 54)
+                    .overlay(alignment: .trailing) {
+                        Button("Done", systemImage: "checkmark") { dismiss() }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderedProminent)
+                            .buttonBorderShape(.circle)
+                            .tint(.black)
+                            .controlSize(.large)
+                            .padding(.trailing, 12)
+                    }
+                    .background(Color.white)
+            }
+        }
+        .preferredColorScheme(isFullScreen ? .dark : .light)
+        .task {
+            image = await preview.load()
+            finished = true
+        }
+        #if os(iOS)
+        .statusBarHidden(isFullScreen)
+        .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
+        #elseif os(macOS)
+        .frame(minWidth: 640, minHeight: 480)
+        .onExitCommand {
+            if isFullScreen { isFullScreen = false }
+            else { dismiss() }
+        }
+        #endif
     }
 }
 

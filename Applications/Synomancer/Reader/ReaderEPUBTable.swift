@@ -152,8 +152,10 @@ struct ReaderEPUBTableLayout {
     private let tallestLine: CGFloat
     private let padding: CGFloat = 7
 
+    var whole: Fragment { Fragment(cells: cells, width: width, height: height, source: table.element.range) }
+
     init(table: ReaderEPUBTable, text: NSAttributedString, chapter: ReaderEPUBChapter, css: ReaderEPUBCSS,
-         width available: CGFloat, layoutRange: (Range<Int>) -> Range<Int>) throws {
+         width available: CGFloat, fitColumn: Bool, layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
         let typesetter = CTTypesetterCreateWithAttributedString(text)
         let string = text.string as NSString
@@ -168,7 +170,7 @@ struct ReaderEPUBTableLayout {
             let metrics = Self.measure(range, text: text, string: string, padding: padding)
             let requested = Self.width(style["width"] ?? cell.element.attributes["width"], available: available) ?? 0
             let minWidth = Self.width(style["min-width"], available: available) ?? 0
-            Self.extend(&minimum, in: cell.columns, to: max(metrics.minimum, minWidth, requested))
+            Self.extend(&minimum, in: cell.columns, to: max(metrics.minimum, minWidth, fitColumn ? 0 : requested))
             Self.extend(&preferred, in: cell.columns, to: max(metrics.preferred, minWidth, requested))
         }
         for index in preferred.indices { preferred[index] = max(minimum[index], preferred[index]) }
@@ -177,7 +179,8 @@ struct ReaderEPUBTableLayout {
         let style = css.declarations(for: table.element)
         let requested = Self.width(style["width"] ?? table.element.attributes["width"], available: available)
         let floor = Self.width(style["min-width"], available: available) ?? 0
-        let total = max(base, floor, requested ?? min(available, natural))
+        let preferredWidth = requested ?? min(available, natural)
+        let total = max(base, floor, fitColumn ? min(available, preferredWidth) : preferredWidth)
         let room = total - base
         let desire = natural - base
         let widths = minimum.indices.map { index in

@@ -8,11 +8,18 @@ import AppKit
 /// All public geometry is in points from the top left of the page.
 final class ReaderEPUBLayout {
     struct Configuration: Equatable, Sendable {
+        struct PageStart: Equatable, Sendable {
+            var section: Int
+            var offset: Int
+        }
+
         var viewport: CGSize
         var appearance: ReaderWebAppearance
         var fixedMagnification: CGFloat = 1
         var fixedScale: CGFloat? = nil
         var fixedDocumentViewport: CGSize? = nil
+        var singleColumnInPortrait = false
+        var pageStart: PageStart?
 
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
@@ -23,9 +30,13 @@ final class ReaderEPUBLayout {
             return min(preferred, min(viewport.width, viewport.height) * 0.13)
         }
 
-        fileprivate var columnCount: Int {
+        var columns: ReaderWebAppearance.Columns {
+            singleColumnInPortrait && viewport.width < viewport.height ? .single : appearance.columns
+        }
+
+        var columnCount: Int {
             guard appearance.flow == .paginated else { return 1 }
-            switch appearance.columns {
+            switch columns {
             case .single: return 1
             case .double: return viewport.width >= 380 ? 2 : 1
             case .automatic: return viewport.width >= 780 ? 2 : 1
@@ -57,14 +68,22 @@ final class ReaderEPUBLayout {
 
     struct Page {
         let size: CGSize
-        let columns: [Column]
-        let layoutRange: Range<Int>
+        var columns: [Column]
+        var layoutRange: Range<Int>
         var floatingImages: [FloatingImage] = []
         var spanningImages: [SpanningImage] = []
         fileprivate var image: ImagePlacement?
         fileprivate var fixedDrawing: FixedDrawing?
         var table: TablePage?
+        var inlineTables: [TablePage] = []
+        fileprivate var followingIllustration: FollowingIllustration?
+        var continuation: Continuation?
         fileprivate var continuedCaption: Int?
+    }
+
+    struct Continuation {
+        let layout: ReaderEPUBLayout
+        let frame: CGRect
     }
 
     enum ImageDimensions: Equatable, Sendable {
@@ -73,6 +92,7 @@ final class ReaderEPUBLayout {
 
     struct TablePage {
         let fragment: ReaderEPUBTableLayout.Fragment
+        let whole: ReaderEPUBTableLayout.Fragment
         let frame: CGRect
         var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
     }
@@ -139,6 +159,51 @@ final class ReaderEPUBLayout {
         let rect: CGRect
     }
 
+    fileprivate struct FollowingIllustration {
+        let section: Int
+        let placement: ImagePlacement
+        let description: String
+    }
+
+    struct ImagePreview: Sendable {
+        let reference: ReaderEPUBReference
+        let description: String
+        fileprivate let package: any ReaderReflowPublication
+
+        @concurrent func load() async -> CGImage? {
+            ReaderEPUBLayout.decodedImage(reference, in: package, maxSize: 4096)
+        }
+    }
+
+    nonisolated static func withTransparentWhiteBackground(_ image: CGImage) -> CGImage {
+        let width = image.width
+        let height = image.height
+        let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpaceCreateDeviceRGB()
+        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                     bytesPerRow: width * 4, space: colorSpace, bitmapInfo: format),
+              let data = bitmap.data else { return image }
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        let bytes = data.bindMemory(to: UInt8.self, capacity: width * height * 4)
+
+        var removedWhite = false
+        for row in 0..<height {
+            if Task.isCancelled { return image }
+            let rowBytes = bytes.advanced(by: row * bitmap.bytesPerRow)
+            for column in 0..<width {
+                let pixel = rowBytes.advanced(by: column * 4)
+                let alpha = pixel[3]
+                // Round the 250/255 white threshold up for premultiplied RGB.
+                let white = UInt8((Int(alpha) * 250 + 254) / 255)
+                if alpha > 0, pixel[0] >= white, pixel[1] >= white, pixel[2] >= white {
+                    pixel.update(repeating: 0, count: 4)
+                    removedWhite = true
+                }
+            }
+        }
+        return removedWhite ? bitmap.makeImage() ?? image : image
+    }
+
     struct FloatingImage {
         let layoutOffset: Int
         let reference: ReaderEPUBReference
@@ -174,6 +239,7 @@ final class ReaderEPUBLayout {
     let writingMode: ReaderEPUBWritingMode
     let pages: [Page]
     let imageDimensions: [String: ImageDimensions]
+    let openingLeaf: CGRect?
     private let text: ReaderEPUBLayoutText
     private let package: any ReaderReflowPublication
     private let imageCache: NSCache<NSString, CGImage>
@@ -184,7 +250,8 @@ final class ReaderEPUBLayout {
     }
 
     private init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
-                 imageDimensions: [String: ImageDimensions], previous: ReaderEPUBLayout?) throws {
+                 imageDimensions: [String: ImageDimensions], previous: ReaderEPUBLayout?,
+                 openingLeaf: CGRect? = nil) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
             throw ReaderEPUBError.resourceLimit
@@ -192,7 +259,12 @@ final class ReaderEPUBLayout {
         self.chapter = chapter
         self.package = package
         self.configuration = configuration
+        var imageDimensions = imageDimensions
+        if let reference = chapter.standaloneIllustration?.image, imageDimensions[reference.path] == .pending {
+            imageDimensions[reference.path] = (try? Self.imageSize(reference, in: package)).map(ImageDimensions.measured) ?? .unavailable
+        }
         self.imageDimensions = imageDimensions
+        self.openingLeaf = openingLeaf
         imageCache = previous?.imageCache ?? NSCache<NSString, CGImage>()
         let css = ReaderEPUBCSS(chapter: chapter, publication: package)
         var appearance = configuration.appearance
@@ -224,20 +296,53 @@ final class ReaderEPUBLayout {
             let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
             pages = [image]
         } else {
-            let prefix = previous?.pagesBeforeImageChanges(in: imageDimensions, updatedText: text) ?? []
+            var prefix = previous?.pagesBeforeImageChanges(in: imageDimensions, updatedText: text) ?? []
+            let tables = writingMode == .horizontal ? ReaderEPUBTable.read(chapter) : []
+            let layoutText = text
+            let end = layoutText.attributed.length
+            let paged = configuration.appearance.flow == .paginated
+            let pageStart = configuration.pageStart.flatMap { anchor -> Int? in
+                guard paged, anchor.section == chapter.spineIndex, anchor.offset > 0, anchor.offset < chapter.text.length else { return nil }
+                let table = tables.first { $0.element.range.contains(anchor.offset) }
+                return layoutText.pageBreak(forSource: table?.element.range.lowerBound ?? anchor.offset)
+            }
+            let firstTable = tables.first.map { layoutText.inclusiveLayoutRange($0.element.range).lowerBound }
+            if let openingLeaf, prefix.isEmpty, writingMode == .horizontal, text.horizontalBlocks.isEmpty,
+               let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size,
+                                               before: min(firstTable ?? end, pageStart ?? end)) {
+                prefix.append(page)
+            }
             let start = prefix.last?.layoutRange.upperBound ?? 0
             let continuation = prefix.last?.continuedCaption
-            let tables = writingMode == .horizontal ? ReaderEPUBTable.read(chapter) : []
             if !text.horizontalBlocks.isEmpty {
                 pages = prefix + (try Self.paginateMixedWritingModes(text, bounds: bounds, mode: writingMode,
                                                                      viewport: size, startingAt: start))
-            } else if tables.isEmpty {
-                pages = prefix + (try Self.paginate(text, bounds: bounds, mode: writingMode, viewport: size,
-                                                    range: start..<text.attributed.length, continuedCaption: continuation))
             } else {
-                let frame = CGRect(origin: .zero, size: size).insetBy(dx: configuration.margin, dy: configuration.margin)
-                pages = prefix + (try Self.paginate(tables, in: chapter, text: text, css: css, tableFrame: frame, bounds: bounds,
-                                                    viewport: size, startingAt: start, continuedCaption: continuation))
+                func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
+                    if tables.isEmpty {
+                        return try Self.paginate(layoutText, bounds: bounds, mode: typography.writingMode, viewport: size,
+                                                 range: range, continuedCaption: continuedCaption)
+                    }
+                    return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
+                                             viewport: size, range: range, inlineTables: paged, continuedCaption: continuedCaption)
+                }
+                var breakAt = end
+                if let pageStart, pageStart > max(start, continuation ?? start), pageStart < end {
+                    breakAt = pageStart
+                }
+                let before = try paginateRange(start..<breakAt, continuedCaption: continuation)
+                let after = breakAt < end ? try paginateRange(breakAt..<end, continuedCaption: nil) : []
+                var rendered = prefix + before + after
+                if paged, typography.writingMode == .horizontal, let index = rendered.indices.last {
+                    if openingLeaf == nil || index > 0 {
+                        Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package, bounds: bounds)
+                    }
+                    if openingLeaf == nil {
+                        rendered[index].continuation = Self.continuation(after: rendered[index], chapter: chapter, in: package,
+                                                                         configuration: configuration, bounds: bounds)
+                    }
+                }
+                pages = rendered.isEmpty ? [Page(size: size, columns: [], layoutRange: 0..<0)] : rendered
             }
         }
         imageCache.totalCostLimit = 32 * 1024 * 1024
@@ -267,7 +372,7 @@ final class ReaderEPUBLayout {
         let updated = imageDimensions.merging(dimensions, uniquingKeysWith: { _, measured in measured })
         guard updated != imageDimensions else { return self }
         return try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration,
-                                    imageDimensions: updated, previous: self)
+                                    imageDimensions: updated, previous: self, openingLeaf: openingLeaf)
     }
 
     private func pagesBeforeImageChanges(in dimensions: [String: ImageDimensions], updatedText: ReaderEPUBLayoutText) -> [Page] {
@@ -316,23 +421,37 @@ final class ReaderEPUBLayout {
         positionLeaves(onPage: index).map(\.center)
     }
 
-    private func positionLeaves(onPage index: Int) -> [(center: CGFloat, firstLine: Int?)] {
+    var followingIllustrationSection: Int? { pages.last?.followingIllustration?.section }
+
+    var followingContinuation: Continuation? { pages.last?.continuation }
+
+    var followingIllustrationLeafNumber: Int? {
+        guard let page = pages.last, let image = page.followingIllustration else { return nil }
+        return positionPageCenters(onPage: pages.count - 1).lastIndex { center in
+            (image.placement.rect.minX...image.placement.rect.maxX).contains(center * page.size.width)
+        }
+    }
+
+    private func positionLeaves(onPage index: Int, includesContinuation: Bool = true) -> [(center: CGFloat, firstLine: Int?)] {
         let page = pages[index]
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
-        guard bounds.count == 2, page.table == nil, page.fixedDrawing == nil, page.image == nil,
+        guard bounds.count == 2, page.fixedDrawing == nil, page.image == nil,
               page.spanningImages.isEmpty, page.continuedCaption == nil else { return [(0.5, nil)] }
+        if page.table != nil { return [(bounds[0].midX / page.size.width, nil)] }
         let leaves: [(center: CGFloat, firstLine: Int?)] = bounds.compactMap { slot in
             let first = page.columns.lazy.flatMap(\.lines).filter {
                 slot.contains(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY))
             }.map(\.layoutRange.lowerBound).min()
             let image = page.floatingImages.contains { slot.intersects($0.rect) }
-            guard first != nil || image else { return nil }
+                || page.followingIllustration.map { slot.intersects($0.placement.rect) } == true
+            let continuation = includesContinuation && page.continuation?.frame.intersects(slot) == true
+            guard first != nil || image || continuation else { return nil }
             return (slot.midX / page.size.width, first)
         }
         return leaves.isEmpty ? [(0.5, nil)] : leaves
     }
 
-    func progressPages(titles: [ReaderEbookPosition.ChapterTitle] = []) -> ReaderEbookPosition.ChapterPages {
+    func progressPages(titles: [ReaderEbookPosition.ChapterTitle] = [], includesContinuation: Bool = true) -> ReaderEbookPosition.ChapterPages {
         func sourceBoundary(_ part: Int) -> Int {
             Self.lowerBound(chapter.text.length + 1) {
                 text.layoutOffset(forSource: $0, affinity: .after) >= part
@@ -347,7 +466,7 @@ final class ReaderEPUBLayout {
         var leaves: [Range<Int>] = []
         var secondStarts: [Int?] = []
         for index in pages.indices {
-            let slots = positionLeaves(onPage: index)
+            let slots = positionLeaves(onPage: index, includesContinuation: includesContinuation)
             leaves.append(next..<(next + slots.count))
             secondStarts.append(slots.dropFirst().first?.firstLine.map(sourceBoundary))
             next += slots.count
@@ -389,6 +508,23 @@ final class ReaderEPUBLayout {
             return fixed.page.accessibilityText(sourceLength: source.length) { range in
                 text.accessibleSourceText(in: range, source: source)
             }
+        }
+        let page = pages[index]
+        if !page.inlineTables.isEmpty, let range = logicalRange(onPage: index) {
+            var offset = range.lowerBound
+            var pieces: [String] = []
+            for table in page.inlineTables {
+                let tableRange = table.fragment.source
+                if offset < tableRange.lowerBound {
+                    pieces.append(text.accessibleSourceText(in: offset..<tableRange.lowerBound, source: source))
+                }
+                pieces += table.fragment.cells.map(tableCellText).filter { !$0.isEmpty }
+                offset = tableRange.upperBound
+            }
+            if offset < range.upperBound {
+                pieces.append(text.accessibleSourceText(in: offset..<range.upperBound, source: source))
+            }
+            return pieces.filter { !$0.isEmpty }.joined(separator: "\n")
         }
         if !text.hasAccessibilityAdditions { return visibleText(onPage: index) }
         if let table = pages[index].table {
@@ -646,7 +782,7 @@ final class ReaderEPUBLayout {
     }
 
     func hit(at point: CGPoint, onPage index: Int) -> Hit? {
-        guard pages.indices.contains(index) else { return nil }
+        guard chapter.text.length > 0, pages.indices.contains(index) else { return nil }
         let page = pages[index]
         guard !page.floatingImages.contains(where: { $0.rect.contains(point) }),
               !page.spanningImages.contains(where: { $0.rect.contains(point) }) else { return nil }
@@ -752,6 +888,24 @@ final class ReaderEPUBLayout {
         return pages[index].table?.fragment.cells.first { $0.rect.contains(point) }
     }
 
+    /// Dedicated tables receive points in their scroll content coordinates. Inline tables use page coordinates.
+    func tablePreview(at point: CGPoint, onPage index: Int) -> ReaderEPUBTableLayout.Fragment? {
+        guard pages.indices.contains(index) else { return nil }
+        let page = pages[index]
+        if let table = page.table {
+            let size = CGSize(width: table.fragment.width, height: table.fragment.height)
+            return CGRect(origin: .zero, size: size).contains(point) ? table.whole : nil
+        }
+        return page.inlineTables.first { $0.frame.contains(point) }?.whole
+    }
+
+    func inlineTableCell(at point: CGPoint, onPage index: Int) -> ReaderEPUBTableLayout.PlacedCell? {
+        guard pages.indices.contains(index),
+              let table = pages[index].inlineTables.first(where: { $0.frame.contains(point) }) else { return nil }
+        let local = CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY)
+        return table.fragment.cells.first { $0.rect.contains(local) }
+    }
+
     func tableCellText(_ cell: ReaderEPUBTableLayout.PlacedCell) -> String {
         let string = chapter.text.string as NSString
         let text = cell.lines.map { line in
@@ -777,6 +931,40 @@ final class ReaderEPUBLayout {
         guard let rect = fixedPageBounds(onPage: index),
               rect.contains(point) else { return nil }
         return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
+    }
+
+    func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
+        guard pages.indices.contains(index) else { return nil }
+        let page = pages[index]
+        func preview(_ reference: ReaderEPUBReference, description: String? = nil) -> ImagePreview {
+            let alt = description ?? chapter.elements.first { $0.image == reference }?.attributes["alt"] ?? ""
+            return ImagePreview(reference: reference, description: alt, package: package)
+        }
+        if let image = page.followingIllustration, image.placement.rect.contains(point) {
+            return preview(image.placement.reference, description: image.description)
+        }
+        if let image = page.image, image.rect.contains(point) { return preview(image.reference) }
+        if let image = page.floatingImages.last(where: { $0.rect.contains(point) }) { return preview(image.reference) }
+        if let image = page.spanningImages.last(where: { $0.rect.contains(point) }) { return preview(image.reference) }
+        if let fixed = page.fixedDrawing {
+            guard fixed.rect.contains(point) else { return nil }
+            let local = point.applying(fixed.transform.inverted())
+            for layer in fixed.page.layers.reversed() where layer.clip.contains(local) && layer.content.contains(local) {
+                switch layer.content {
+                case .image(let reference, _): return preview(reference)
+                case .positionedImage(let image): return preview(image.reference)
+                default: return nil
+                }
+            }
+        }
+        for column in page.columns where column.bounds.contains(point) {
+            for line in column.lines where line.bounds.contains(point) {
+                if let image = text.attachments(in: line.layoutRange).first(where: { inlineImageRect($0, on: line).contains(point) }) {
+                    return preview(image.reference)
+                }
+            }
+        }
+        return nil
     }
 
     func imagePanOffset(for point: ReaderPagePoint, onPage index: Int, viewport: CGSize, at viewportPoint: CGPoint? = nil) -> CGPoint? {
@@ -1045,11 +1233,19 @@ final class ReaderEPUBLayout {
             drawRubyMatch(rubyMatch, page: index, in: context)
             return
         }
+        for table in page.inlineTables {
+            context.saveGState()
+            context.clip(to: table.frame)
+            context.translateBy(x: table.frame.minX, y: table.frame.minY)
+            drawTableGrid(table.fragment, in: context)
+            context.restoreGState()
+        }
         drawHighlights(page: index, in: context, selection: selection, highlights: highlights)
         if let image = page.image { drawImage(image, in: context) }
         for column in page.columns { drawColumn(column, pageHeight: page.size.height, in: context) }
         for image in page.floatingImages { drawImage(.init(reference: image.reference, rect: image.rect), in: context) }
         for image in page.spanningImages { drawImage(.init(reference: image.reference, rect: image.rect), in: context) }
+        if let image = page.followingIllustration { drawImage(image.placement, in: context) }
         drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
@@ -1081,27 +1277,49 @@ final class ReaderEPUBLayout {
     func drawTable(onPage index: Int, in context: CGContext, selection: Range<Int>?, highlights: [Highlight],
                    rubyMatch: ReaderEPUBChapter.RubySearchMatch? = nil) {
         guard pages.indices.contains(index), let table = pages[index].table else { return }
-        let dark = configuration.appearance.theme == .dark
         context.saveGState()
         defer { context.restoreGState() }
+        drawTableGrid(table.fragment, in: context)
+        drawHighlights(page: index, in: context, selection: selection, highlights: highlights, table: true)
+        drawTableText(table.fragment, in: context)
+        drawRubyMatch(rubyMatch, page: index, in: context)
+    }
+
+    func drawTablePreview(_ fragment: ReaderEPUBTableLayout.Fragment, in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        drawTableGrid(fragment, in: context, insetOuterBorder: true)
+        drawTableText(fragment, in: context)
+    }
+
+    private func drawTableText(_ fragment: ReaderEPUBTableLayout.Fragment, in context: CGContext) {
+        let visible = context.boundingBoxOfClipPath
+        for cell in fragment.cells where cell.rect.intersects(visible) {
+            for line in cell.lines {
+                drawColumn(Column(bounds: cell.rect, lines: [line], frame: nil), pageHeight: fragment.height, in: context)
+            }
+        }
+    }
+
+    private func drawTableGrid(_ fragment: ReaderEPUBTableLayout.Fragment, in context: CGContext,
+                               insetOuterBorder: Bool = false) {
+        let dark = configuration.appearance.theme == .dark
+        let bounds = CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height)
+        let lineWidth: CGFloat = 0.65
+        // Leave room for the outer stroke when the preview clip rounds down to a device pixel.
+        let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
         context.setFillColor(ReaderEPUBTypography.background(configuration.appearance.theme))
-        context.fill(CGRect(x: 0, y: 0, width: table.fragment.width, height: table.fragment.height))
-        for cell in table.fragment.cells where !cell.caption {
+        context.fill(bounds)
+        let visible = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
+        for cell in fragment.cells where !cell.caption && cell.rect.intersects(visible) {
             if cell.header {
                 context.setFillColor(CGColor(gray: dark ? 0.19 : 0.86, alpha: 0.48))
                 context.fill(cell.rect)
             }
             context.setStrokeColor(CGColor(gray: dark ? 0.7 : 0.2, alpha: 0.45))
-            context.setLineWidth(0.65)
-            context.stroke(cell.rect)
+            context.setLineWidth(lineWidth)
+            context.stroke(insetOuterBorder ? cell.rect.intersection(strokeBounds) : cell.rect)
         }
-        drawHighlights(page: index, in: context, selection: selection, highlights: highlights, table: true)
-        for cell in table.fragment.cells {
-            for line in cell.lines {
-                drawColumn(Column(bounds: cell.rect, lines: [line], frame: nil), pageHeight: table.fragment.height, in: context)
-            }
-        }
-        drawRubyMatch(rubyMatch, page: index, in: context)
     }
 
     /// Table results use the scrollable table's local coordinates, like its selection rectangles.
@@ -1213,7 +1431,7 @@ final class ReaderEPUBLayout {
         case .math(let math): math.draw(in: context, baseline: CGPoint(x: 0, y: item.ascent * scale), scale: scale)
         case .image(let reference):
             let size = CGSize(width: item.width * scale, height: item.size.height * scale)
-            drawImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)), in: context)
+            drawImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)), in: context, followsTheme: false)
         }
     }
 
@@ -1436,22 +1654,19 @@ final class ReaderEPUBLayout {
         }
     }
 
-    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil) {
+    private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
+                           followsTheme: Bool = true) {
         guard imageDimensions[placement.reference.path] != .pending else { return }
         let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
         let maxSize = Int(min(4096, max(1, (length * 3).rounded(.up))))
-        let key = "\(placement.reference.path):\(maxSize)" as NSString
+        let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
+        let key = "\(placement.reference.path):\(maxSize):\(removesWhite)" as NSString
         let image: CGImage
         if let cached = imageCache.object(forKey: key) { image = cached }
         else {
-            guard let source = try? Self.imageSource(placement.reference, in: package),
-                  let decoded = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true,
-                      kCGImageSourceCreateThumbnailWithTransform: true,
-                      kCGImageSourceThumbnailMaxPixelSize: maxSize
-                  ] as CFDictionary) else { return }
-            image = decoded
-            imageCache.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height)
+            guard let decoded = Self.decodedImage(placement.reference, in: package, maxSize: maxSize) else { return }
+            image = removesWhite ? Self.withTransparentWhiteBackground(decoded) : decoded
+            if !Task.isCancelled { imageCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
         }
         context.saveGState()
         context.translateBy(x: placement.rect.minX, y: placement.rect.maxY)
@@ -1461,7 +1676,7 @@ final class ReaderEPUBLayout {
     }
 
     private func scalarBoundary(_ offset: Int, affinity: ReaderEPUBAffinity) -> Int {
-        guard (1..<chapter.text.length).contains(offset) else { return offset }
+        guard offset > 0, offset < chapter.text.length else { return offset }
         let characters = chapter.text.string as NSString
         let cluster = characters.rangeOfComposedCharacterSequence(at: offset)
         guard offset != cluster.location else { return offset }
@@ -1550,32 +1765,163 @@ final class ReaderEPUBLayout {
     }
 
     private static func paginate(_ tables: [ReaderEPUBTable], in chapter: ReaderEPUBChapter, text: ReaderEPUBLayoutText,
-                                 css: ReaderEPUBCSS, tableFrame: CGRect, bounds: [CGRect], viewport: CGSize, startingAt start: Int,
-                                 continuedCaption: Int?) throws -> [Page] {
+                                 css: ReaderEPUBCSS, bounds: [CGRect], viewport: CGSize, range chapterRange: Range<Int>,
+                                 inlineTables: Bool, continuedCaption: Int?) throws -> [Page] {
         var pages: [Page] = []
+        let start = chapterRange.lowerBound
         var offset = start
         let string = text.attributed.string as NSString
-        func pagesOfText(endingAt end: Int) throws -> [Page] {
-            guard offset < end else { return [] }
-            let range = offset..<end
-            if string.substring(with: NSRange(range)).allSatisfy(\.isWhitespace) { return [] }
-            return try paginate(text, bounds: bounds, mode: .horizontal, viewport: viewport, range: range,
-                                continuedCaption: offset == start ? continuedCaption : nil)
+        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
+        let captionSetter = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
+
+        func appendText(endingAt end: Int) throws {
+            guard offset < end, !string.substring(with: NSRange(offset..<end)).allSatisfy(\.isWhitespace) else { return }
+            if let index = pages.indices.last, !pages[index].inlineTables.isEmpty,
+               text.nextSpan(in: offset..<end) == nil {
+                let available = remainingTableColumns(in: pages[index], bounds: bounds)
+                let fitted = try fillColumns(setter, captionSetter: captionSetter, layoutText: text, string: string,
+                                             range: offset..<end, bounds: available, mode: .horizontal,
+                                             pageHeight: viewport.height, allowClippedLine: false)
+                if fitted.end > offset {
+                    pages[index].columns += fitted.columns
+                    pages[index].floatingImages += fitted.floats
+                    pages[index].layoutRange = pages[index].layoutRange.lowerBound..<fitted.end
+                    offset = fitted.end
+                }
+            }
+            if offset < end {
+                pages += try paginate(text, bounds: bounds, mode: .horizontal, viewport: viewport, range: offset..<end,
+                                      continuedCaption: offset == start ? continuedCaption : nil)
+            }
         }
+
+        func appendInline(_ fragment: ReaderEPUBTableLayout.Fragment, range: Range<Int>) {
+            // Follow the previous text in the current column before advancing to the next.
+            if let index = pages.indices.last, pages[index].table == nil, pages[index].continuedCaption == nil,
+               let slot = remainingTableColumns(in: pages[index], bounds: bounds).first(where: { fragment.height <= $0.height }) {
+                placeInlineTable(fragment, at: slot.origin, on: &pages[index])
+                pages[index].layoutRange = pages[index].layoutRange.lowerBound..<range.upperBound
+            } else {
+                var page = Page(size: viewport, columns: [], layoutRange: range)
+                placeInlineTable(fragment, at: bounds[0].origin, on: &page)
+                pages.append(page)
+            }
+        }
+
         for table in tables {
             let range = text.inclusiveLayoutRange(table.element.range)
+            if range.lowerBound >= chapterRange.upperBound { break }
             guard !range.isEmpty, range.upperBound > offset else { continue }
-            pages += try pagesOfText(endingAt: range.lowerBound)
+            try appendText(endingAt: range.lowerBound)
+            let slot = bounds[0]
             let layout = try ReaderEPUBTableLayout(table: table, text: text.attributed, chapter: chapter, css: css,
-                                                  width: tableFrame.width, layoutRange: text.inclusiveLayoutRange)
-            for fragment in try layout.fragments(height: tableFrame.height) {
-                let rect = CGRect(x: tableFrame.minX, y: tableFrame.minY, width: min(fragment.width, tableFrame.width), height: fragment.height)
-                pages.append(Page(size: viewport, columns: [], layoutRange: range, table: TablePage(fragment: fragment, frame: rect)))
+                                                  width: slot.width, fitColumn: inlineTables, layoutRange: text.inclusiveLayoutRange)
+            let whole = layout.whole
+            if inlineTables, whole.width <= slot.width + 0.5, whole.height <= slot.height {
+                appendInline(whole, range: range)
+                offset = range.upperBound
+                continue
+            }
+            for fragment in try layout.fragments(height: slot.height) {
+                let rect = CGRect(x: slot.minX, y: slot.minY, width: min(fragment.width, slot.width), height: fragment.height)
+                pages.append(Page(size: viewport, columns: [], layoutRange: range,
+                                  table: TablePage(fragment: fragment, whole: whole, frame: rect)))
             }
             offset = range.upperBound
         }
-        pages += try pagesOfText(endingAt: text.attributed.length)
-        return pages.isEmpty ? [Page(size: viewport, columns: [], layoutRange: 0..<0)] : pages
+        try appendText(endingAt: chapterRange.upperBound)
+        return pages
+    }
+
+    private static func remainingTableColumns(in page: Page, bounds: [CGRect]) -> [CGRect] {
+        var content = page.columns.flatMap { $0.lines.map(\.bounds) }
+            + page.floatingImages.map(\.exclusion) + page.spanningImages.map(\.rect) + page.inlineTables.map(\.frame)
+        if let image = page.followingIllustration { content.append(image.placement.rect) }
+        let bottoms = bounds.map { slot in content.lazy.filter { $0.intersects(slot) }.map(\.maxY).max() }
+        let first = bottoms.lastIndex { $0 != nil } ?? bounds.startIndex
+        return bounds.indices.dropFirst(first).compactMap { index in
+            let slot = bounds[index]
+            let top = bottoms[index].map { $0 + 8 } ?? slot.minY
+            guard top < slot.maxY else { return nil }
+            return CGRect(x: slot.minX, y: top, width: slot.width, height: slot.maxY - top)
+        }
+    }
+
+    private static func appendFollowingIllustration(to page: inout Page, after chapter: ReaderEPUBChapter,
+                                                     in package: any ReaderReflowPublication, bounds: [CGRect]) {
+        guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
+              page.followingIllustration == nil, let epub = package as? ReaderEPUBPackage,
+              let section = epub.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { epub.spine[$0].isLinear }),
+              let element = (try? epub.chapter(at: section))?.standaloneIllustration,
+              let reference = element.image, let original = try? imageSize(reference, in: epub) else { return }
+        let column = bounds[0]
+        let scale = min(1, column.width / original.width, column.height / original.height)
+        let size = CGSize(width: original.width * scale, height: original.height * scale)
+        guard let slot = remainingTableColumns(in: page, bounds: bounds).first(where: { size.height <= $0.height }) else { return }
+        let frame = CGRect(x: slot.midX - size.width / 2, y: slot.minY, width: size.width, height: size.height)
+        page.followingIllustration = .init(section: section, placement: .init(reference: reference, rect: frame),
+                                           description: element.attributes["alt"] ?? "")
+    }
+
+    private static func openingPage(_ text: ReaderEPUBLayoutText, in leaf: CGRect, viewport: CGSize,
+                                    before end: Int) throws -> Page? {
+        let limit = text.nextSpan(in: 0..<end)?.offset ?? end
+        guard limit > 0 else { return nil }
+        let setter = CTFramesetterCreateWithAttributedString(text.flowText)
+        let caption = text.hasFloatingCaptions ? CTFramesetterCreateWithAttributedString(text.attributed) : setter
+        let fitted = try fillColumns(setter, captionSetter: caption, layoutText: text, string: text.attributed.string as NSString,
+                                     range: 0..<limit, bounds: [leaf], mode: .horizontal,
+                                     pageHeight: viewport.height, allowClippedLine: false)
+        guard fitted.end > 0, !fitted.columns.isEmpty else { return nil }
+        return Page(size: viewport, columns: fitted.columns, layoutRange: 0..<fitted.end, floatingImages: fitted.floats)
+    }
+
+    private static func continuation(after page: Page, chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication,
+                                     configuration: Configuration, bounds: [CGRect]) -> Continuation? {
+        let imageSection: Int
+        if let image = page.followingIllustration {
+            guard bounds[0].contains(image.placement.rect) else { return nil }
+            imageSection = image.section
+        } else {
+            guard chapter.standaloneIllustration != nil, !page.columns.isEmpty else { return nil }
+            imageSection = chapter.spineIndex
+        }
+        guard let leaf = remainingTableColumns(in: page, bounds: bounds).last,
+              let section = package.spine.indices.dropFirst(imageSection + 1).first(where: { package.spine[$0].isLinear }),
+              let following = try? package.chapter(at: section), !following.isFixedPage,
+              let first = following.elements.first(where: { !$0.range.isEmpty && $0.isBlock && !["html", "body", "section", "div"].contains($0.name) }),
+              first.name == "p",
+              let layout = try? ReaderEPUBLayout(package: package, chapter: following, configuration: configuration,
+                                                 imageDimensions: [:], previous: nil, openingLeaf: leaf),
+              let firstPage = layout.pages.first, firstPage.table == nil, !firstPage.columns.isEmpty,
+              firstPage.columns.allSatisfy({ leaf.contains($0.bounds) }) else { return nil }
+        return Continuation(layout: layout, frame: leaf)
+    }
+
+    static func illustrationHost(for chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication,
+                                 configuration: Configuration) -> ReaderEPUBLayout? {
+        guard configuration.appearance.flow == .paginated, let epub = package as? ReaderEPUBPackage, !chapter.isFixedPage,
+              let image = epub.spine.indices.prefix(chapter.spineIndex).last(where: { epub.spine[$0].isLinear }),
+              let imageChapter = try? epub.chapter(at: image), imageChapter.standaloneIllustration != nil else { return nil }
+        if let previous = epub.spine.indices.prefix(image).last(where: { epub.spine[$0].isLinear }),
+           let preceding = try? epub.chapter(at: previous),
+           let host = try? ReaderEPUBLayout(package: epub, chapter: preceding, configuration: configuration),
+           host.followingIllustrationSection == image {
+            return host.followingContinuation?.layout.chapter.spineIndex == chapter.spineIndex ? host : nil
+        }
+        let host = try? ReaderEPUBLayout(package: epub, chapter: imageChapter, configuration: configuration)
+        return host?.followingContinuation?.layout.chapter.spineIndex == chapter.spineIndex ? host : nil
+    }
+
+    private static func placeInlineTable(_ fragment: ReaderEPUBTableLayout.Fragment, at origin: CGPoint, on page: inout Page) {
+        let frame = CGRect(origin: origin, size: CGSize(width: fragment.width, height: fragment.height))
+        page.inlineTables.append(TablePage(fragment: fragment, whole: fragment, frame: frame))
+        for cell in fragment.cells {
+            let bounds = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
+            for line in cell.lines {
+                page.columns.append(Column(bounds: bounds, lines: [line.translated(x: origin.x, y: origin.y)], frame: nil))
+            }
+        }
     }
 
     private static func paginateMixedWritingModes(_ text: ReaderEPUBLayoutText, bounds: [CGRect], mode: ReaderEPUBWritingMode,
@@ -2163,6 +2509,16 @@ final class ReaderEPUBLayout {
         return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
+    nonisolated private static func decodedImage(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication,
+                                                maxSize: Int) -> CGImage? {
+        guard let source = try? imageSource(reference, in: package) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxSize
+        ] as CFDictionary)
+    }
+
     static func supportsFixedMarkup(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> Bool {
         let css = ReaderEPUBCSS(chapter: chapter, publication: package)
         return ReaderEPUBFixedPage.supports(chapter, css: css)
@@ -2328,7 +2684,7 @@ private struct ReaderEPUBLayoutText {
             sizes[reference.path] = size
             return size
         }
-        var edits: [Edit] = []
+        var edits = typography.authoredBlockBreaks.map { Edit(sourceOffset: $0, value: .lineBreak) }
         var figures: [[Int]: [ReaderEPUBChapter.Element]] = [:]
         var captions: [[Int]: ReaderEPUBChapter.Element] = [:]
         var grouped: Set<[Int]> = []
@@ -2371,7 +2727,20 @@ private struct ReaderEPUBLayoutText {
             let localMode: ReaderEPUBWritingMode? = horizontal != nil ? .horizontal : nil
             let limit = attachmentLimit(in: horizontal)
             let parent = chapter.element(at: Array(element.path.dropLast()))
-            var block = parent.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
+            let linked = parent?.name == "a"
+            let container = linked ? parent.flatMap { chapter.element(at: Array($0.path.dropLast())) } : parent
+            let path = linked ? parent?.path ?? element.path : element.path
+            let nextBlock = path.last.map { step in
+                chapter.element(at: Array(path.dropLast()) + [step + 2])?.isBlock == true
+            } ?? false
+            let followsParagraph = sourceOffset < originalText.length && originalText.character(at: sourceOffset) == 0x0a
+                && container.map { $0.isBlock && $0.range.lowerBound > sourceOffset } == true
+            let style = css.declarations(for: element)
+            let block = container.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
+                || container?.name == "figure" || style["display"] == "block" || (followsParagraph && nextBlock)
+            // Before the first source character of a new block, the image can share that
+            // character's paragraph, but it must never extend the preceding paragraph.
+            let position = followsParagraph && !block ? sourceOffset + 1 : sourceOffset
             let insertion: Insertion
             if let reference = element.image, original.width > 0, original.height > 0 {
                 if mode == .horizontal, element.name == "img",
@@ -2399,23 +2768,20 @@ private struct ReaderEPUBLayoutText {
             } else {
                 guard element.name == "img", let alt = element.attributes["alt"] else { continue }
                 let value = alt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                let style = css.declarations(for: element)
                 guard !value.isEmpty, style["display"] != "none", style["visibility"] != "hidden" else { continue }
-                let container = parent.flatMap { $0.name == "a" ? chapter.element(at: Array($0.path.dropLast())) : $0 }
-                block = block || container?.name == "figure" || style["display"] == "block"
-                let before = block && sourceOffset > 0 && originalText.character(at: sourceOffset - 1) != 0x0a
-                let after = block && sourceOffset < originalText.length && originalText.character(at: sourceOffset) != 0x0a
+                let before = block && position > 0 && originalText.character(at: position - 1) != 0x0a
+                let after = block && position < originalText.length && originalText.character(at: position) != 0x0a
                 let display = (before ? "\n" : "") + value + (after ? "\n" : "")
-                edits.append(Edit(sourceOffset: sourceOffset,
+                edits.append(Edit(sourceOffset: position,
                                   value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter)), mode: localMode))
                 continue
             }
-            if block, sourceOffset > 0, originalText.character(at: sourceOffset - 1) != 0x0a {
-                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak, mode: localMode))
+            if block, position > 0, originalText.character(at: position - 1) != 0x0a {
+                edits.append(Edit(sourceOffset: position, value: .lineBreak, mode: localMode))
             }
-            edits.append(Edit(sourceOffset: sourceOffset, value: insertion, mode: localMode))
-            if block, sourceOffset < originalText.length, originalText.character(at: sourceOffset) != 0x0a {
-                edits.append(Edit(sourceOffset: sourceOffset, value: .lineBreak, mode: localMode))
+            edits.append(Edit(sourceOffset: position, value: insertion, mode: localMode))
+            if block, position < originalText.length, originalText.character(at: position) != 0x0a {
+                edits.append(Edit(sourceOffset: position, value: .lineBreak, mode: localMode))
             }
         }
         for formula in chapter.formulas where !chapter.fixedMarkup {
@@ -2648,6 +3014,18 @@ private struct ReaderEPUBLayoutText {
     func isConcealedCaption(at offset: Int) -> Bool {
         let index = ReaderEPUBLayout.lowerBound(concealedCaptions.count) { concealedCaptions[$0].upperBound > offset }
         return index < concealedCaptions.count && concealedCaptions[index].contains(offset)
+    }
+
+    func pageBreak(forSource offset: Int) -> Int {
+        let position = layoutOffset(forSource: offset, affinity: .before)
+        if let image = floatingImages.last(where: { $0.offset < position && position < $0.end }) {
+            return image.offset
+        }
+        if let image = spanningImages.last(where: { $0.offset < position }),
+           let caption = image.caption, position < layoutOffset(forSource: caption.upperBound, affinity: .before) {
+            return image.offset
+        }
+        return position
     }
 
     func nextSpan(in range: Range<Int>) -> SpanningAttachment? {

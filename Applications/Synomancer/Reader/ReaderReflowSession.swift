@@ -24,6 +24,7 @@ struct ReaderReflowProgress: Decodable {
     let fraction: Double?
     let rightToLeft: Bool?
     var singleFixedPage: Bool? = nil
+    var spread: Bool? = nil
 }
 
 @MainActor
@@ -37,6 +38,7 @@ protocol ReaderReflowSession: AnyObject {
     var progress: ReaderReflowProgress? { get }
     var ebookPosition: ReaderEbookPosition? { get }
     var ebookFooter: ReaderEbookFooterPosition? { get }
+    var showsTwoPages: Bool { get }
     var fixed: Bool { get }
     var supportsFixedSpreads: Bool { get }
     var ready: Bool { get }
@@ -83,6 +85,7 @@ protocol ReaderReflowSession: AnyObject {
     func saveTextMark(_ mark: ReaderTextMark)
     func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?)
     func removeTextMark(_ mark: ReaderTextMark)
+    func removeTextMarks(_ ids: Set<String>) async throws
     func relocateTextMark(_ mark: ReaderTextMark)
     func selectionText(_ selector: String) async -> String?
     func aiSelectionPassage() async -> ReaderAITextPassage?

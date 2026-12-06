@@ -6489,6 +6489,33 @@ struct ReaderLibraryTests {
         return raster
     }
 
+    private static func checkBatchAnnotationDeletion(book: ReaderBook, library: ReaderLibrary, root: URL) async throws {
+        let bookmarks = (0..<3).map { index in
+            ReaderBookmark(bookID: book.id, location: ReaderLocation(progression: Double(index) / 3),
+                           title: "Bookmark \(index)")
+        }
+        let marks = (0..<3).map { index in
+            ReaderTextMark(bookID: book.id, location: ReaderLocation(quote: "Highlight \(index)"), color: .yellow)
+        }
+        for bookmark in bookmarks { try await library.addBookmark(bookmark) }
+        for mark in marks { try await library.saveTextMark(mark) }
+
+        let bookmarkIDs = Set(bookmarks.prefix(2).map(\.id))
+        let markIDs = Set(marks.prefix(2).map(\.id))
+        try await library.deleteBookmarks(bookmarkIDs)
+        try await library.deleteTextMarks(markIDs)
+
+        let reopened = ReaderLibrary(root: root)
+        let state = try await reopened.readingState(for: book.id)
+        let remainingMarks = try await reopened.textMarks(for: book.id)
+        precondition(state?.bookmarks == [bookmarks[2]])
+        precondition(remainingMarks == [marks[2]])
+        let changes = try await reopened.pendingCloudChanges()
+        let removedBookmarks = Set(changes.filter { $0.kind == .bookmark && $0.payload == nil }.map(\.id))
+        let removedMarks = Set(changes.filter { $0.kind == .textMark && $0.payload == nil }.map(\.id))
+        precondition(removedBookmarks == bookmarkIDs && removedMarks == markIDs)
+    }
+
     private static func checkPublicationImport(in root: URL) async throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let libraryRoot = root.appending(path: "Library")
@@ -6506,6 +6533,7 @@ struct ReaderLibraryTests {
             preconditionFailure("Missing first book catalog record")
         }
         try await checkCloudOnlyPublication(in: root, book: book, first: firstChange)
+        try await checkBatchAnnotationDeletion(book: book, library: library, root: libraryRoot)
         try await library.updateMetadata(book.id, title: "My Title", author: "My Author")
         let duplicate = try await library.importBook(from: valid)
         precondition(duplicate.id == book.id && duplicate.title == "My Title" && duplicate.author == "My Author")
@@ -6519,6 +6547,8 @@ struct ReaderLibraryTests {
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
+        try checkNativeEPUBAuthoredHeadingBreak(in: root)
+        try checkNativeEPUBParagraphBeforeImage(in: root)
         try checkNativeEPUBTranslation(in: root)
         try checkSharedChineseWords(in: root)
         try await checkNativeEPUBSpeech(in: root)
@@ -6532,7 +6562,9 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBDelayedImageDimensions(in: root)
         try checkNativeEPUBSpanningImages(in: root)
+        try await checkNativeEPUBStandaloneIllustration(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
+        try await checkNativeEPUBImageTheme(in: root)
         try checkNativeEPUBFonts(in: root)
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
@@ -9143,6 +9175,59 @@ struct ReaderLibraryTests {
         print("Native EPUB anchor matching, Unicode normalization, duplicate quote recovery and long excerpt verification passed")
     }
 
+    private static func checkNativeEPUBAuthoredHeadingBreak(in root: URL) throws {
+        let file = try makeEPUB(in: root, name: "Native EPUB heading wrap",
+                               chapterMarkup: """
+                               <html><head><link rel="stylesheet" href="layout.css"/></head><body>
+                               <h2><span id="number">CHAPTER 9</span> <span class="subtitle" id="subtitle">BMP Case Studies</span></h2>
+                               <p>Reading continues here.</p></body></html>
+                               """, stylesheet: ".subtitle { display: block; }")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 900, height: 680), appearance: .init(columns: .single))
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        let first = chapter.element(withFragment: "number")!.range
+        let second = chapter.element(withFragment: "subtitle")!.range
+        let firstLine = layout.selectionRects(for: first, onPage: 0).first!
+        let secondLine = layout.selectionRects(for: second, onPage: 0).first!
+        precondition(secondLine.midY > firstLine.midY && layout.visibleText(onPage: 0) == chapter.text.string)
+        precondition(chapter.logicalRange(for: chapter.selector(for: second)!) == second)
+        print("Native EPUB author-authored block subtitle wraps without changing its source anchor")
+    }
+
+    private static func checkNativeEPUBParagraphBeforeImage(in root: URL) throws {
+        let image = root.appending(path: "Wide paragraph illustration.png")
+        let bitmap = FormulaBitmap.make(size: .init(width: 900, height: 160))
+        bitmap.setFillColor(CGColor(gray: 0.3, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: 900, height: 160))
+        let output = CGImageDestinationCreateWithURL(image as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(output, bitmap.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(output))
+
+        let sentence = "A final sentence before a separate illustration."
+        let head = #"<head><link rel="stylesheet" href="layout.css"/></head>"#
+        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 800, height: 600), appearance: .init(columns: .single))
+        let cases = [
+            ("Plain justified paragraph", "<p>Caption</p>"),
+            ("Image after justified paragraph", #"<div><img src="cover.png"/><p>Caption</p></div>"#)
+        ]
+        var widths: [CGFloat] = []
+        for (name, following) in cases {
+            let markup = "<html>\(head)<body><p id=\"sample\">\(sentence)</p>\(following)</body></html>"
+            let file = try makeEPUB(in: root, name: name, chapterMarkup: markup,
+                                    stylesheet: "body { text-align: justify; }", coverImage: image)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let range = chapter.element(withFragment: "sample")!.range
+            let rects = layout.selectionRects(for: range, onPage: 0)
+            precondition(rects.count == 1 && chapter.logicalRange(for: chapter.selector(for: range)!) == range)
+            widths.append(rects[0].width)
+        }
+        precondition(abs(widths[0] - widths[1]) < 0.5 && widths[1] < config.viewport.width * 0.75)
+        print("Native EPUB leaves a justified paragraph's final line natural before a separate image and caption")
+    }
+
     private static func checkNativeEPUBLayout(in root: URL) throws {
         let sample = "天地玄黃，宇宙洪荒。 甲🙂乙，<ruby>漢<rt>かん</rt></ruby>。 Mixed English and <bdi dir=\"rtl\">كلام عربي</bdi>。"
         let paragraphs = (1...24).map { "<p>\($0) \(sample)</p>" }.joined()
@@ -9440,6 +9525,81 @@ struct ReaderLibraryTests {
         print("Native EPUB floating figure groups preserved wrap, page boundaries, captions, linked images and resized anchors")
     }
 
+    @MainActor
+    private static func checkNativeEPUBStandaloneIllustration(in root: URL) async throws {
+        let following = (1...26).map { "<p>Text after the illustration, paragraph \($0). This passage continues after the image.</p>" }.joined()
+        let file = try makeEPUB(in: root, name: "Native standalone illustration",
+                               chapterMarkup: "<html><body><p>Text before the illustration.</p></body></html>",
+                               notesMarkup: """
+                               <html><body><div><span id="page_142" role="doc-pagebreak"/>
+                               <img src="cover.png" alt="Balance sheet"/></div></body></html>
+                               """, notesLinear: true,
+                               additionalChapters: ["<html><body>\(following)</body></html>"])
+        let package = try ReaderEPUBPackage(file: file)
+        let preceding = try package.chapter(at: 0)
+        let illustration = try package.chapter(at: 1)
+        precondition(illustration.text.length == 0 && illustration.standaloneIllustration?.image?.path == "cover.png")
+        let configuration = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 960, height: 630),
+                                                           appearance: .init(columns: .double))
+        let spread = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: configuration)
+        let point = CGPoint(x: 240, y: 150)
+        precondition(spread.pages.count == 1 && spread.followingIllustrationSection == 1)
+        let preview = spread.imagePreview(at: point, onPage: 0)
+        precondition(preview?.description == "Balance sheet")
+        let decoded = await preview?.load()
+        precondition(decoded?.width == 80 && decoded?.height == 160)
+        precondition(spread.hit(at: point, onPage: 0) == nil)
+        let continuation = spread.followingContinuation!
+        precondition(continuation.frame.minX > configuration.viewport.width / 2)
+        precondition(spread.positionPageCenters(onPage: 0).count == 2)
+        let followingLayout = continuation.layout
+        let first = followingLayout.logicalRange(onPage: 0)!
+        let next = followingLayout.logicalRange(onPage: 1)!
+        precondition(first.lowerBound == 0 && first.upperBound == next.lowerBound)
+        precondition(followingLayout.visibleText(onPage: 0).hasPrefix("Text after the illustration, paragraph 1."))
+        precondition(followingLayout.pages.indices.map { followingLayout.visibleText(onPage: $0) }.joined()
+                     == followingLayout.chapter.text.string)
+        var shorter = configuration
+        shorter.viewport.height = 230
+        let fitted = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: shorter)
+        precondition(fitted.imagePreview(at: point, onPage: 0) == nil)
+        precondition(fitted.imagePreview(at: CGPoint(x: 720, y: 110), onPage: 0)?.description == "Balance sheet")
+        precondition(fitted.followingContinuation == nil)
+
+        var portrait = configuration
+        portrait.viewport = CGSize(width: 430, height: 680)
+        portrait.singleColumnInPortrait = true
+        let singleColumn = try ReaderEPUBLayout(package: package, chapter: preceding, configuration: portrait)
+        precondition(singleColumn.followingIllustrationSection == 1)
+        let below = singleColumn.followingContinuation!
+        precondition(below.frame.minY > 180 && below.layout.logicalRange(onPage: 0)?.lowerBound == 0)
+
+        let separate = try ReaderEPUBLayout(package: package, chapter: illustration, configuration: configuration)
+        let previewPoints = separate.pages[0].columns.flatMap(\.lines).map { CGPoint(x: $0.bounds.midX, y: $0.bounds.midY) }
+        let center = previewPoints.first { separate.imagePreview(at: $0, onPage: 0) != nil }!
+        precondition(separate.hit(at: center, onPage: 0) == nil)
+        precondition(separate.imagePreview(at: center, onPage: 0)?.description == "Balance sheet")
+
+        let library = ReaderLibrary(root: root.appending(path: "Illustration library"))
+        let entry = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        session.setViewport(configuration.viewport)
+        await session.open(file: file, book: entry, edition: nil, initialPosition: nil,
+                           appearance: configuration.appearance, location: { _, _, _ in }, restored: nil, external: { _ in })
+        defer { session.stop() }
+        let followingBookmark = ReaderEPUBAnchor.location(in: followingLayout.chapter, range: next.lowerBound..<next.lowerBound,
+                                                           revision: entry.id, spineID: package.spine[2].resource.id,
+                                                           sectionCount: package.spine.count)!
+        precondition(!session.showsBookmark(followingBookmark))
+        let forward = try await session.previewPageTurn(right: true)
+        precondition(forward?.layout.chapter.spineIndex == 2 && session.commitPageTurn(forward!))
+        precondition(session.pageIndex == 1 && session.readingOffset == next.lowerBound && session.showsBookmark(followingBookmark))
+        let backward = try await session.previewPageTurn(right: false)
+        precondition(backward?.layout.chapter.spineIndex == 0 && session.commitPageTurn(backward!))
+        precondition(session.layout?.followingIllustrationSection == 1)
+        print("Native EPUB illustration and following text fitted single and double pages without repeating source ranges across turns")
+    }
+
     private static func checkNativeEPUBDelayedImageDimensions(in root: URL) throws {
         let before = (1...14).map { "<p>Introduction \($0). \(String(repeating: "The preceding text holds its place. ", count: 6))</p>" }.joined()
         let after = (1...12).map { "<p id=\"target\($0)\">Unique navigation destination \($0). \(String(repeating: "Nearby text continues to the next page. ", count: 5))</p>" }.joined()
@@ -9473,7 +9633,7 @@ struct ReaderLibraryTests {
         let eager = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
         precondition(updated.pages.map(\.layoutRange) == eager.pages.map(\.layoutRange))
         precondition(updated.pages.map { $0.floatingImages.map(\.rect) } == eager.pages.map { $0.floatingImages.map(\.rect) })
-        precondition(updated.pages.filter { $0.table != nil }.count == 1)
+        precondition(updated.pages.flatMap(\.inlineTables).count == 1)
         precondition(updated.pages.prefix(beforePage - 1).map(\.layoutRange) == pending.pages.prefix(beforePage - 1).map(\.layoutRange))
         let captionPage = updated.pageIndex(forSelector: savedCaption)!
         precondition(updated.pages[captionPage].floatingImages.count == 2)
@@ -9671,6 +9831,80 @@ struct ReaderLibraryTests {
         let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
         precondition((0..<260).contains { y in (0..<280).contains { x in pixels[y * bitmap.bytesPerRow + x * 4] > 170 } })
         print("Native EPUB missing illustration alternatives, linked fallback, source selections and CFI, multi-page text, and vertical bitmap passed")
+    }
+
+    private static func checkNativeEPUBImageTheme(in root: URL) async throws {
+        let size = 7
+        let format = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let bitmap = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: format)!
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(bounds)
+        bitmap.setFillColor(CGColor(gray: 0.25, alpha: 1))
+        bitmap.fill(CGRect(x: 2, y: 2, width: 3, height: 3))
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 3, y: 3, width: 1, height: 1))
+        bitmap.setFillColor(CGColor(gray: 0.92, alpha: 1))
+        bitmap.fill(CGRect(x: 1, y: 3, width: 1, height: 1))
+        bitmap.setFillColor(CGColor(gray: 0.99, alpha: 1))
+        bitmap.fill(CGRect(x: 5, y: 3, width: 1, height: 1))
+        let original = bitmap.makeImage()!
+        let themed = ReaderEPUBLayout.withTransparentWhiteBackground(original)
+
+        func centerRow(_ image: CGImage) -> [[UInt8]] {
+            bitmap.clear(bounds)
+            bitmap.draw(image, in: bounds)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            return (0..<size).map { x in
+                let offset = (size / 2) * bitmap.bytesPerRow + x * 4
+                return Array(UnsafeBufferPointer(start: bytes + offset, count: 4))
+            }
+        }
+
+        let sourcePixels = centerRow(original)
+        let themedPixels = centerRow(themed)
+        precondition(sourcePixels[0] == [255, 255, 255, 255] && sourcePixels[5][3] == 255)
+        precondition([0, 3, 5, 6].allSatisfy { themedPixels[$0] == [0, 0, 0, 0] })
+        precondition([1, 2, 4].allSatisfy { themedPixels[$0] == sourcePixels[$0] })
+
+        let asset = root.appending(path: "Image theme fixture.png")
+        let destination = CGImageDestinationCreateWithURL(asset as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, original, nil)
+        precondition(CGImageDestinationFinalize(destination))
+        let file = try makeEPUB(in: root, name: "Native image theme", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p><img src="cover.png" style="float:left; width:70px" alt="Ledger"/>Illustration with white background.</p>
+            </body></html>
+            """, coverImage: asset)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let viewport = CGSize(width: 300, height: 260)
+        func render(_ theme: ReaderWebAppearance.Theme) throws -> (paper: [UInt8], edge: [UInt8], gray: [UInt8], center: [UInt8],
+                                                                    preview: ReaderEPUBLayout.ImagePreview) {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(theme: theme, columns: .single)))
+            let rect = layout.pages[0].floatingImages.first!.rect
+            let page = FormulaBitmap.make(size: viewport)
+            page.interpolationQuality = .none
+            layout.draw(page: 0, in: page)
+            func pixel(x: CGFloat, y: CGFloat) -> [UInt8] {
+                let bytes = page.data!.assumingMemoryBound(to: UInt8.self)
+                return Array(UnsafeBufferPointer(start: bytes + Int(y) * page.bytesPerRow + Int(x) * 4, count: 3))
+            }
+            return (pixel(x: 2, y: 2), pixel(x: rect.minX + 5, y: rect.midY),
+                    pixel(x: rect.minX + 15, y: rect.midY), pixel(x: rect.midX, y: rect.midY),
+                    layout.imagePreview(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)!)
+        }
+        let light = try render(.light)
+        let paper = try render(.paper)
+        let dark = try render(.dark)
+        precondition(paper.edge == paper.paper && paper.edge != light.edge)
+        precondition(paper.gray == light.gray && paper.center == paper.paper && light.center == [255, 255, 255])
+        precondition(dark.paper != light.paper && dark.edge == light.edge && dark.center == light.center && dark.gray == light.gray)
+        let preview = await paper.preview.load()!
+        precondition(centerRow(preview) == sourcePixels)
+        print("EPUB body image replaces white only in the paper theme and its preview preserves the source")
     }
 
     private static func checkNativeEPUBFonts(in root: URL) throws {
@@ -9998,14 +10232,14 @@ struct ReaderLibraryTests {
             return context
         }
 
-        static func hasRule(in rect: CGRect, buffer: CGContext) -> Bool {
+        static func hasRule(in rect: CGRect, buffer: CGContext, threshold: UInt8 = 160) -> Bool {
             let pixels = buffer.data!.assumingMemoryBound(to: UInt8.self)
             let minY = max(0, Int(rect.minY.rounded(.up)))
             let maxY = min(buffer.height, Int(rect.maxY))
             let minX = max(0, Int(rect.minX.rounded(.up)))
             let maxX = min(buffer.width, Int(rect.maxX))
             return (minY..<maxY).contains { y in
-                let count = (minX..<maxX).count { x in pixels[y * buffer.bytesPerRow + x * 4] < 160 }
+                let count = (minX..<maxX).count { x in pixels[y * buffer.bytesPerRow + x * 4] < threshold }
                 return count >= max(3, (maxX - minX) * 3 / 4)
             }
         }
@@ -10163,6 +10397,14 @@ struct ReaderLibraryTests {
             let selection = layout.tableSelectionRects(for: second, onPage: secondPage).first!
             let hitPoint = CGPoint(x: selection.midX, y: selection.midY)
             precondition(selection.minX > page.frame.width)
+            let whole = layout.tablePreview(at: hitPoint, onPage: secondPage)!
+            let firstTable = layout.pages[pageIndices[0]].table!
+            precondition(whole.source == firstTable.whole.source && whole.height > page.fragment.height)
+            precondition(whole.cells.allSatisfy { !$0.repeatHeading })
+            let tableText = whole.cells.map(layout.tableCellText).joined(separator: "\n")
+            precondition(tableText.contains("Ledger line 001") && tableText.contains("Ledger line 054"))
+            precondition(tableText.contains("Single row continuation"))
+            precondition(layout.tablePreview(at: CGPoint(x: -1, y: hitPoint.y), onPage: secondPage) == nil)
             precondition(layout.tableHit(at: hitPoint, onPage: secondPage).map { second.contains($0.logicalOffset) || $0.logicalOffset == second.upperBound } == true)
             precondition(layout.tableCell(at: hitPoint, onPage: secondPage)?.source.id == "second")
             let offset = layout.tableScrollOffset(for: second.lowerBound, onPage: secondPage)!
@@ -10190,7 +10432,94 @@ struct ReaderLibraryTests {
             let buffer = FormulaBitmap.make(size: CGSize(width: page.fragment.width, height: page.fragment.height))
             layout.drawTable(onPage: secondPage, in: buffer, selection: second, highlights: [])
             precondition(FormulaBitmap.hasInk(buffer: buffer))
+            for overhang in [CGFloat.zero, 0.375] {
+                let tile = CGRect(x: 0, y: whole.height - 160 - overhang, width: whole.width, height: 160 + overhang)
+                let preview = FormulaBitmap.make(size: CGSize(width: tile.width * 2, height: 320))
+                preview.scaleBy(x: 2, y: 2)
+                preview.translateBy(x: 0, y: -tile.minY)
+                preview.clip(to: tile)
+                layout.drawTablePreview(whole, in: preview)
+                precondition(FormulaBitmap.hasInk(buffer: preview))
+                let bottom = CGRect(x: 2, y: preview.height - 2, width: preview.width - 4, height: 2)
+                precondition(FormulaBitmap.hasRule(in: bottom, buffer: preview, threshold: 188),
+                             "The table preview clipped the final row’s bottom border")
+            }
         }
+        let spreadSize = CGSize(width: 960, height: 620)
+        let spreadConfiguration = ReaderEPUBLayout.Configuration(viewport: spreadSize, appearance: .init(columns: .double),
+                                                                 singleColumnInPortrait: true)
+        let wideSpread = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: spreadConfiguration)
+        let wideTables = wideSpread.pages.compactMap(\.table)
+        precondition(!wideTables.isEmpty && wideTables.allSatisfy { $0.needsHorizontalScroll && $0.frame.maxX < spreadSize.width / 2 })
+
+        let inlineMarkup = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head><style>td, th { width: 30%; }</style></head><body>
+          <p id="leading">Different accounting leads to different results.</p>
+          <table style="width: 100%">
+            <caption>Different accounting = Different results</caption>
+            <thead><tr><th>Measure</th><th>Industrial company</th><th>Tech company</th></tr></thead>
+            <tbody><tr><th scope="row">Revenue</th><td id="target">100 million</td><td>180 million</td></tr></tbody>
+          </table>
+          <p id="between">Reading continues after this table.</p>
+          <table style="width: 100%">
+            <tbody><tr><th>Operating costs</th><td>40 million</td><td>65 million</td><td>70 million</td></tr></tbody>
+          </table>
+        </body></html>
+        """
+        let inlineFile = try makeEPUB(in: root, name: "Inline table spread", chapterMarkup: inlineMarkup)
+        let inlineBook = try ReaderEPUBPackage(file: inlineFile)
+        let inlineChapter = try inlineBook.chapter(at: 0)
+        let spread = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: spreadConfiguration)
+        let leading = inlineChapter.element(withFragment: "leading")!.range
+        let target = inlineChapter.element(withFragment: "target")!.range
+        let between = inlineChapter.element(withFragment: "between")!.range
+        let index = spread.pageIndex(forLogicalOffset: leading.lowerBound)!
+        precondition(spread.pageIndex(forLogicalOffset: target.lowerBound) == index)
+        precondition(spread.pageIndex(forLogicalOffset: between.lowerBound) == index)
+        let spreadPage = spread.pages[index]
+        precondition(spreadPage.table == nil && spreadPage.inlineTables.count == 2)
+        let firstTable = spreadPage.inlineTables[0].frame
+        let secondTable = spreadPage.inlineTables[1].frame
+        let leadingLine = spread.selectionRects(for: leading, onPage: index).first!
+        let betweenLine = spread.selectionRects(for: between, onPage: index).first!
+        precondition(leadingLine.maxY <= firstTable.minY && firstTable.maxX < spreadSize.width / 2)
+        precondition(firstTable.maxY <= betweenLine.minY && betweenLine.maxY <= secondTable.minY)
+        let selection = spread.selectionRects(for: target, onPage: index).first!
+        let point = CGPoint(x: selection.midX, y: selection.midY)
+        precondition(firstTable.contains(point) && spread.inlineTableCell(at: point, onPage: index)?.source.id == "target")
+        precondition(spread.tablePreview(at: point, onPage: index)?.cells.contains { $0.source.id == "target" } == true)
+        let secondTablePoint = CGPoint(x: secondTable.midX, y: secondTable.midY)
+        precondition(spread.tablePreview(at: secondTablePoint, onPage: index)?.source != spread.tablePreview(at: point, onPage: index)?.source)
+        precondition(spread.tablePreview(at: CGPoint(x: betweenLine.midX, y: betweenLine.midY), onPage: index) == nil)
+        precondition(spread.hit(at: point, onPage: index).map { target.contains($0.logicalOffset) } == true)
+        precondition(spread.accessibilityText(onPage: index).contains("Industrial company, Revenue, 100 million"))
+        let bitmap = FormulaBitmap.make(size: spreadSize)
+        spread.draw(page: index, in: bitmap, selection: target)
+        precondition(FormulaBitmap.hasInk(buffer: bitmap))
+        var shallow = spreadConfiguration
+        shallow.viewport.height = ceil(firstTable.height / 0.74) + 7
+        let trailingTable = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: shallow)
+        let trailingIndex = trailingTable.pageIndex(forLogicalOffset: target.lowerBound)!
+        precondition(trailingTable.pages[trailingIndex].inlineTables.first!.frame.minX > spreadSize.width / 2)
+        precondition(trailingTable.positionPageCenters(onPage: trailingIndex).count == 2)
+        var portrait = spreadConfiguration
+        portrait.viewport = CGSize(width: 820, height: 1120)
+        precondition(portrait.columnCount == 1 && portrait.appearance.columns == .double)
+        let portraitLayout = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
+        let portraitIndex = portraitLayout.pageIndex(forLogicalOffset: target.lowerBound)!
+        precondition(portraitLayout.positionPageCenters(onPage: portraitIndex) == [0.5])
+        precondition(portraitLayout.pageIndex(forLogicalOffset: leading.lowerBound) == portraitIndex)
+        portrait.pageStart = .init(section: inlineChapter.spineIndex, offset: between.lowerBound)
+        let rotated = try ReaderEPUBLayout(package: inlineBook, chapter: inlineChapter, configuration: portrait)
+        let rotatedIndex = rotated.pageIndex(forLogicalOffset: between.lowerBound)!
+        precondition(rotated.logicalRange(onPage: rotatedIndex)?.lowerBound == between.lowerBound)
+        precondition(rotated.pages[rotatedIndex].columns.first!.lines.first!.bounds.minY < 45)
+        precondition(rotated.pageIndex(forLogicalOffset: target.lowerBound) == rotatedIndex - 1)
+        precondition(rotated.progressPages().pageIndex(at: between.lowerBound) == rotatedIndex)
+        portrait.viewport = spreadSize
+        precondition(portrait.columnCount == 2)
+        print("Native EPUB tables follow text in available columns and rotation anchors start a page")
         print("Native EPUB table grid, multi-row headings, merged cells, oversized row fragments, right-column hits and CFI round-trip passed")
     }
 
@@ -10996,6 +11325,8 @@ struct ReaderLibraryTests {
         let plates = session.outline.filter { $0.label == "Plate" }
         let printPages = session.pages
         precondition(plates.count == 2 && plates.allSatisfy { $0.depth == 1 } && plates[0].id != plates[1].id)
+        precondition(plates.allSatisfy { session.pageNumber(for: $0) == 3 } && session.pageNumber(for: start) == 2)
+        precondition(session.showsBookmark(start))
         precondition(printPages.map(\.label) == ["101", "102"])
         func expectSelection(_ index: Int) {
             precondition(session.progress?.chapterID == plates[index].id && session.progress?.pageID == printPages[index].id,

@@ -95,6 +95,7 @@ struct ReaderEPUBTypography {
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
     let horizontalBlocks: [HorizontalBlock]
+    let authoredBlockBreaks: [Int]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
@@ -106,6 +107,8 @@ struct ReaderEPUBTypography {
         var styles: [[Int]: Style] = [:]
         var combinationScopes: [[Int]: [Int]] = [:]
         var horizontalCandidates: [HorizontalBlock] = []
+        var blockBreaks: Set<Int> = []
+        let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
         var elements: [StyledElement] = []
         for element in chapter.elements {
@@ -140,6 +143,14 @@ struct ReaderEPUBTypography {
                     ? combinationScopes[parent] ?? element.path : element.path
             }
             let display = declarations["display"]?.lowercased()
+            if !chapter.fixedMarkup, documentMode == .horizontal, display == "block", !element.isBlock,
+               !element.range.isEmpty, element.image == nil, !element.isFormula, element.auxiliaryText == nil {
+                for offset in [element.range.lowerBound, element.range.upperBound]
+                    where offset > 0 && offset < source.length
+                    && source.character(at: offset - 1) != 0x0a && source.character(at: offset) != 0x0a {
+                    blockBreaks.insert(offset)
+                }
+            }
             if !chapter.fixedMarkup, documentMode != .horizontal, !element.range.isEmpty, style.mode == .horizontal,
                display == "block" || (display == nil && element.isBlock) {
                 let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
@@ -151,6 +162,7 @@ struct ReaderEPUBTypography {
         let documentStyle = elements.first { $0.element.name == "body" }?.style ?? styles[[]] ?? initialStyle
         let mode = documentStyle.mode
         writingMode = mode
+        authoredBlockBreaks = blockBreaks.sorted()
         var blocks: [HorizontalBlock] = []
         if !chapter.fixedMarkup, writingMode != .horizontal {
             for item in horizontalCandidates where blocks.last.map({ $0.element.range.upperBound <= item.element.range.lowerBound }) ?? true {

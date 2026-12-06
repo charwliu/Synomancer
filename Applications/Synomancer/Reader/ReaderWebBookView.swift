@@ -113,26 +113,26 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var readerAndSidebar: some View {
-        ReaderSidebarLayout(section: $sidebarSection,
-                            sections: bookmarkPanel == nil ? [.contents, .annotations, .ai, .search]
-                                : [.contents, .bookmarks, .annotations, .ai, .search]) {
+        let sections: [ReaderSidebarSection] = bookmarkPanel == nil ? [.contents, .annotations, .ai]
+            : [.contents, .bookmarks, .annotations, .ai]
+        let printPages: Binding<Bool>? = session.pages.isEmpty ? nil : $showingOriginalPages
+        let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
+                                         publicationTitle: book.title, publicationTheme: appearance.theme,
+                                         publicationPosition: publicationNavigatorPosition, publicationPrintPages: printPages,
+                                         publicationDeletion: publicationDeletion,
+                                         spreadChapterTitle: spreadChapterTitle) {
             readingContent
         } panel: { section, didNavigate in
-            switch section {
-            case .contents: contents(didNavigate: didNavigate)
-            case .bookmarks: bookmarkPanel?.content(afterSelection: didNavigate, interactive: session.ready)
-            case .annotations: notes(didNavigate: didNavigate)
-            case .search: searchPanel(didNavigate: didNavigate)
-            case .ai: aiPanel
-            case .pages: EmptyView()
-            }
+            sidebarContent(section, didNavigate: didNavigate)
         } tools: {
             readerToolbar
         }
+        return layout
         #if os(macOS)
         .modifier(ReaderEbookImmersiveTitlebar(enabled: isTabActive && controls?.hidden == true,
                                               title: book.title, paper: ebookPaperColors.paper,
-                                              ink: ebookPaperColors.ink, isReady: session.ready,
+                                              ink: ebookPaperColors.ink, showsOnlyBookmark: book.format == .epub,
+                                              isReady: session.ready,
                                               hasBookmarksPanel: bookmarkPanel != nil,
                                               section: $sidebarSection, showingAppearance: $showingAppearance,
                                               search: toggleSearch, appearanceMenu: { appearanceMenu }))
@@ -143,22 +143,93 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         .preference(key: ReaderBookCommandsPreference.self, value: bookCommands)
     }
 
+    @ViewBuilder
+    private func sidebarContent(_ section: ReaderSidebarSection, didNavigate: @escaping () -> Void) -> some View {
+        switch section {
+        case .contents: contents(didNavigate: didNavigate)
+        case .bookmarks:
+            if let bookmarkPanel {
+                let details: ((ReaderLocation) -> (chapter: String?, page: Int?))? =
+                    usesPublicationNavigator ? { publicationBookmarkDetails($0) } : nil
+                bookmarkPanel.content(afterSelection: didNavigate, interactive: session.ready, publicationDetails: details)
+            }
+        case .annotations: notes(didNavigate: didNavigate)
+        case .ai: aiPanel
+        case .search: searchPanel(didNavigate: didNavigate)
+        case .pages: EmptyView()
+        }
+    }
+
+    private var usesPublicationNavigator: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        false
+        #endif
+    }
+
+    private func publicationDeletion(_ section: ReaderSidebarSection) -> ReaderPublicationDeletion? {
+        switch section {
+        case .bookmarks:
+            guard let bookmarkPanel, let remove = bookmarkPanel.removeMultiple else { return nil }
+            return .init(ids: Set(bookmarkPanel.bookmarks.map(\.id)), remove: remove)
+        case .annotations:
+            guard session.hasLoadedMarks else { return nil }
+            return .init(ids: Set(session.marks.map(\.id)), remove: session.removeTextMarks)
+        default:
+            return nil
+        }
+    }
+
+    private var showingPublicationNavigator: Bool {
+        usesPublicationNavigator && sidebarSection?.isPublicationNavigation == true
+    }
+
+    private var publicationNavigatorPosition: String? {
+        guard showingPublicationNavigator, let position = session.ebookPosition else { return nil }
+        if let page = position.renderedPage, let count = session.ebookFooter?.count {
+            return String(localized: "Page \(page) of \(count)")
+        }
+        return position.previewDetail
+    }
+
+    private func publicationBookmarkDetails(_ location: ReaderLocation) -> (chapter: String?, page: Int?) {
+        let native = session as? ReaderEPUBSession
+        return (native?.chapterTitle(for: location), native?.pageNumber(for: location))
+    }
+
+    private var spreadChapterTitle: String? {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad, session.showsTwoPages {
+            return session.progress?.chapter ?? session.ebookPosition?.previewTitle ?? ""
+        }
+        #endif
+        return nil
+    }
+
     private var readingContent: some View {
         let isPaginated = appearance.flow == .paginated || session.fixed
         let canScrub = isTabActive && session.ready && session.error == nil && session.selectedLocation == nil
             && !editingNote && !showingAppearance && isPaginated
         #if os(macOS)
+        let progressInFooter = false
         let position = isPaginated ? session.ebookPosition : nil
         let paperColors = ebookPaperColors
         let footerInk = paperColors.ink
         let showFooterDetails = windowAppearsActive && (hoveringReadingViewport || interactingWithProgress)
         #else
         let position = canScrub ? session.ebookPosition : nil
-        let footerInk: Color? = nil
+        #if os(iOS)
+        let progressInFooter = UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        let progressInFooter = false
+        #endif
+        let footerInk = progressInFooter ? Color(cgColor: ReaderEPUBTypography.foreground(appearance.theme)) : nil
         let showFooterDetails = true
         #endif
         return ZStack {
-            session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance,
+            session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance
+                                       && !showingPublicationNavigator,
                                    pageMode: appearance.flow == .paginated)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
@@ -166,7 +237,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                     edit($0, existing: true)
                 })
                 #else
-                .environment(\.readerEbookProgressOverlayVisible, position != nil && showsProgressBar)
+                .environment(\.readerEbookProgressOverlayVisible, !progressInFooter && position != nil && showsProgressBar)
                 #endif
             if let error = session.error {
                 ContentUnavailableView("Could Not Read Book", systemImage: "book.closed",
@@ -189,7 +260,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         }
         #if !os(macOS)
         .overlay(alignment: .bottom) {
-            if let position {
+            if !progressInFooter, let position {
                 progressBar(position, visible: showsProgressBar)
                     .padding(.horizontal, ReaderEbookProgressBar.horizontalPadding)
                     .padding(.bottom, ReaderEbookProgressBar.bottomPadding)
@@ -199,12 +270,17 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if isPaginated && session.error == nil {
                 VStack(spacing: 0) {
+                    #if os(iOS)
+                    if progressInFooter { compactProgress(position, ink: footerInk) }
+                    #endif
                     ReaderEbookPageFooter(position: session.ebookFooter,
                                           canGoBack: isTabActive && session.canGoBack,
                                           canGoForward: isTabActive && session.canGoForward,
                                           goBack: { session.navigate("back") },
                                           goForward: { session.navigate("forward") },
-                                          paperInk: footerInk, showsDetails: showFooterDetails)
+                                          paperInk: footerInk, showsDetails: showFooterDetails,
+                                          showsRemaining: !progressInFooter,
+                                          trailingControlsInset: footerOptionsInset)
                     #if os(macOS)
                     Group {
                         if let position {
@@ -220,6 +296,19 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                     }
                     #endif
                 }
+                #if os(iOS)
+                .background {
+                    if progressInFooter {
+                        Color(cgColor: ReaderEPUBTypography.background(appearance.theme))
+                    }
+                }
+                .overlay(alignment: .trailing) {
+                    if progressInFooter, isTabActive && showsProgressBar {
+                        footerOptions.foregroundStyle(footerInk ?? Color.primary)
+                            .padding(.trailing, 12)
+                    }
+                }
+                #endif
             }
         }
         #if os(macOS)
@@ -245,6 +334,54 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         }
     }
 
+    private var footerOptionsInset: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && isTabActive && showsProgressBar ? 44 : 0
+        #else
+        0
+        #endif
+    }
+
+    #if os(iOS)
+    private func compactProgress(_ position: ReaderEbookPosition?, ink: Color?) -> some View {
+        Group {
+            if let position {
+                progressBar(position, visible: showsProgressBar, compactFooter: true)
+                    .foregroundStyle(ink ?? Color.primary)
+                    .frame(maxWidth: ReaderEbookProgressBar.footerWidth)
+                    .padding(.horizontal, 48)
+            } else {
+                Color.clear
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: ReaderEbookProgressBar.footerHeight)
+        .zIndex(1)
+    }
+
+    private var footerOptions: some View {
+        Menu {
+            if let remaining = session.ebookFooter?.pagesRemaining {
+                if remaining == 1 { Text("1 page left in chapter") }
+                else { Text("\(remaining) pages left in chapter") }
+                Divider()
+            }
+            Button("Contents", systemImage: "list.bullet") { sidebarSection = .contents }
+            Button("Search in Book", systemImage: "magnifyingglass", action: toggleSearch)
+                .disabled(!session.ready)
+            Button("Appearance", systemImage: "textformat.size") { showingAppearance = true }
+                .disabled(!session.ready)
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.system(size: 21))
+                .frame(width: 44, height: 44)
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Reading Options")
+    }
+    #endif
+
     #if os(macOS)
     private var ebookPaperColors: (paper: Color, ink: Color) {
         if session is ReaderWebSession {
@@ -265,13 +402,15 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     #endif
 
     private func progressBar(_ position: ReaderEbookPosition, visible: Bool, acceptsInput: Bool = true,
-                             showsThumb: Bool = true, onInteractionChange: @escaping (Bool) -> Void = { _ in }) -> ReaderEbookProgressBar {
+                             showsThumb: Bool = true, compactFooter: Bool = false,
+                             onInteractionChange: @escaping (Bool) -> Void = { _ in }) -> ReaderEbookProgressBar {
         ReaderEbookProgressBar(position: position, preview: session.previewEbookPosition,
                                prepare: session.prepareEbookPreview, seek: session.seekEbookPosition,
                                step: { session.navigate($0 ? "next" : "previous") },
                                rightToLeft: session.progress?.rightToLeft == true,
                                visible: visible, acceptsInput: acceptsInput,
-                               showsThumb: showsThumb, onInteractionChange: onInteractionChange)
+                               showsThumb: showsThumb, compactFooter: compactFooter,
+                               onInteractionChange: onInteractionChange)
     }
 
     private var showsProgressBar: Bool { controls?.hidden != true }
@@ -283,7 +422,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     @ViewBuilder
     private var readerToolbar: some View {
-        ReaderSidebarToggle(section: $sidebarSection).disabled(!session.ready)
         Button("AI", systemImage: "sparkles") {
             sidebarSection = sidebarSection == .ai ? nil : .ai
         }
@@ -389,11 +527,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var bookmarkToolbar: ReaderBookToolbar? {
-        guard var toolbar = bookToolbar, let onAddBookmark, let native = session as? ReaderEPUBSession else { return bookToolbar }
-        let addAtReadingPosition = toolbar.addBookmark
-        toolbar.addBookmark = {
-            if let location = native.visiblePanBookmarkLocation() { onAddBookmark(location) }
-            else { addAtReadingPosition() }
+        guard var toolbar = bookToolbar, let native = session as? ReaderEPUBSession else { return bookToolbar }
+        toolbar.isBookmarked = bookmarkPanel?.bookmarks.contains { native.showsBookmark($0.location) } == true
+        if let onAddBookmark {
+            let addAtReadingPosition = toolbar.addBookmark
+            toolbar.addBookmark = {
+                if let location = native.visiblePanBookmarkLocation() { onAddBookmark(location) }
+                else { addAtReadingPosition() }
+            }
         }
         return toolbar
     }
@@ -407,13 +548,14 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             Text(excerptError ?? "")
         }
         .onChange(of: isTabActive, initial: true) { _, active in
-            session.acceptsPageArrows = active
+            session.acceptsPageArrows = active && !showingPublicationNavigator
             if active, let controls {
                 session.toggleReadingControls = { [weak controls] in controls?.toggle() }
             } else {
                 session.toggleReadingControls = nil
             }
         }
+        .onChange(of: showingPublicationNavigator) { _, visible in session.acceptsPageArrows = isTabActive && !visible }
         .onChange(of: isTabActive) { _, active in
             if !active {
                 preparingNotes = false
@@ -507,7 +649,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private func contents(didNavigate: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let progress = session.progress {
+            if !usesPublicationNavigator, let progress = session.progress {
                 VStack(alignment: .leading, spacing: 4) {
                     if let chapter = progress.chapter {
                         Text(chapter).font(.headline).accessibilityAddTraits(.isHeader)
@@ -525,7 +667,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 .foregroundStyle(.secondary)
                 .padding([.horizontal, .top], 10)
             }
-            if !session.pages.isEmpty {
+            if !usesPublicationNavigator && !session.pages.isEmpty {
                 Picker("Navigation", selection: $showingOriginalPages) {
                     Text("Contents").tag(false)
                     Text("Print Pages").tag(true)
@@ -543,14 +685,21 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                             session.navigate("location", href)
                             didNavigate()
                         } label: {
-                            HStack {
-                                Text(entry.label)
-                                Spacer()
-                                if selected {
-                                    Image(systemName: "checkmark").accessibilityHidden(true)
+                            if usesPublicationNavigator {
+                                ReaderPublicationRow(page: printPages ? nil : (session as? ReaderEPUBSession)?.pageNumber(for: entry)) {
+                                    Text(entry.label).fontWeight(entry.depth == 0 ? .semibold : .regular)
                                 }
+                                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                            } else {
+                                HStack {
+                                    Text(entry.label)
+                                    Spacer()
+                                    if selected {
+                                        Image(systemName: "checkmark").accessibilityHidden(true)
+                                    }
+                                }
+                                .contentShape(Rectangle())
                             }
-                            .contentShape(Rectangle())
                         }
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     } else {
@@ -607,13 +756,17 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                 ContentUnavailableView("No Highlights or Notes", systemImage: "highlighter")
             } else {
                 List(session.marks.sorted { $0.createdAt > $1.createdAt }) { mark in
-                    Button {
+                    ReaderPublicationSelectableRow(id: mark.id, action: {
                         Task { if await session.goToAnchor(mark.location, recordsReading: true) != nil { didNavigate() } }
-                    } label: {
-                        ReaderBookMarkLabel(mark: mark)
-                    }
-                    .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
-                    .contextMenu {
+                    }) {
+                        if usesPublicationNavigator {
+                            ReaderPublicationRow(page: (session as? ReaderEPUBSession)?.pageNumber(for: mark.location), date: mark.createdAt) {
+                                ReaderBookMarkLabel(mark: mark, showsColor: true)
+                            }
+                        } else {
+                            ReaderBookMarkLabel(mark: mark)
+                        }
+                    } menu: {
                         if saveReaderNoteExcerpt != nil {
                             Button("Add to Note", systemImage: "note.text") { saveExcerpt(mark: mark) }
                         }
@@ -632,6 +785,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                             .disabled(session.selectedLocation?.selector == nil)
                         Button("Remove Highlight", role: .destructive) { session.removeTextMark(mark) }
                     }
+                    .accessibilityValue(mark.note.isEmpty ? Text("Highlight") : Text("Note"))
                 }
             }
         }.frame(minWidth: 270, minHeight: 200)
@@ -843,13 +997,17 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
             Group {
                 #if os(macOS)
                 ReaderWebPlatformView(view: browser)
-                    .modifier(ReaderPageArrowKeys(enabled: acceptsArrows, turn: turnWithArrow))
+                    .modifier(ReaderPageArrowKeys(enabled: acceptsArrows,
+                                                  spaceTurnsRight: fixed || pageMode ? progress?.rightToLeft != true : nil,
+                                                  turn: turnWithArrow))
                     .background {
                         ReaderTrackpadPageInput(enabled: acceptsArrows && (fixed ? !horizontalOverflow : pageMode),
                                                 canTurn: { self.selectedLocation == nil }, turn: turnWithTrackpad)
                     }
                 #else
-                ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil)
+                let spaceTurnsPage = UIDevice.current.userInterfaceIdiom == .pad && (fixed || pageMode)
+                ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil,
+                                      spaceTurnsRight: spaceTurnsPage ? progress?.rightToLeft != true : nil)
                 #endif
             }
         }
@@ -935,6 +1093,14 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         didRestorePosition = nil
         openExternal = nil
         initialPosition = nil
+    }
+
+    var showsTwoPages: Bool {
+        guard ready else { return false }
+        if fixed, let ebookPosition, case .pages(let pages, _) = ebookPosition.label {
+            return pages.lowerBound != pages.upperBound
+        }
+        return progress?.spread == true
     }
 
     var ebookFooter: ReaderEbookFooterPosition? {
@@ -1277,6 +1443,14 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         updateTextMarks { try await self.library.deleteTextMark(mark.id) }
     }
 
+    func removeTextMarks(_ ids: Set<String>) async throws {
+        guard !readOnly, ready else { throw ReaderFailure.missingBook }
+        let activeBrowser = browser
+        try await library.deleteTextMarks(ids.intersection(marks.map(\.id)))
+        if browser === activeBrowser { await reloadMarks() }
+        ReaderCloudController.shared.requestSync()
+    }
+
     func relocateTextMark(_ mark: ReaderTextMark) {
         guard let book, let selectedLocation, book.id == mark.bookID else { return }
         updateTextMarks {
@@ -1339,6 +1513,9 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
                                                  "needsCover": !readOnly && edition == nil && book.coverPreview == nil]
                 #if os(iOS)
                 parameters["pageCurl"] = UIDevice.current.userInterfaceIdiom == .pad
+                parameters["spaceTurnsPage"] = UIDevice.current.userInterfaceIdiom == .pad
+                #elseif os(macOS)
+                parameters["spaceTurnsPage"] = true
                 #endif
                 if let data = try? JSONEncoder().encode(appearance),
                    let options = try? JSONSerialization.jsonObject(with: data) {
@@ -1558,9 +1735,18 @@ private struct ReaderWebPlatformView: NSViewRepresentable {
 private struct ReaderWebPlatformView: UIViewRepresentable {
     let view: WKWebView
     let turn: ((Bool) -> Void)?
+    let spaceTurnsRight: Bool?
 
-    func makeUIView(context: Context) -> ReaderPageKeySurface { ReaderPageKeySurface(view) }
-    func updateUIView(_ surface: ReaderPageKeySurface, context: Context) { surface.configure(turn) }
+    func makeUIView(context: Context) -> ReaderPageKeySurface {
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            view.scrollView.contentInsetAdjustmentBehavior = .never
+        }
+        return ReaderPageKeySurface(view)
+    }
+
+    func updateUIView(_ surface: ReaderPageKeySurface, context: Context) {
+        surface.configure(turn, spaceTurnsRight: spaceTurnsRight)
+    }
     static func dismantleUIView(_ surface: ReaderPageKeySurface, coordinator: Void) { surface.configure(nil) }
 }
 #endif

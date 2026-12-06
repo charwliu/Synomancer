@@ -89,6 +89,7 @@ struct ReaderEbookPosition: Equatable {
     struct ChapterTitle: Sendable {
         let offset: Int
         let title: String
+        var navigationID: Int? = nil
     }
 
     struct SourcePosition: Equatable {

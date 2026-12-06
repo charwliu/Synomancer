@@ -12,6 +12,9 @@ struct ReaderEbookProgressBar: View {
     static let bottomPadding: CGFloat = 8
     #if os(macOS)
     static let stripHeight: CGFloat = 16
+    #else
+    static let footerHeight: CGFloat = 28
+    static let footerWidth: CGFloat = 220
     #endif
     private static let height: CGFloat = 47
 
@@ -30,6 +33,7 @@ struct ReaderEbookProgressBar: View {
     let visible: Bool
     var acceptsInput = true
     var showsThumb = true
+    var compactFooter = false
     var onInteractionChange: (Bool) -> Void = { _ in }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -137,25 +141,30 @@ struct ReaderEbookProgressBar: View {
             #endif
     }
 
+    @ViewBuilder
     private var surface: some View {
         #if os(macOS)
         track.frame(height: Self.stripHeight)
         #else
-        VStack(spacing: 2) {
-            Text(position.description)
-                .font(.caption)
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-            track.frame(height: 23)
-        }
-        .padding(.top, 6)
-        .padding(.horizontal, 8)
-        .frame(height: Self.height)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(focused || draft != nil ? Color.accentColor : Color.secondary.opacity(0.2))
-                .allowsHitTesting(false)
+        if compactFooter {
+            track.frame(height: Self.footerHeight)
+        } else {
+            VStack(spacing: 2) {
+                Text(position.description)
+                    .font(.caption)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                track.frame(height: 23)
+            }
+            .padding(.top, 6)
+            .padding(.horizontal, 8)
+            .frame(height: Self.height)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(focused || draft != nil ? Color.accentColor : Color.secondary.opacity(0.2))
+                    .allowsHitTesting(false)
+            }
         }
         #endif
     }
@@ -175,13 +184,22 @@ struct ReaderEbookProgressBar: View {
                     .offset(x: thumb - inset)
                     .opacity(presented ? 1 : 0)
                 #else
-                Capsule().fill(.secondary.opacity(0.25)).frame(width: width, height: 4)
-                Capsule().fill(Color.accentColor)
-                    .frame(width: distance, height: 4)
-                    .offset(x: rightToLeft ? width - distance : 0)
-                Circle().fill(Color.accentColor)
-                    .frame(width: 12, height: 12)
-                    .offset(x: thumb - 6)
+                if compactFooter {
+                    Capsule().fill(.foreground.opacity(0.18))
+                        .overlay(alignment: rightToLeft ? .trailing : .leading) {
+                            Rectangle().fill(.foreground.opacity(0.88)).frame(width: distance)
+                        }
+                        .clipShape(.capsule)
+                        .frame(width: width, height: 5)
+                } else {
+                    Capsule().fill(.secondary.opacity(0.25)).frame(width: width, height: 4)
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: distance, height: 4)
+                        .offset(x: rightToLeft ? width - distance : 0)
+                    Circle().fill(Color.accentColor)
+                        .frame(width: 12, height: 12)
+                        .offset(x: thumb - 6)
+                }
                 #endif
             }
             .padding(.horizontal, inset)
@@ -206,7 +224,7 @@ struct ReaderEbookProgressBar: View {
                                               inset + thumb - panelWidth / 2))
                     previewPanel
                         .frame(width: panelWidth)
-                        .offset(x: left, y: -59)
+                        .offset(x: left, y: compactFooter ? geometry.size.height : -59)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -245,17 +263,30 @@ struct ReaderEbookProgressBar: View {
     }
 
     private var previewPanel: some View {
-        VStack(spacing: 3) {
-            if let title = displayedPosition.previewTitle {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-            }
-            Text(displayedPosition.previewDetail)
+        Group {
+            if compactFooter {
+                HStack(spacing: 6) {
+                    if let title = displayedPosition.previewTitle { Text(title).lineLimit(1) }
+                    Text(displayedPosition.previewDetail)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                }
                 .font(.caption.monospacedDigit())
+                .frame(height: 24)
+            } else {
+                VStack(spacing: 3) {
+                    if let title = displayedPosition.previewTitle {
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    Text(displayedPosition.previewDetail)
+                        .font(.caption.monospacedDigit())
+                }
+                .padding(.vertical, 7)
+            }
         }
         .padding(.horizontal, 9)
-        .padding(.vertical, 7)
         .frame(maxWidth: .infinity)
         .foregroundStyle(Color.primary)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 9))

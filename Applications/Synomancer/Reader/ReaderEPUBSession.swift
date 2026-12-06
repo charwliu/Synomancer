@@ -134,6 +134,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var chapter: ReaderEPUBChapter?
     private var address: Address?
     private var viewport = CGSize.zero
+    private var rotationPageStart: ReaderEPUBLayout.Configuration.PageStart?
     private var appearance = ReaderWebAppearance()
     private var fixedMagnification: CGFloat = 1
     private var zoomFocus: CGPoint?
@@ -145,7 +146,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var sectionByChapterPath: [[String]: Int] = [:]
     private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
-    private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String)]] = [:]
+    private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String, id: Int)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
     private var indexedPages: [Int: IndexedPages] = [:]
     private var previewPages: (section: Int, pages: ReaderEbookPosition.ChapterPages)?
@@ -347,6 +348,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func setViewport(_ size: CGSize) {
         let rounded = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
         guard rounded.width >= 1, rounded.height >= 1, viewport != rounded else { return }
+        if layout?.configuration.singleColumnInPortrait == true, !fixed, appearance.flow == .paginated,
+           (viewport.width < viewport.height) != (rounded.width < rounded.height) {
+            rotationPageStart = address.map { .init(section: $0.section, offset: $0.offset) }
+        }
         retainVisibleFixedPanFocus()
         viewport = rounded
         zoomFocus = nil
@@ -410,6 +415,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         book = nil
         layout = nil
         address = nil
+        rotationPageStart = nil
         pendingJumpOrigin = nil
         ready = false
         exactOpeningPosition = false
@@ -445,14 +451,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard viewport.width > 0, viewport.height > 0,
               appearance.flow != .scrolled || continuousWritingMode == nil,
               let epub = package as? ReaderEPUBPackage else { return nil }
-        if spreadPlansCache?.viewport != viewport || spreadPlansCache?.columns != appearance.columns {
-            spreadPlansCache = (viewport, appearance.columns, epub.fixedSpreads(viewport: viewport, columns: appearance.columns))
+        let columns = layoutConfiguration.columns
+        if spreadPlansCache?.viewport != viewport || spreadPlansCache?.columns != columns {
+            spreadPlansCache = (viewport, columns, epub.fixedSpreads(viewport: viewport, columns: columns))
         }
         return spreadPlansCache?.plans[section]
     }
 
     private var layoutConfiguration: ReaderEPUBLayout.Configuration {
-        .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification)
+        #if os(iOS)
+        let singleColumnInPortrait = UIDevice.current.userInterfaceIdiom == .pad
+        #else
+        let singleColumnInPortrait = false
+        #endif
+        return .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification,
+                     singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart)
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
@@ -471,6 +484,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         if let layout, layout.chapter.spineIndex == chapter.spineIndex, layout.configuration == settings { return (layout, nil) }
         if let retained = continuousCache[chapter.spineIndex], retained.configuration == settings { return (retained, nil) }
+        if let next = layout?.followingContinuation?.layout,
+           next.chapter.spineIndex == chapter.spineIndex, next.configuration == settings { return (next, nil) }
+        if let opening = ReaderEPUBLayout.illustrationHost(for: chapter, in: package, configuration: settings)?.followingContinuation {
+            return (opening.layout, nil)
+        }
         let imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]
         if let layout, layout.chapter.spineIndex == chapter.spineIndex {
             imageDimensions = layout.imageDimensions
@@ -624,15 +642,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
         guard ready, let layout else { return }
-        let next = pageIndex + (advance ? 1 : -1)
-        if layout.pages.indices.contains(next) {
+        if let next = nextPage(in: layout, forward: advance) {
             cancelNavigation()
             pageTurnRight = right
             setPage(next, reading: true)
         } else if let section = neighbor(forward: advance) {
             enqueue { session, token, _ in
-                try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max),
-                                       token: token, reading: true, right: right)
+                let chapter = try await session.chapterForPageTurn(to: section, forward: advance)
+                let offset = session.pageTurnOffset(to: chapter.spineIndex, forward: advance)
+                try await session.move(to: Address(section: chapter.spineIndex, offset: offset),
+                                       chapter: chapter, token: token, reading: true, right: right)
             }
         }
     }
@@ -650,24 +669,23 @@ final class ReaderEPUBSession: ReaderReflowSession {
               let layout, let package else { return nil }
         let source = presentation
         let advancing = right != (progress?.rightToLeft == true)
-        let index = pageIndex + (advancing ? 1 : -1)
-        if layout.pages.indices.contains(index) {
+        if let index = nextPage(in: layout, forward: advancing) {
             return PageTurnPreview(source: source, layout: layout, spread: fixedSpread, index: index,
                                    offset: layout.logicalRange(onPage: index)?.lowerBound ?? 0)
         }
         guard let section = neighbor(forward: advancing) else { return nil }
-        let chapter = try await chapter(for: section)
+        let chapter = try await chapterForPageTurn(to: section, forward: advancing)
         try Task.checkCancellation()
         guard presentation == source else { return nil }
         let plan = spreadPlan(for: chapter)
         var companion: ReaderEPUBChapter?
-        if let partner = plan?.sections.first(where: { $0 != section }) {
+        if let partner = plan?.sections.first(where: { $0 != chapter.spineIndex }) {
             companion = try? await self.chapter(for: partner)
         }
         try Task.checkCancellation()
         guard presentation == source else { return nil }
         let (destination, spread) = try self.layout(for: chapter, package: package, plan: plan, companion: companion)
-        let offset = advancing ? 0 : chapter.text.length
+        let offset = min(pageTurnOffset(to: chapter.spineIndex, forward: advancing), chapter.text.length)
         return PageTurnPreview(source: source, layout: destination, spread: spread,
                                index: destination.pageIndex(forLogicalOffset: offset) ?? 0, offset: offset)
     }
@@ -764,12 +782,47 @@ final class ReaderEPUBSession: ReaderReflowSession {
         publish(reading: reading)
     }
 
+    var visibleContinuation: ReaderEPUBLayout.Continuation? {
+        guard let layout, layout.pages.indices.contains(pageIndex) else { return nil }
+        return layout.pages[pageIndex].continuation
+    }
+
+    private func nextPage(in layout: ReaderEPUBLayout, forward: Bool) -> Int? {
+        let next = pageIndex + (forward ? 1 : -1)
+        guard layout.pages.indices.contains(next), next != 0 || layout.openingLeaf == nil else { return nil }
+        return next
+    }
+
+    private func pageTurnOffset(to section: Int, forward: Bool) -> Int {
+        guard forward else { return Int.max }
+        guard let continuation = visibleContinuation, continuation.layout.chapter.spineIndex == section else { return 0 }
+        return continuation.layout.logicalRange(onPage: 1)?.lowerBound ?? 0
+    }
+
     private func neighbor(forward advance: Bool) -> Int? {
         guard let package, let section = address?.section else { return nil }
         let sections = fixedSpread?.plan.sections ?? [section]
         let index = (advance ? sections.last : sections.first) ?? section
-        if advance { return package.spine.indices.dropFirst(index + 1).first { package.spine[$0].isLinear } }
+        if advance {
+            let finalOpening = (layout?.followingContinuation?.layout)
+                .flatMap { $0.pages.count == 1 ? $0.chapter.spineIndex : nil }
+            let last = finalOpening ?? layout?.followingIllustrationSection ?? index
+            return package.spine.indices.dropFirst(last + 1).first { package.spine[$0].isLinear }
+        }
         return package.spine.indices.prefix(index).last { package.spine[$0].isLinear }
+    }
+
+    private func chapterForPageTurn(to section: Int, forward: Bool) async throws -> ReaderEPUBChapter {
+        let target = try await chapter(for: section)
+        guard !forward, appearance.flow == .paginated, let package else { return target }
+        if let host = ReaderEPUBLayout.illustrationHost(for: target, in: package, configuration: layoutConfiguration),
+           host.followingContinuation?.layout.pages.count == 1 { return host.chapter }
+        guard target.standaloneIllustration != nil,
+              let previous = package.spine.indices.prefix(section).last(where: { package.spine[$0].isLinear }),
+              let preceding = try? await chapter(for: previous),
+              let (layout, _) = try? layout(for: preceding, package: package, plan: nil),
+              layout.followingIllustrationSection == section else { return target }
+        return preceding
     }
 
     private func enqueue(_ operation: @escaping @MainActor (ReaderEPUBSession, UUID, UUID) async throws -> Void) {
@@ -920,9 +973,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if progressPagination != nil { resetProgressPagination() }
             return
         }
-        var settings = appearance
-        settings.pageTurnEffect = nil
-        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: settings)
+        var progressConfiguration = layoutConfiguration
+        progressConfiguration.appearance.pageTurnEffect = nil
+        progressConfiguration.fixedMagnification = 1
+        let configuration = progressConfiguration
         guard progressPagination?.configuration != configuration else { return }
         resetProgressPagination()
         countingPages = true
@@ -930,22 +984,40 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let titles = sectionTitleEntries
         let task = Task(priority: .utility) { [weak self, readingLease] in
             var firstPage = 1
+            var sharedLeafNumbers: [Int: Int] = [:]
+            var joinedIllustrations: Set<Int> = []
             defer {
                 if let self, progressPagination?.id == id { countingPages = false }
             }
             for section in sections {
                 guard !Task.isCancelled else { return }
-                guard let chapter = try? await Self.readProgressPages(section, in: package, configuration: configuration,
-                                                                       titles: titles[section] ?? [], lease: readingLease),
+                let joinedIllustration = joinedIllustrations.remove(section) != nil
+                guard let pagination = try? await Self.readProgressPages(section, in: package, configuration: configuration,
+                                                                       titles: titles[section] ?? [], lease: readingLease,
+                                                                       joinedIllustration: joinedIllustration),
                       !Task.isCancelled, let self, progressPagination?.id == id else { return }
-                indexedPages[section] = IndexedPages(firstPage: firstPage, chapter: chapter)
+                let chapter = pagination.pages
+                let sharedLeaf = sharedLeafNumbers.removeValue(forKey: section)
+                let chapterStart = sharedLeaf ?? firstPage
+                indexedPages[section] = IndexedPages(firstPage: chapterStart, chapter: chapter)
                 chapterPageStarts += chapter.titles.compactMap { entry in
-                    chapter.leafIndex(at: entry.offset).map { firstPage + $0 }
+                    chapter.leafIndex(at: entry.offset).map { chapterStart + $0 }
                 }.sorted()
-                firstPage += chapter.leafCount
+                if let image = pagination.illustration, let finalLeaves = chapter.pageLeaves.last {
+                    sharedLeafNumbers[image.section] = chapterStart + finalLeaves.lowerBound + image.leaf
+                    joinedIllustrations.insert(image.section)
+                }
+                firstPage += chapter.leafCount - (sharedLeaf == nil ? 0 : 1)
+                if let continuation = pagination.continuation { sharedLeafNumbers[continuation] = firstPage - 1 }
             }
         }
         progressPagination = (id, configuration, task)
+    }
+
+    var showsTwoPages: Bool {
+        guard ready, let layout else { return false }
+        if fixed { return fixedSpread?.plan.sections.count == 2 }
+        return layout.configuration.columnCount == 2
     }
 
     var ebookFooter: ReaderEbookFooterPosition? {
@@ -981,6 +1053,62 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return chapter.chapter.leafIndex(at: address.offset).map { chapter.firstPage + $0 }
     }
 
+    func pageNumber(for entry: ReaderReflowOutlineItem) -> Int? {
+        guard let href = entry.href, let destination = destinations[href], let section = section(forPath: destination.path) else {
+            return nil
+        }
+        if fixed { return section + 1 }
+        guard let offset = indexedPages[section]?.chapter.titles.first(where: { $0.navigationID == entry.id })?.offset else {
+            return nil
+        }
+        return ebookPage(Address(section: section, offset: offset))
+    }
+
+    func pageNumber(for location: ReaderLocation) -> Int? {
+        guard let section = section(for: location) else { return nil }
+        if fixed { return section + 1 }
+        return indexedAddress(of: location, section: section).flatMap(ebookPage)
+    }
+
+    func showsBookmark(_ location: ReaderLocation) -> Bool {
+        guard ready, let layout, location.publicationRevision == nil || location.publicationRevision == revision,
+              let section = section(for: location) else { return false }
+        if fixed {
+            return fixedSpread?.plan.sections.contains(section) ?? (layout.chapter.spineIndex == section)
+        }
+        if layout.followingIllustrationSection == section, pageIndex == layout.pages.count - 1 { return true }
+
+        let onPrimaryPage = layout.chapter.spineIndex == section
+        guard let candidate = onPrimaryPage ? layout : visibleContinuation?.layout,
+              candidate.chapter.spineIndex == section else { return false }
+        let offset: Int
+        if let exact = resolved(location, in: candidate.chapter) {
+            offset = exact.offset
+        } else if let fraction = location.sectionProgression, (0...1).contains(fraction) {
+            offset = Int((fraction * Double(candidate.chapter.text.length)).rounded())
+        } else {
+            return false
+        }
+        return candidate.pageIndex(forLogicalOffset: offset) == (onPrimaryPage ? pageIndex : 0)
+    }
+
+    func chapterTitle(for location: ReaderLocation) -> String? {
+        guard let section = section(for: location) else { return nil }
+        if let address = indexedAddress(of: location, section: section),
+           let titles = indexedPages[section]?.chapter.titles,
+           let heading = titles.last(where: { $0.offset <= address.offset }) { return heading.title }
+        return sectionTitleEntries[section]?.first?.title ?? precedingSectionTitles[section]
+    }
+
+    private func indexedAddress(of location: ReaderLocation, section: Int) -> Address? {
+        guard location.publicationRevision == nil || location.publicationRevision == revision else { return nil }
+        if let chapter, chapter.spineIndex == section, let exact = resolved(location, in: chapter) { return exact }
+        guard let fraction = location.sectionProgression, (0...1).contains(fraction),
+              let indexed = indexedPages[section] else { return nil }
+        let offset = Int((fraction * Double(indexed.chapter.length)).rounded())
+        return Address(section: section, offset: offset)
+    }
+
     var ebookPosition: ReaderEbookPosition? {
         guard ready, let progress, let index = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
             return nil
@@ -1012,7 +1140,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                           titles: titles, lease: readingLease)
             guard !Task.isCancelled, let self, progressPagination?.id == pagination.id else { return }
             preparingPreviewPages = nil
-            if let pages { previewPages = (section, pages) }
+            if let pages { previewPages = (section, pages.pages) }
         }
         preparingPreviewPages = (section, task)
     }
@@ -1361,7 +1489,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func showsLinearEnd(_ lastSection: Int?, focusedSection: Int, in fixedViewport: CGRect?) -> Bool {
         guard let lastSection else { return false }
-        guard let spread = fixedSpread else { return focusedSection == lastSection }
+        guard let spread = fixedSpread else {
+            return focusedSection == lastSection || layout?.followingIllustrationSection == lastSection
+                || (visibleContinuation?.layout.chapter.spineIndex == lastSection && visibleContinuation?.layout.pages.count == 1)
+        }
         let geometry = spread.geometry
         // A new presentation scrolls to its saved focus. A manual pan supplies the measured viewport.
         guard let page = geometry.rect(for: lastSection),
@@ -1414,7 +1545,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard let path = entry.target?.path else { continue }
             guard let reference = entry.target else { continue }
             for section in spineByPath[path] ?? [] {
-                sectionTitleEntries[section, default: []].append((reference, entry.item.label))
+                sectionTitleEntries[section, default: []].append((reference, entry.item.label, entry.item.id))
             }
         }
         if let package {
@@ -1493,7 +1624,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func tap(_ hit: ReaderEPUBLayout.Hit, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
-        guard activate(page), let chapter else { return }
+        guard visibleContinuation?.layout === page || activate(page) else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             fixedPanViewport = nil
@@ -1504,7 +1635,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             address?.pointsToText = true
             publish(reading: false)
         }
-        if let link = chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
+        if let link = page.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
             follow(link)
             return
         }
@@ -1512,7 +1643,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func tapLink(_ link: ReaderEPUBChapter.Link, on page: ReaderEPUBLayout, point: ReaderPagePoint?) {
-        guard activate(page) else { return }
+        guard visibleContinuation?.layout === page || activate(page) else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
             cancelPositionRestoration()
@@ -1703,6 +1834,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func select(_ range: Range<Int>?, on page: ReaderEPUBLayout, pressedOffset: Int? = nil) {
         guard let range, !range.isEmpty else { if page === layout { clearSelection() }; return }
+        if visibleContinuation?.layout === page {
+            setSelection(range, on: page, index: 0, pressedOffset: pressedOffset, movesReadingPoint: false)
+            return
+        }
         guard activate(page) else { return }
         setSelection(range, on: page, index: pageIndex, pressedOffset: pressedOffset, movesReadingPoint: true)
     }
@@ -1711,7 +1846,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func selectLookupWord(_ range: Range<Int>, on page: ReaderEPUBLayout, index: Int) {
         guard !range.isEmpty, selectionDrag == nil, !selectionTurning,
               page === layout || fixedSpread?.layouts[page.chapter.spineIndex] === page
-                  || continuousLayouts.contains(where: { $0 === page }) else { return }
+                  || visibleContinuation?.layout === page || continuousLayouts.contains(where: { $0 === page }) else { return }
         setSelection(range, on: page, index: index, pressedOffset: nil, movesReadingPoint: false)
     }
     #endif
@@ -1761,7 +1896,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func beginSpineSelection(_ range: Range<Int>, on page: ReaderEPUBLayout, pressedOffset: Int? = nil) {
-        guard supportsSpineSelection, layout === page else { return }
+        guard supportsSpineSelection, layout === page || visibleContinuation?.layout === page else { return }
         cancelNavigation()
         clearSelection()
         let section = page.chapter.spineIndex
@@ -1772,7 +1907,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @discardableResult
     func beginSelectionAdjustment(_ edge: ReaderEPUBSpineSelection.Edge, on page: ReaderEPUBLayout) -> Bool {
-        guard supportsSpineSelection, layout === page, selectionDrag == nil, let location = selectedLocation,
+        guard supportsSpineSelection, layout === page || visibleContinuation?.layout === page, selectionDrag == nil, let location = selectedLocation,
               let bounds = selectionBounds, bounds[edge].section == page.chapter.spineIndex else { return false }
         let previous = SavedSelection(location: location, source: selectedSpine, bounds: bounds, press: selectionPress)
         let moving = bounds[edge]
@@ -1804,7 +1939,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func extendSpineSelection(to offset: Int, on page: ReaderEPUBLayout) {
-        guard layout === page, let drag = selectionDrag, !drag.finished, !selectionTurning else { return }
+        guard layout === page || visibleContinuation?.layout === page, let drag = selectionDrag, !drag.finished, !selectionTurning else { return }
         let section = page.chapter.spineIndex
         let insideInitialWord = section == drag.section && drag.stationaryEdge == nil && drag.initial.contains(offset)
         selectionDrag?.focus = .init(section: section, offset: insideInitialWord ? drag.initial.upperBound : offset)
@@ -1813,16 +1948,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func turnDuringSelection(advance: Bool) {
         guard let drag = selectionDrag, !drag.finished, !selectionTurning, let layout else { return }
-        let next = pageIndex + (advance ? 1 : -1)
-        if layout.pages.indices.contains(next) {
+        if let next = nextPage(in: layout, forward: advance) {
             setPage(next, reading: false, preservingSelection: true)
             includePageBoundary(advance: advance)
         } else if let section = neighbor(forward: advance) {
             selectionTurning = true
             enqueue { session, token, _ in
                 do {
-                    try await session.move(to: Address(section: section, offset: advance ? 0 : Int.max), token: token,
-                                           reading: false, preservingSelection: true)
+                    let chapter = try await session.chapterForPageTurn(to: section, forward: advance)
+                    let offset = session.pageTurnOffset(to: chapter.spineIndex, forward: advance)
+                    try await session.move(to: Address(section: chapter.spineIndex, offset: offset), chapter: chapter,
+                                           token: token, reading: false, preservingSelection: true)
                 } catch {
                     guard session.selectionDrag?.id == drag.id else { throw error }
                     session.selectionTurning = false
@@ -1963,7 +2099,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func readAloudFromContext(at offset: Int, on page: ReaderEPUBLayout) {
         let section = page.chapter.spineIndex
-        guard acceptsPageArrows, selectionDrag == nil, page === layout || fixedSpread?.layouts[section] === page,
+        guard acceptsPageArrows, selectionDrag == nil,
+              page === layout || visibleContinuation?.layout === page || fixedSpread?.layouts[section] === page,
               page.chapter.text.isScalarBoundary(offset) else { return }
         let selectedStart = layout === page && selection?.contains(offset) == true ? selectionBounds?.start : nil
         startNarration(from: .init(section: selectedStart?.section ?? section, offset: selectedStart?.offset ?? offset),
@@ -2142,6 +2279,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func removeTextMark(_ mark: ReaderTextMark) {
         updateMarks { try await self.library.deleteTextMark(mark.id) }
+    }
+
+    func removeTextMarks(_ ids: Set<String>) async throws {
+        guard !readOnly, ready else { throw ReaderFailure.missingBook }
+        let id = sessionID
+        try await library.deleteTextMarks(ids.intersection(marks.map(\.id)))
+        if id == sessionID { await reloadMarks() }
+        ReaderCloudController.shared.requestSync()
     }
 
     func relocateTextMark(_ mark: ReaderTextMark) {
@@ -2425,17 +2570,26 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @concurrent
     private static func readProgressPages(_ section: Int, in package: any ReaderReflowPublication,
                                           configuration: ReaderEPUBLayout.Configuration,
-                                          titles: [(reference: ReaderEPUBReference, title: String)],
-                                          lease: ReaderReadingLease?) async throws -> ReaderEbookPosition.ChapterPages {
+                                          titles: [(reference: ReaderEPUBReference, title: String, id: Int)],
+                                          lease: ReaderReadingLease?, joinedIllustration: Bool = false) async throws -> (pages: ReaderEbookPosition.ChapterPages,
+                                                                                     illustration: (section: Int, leaf: Int)?,
+                                                                                     continuation: Int?) {
         try withExtendedLifetime(lease) {
             let chapter = try package.chapter(at: section)
             let dimensions = try ReaderEPUBLayout.measureImages(ReaderEPUBLayout.reflowImages(in: chapter), in: package)
-            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
-                                              configuration: configuration, imageDimensions: dimensions)
+            let layout = try ReaderEPUBLayout.illustrationHost(for: chapter, in: package, configuration: configuration)?
+                .followingContinuation?.layout ?? ReaderEPUBLayout(package: package, chapter: chapter,
+                                                                   configuration: configuration, imageDimensions: dimensions)
             let resolved = titles.compactMap { entry in
-                chapter.offset(for: entry.reference).map { ReaderEbookPosition.ChapterTitle(offset: $0, title: entry.title) }
+                chapter.offset(for: entry.reference).map {
+                    ReaderEbookPosition.ChapterTitle(offset: $0, title: entry.title, navigationID: entry.id)
+                }
             }.sorted { $0.offset < $1.offset }
-            return layout.progressPages(titles: resolved)
+            let illustration = layout.followingIllustrationSection.flatMap { section in
+                layout.followingIllustrationLeafNumber.map { (section: section, leaf: $0) }
+            }
+            let continuation = joinedIllustration ? nil : layout.followingContinuation?.layout.chapter.spineIndex
+            return (layout.progressPages(titles: resolved, includesContinuation: !joinedIllustration), illustration, continuation)
         }
     }
 

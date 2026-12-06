@@ -629,6 +629,7 @@ function readingProgress(detail) {
         fraction: Number.isFinite(detail.fraction) ? detail.fraction : null,
         rightToLeft: pageIsRightToLeft(),
         singleFixedPage: reader.isFixedLayout ? reader.renderer.showsSinglePage : undefined,
+        spread: !reader.isFixedLayout && reader.renderer.heads?.length === 2,
     }
 }
 
@@ -788,16 +789,20 @@ function installPageSwipe(target, doc) {
     target.addEventListener('touchcancel', () => { gesture = null })
 }
 
-function installPageKeys(doc) {
+function installPageKeys(doc, spaceTurnsPage) {
     doc.addEventListener('keydown', event => {
         if (!ready || applyingAppearance || event.defaultPrevented || event.isComposing
-            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
-            || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const space = spaceTurnsPage && event.key === ' ' && (reader.isFixedLayout || !reader.renderer.scrolled)
+        if (!space && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
         const element = event.target?.nodeType === Node.ELEMENT_NODE ? event.target : event.target?.parentElement
         if (element?.isContentEditable || element?.closest('input, textarea, select, button')
             || doc.getSelection()?.isCollapsed === false) return
         event.preventDefault()
-        if (!event.repeat) post('page-arrow', { direction: event.key === 'ArrowRight' ? 'right' : 'left' })
+        if (!event.repeat) {
+            const right = space ? !pageIsRightToLeft() : event.key === 'ArrowRight'
+            post('page-arrow', { direction: right ? 'right' : 'left' })
+        }
     })
 }
 
@@ -945,7 +950,7 @@ async function reflowAppearance(options) {
     }
 }
 
-async function openBook({ format, size, position, appearance, pageCurl, revision, needsCover }) {
+async function openBook({ format, size, position, appearance, pageCurl, revision, needsCover, spaceTurnsPage }) {
     try {
         nativePageCurl = pageCurl === true
         publicationRevision = revision
@@ -984,7 +989,7 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
             if (reader.isFixedLayout) installFixedMagnification(doc, doc)
             installPageSwipe(doc, doc)
             installReadingTap(doc, doc)
-            installPageKeys(doc)
+            installPageKeys(doc, spaceTurnsPage)
             doc.addEventListener('selectionchange', () => {
                 if (ready) post('selection', { location: textSelection(doc, index) })
             })
@@ -1006,7 +1011,7 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
         })
         installPageSwipe(reader.renderer, document)
         installReadingTap(reader.renderer, document)
-        installPageKeys(document)
+        installPageKeys(document, spaceTurnsPage)
         setAppearance(appearance)
         const anchor = position ? await resolveAnchor(position).catch(() => null) : null
         let restored = false

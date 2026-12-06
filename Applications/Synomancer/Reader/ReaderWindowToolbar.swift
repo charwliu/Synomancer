@@ -84,6 +84,7 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
     let title: String
     let paper: Color
     let ink: Color
+    let showsOnlyBookmark: Bool
     let isReady: Bool
     let hasBookmarksPanel: Bool
     @Binding var section: ReaderSidebarSection?
@@ -100,14 +101,16 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
         content
             .toolbar {
                 if enabled {
-                    ToolbarItem(placement: .navigation) {
-                        buttonGroup(count: hasBookmarksPanel ? 3 : 2) {
-                            navigationButton(.contents)
-                            if hasBookmarksPanel { navigationButton(.bookmarks) }
-                            navigationButton(.annotations)
+                    if !showsOnlyBookmark {
+                        ToolbarItem(placement: .navigation) {
+                            buttonGroup(count: hasBookmarksPanel ? 3 : 2) {
+                                navigationButton(.contents)
+                                if hasBookmarksPanel { navigationButton(.bookmarks) }
+                                navigationButton(.annotations)
+                            }
                         }
+                        .withoutSharedBackground()
                     }
-                    .withoutSharedBackground()
                     ToolbarItem(placement: .principal) {
                         Text(title)
                             .font(.subheadline.weight(.medium))
@@ -119,15 +122,7 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
                     }
                     .withoutSharedBackground()
                     ToolbarItem(placement: .primaryAction) {
-                        buttonGroup(count: 3) {
-                            button("Appearance", icon: "textformat.size") { showingAppearance.toggle() }
-                                .disabled(!isReady)
-                                .popover(isPresented: $showingAppearance, arrowEdge: .top, content: appearanceMenu)
-                            button("Search in Book", icon: "magnifyingglass", action: search)
-                                .disabled(!isReady)
-                            button("Add Bookmark", icon: "bookmark") { bookToolbar?.addBookmark() }
-                                .disabled(bookToolbar?.canBookmark != true)
-                        }
+                        trailingControls
                     }
                     .withoutSharedBackground()
                 }
@@ -148,6 +143,31 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
                     showingAppearance = false
                 }
             }
+    }
+
+    @ViewBuilder
+    private var trailingControls: some View {
+        if showsOnlyBookmark {
+            Color.clear.frame(width: 34, height: 34)
+                .accessibilityHidden(true)
+                .overlay {
+                    if bookToolbar?.isBookmarked == true {
+                        ReaderImmersiveBookmark()
+                    }
+                }
+        } else {
+            buttonGroup(count: 3) {
+                button("Appearance", icon: "textformat.size") { showingAppearance.toggle() }
+                    .disabled(!isReady)
+                    .popover(isPresented: $showingAppearance, arrowEdge: .top, content: appearanceMenu)
+                button("Search in Book", icon: "magnifyingglass", action: search)
+                    .disabled(!isReady)
+                button("Add Bookmark", icon: bookToolbar?.bookmarkIcon ?? "bookmark",
+                       color: bookToolbar?.isBookmarked == true ? .red : nil) { bookToolbar?.addBookmark() }
+                    .disabled(bookToolbar?.canBookmark != true)
+                    .accessibilityAddTraits(bookToolbar?.isBookmarked == true ? .isSelected : [])
+            }
+        }
     }
 
     private func buttonGroup<Buttons: View>(count: CGFloat, @ViewBuilder buttons: () -> Buttons) -> some View {
@@ -172,14 +192,15 @@ struct ReaderEbookImmersiveTitlebar<AppearanceMenu: View>: ViewModifier {
         .accessibilityAddTraits(section == target ? .isSelected : [])
     }
 
-    private func button(_ title: LocalizedStringResource, icon: String, action: @escaping () -> Void) -> some View {
+    private func button(_ title: LocalizedStringResource, icon: String, color: Color? = nil,
+                        action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .labelStyle(.iconOnly)
                 .frame(width: 30, height: 28)
                 .contentShape(Rectangle())
         }
-        .foregroundStyle(ink)
+        .foregroundStyle(color ?? ink)
         .help(Text(title))
     }
 }
@@ -195,12 +216,25 @@ private extension ToolbarContent {
 struct ReaderWindowTitleStyle: ViewModifier {
     let replacesTitle: Bool
     let transparent: Bool
+    let retainsToolbarHeight: Bool
 
     func body(content: Content) -> some View {
         if #available(macOS 15, *) {
             content
                 .toolbar(removing: replacesTitle ? .title : nil)
                 .toolbarBackgroundVisibility(transparent ? .hidden : .automatic, for: .windowToolbar)
+                .toolbar {
+                    if retainsToolbarHeight {
+                        ToolbarItem(placement: .principal) {
+                            ReaderWindowToolbarStrip {
+                                Color.clear.frame(width: 1, height: 1)
+                            }
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                        }
+                        .withoutSharedBackground()
+                    }
+                }
         } else {
             content
         }
