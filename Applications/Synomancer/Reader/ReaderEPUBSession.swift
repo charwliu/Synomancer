@@ -802,7 +802,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func move(to destination: Address, chapter loaded: ReaderEPUBChapter? = nil, token: UUID, reading: Bool,
                       right: Bool? = nil, preservingSelection: Bool = false,
                       restoration: UUID? = nil,
-                      text: TextDestination? = nil) async throws -> Address? {
+                      text: TextDestination? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil) async throws -> Address? {
         guard let package else { throw CancellationError() }
         let chapter: ReaderEPUBChapter
         if let loaded { chapter = loaded }
@@ -821,6 +821,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         resolved.offset = min(destination.offset, chapter.text.length)
         let currentPlan = spreadPlan(for: chapter)
         let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan)
+        if let fixedFragment {
+            if let point = next.fixedGraphicPoint(for: fixedFragment) {
+                resolved = Address(section: destination.section, point: point)
+            } else if ReaderEPUBFixedPage.isGraphicFragment(fixedFragment) {
+                showMissingPosition()
+                return nil
+            }
+        }
         if restoration != nil, !next.imageDimensions.values.contains(.pending) {
             let page = next.pageIndex(forLogicalOffset: resolved.offset) ?? 0
             if let text {
@@ -855,10 +863,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func moveAndConfirm(to target: Address, chapter: ReaderEPUBChapter? = nil, token: UUID, restoration: UUID,
-                                text: TextDestination? = nil) async throws -> ConfirmedJump? {
+                                text: TextDestination? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil) async throws -> ConfirmedJump? {
         guard navigationID == token, restorationID == restoration else { return nil }
         guard let destination = try await move(to: target, chapter: chapter, token: token, reading: false,
-                                               restoration: restoration, text: text) else { return nil }
+                                               restoration: restoration, text: text, fixedFragment: fixedFragment) else { return nil }
         guard await awaitPositionRestoration(at: destination, id: restoration, text: text),
               !Task.isCancelled, navigationID == token, restorationID == restoration, address == destination else { return nil }
         let origin = pendingJumpOrigin?.address
@@ -1127,8 +1135,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard token == session.navigationID, restoration == session.restorationID else { return }
             guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
             let destination = Address(section: index, offset: offset)
+            let fragment = chapter.isFixedPage ? target.fragment.flatMap(chapter.element(withFragment:)) : nil
             guard let confirmed = try await session.moveAndConfirm(to: destination, chapter: chapter, token: token,
-                                                                   restoration: restoration) else { return }
+                                                                   restoration: restoration, fixedFragment: fragment) else { return }
             session.recordJump(confirmed)
             session.publish(reading: true)
         }

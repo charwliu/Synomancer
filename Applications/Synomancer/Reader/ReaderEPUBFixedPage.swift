@@ -62,10 +62,30 @@ struct ReaderEPUBFixedPage {
         let content: Content
         let clip: CGRect
         let link: ReaderEPUBChapter.Link?
+
+        var graphicBounds: CGRect {
+            let bounds: CGRect
+            switch content {
+            case .text, .positionedText: return .null
+            case .fill(_, let rect), .image(_, let rect): bounds = rect
+            case .positionedImage(let image):
+                bounds = (image.clip.map { image.rect.intersection($0) } ?? image.rect).applying(image.transform)
+            case .imageAlternative(let alternative):
+                bounds = CGRect(origin: .zero, size: alternative.size).applying(alternative.transform)
+            case let .vector(path, fill, stroke, width, _):
+                let filled = fill == nil ? CGRect.null : path.boundingBoxOfPath
+                let stroked = if stroke != nil && width > 0 {
+                    path.copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 4).boundingBoxOfPath
+                } else { CGRect.null }
+                bounds = filled.union(stroked)
+            }
+            return bounds.intersection(clip)
+        }
     }
 
     let size: CGSize
     let layers: [Layer]
+    let graphicAnchors: [[Int]: CGRect]
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, viewport: CGSize,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
@@ -77,12 +97,25 @@ struct ReaderEPUBFixedPage {
         let root = chapter.elements.first
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let composer = Composer(css: css, text: text, source: chapter.text.string as NSString, children: children, size: size)
-        let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText)
+        var anchors: [[Int]: CGRect] = [:]
+        let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
+                                  recordGraphicAnchor: { path, bounds in anchors[path] = bounds })
         if let root, root.name == "svg" {
             layers = try composer.svg(root, in: sheet, clip: sheet, link: nil, resources: resources)
         } else if let root {
             layers = try composer.box(root, flow: sheet, containing: sheet, clip: sheet, link: nil, resources: resources).layers
         } else { layers = [] }
+        graphicAnchors = anchors
+    }
+
+    static func isGraphicFragment(_ element: ReaderEPUBChapter.Element) -> Bool {
+        if element.name == "img" { return true }
+        guard element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg" else { return false }
+        switch element.name {
+        case "image", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path": return true
+        case "svg", "g", "a": return element.range.isEmpty
+        default: return false
+        }
     }
 
     func accessibilityText(sourceLength: Int, sourceText: (Range<Int>) -> String) -> String {
@@ -266,6 +299,14 @@ struct ReaderEPUBFixedPage {
         let layoutRange: (Range<Int>) -> Range<Int>
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
+        let recordGraphicAnchor: ([Int], CGRect) -> Void
+
+        func recordGraphicAnchor(for element: ReaderEPUBChapter.Element, layers: [Layer]) {
+            guard element.id != nil else { return }
+            let bounds = layers.lazy.map(\.graphicBounds).filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
+            guard !bounds.isEmpty else { return }
+            recordGraphicAnchor(element.path, bounds)
+        }
     }
 
     private struct Composer {
@@ -410,7 +451,11 @@ struct ReaderEPUBFixedPage {
                 decoration.append(Layer(content: .image(reference, background(natural, in: rect, style: style)),
                                         clip: clip.intersection(rect), link: link))
             }
-            return (absolute ? 0 : margin.top + boxHeight + margin.bottom, decoration + contents)
+            let layers = decoration + contents
+            if element.name != "svg", element.range.isEmpty || element.name == "img" {
+                resources.recordGraphicAnchor(for: element, layers: layers)
+            }
+            return (absolute ? 0 : margin.top + boxHeight + margin.bottom, layers)
         }
 
         private static func normalizedLabel(_ value: String) -> String? {
@@ -531,6 +576,7 @@ struct ReaderEPUBFixedPage {
                     let value = element.attributes["aria-label"].flatMap(Self.normalizedLabel) ?? labels.first
                     guard let value, let alternate = Self.alternativeLayer(resources.alternativeText(value, element.range.lowerBound),
                         element: element, rect: rect, transform: map, clip: clip, link: link, alreadyInSource: labels.contains(value)) else { return [] }
+                    resources.recordGraphicAnchor(for: element, layers: [alternate])
                     return [alternate]
                 }
                 let size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
@@ -540,7 +586,9 @@ struct ReaderEPUBFixedPage {
                 let drawing = fitSVG(natural, into: viewport, attributes: element.attributes)
                 let localClip = style["overflow"] == "visible" ? nil : viewport
                 let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
-                return [Layer(content: .positionedImage(image), clip: clip, link: link)]
+                let layer = Layer(content: .positionedImage(image), clip: clip, link: link)
+                resources.recordGraphicAnchor(for: element, layers: [layer])
+                return [layer]
             case "rect":
                 let rx = min(rect.width / 2, max(0, x("rx") == 0 ? y("ry") : x("rx")))
                 let ry = min(rect.height / 2, max(0, y("ry") == 0 ? x("rx") : y("ry")))
@@ -578,6 +626,7 @@ struct ReaderEPUBFixedPage {
                 layers += try svgNode(child, transform: map, clip: clip, inherited: childPaint, link: link, viewport: viewport,
                                       resources: resources)
             }
+            if ReaderEPUBFixedPage.isGraphicFragment(element) { resources.recordGraphicAnchor(for: element, layers: layers) }
             return layers
         }
 

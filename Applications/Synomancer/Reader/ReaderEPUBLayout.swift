@@ -806,6 +806,12 @@ final class ReaderEPUBLayout {
         return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
     }
 
+    func fixedGraphicPoint(for element: ReaderEPUBChapter.Element) -> ReaderPagePoint? {
+        guard let drawing = pages.first?.fixedDrawing,
+              let rect = drawing.page.graphicAnchors[element.path] else { return nil }
+        return ReaderPagePoint(x: rect.midX / drawing.page.size.width, y: rect.midY / drawing.page.size.height)
+    }
+
     func graphicalLink(at point: CGPoint, onPage index: Int) -> ReaderEPUBChapter.Link? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]

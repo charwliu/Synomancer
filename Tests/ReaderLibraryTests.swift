@@ -9536,7 +9536,12 @@ struct ReaderLibraryTests {
             p { position: absolute; left: 100px; top: 200px; font-size: 40px; } svg { position: absolute; }</style></head>
             <body><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="\(height)" viewBox="0 0 1000 \(height)">
                 <a href="\(other).xhtml#caption"><circle cx="250" cy="\(height * 3 / 5)" r="24" fill="red"/></a>
-            </svg><p id="caption">\(name) page text</p></body></html>
+                <a href="\(other).xhtml#panel"><circle cx="130" cy="360" r="25" fill="blue"/></a>
+                <g id="panel" transform="translate(700 1030)"><rect width="120" height="120" fill="green"/></g>
+                <circle id="hidden" cx="80" cy="80" r="30" style="display:none"/>
+            </svg><p id="caption">\(name) page text</p>
+            <img id="figure" src="cover.png" style="position:absolute;left:800px;top:1370px;width:220px;height:120px"/>
+            </body></html>
             """, "\(name).xhtml")
         }
         try zipEPUB(target, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.png", "left.xhtml", "right.xhtml"])
@@ -9579,6 +9584,10 @@ struct ReaderLibraryTests {
                 let text = layout.selectionRects(for: excerpt, onPage: 0)[0]
                 let hit = layout.hit(at: CGPoint(x: text.midX, y: text.midY), onPage: 0)!
                 precondition(excerpt.contains(hit.logicalOffset))
+                let panel = layout.chapter.element(withFragment: "panel")!
+                let graphic = layout.fixedGraphicPoint(for: panel)
+                let height = section == 1 ? 1600.0 : 1500.0
+                precondition(abs((graphic?.x ?? 0) - 0.76) < 0.0001 && abs((graphic?.y ?? 0) - 1090 / height) < 0.0001)
                 let center = CGPoint(x: landscape.width / 2, y: landscape.height / 2)
                 let pan = canvas.panOffset(for: section, point: page.point, at: center)!
                 precondition(CGRect(origin: pan, size: landscape).contains(marker))
@@ -9626,6 +9635,7 @@ struct ReaderLibraryTests {
             == canvas.minY + canvas.height * bottom.y - frame.minY)
         precondition(!single.showsFixedPoint(bottom, onPage: 0, in: .zero))
         print("Fixed EPUB spreads preserved cover, authored sides, gutter, links, text and the right page across zoom and single-page restore")
+        try await checkNativeFixedGraphicLinks(target, in: root, viewport: landscape)
 
         let manifest = try String(contentsOf: source.appending(path: "book.opf"), encoding: .utf8)
         let finalSpread = manifest.replacingOccurrences(of: #"<itemref idref="right" properties="rendition:spread-none"/>"#, with: "")
@@ -9643,6 +9653,65 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBFixedSpreadCompletion(file, in: root, viewport: landscape, rightToLeft: direction == "rtl")
         }
         print("Fixed EPUB completion uses the visible final page in both reading directions")
+    }
+
+    @MainActor
+    private static func checkNativeFixedGraphicLinks(_ file: URL, in root: URL, viewport: CGSize) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Fixed graphical links library"))
+        let book = try await library.importBook(from: file)
+        let package = try ReaderEPUBPackage(file: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        let source = ReaderPagePoint(x: 0.13, y: 360.0 / 1600)
+        let start = ReaderLocation(resource: "left.xhtml", spineID: package.spine[1].fixedLocationID,
+                                   selectorVersion: 1, publicationRevision: book.id, pagePoint: source)
+        var writes: [ReaderLocation] = []
+        await session.open(file: file, book: book, edition: nil, initialPosition: start,
+                           appearance: .init(columns: .double, fixedZoom: .actualSize),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        guard let left = session.layout, left.chapter.spineIndex == 1,
+              let link = left.graphicalLink(at: CGPoint(x: 130, y: 360), onPage: 0) else {
+            throw ReaderFailure.storage("The graphical link fixture did not open on the left page.")
+        }
+        precondition(link == .book(.init(path: "right.xhtml", fragment: "panel")))
+        func confirmMove(from origin: UUID, section: Int, expected point: ReaderPagePoint) async throws {
+            let previousWrites = writes.count
+            for _ in 0..<150 where session.presentation == origin { try await Task.sleep(for: .milliseconds(10)) }
+            guard let measured = session.fixedPagePoint, abs(measured.x - point.x) < 0.0001,
+                  abs(measured.y - point.y) < 0.0001, let slot = session.fixedSpread?.geometry.rect(for: section),
+                  let pan = session.fixedPanOffset(), let page = session.layout, page.chapter.spineIndex == section else {
+                throw ReaderFailure.storage("The graphic fragment did not move to the drawn target.")
+            }
+            let visible = CGRect(origin: pan, size: viewport).offsetBy(dx: -slot.minX, dy: -slot.minY)
+            precondition(writes.count == previousWrites && page.showsFixedPoint(point, onPage: 0, in: visible))
+            session.showReadingViewport(visible, for: session.presentation)
+            for _ in 0..<100 where writes.count == previousWrites { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == previousWrites + 1 && writes.last?.resource == page.chapter.reference.path
+                && writes.last?.spineID == package.spine[section].fixedLocationID)
+        }
+
+        var origin = session.presentation
+        session.tapLink(link, on: left, point: source)
+        try await confirmMove(from: origin, section: 2, expected: ReaderPagePoint(x: 0.76, y: 1090.0 / 1500))
+        precondition(session.canGoBack)
+        origin = session.presentation
+        session.navigate("back", "")
+        try await confirmMove(from: origin, section: 1, expected: source)
+        precondition(session.canGoForward)
+
+        guard let returned = session.layout else { throw ReaderFailure.storage("The source spread did not return.") }
+        origin = session.presentation
+        session.tapLink(.book(.init(path: "right.xhtml", fragment: "figure")), on: returned, point: nil)
+        // The rightmost 20 source units are outside the fixed sheet.
+        try await confirmMove(from: origin, section: 2, expected: ReaderPagePoint(x: 0.9, y: 1430.0 / 1500))
+
+        guard let right = session.layout else { throw ReaderFailure.storage("The illustration page did not open.") }
+        origin = session.presentation
+        session.tapLink(.book(.init(path: "right.xhtml", fragment: "hidden")), on: right, point: nil)
+        for _ in 0..<100 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.positionError != nil && session.presentation == origin && writes.count == 3)
+        print("Fixed EPUB graphic links used transformed SVG and clipped XHTML image positions, with confirmed history and hidden-target rejection")
     }
 
     @MainActor
