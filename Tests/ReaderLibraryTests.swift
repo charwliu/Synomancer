@@ -6581,6 +6581,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
+        try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
@@ -10920,6 +10921,98 @@ struct ReaderLibraryTests {
         print("Native SVG strokes preserved caps, joins, calibrated dashes, opacity and exact link geometry")
     }
 
+    private static func checkNativeEPUBSVGFilters(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="410" height="300" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="soft" x="-50%" width="200%"><feGaussianBlur stdDeviation="5 0"/></filter>
+            <filter id="manual" filterUnits="userSpaceOnUse" x="120" y="30" width="125" height="105">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="2" result="blur"/>
+              <feOffset in="blur" dx="18" dy="10" result="shifted"/>
+              <feFlood style="flood-color: #007000" result="paint"/>
+              <feComposite in="paint" in2="shifted" operator="in" result="shadow"/>
+              <feMerge><feMergeNode in="shadow"/><feMergeNode in="SourceGraphic"/></feMerge>
+            </filter>
+            <clipPath id="limit"><rect x="140" y="35" width="68" height="85"/></clipPath>
+            <filter id="object" x="0" y="0" width="175%" height="175%" primitiveUnits="objectBoundingBox">
+              <feOffset dx=".4" dy=".25" x=".25" width=".75"/>
+            </filter>
+            <filter id="drop" x="-50%" y="-50%" width="200%" height="200%">
+              <feDropShadow dx="12" dy="10" stdDeviation="1" flood-color="#0000ff" flood-opacity=".5"/>
+            </filter>
+            <mask id="mask" maskUnits="userSpaceOnUse" x="0" y="0" width="410" height="300">
+              <rect x="40" y="145" width="61" height="90" fill="white"/>
+            </mask>
+          </defs>
+          <style>.fog { filter: url('#soft'); }</style>
+          <a href="#sharp"><rect id="sharp" class="fog" x="40" y="50" width="60" height="40" fill="#f00"/></a>
+          <g filter="url(#manual)" clip-path="url(#limit)" opacity=".5">
+            <rect x="145" y="50" width="50" height="50" fill="#f00"/>
+          </g>
+          <g transform="translate(285 45) scale(1.3 .9)">
+            <rect width="50" height="50" fill="#008000" filter="url(#object)"/>
+          </g>
+          <rect x="40" y="165" width="55" height="50" fill="#f00" filter="url(#drop)" mask="url(#mask)"/>
+          <text x="240" y="190" font-size="24" filter="url(#drop)">Selectable caption</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG filters", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let caption = (chapter.text.string as NSString).range(of: "Selectable caption")
+        precondition(caption.location != NSNotFound)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 365, height: 330), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 410
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 5) {
+                let actual = pixel(x, y)
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected SVG filter pixel at \(x), \(y): \(actual), expected \(expected)")
+            }
+            check(70, 70, [255, 0, 0])
+            let blurred = pixel(36, 70)
+            precondition(blurred[0] > 249 && (150...235).contains(blurred[1]) && blurred[1] == blurred[2],
+                         "Horizontal Gaussian sample: \(blurred)")
+            check(70, 45, [255, 255, 255])
+            check(160, 70, [255, 127, 127])
+            check(202, 85, [127, 183, 127], tolerance: 9)
+            check(216, 85, [255, 255, 255])
+            check(290, 75, [255, 255, 255])
+            check(325, 75, [0, 128, 0])
+            check(360, 75, [255, 255, 255])
+            check(70, 190, [255, 0, 0])
+            check(98, 190, [127, 127, 255], tolerance: 9)
+            check(104, 190, [255, 255, 255])
+            precondition(layout.graphicalLink(at: point(36, 70), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(46, 70), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "sharp")))
+            let range = caption.location..<(caption.location + caption.length)
+            let selection = layout.selectionRects(for: range, onPage: 0)
+            precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
+        }
+        let unsupported = svg.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"5 0\"/>",
+                                                   with: "<feTurbulence baseFrequency=\".1\"/>")
+        let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
+                                   fixedLayout: true, svgChapter: true)
+        let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
+        precondition(!accepted)
+        print("Native SVG filters blurred and composited fixed pages while retaining link and text geometry")
+    }
+
     private static func checkNativeEPUBSVGGradients(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="360">
@@ -11022,7 +11115,7 @@ struct ReaderLibraryTests {
             <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
             <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
           </defs>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3"/></filter>
+          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
         </svg>
         """
         let blocked = """
@@ -11249,7 +11342,7 @@ struct ReaderLibraryTests {
             <clipPath id="letters"><text font-size="50" font-family="Helvetica"><textPath href="#slope">Stamp</textPath></text></clipPath>
             <clipPath id="strip"><rect x="172" y="302" width="252" height="84"/></clipPath>
           </defs>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3"/></filter>
+          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
         </svg>
         """
         let second = """
@@ -12148,10 +12241,14 @@ struct ReaderLibraryTests {
             </mask>
             <mask id="isolated"><g mask="url(../neighbor.svg#solid)"><rect width="660" height="440" fill="white"/></g></mask>
             <mask id="blocked-image"><image x="450" y="283" width="85" height="78" href="../cover.png" alt="Blocked"/></mask>
+            <mask id="filtered" mask-type="alpha" maskUnits="userSpaceOnUse" x="550" y="275" width="90" height="90">
+              <rect x="575" y="298" width="40" height="45" fill="white" filter="url(#soften)"/>
+            </mask>
             <mask id="cycle"><rect width="660" height="440" mask="url(#cycle)"/></mask>
             <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
           </defs>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3"/></filter>
+          <filter id="soften" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
+          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
         </svg>
         """
         let neighbor = """
@@ -12183,6 +12280,7 @@ struct ReaderLibraryTests {
           <rect x="230" y="283" width="85" height="78" fill="red" mask="url(art/Mask%20Library.shape#isolated)"/>
           <rect x="335" y="283" width="85" height="78" fill="green" mask="url(neighbor.svg#solid)"/>
           <rect x="450" y="283" width="85" height="78" fill="red" mask="url(art/Mask%20Library.shape#blocked-image)"/>
+          <rect x="550" y="275" width="90" height="90" fill="blue" mask="url(art/Mask%20Library.shape#filtered)"/>
           <text x="22" y="411" id="destination">Packaged mask verified</text>
         </svg>
         """
@@ -12232,6 +12330,10 @@ struct ReaderLibraryTests {
             check(275, 320, white)
             check(365, 320, [0, 128, 0])
             check(480, 320, white)
+            check(595, 320, [0, 0, 255])
+            let softened = rgb(point(572, 320))
+            precondition((135...228).contains(softened[0]) && softened[0] == softened[1] && softened[2] == 255,
+                         "Unexpected blur in a packaged mask: \(softened)")
             let ink = (158..<263).flatMap { y in
                 (24..<161).map { point(CGFloat($0), CGFloat(y)) }.filter { rgb($0) == [255, 136, 0] }
             }
@@ -12534,7 +12636,7 @@ struct ReaderLibraryTests {
             <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
             <text id="wrong">External definition prose</text>
           </g></defs>
-          <filter id="decoration"><feGaussianBlur stdDeviation="2"/></filter>
+          <filter id="decoration"><feTurbulence baseFrequency=".1"/></filter>
         </svg>
         """
         let svg = """
@@ -16387,10 +16489,22 @@ struct ReaderLibraryTests {
         precondition(layout.imagePreview(at: .init(x: 65, y: 20), onPage: 0)?.description == "Vector alternative")
         precondition(layout.accessibilityText(onPage: 0).contains("Missing vector alternative"))
 
-        let unsupported = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><defs><filter id="f"><feGaussianBlur stdDeviation="3"/></filter></defs>
-        <rect width="50" height="50" filter="url(#f)"/></svg>
+        let filtered = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="50" height="50" viewBox="0 0 50 50">
+        <defs><filter id="f"><feGaussianBlur stdDeviation="3"/></filter></defs>
+        <rect x="8" y="8" width="34" height="34" fill="red" filter="url(#f)"/></svg>
         """
+        let filteredFile = try makeEPUB(in: root, name: "Embedded SVG with Gaussian filter", chapterMarkup: xhtml,
+                                        fixedLayout: true, svgImages: [imagePath: filtered])
+        let opensFiltered = await ReaderEPUBSession.canOpenNative(file: filteredFile, format: .epub)
+        precondition(opensFiltered)
+        let filteredBook = try ReaderEPUBPackage(file: filteredFile)
+        let filteredChapter = try filteredBook.chapter(at: 0)
+        let (_, filteredBitmap) = try render(filteredChapter, in: filteredBook, size: .init(width: 460, height: 320), zoom: .actualSize)
+        check(filteredBitmap, .init(x: 100, y: 50), red)
+
+        let unsupported = filtered.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"3\"/>",
+                                                         with: "<feTurbulence baseFrequency=\".1\"/>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
