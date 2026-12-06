@@ -115,7 +115,8 @@ struct ReaderEPUBCSS {
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
-        "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow",
+        "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
+        "transform", "float", "clip-path", "filter", "opacity", "overflow",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
@@ -275,7 +276,7 @@ struct ReaderEPUBCSS {
                 return "url(\"about:invalid\(fragment)\")\(address.rest)"
             }
         }
-        for key in ["fill", "stroke", "clip-path", "mask-image"] {
+        for key in ["fill", "stroke", "clip-path", "mask-image"] + ReaderEPUBSVGMarkers.properties {
             guard let declaration = declarations[key], declaration.path != chapter.reference.path else { continue }
             let value = declaration.value[...]
             if key == "mask-image" {
@@ -405,6 +406,8 @@ struct ReaderEPUBCSS {
                 values = ReaderEPUBSVGMasks.shorthand(value)
                     ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add", "mask-position": "0% 0%",
                         "mask-size": "auto", "mask-repeat": "repeat", "mask-origin": "border-box", "mask-clip": "border-box"]
+            } else if property == "marker" {
+                values = Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
             } else {
                 values = [property: value]
             }

@@ -6578,6 +6578,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTangentGradients(in: root)
         try await checkNativeEPUBSVGExternalGradients(in: root)
         try await checkNativeEPUBSVGPatterns(in: root)
+        try await checkNativeEPUBSVGMarkers(in: root)
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGExternalClips(in: root)
         try await checkNativeEPUBCSSShapeClips(in: root)
@@ -11705,6 +11706,119 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG patterns preserved tile phase, transform, template scope, stroke, image artwork, clipping, links and reading order")
+    }
+
+    private static func checkNativeEPUBSVGMarkers(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="330">
+          <style>@import 'css/deep/marks.css';</style>
+          <defs>
+            <marker id="arrow" viewBox="0 0 8 8" refX="0" refY="4" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+              <path d="M0 0L8 4L0 8Z" fill="context-stroke"/>
+            </marker>
+            <marker id="joint" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refX="center" refY="center" orient="auto">
+              <rect width="16" height="16" fill="#e8a410"/>
+            </marker>
+            <marker id="right-angle" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20" refY="10" orient=".25turn">
+              <rect width="20" height="20" fill="#8254a4"/>
+            </marker>
+            <marker id="label" markerUnits="userSpaceOnUse" markerWidth="108" markerHeight="25" refY="12">
+              <text x="4" y="17" font-size="15" fill="#009900">Marker label</text>
+            </marker>
+            <marker id="loop" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16" refY="8">
+              <path d="M1 8H10" stroke="red" stroke-width="3" marker-end="url(#loop)"/>
+            </marker>
+            <linearGradient id="host-paint" gradientUnits="userSpaceOnUse" x1="0" x2="180">
+              <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </linearGradient>
+            <clipPath id="host-clip"><rect x="195" y="142" width="141" height="65"/></clipPath>
+          </defs>
+          <g class="arrows">
+            <a href="#caption"><path d="M60 60H125V110" fill="none" stroke="#155ad5" stroke-width="6"/></a>
+          </g>
+          <path d="M220 90A40 40 0 0 1 300 90L340 90" fill="none" stroke="#008899" stroke-width="4"
+                marker-mid="url(#joint)" marker-end="url(#right-angle)"/>
+          <path class="packaged" d="M370 64H480" stroke="#333333" stroke-width="4"/>
+          <path d="M35 173H150" stroke="url(#host-paint)" stroke-opacity=".2" stroke-width="6" marker-end="url(#arrow)"/>
+          <path d="M220 174H330" stroke="#155ad5" stroke-width="6" marker-end="url(#arrow)" clip-path="url(#host-clip)"/>
+          <path d="M45 245H110" stroke="#155ad5" stroke-width="3" marker-end="url(#label)"/>
+          <path d="M245 245H300" stroke="#333333" stroke-width="3" marker-end="url(#loop)"/>
+          <path d="M400 245H480" stroke="#333333" stroke-width="4" marker-end="url(#missing)"/>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="315" width="9" height="9" fill="#ff00ff"/>
+          <text x="24" y="302" id="caption">Diagram caption</text>
+        </svg>
+        """
+        let packaged = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>.glyph { fill: #009900; }</style>
+          <defs><marker id="terminal" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20"
+                        refX="left" refY="center" viewBox="10 10 10 10">
+            <rect class="glyph" x="6" y="9" width="22" height="12"/>
+          </marker></defs>
+        </svg>
+        """
+        let stylesheet = """
+        .arrows { marker: url(#arrow); marker-mid: url(#joint); }
+        .packaged { marker-end: url('../../art/Terminal%20Marks.svg#terminal'); }
+        .glyph { fill: red; }
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG diagram markers", chapterMarkup: svg,
+                                stylesheet: stylesheet, stylesheetPath: "css/deep/marks.css",
+                                fixedLayout: true, svgChapter: true, svgImages: ["art/Terminal Marks.svg": packaged])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(!chapter.text.string.contains("Marker label"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let p = point(x, y)
+                let index = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                return (0..<3).map { Int(bytes[index + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 12) {
+                let color = pixel(x, y)
+                precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected SVG marker at \(x), \(y): \(color), expected \(expected)")
+            }
+            check(47, 60, [21, 90, 213])
+            check(125, 120, [21, 90, 213])
+            check(125, 60, [232, 164, 16])
+            check(300, 90, [232, 164, 16])
+            check(260, 50, [0, 136, 153], tolerance: 20)
+            check(340, 102, [130, 84, 164])
+            check(492, 64, [0, 153, 0])
+            check(504, 64, [255, 255, 255])
+            check(492, 50, [255, 255, 255])
+            check(164, 173, [23, 0, 232], tolerance: 20)
+            check(333, 174, [21, 90, 213])
+            check(342, 174, [255, 255, 255])
+            check(306, 245, [255, 0, 0])
+            check(314, 245, [255, 255, 255])
+            check(490, 245, [255, 255, 255])
+            let showsDecorativeText = (235..<252).contains { y in
+                (112..<205).contains { x in
+                    let color = pixel(CGFloat(x), CGFloat(y))
+                    return color[0] < 80 && color[1] > 120 && color[2] < 80
+                }
+            }
+            precondition(showsDecorativeText)
+            let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            precondition(layout.graphicalLink(at: point(82, 60), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(47, 60), onPage: 0) == nil)
+        }
+        print("Native SVG markers preserved authored vertices, orientation, contextual paint, viewport clipping and reading targets")
     }
 
     private static func checkNativeEPUBSVGExternalGradients(in root: URL) async throws {

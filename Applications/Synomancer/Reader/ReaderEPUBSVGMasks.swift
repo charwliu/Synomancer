@@ -678,6 +678,7 @@ final class ReaderEPUBSVGMasks {
 
     func elementsUsed(by root: Element, clips: ReaderEPUBSVGClips) -> Set<[Int]> {
         var paths: Set<[Int]> = []
+        let markers = ReaderEPUBSVGMarkers(page: page, resources: nil)
         func visit(_ element: Element) {
             guard !Task.isCancelled, paths.insert(element.path).inserted else { return }
             let properties = page.properties(of: element)
@@ -688,12 +689,15 @@ final class ReaderEPUBSVGMasks {
                 }
             }
             if let clip = clips.localDefinition(properties["clip-path"]) { visit(clip) }
+            for property in ReaderEPUBSVGMarkers.properties {
+                if let marker = markers.definition(for: properties[property]) { visit(marker.element) }
+            }
             if element.name == "use", let fragment = properties["href"], fragment.hasPrefix("#"),
                let shape = fragment.dropFirst().removingPercentEncoding.flatMap(page.chapter.element(withFragment:)) {
                 visit(shape)
             }
             for child in page.children[element.path, default: []]
-                where !["defs", "mask", "clippath", "title", "desc", "metadata"].contains(child.name) {
+                where !["defs", "mask", "clippath", "marker", "title", "desc", "metadata"].contains(child.name) {
                 visit(child)
             }
         }
