@@ -29,6 +29,9 @@ struct ReaderPDFView: View {
     @Environment(\.readerPDFRevisionWrites) private var revisionWrites
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
+    #elseif os(iOS)
+    @Environment(\.readerTabBar) private var tabBar
+    @Environment(\.readerNavigationToggle) private var navigationToggle
     #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
@@ -70,6 +73,8 @@ struct ReaderPDFView: View {
     @State private var isSearching = false
     @State private var textIndex = ReaderSearchSession()
     @State private var sidebarSection: ReaderSidebarSection?
+    @State private var showsAI = false
+    @State private var zoomPercentage: Int?
     @State private var tools = ToolMode.read
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
@@ -220,7 +225,8 @@ struct ReaderPDFView: View {
     #endif
 
     private var presentedDocument: some View {
-        ReaderSidebarLayout(section: $sidebarSection, sections: sidebarSections) {
+        ReaderSidebarLayout(section: $sidebarSection, sections: sidebarSections, independentAI: $showsAI,
+                            usesGroupedDocumentToolbar: true) {
             documentView
                 .translationPresentation(isPresented: $showingTranslation, text: selectedTranslationText,
                                          attachmentAnchor: .point(translationAnchor))
@@ -228,6 +234,10 @@ struct ReaderPDFView: View {
             sidebar(section, didNavigate: didNavigate)
         } tools: {
             readerToolbar
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
+            let scale = pdfView.scaleFactor
+            zoomPercentage = scale.isFinite && scale > 0 && scale < 100 ? Int((scale * 100).rounded()) : nil
         }
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
@@ -508,7 +518,7 @@ struct ReaderPDFView: View {
             } else {
                 platformPDFView
                     #if os(macOS)
-                    .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, turn: turnWithArrow))
+                    .modifier(ReaderPageArrowKeys(enabled: canFocusPageArrows, spaceTurnsRight: true, turn: turnWithArrow))
                     .overlay { trackpadPageSlide }
                     .onChange(of: mode) { _, _ in slideIdentity = UUID() }
                     #endif
@@ -682,6 +692,9 @@ struct ReaderPDFView: View {
         #if os(macOS)
         let visible = pane?.isVisible ?? isTabActive
         #else
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad && controls?.hidden == true { return false }
+        #endif
         let visible = isTabActive
         #endif
         return visible && drawTool == nil && !choosingOCRRegion
@@ -796,7 +809,8 @@ struct ReaderPDFView: View {
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      highlightRecognizedWord: highlightWord,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
-                                     selectsReaderWords: selectsReaderWords && pane?.isReading != false, toggleControls: toggleControls,
+                                     selectsReaderWords: selectsReaderWords && pane?.isReading != false,
+                                     toggleControls: toggleControls,
                                      pane: pane, showsPageEdgeControls: showsPageEdgeControls,
                                      pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                      positionRailInset: positionRailInset,
@@ -816,7 +830,8 @@ struct ReaderPDFView: View {
                                      canFindRecognizedWord: canFindRecognizedWord, findRecognizedWord: recognizeWord,
                                      highlightRecognizedWord: highlightWord,
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
-                                     selectsReaderWords: selectsReaderWords, toggleControls: toggleControls,
+                                     selectsReaderWords: selectsReaderWords,
+                                     toggleControls: toggleControls,
                                      pencilOverlay: pencilOverlay, pencilColor: drawColor, onPencil: pencilStrokeHandler,
                                      turnWithArrow: keyboardTurn,
                                      didNavigate: navigateFromGesture)
@@ -970,7 +985,13 @@ struct ReaderPDFView: View {
     }
 
     private var sidebarSections: [ReaderSidebarSection] {
-        bookmarkPanel == nil ? [.contents, .annotations, .ai, .pages, .search] : ReaderSidebarSection.allCases
+        let documentSections: [ReaderSidebarSection] = bookmarkPanel == nil
+            ? [.contents, .annotations] : [.contents, .bookmarks, .annotations]
+        #if os(macOS)
+        return documentSections + [.pages]
+        #else
+        return documentSections + [.ai]
+        #endif
     }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
@@ -1130,56 +1151,282 @@ struct ReaderPDFView: View {
         }
     }
 
+    #if os(iOS)
+    private var readerToolbar: AnyView {
+        // Keep the toolbar's menu types out of ReaderSidebarLayout's nested layout types.
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return AnyView(iPadToolbar)
+        }
+        return AnyView(standardToolbar)
+    }
+    #else
+    private var readerToolbar: some View { standardToolbar }
+    #endif
+
     @ViewBuilder
-    private var readerToolbar: some View {
+    private var standardToolbar: some View {
         if let document, !locked {
-            ReaderSidebarToggle(section: $sidebarSection)
-            Button("AI", systemImage: "sparkles") {
-                sidebarSection = sidebarSection == .ai ? nil : .ai
+            HStack(spacing: 10) {
+                #if os(macOS)
+                ReaderSidebarToggle(section: $sidebarSection)
+                pageThumbnailsButton
+                displayMenu
+                Button("Zoom Out", systemImage: "minus") { changeZoom { pdfView.zoomOut(nil) } }
+                Button("Zoom In", systemImage: "plus") { changeZoom { pdfView.zoomIn(nil) } }
+                #else
+                pageThumbnailsButton
+                #endif
             }
-            Picker("PDF Tool Mode", selection: $tools) {
-                ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
+            Spacer(minLength: 3)
+            HStack(spacing: 8) {
+                #if os(macOS)
+                toolModeButtons
+                #else
+                toolModePicker
+                    .pickerStyle(.segmented)
+                    .fixedSize(horizontal: true, vertical: false)
+                #endif
+                activeToolMenu
+                #if os(macOS)
+                if canRecognize { ocrMenu }
+                #endif
             }
-            .pickerStyle(.segmented)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .accessibilityIdentifier("PDFToolMode")
-            if let pendingEdit {
-                Menu("Pending PDF Edit", systemImage: "clock.arrow.circlepath") {
-                    Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }
-                    Button("Discard Pending PDF Edit", role: .destructive) { confirmingDiscardEdit = true }
-                }.disabled(revisionIsBusy)
-            }
-            Button("Search PDF", systemImage: "magnifyingglass") {
-                if sidebarSection == .search { sidebarSection = nil }
-                else { showSearch() }
+            Spacer(minLength: 3)
+            HStack(spacing: 10) {
+                #if os(iOS)
+                searchToolbarButton
+                ReaderSidebarToggle(section: $sidebarSection)
+                displayMenu
+                #else
+                Button("Translate Selection", systemImage: "translate") { translateSelection() }
+                    .disabled(!canExtractText || !selectedText)
+                #endif
+                aiToolbarButton
+                moreToolsMenu(document)
+                #if os(macOS)
+                HStack(spacing: 6) {
+                    Button("Show Search", systemImage: "magnifyingglass", action: showSearch)
+                    TextField("Search PDF", text: $query)
+                        .textFieldStyle(.plain)
+                        .frame(width: 111)
+                        .onSubmit {
+                            sidebarSection = .search
+                            search()
+                        }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(.quaternary, in: .rect(cornerRadius: 7))
+                #endif
             }
             #if os(iOS)
-            .keyboardShortcut("f")
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(.quaternary, in: .capsule)
             #endif
-            switch tools {
-            case .read:
-                historyMenu
-                displayMenu
-                if saveReaderNoteExcerpt != nil {
-                    if canExtractText && !document.isEncrypted {
-                        Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
-                            .disabled(!selectedText)
-                    } else {
-                        Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
-                    }
-                }
-                readingMenu
-            case .annotate:
-                annotationMenu
-            case .edit:
-                editingMenu
-                if canRecognize { ocrMenu }
-            case .fillAndSign:
-                signMenu
-            case .export:
-                exportMenu
+        }
+    }
+
+    #if os(iOS)
+    private var iPadToolbar: some View {
+        let navigation = AnyView(iPadNavigation)
+        let editing = AnyView(iPadEditingTools(compact: false))
+        let compactEditing = AnyView(iPadEditingTools(compact: true))
+        let reading = AnyView(iPadReadingTools)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                navigation.frame(width: 176, alignment: .leading)
+                Spacer(minLength: 0)
+                editing
+                Spacer(minLength: 0)
+                reading.frame(width: 176, alignment: .trailing)
             }
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    navigation
+                    compactEditing
+                    reading
+                }
+            }
+            .scrollIndicators(.hidden)
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .padding(.horizontal, 12)
+        .frame(height: 54)
+    }
+
+    private var iPadNavigation: some View {
+        HStack(spacing: 4) {
+            if let tabBar {
+                Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
+            }
+            pageThumbnailsButton.disabled(locked || document == nil)
+            if let navigationToggle { navigationToggle }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 40)
+        .background(.quaternary, in: .rect(cornerRadius: 11))
+    }
+
+    @ViewBuilder
+    private func iPadEditingTools(compact: Bool) -> some View {
+        if document != nil && !locked {
+            HStack(spacing: 8) {
+                if compact {
+                    Menu("Editing Tools", systemImage: "slider.horizontal.3") {
+                        ForEach(ToolMode.allCases.filter { $0 != .read }) { mode in
+                            Button {
+                                toggleToolMode(mode)
+                            } label: {
+                                if tools == mode {
+                                    Label(mode.title, systemImage: "checkmark")
+                                } else {
+                                    Text(mode.title)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    toolModeButtons
+                }
+                activeToolMenu
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+            .background(.quaternary, in: .rect(cornerRadius: 11))
+        }
+    }
+
+    @ViewBuilder
+    private var iPadReadingTools: some View {
+        if let document, !locked {
+            HStack(spacing: 9) {
+                searchToolbarButton
+                ReaderSidebarToggle(section: $sidebarSection)
+                displayMenu
+                moreToolsMenu(document, includesAI: true)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+            .background(.quaternary, in: .rect(cornerRadius: 11))
+        }
+    }
+
+    private var searchToolbarButton: some View {
+        Button("Search PDF", systemImage: "magnifyingglass") {
+            if sidebarSection == .search { sidebarSection = nil }
+            else { showSearch() }
+        }
+        .keyboardShortcut("f")
+    }
+
+    private var toolModePicker: some View {
+        Picker("PDF Tool Mode", selection: $tools) {
+            ForEach(ToolMode.allCases) { mode in Text(mode.title).tag(mode) }
+        }
+        .accessibilityIdentifier("PDFToolMode")
+    }
+    #endif
+
+    private var toolModeButtons: some View {
+        HStack(spacing: 2) {
+            ForEach(ToolMode.allCases.filter { $0 != .read }) { mode in
+                Button {
+                    toggleToolMode(mode)
+                } label: {
+                    Text(mode.title)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background {
+                            if tools == mode {
+                                #if os(macOS)
+                                Capsule().fill(Color.accentColor.opacity(0.2))
+                                #else
+                                Capsule().fill(.background)
+                                #endif
+                            }
+                        }
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(tools == mode ? .isSelected : [])
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func toggleToolMode(_ mode: ToolMode) {
+        endDrawing()
+        choosingOCRRegion = false
+        regionStart = nil
+        regionEnd = nil
+        tools = tools == mode ? .read : mode
+    }
+
+    @ViewBuilder
+    private var activeToolMenu: some View {
+        switch tools {
+        case .read: EmptyView()
+        case .annotate: annotationMenu
+        case .edit: editingMenu
+        case .fillAndSign: signMenu
+        case .export: exportMenu
+        }
+    }
+
+    private var aiToolbarButton: some View {
+        Button("AI", systemImage: "sparkles") {
+            #if os(macOS)
+            showsAI.toggle()
+            #else
+            sidebarSection = sidebarSection == .ai ? nil : .ai
+            #endif
+        }
+    }
+
+    private func moreToolsMenu(_ document: PDFDocument, includesAI: Bool = false) -> some View {
+        Menu("More PDF Tools", systemImage: "ellipsis.circle") {
+            if includesAI {
+                aiToolbarButton
+                if let bookToolbar { bookToolbar }
+            }
+            if saveReaderNoteExcerpt != nil {
+                if canExtractText && !document.isEncrypted {
+                    Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
+                        .disabled(!selectedText)
+                } else {
+                    Button("Add Page Location to Note", systemImage: "note.text") { saveExcerpt() }
+                }
+            }
+            historyMenu
+            readingMenu
+            #if os(iOS)
+            if canRecognize { ocrMenu }
+            #endif
+            if let pendingEdit {
+                Button("Retry Pending PDF Edit") { retryPendingEdit(pendingEdit) }.disabled(revisionIsBusy)
+                Button("Discard Pending PDF Edit", role: .destructive) { confirmingDiscardEdit = true }
+                    .disabled(revisionIsBusy)
+            }
+            pageNumberButton(document)
+        }
+    }
+
+    private var pageThumbnailsButton: some View {
+        Button("Page Thumbnails", systemImage: "rectangle.grid.2x2") {
+            sidebarSection = sidebarSection == .pages ? nil : .pages
+        }
+    }
+
+    private func pageNumberButton(_ document: PDFDocument) -> some View {
+        let pageLabel = document.page(at: pageIndex)?.label ?? String(pageIndex + 1)
+        return Button("Go to Page \(pageLabel) of \(document.pageCount)", systemImage: "number") {
+            openPageJump()
         }
     }
 
@@ -1194,7 +1441,7 @@ struct ReaderPDFView: View {
     }
 
     private var displayMenu: some View {
-        Menu("Page Display", systemImage: "rectangle.split.2x1") {
+        Menu {
             Picker("Layout", selection: $mode) {
                 Text("Single Page").tag(PDFDisplayMode.singlePage)
                 Text("Continuous").tag(PDFDisplayMode.singlePageContinuous)
@@ -1210,6 +1457,16 @@ struct ReaderPDFView: View {
             #endif
             Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
             Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
+        } label: {
+            #if os(macOS)
+            HStack(spacing: 5) {
+                Image(systemName: "rectangle.split.2x1")
+                if let zoomPercentage { Text("\(zoomPercentage)%").monospacedDigit() }
+            }
+            .accessibilityLabel("Page Display and Zoom")
+            #else
+            Label("Page Display", systemImage: "rectangle.split.2x1")
+            #endif
         }
     }
 
@@ -3184,7 +3441,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                                       .scrollWheel, .keyDown, .magnify]) { [weak self] event in
                     guard let self else { return event }
-                    if handleArrow(event) { return nil }
+                    if handlePageKey(event) { return nil }
                     if event.type == .leftMouseDown {
                         receive(event)
                         if handleWord(event) || handleOCRDrag(event) { return nil }
@@ -3256,18 +3513,19 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             return true
         }
 
-        private func handleArrow(_ event: NSEvent) -> Bool {
+        private func handlePageKey(_ event: NSEvent) -> Bool {
             guard event.type == .keyDown, let turnWithArrow, let view, let window = view.window, event.window === window,
                   !view.isHiddenOrHasHiddenAncestor,
                   event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
                   let responder = window.firstResponder as? NSView, responder.isDescendant(of: view),
                   !(responder is NSTextView) else { return false }
             let key = event.charactersIgnoringModifiers
-            let right = key == String(KeyEquivalent.rightArrow.character)
-            guard right || key == String(KeyEquivalent.leftArrow.character) else { return false }
+            let space = key == String(KeyEquivalent.space.character) && !(responder is NSControl)
+            let forward = space || key == String(KeyEquivalent.rightArrow.character)
+            guard forward || key == String(KeyEquivalent.leftArrow.character) else { return false }
             if !event.isARepeat {
                 pane?.activate()
-                turnWithArrow(right)
+                turnWithArrow(forward)
             }
             return true
         }
@@ -3533,6 +3791,7 @@ private final class ReaderPDFMenuController: UIViewController {
 
     init(pdf: ReaderPDFNavigationView) {
         self.pdf = pdf
+        pdf.extendsUnderSystemBars = UIDevice.current.userInterfaceIdiom == .pad
         surface = ReaderPageKeySurface(pdf)
         super.init(nibName: nil, bundle: nil)
     }
@@ -3745,7 +4004,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         context.coordinator.pan.isEnabled = didNavigate != nil
         context.coordinator.wordPress.isEnabled = selectsReaderWords
         context.coordinator.ocrHandlePan.isEnabled = selectsReaderWords
-        controller.surface.configure(turnWithArrow)
+        controller.surface.configure(turnWithArrow, spaceTurnsRight: UIDevice.current.userInterfaceIdiom == .pad ? true : nil)
     }
 
     static func dismantleUIViewController(_ controller: ReaderPDFMenuController, coordinator: Coordinator) {

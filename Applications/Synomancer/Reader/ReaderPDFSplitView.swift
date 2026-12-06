@@ -39,7 +39,7 @@ struct ReaderPDFSplitView: View {
     let positionWriter: ReaderReadingPositionWriter
     let setComparison: (ReaderBook?) -> Void
     @Environment(\.readerTabIsActive) private var isTabActive
-    @Environment(\.readerTabBar) private var tabBar
+    @Environment(\.readerTabBarHeight) private var tabBarHeight
     @State private var focus = ReaderPDFSplitFocus()
     @State private var choosingPDF = false
     @State private var search = ""
@@ -62,17 +62,13 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            if comparison != nil, let tabBar { tabBar }
-            HSplitView {
-                pane(.primary, bookID: tab.id, title: tab.title)
-                if let comparison {
-                    pane(.comparison, bookID: comparison.id, title: comparison.title)
-                }
+        HSplitView {
+            pane(.primary, bookID: tab.id, title: tab.title)
+            if let comparison {
+                pane(.comparison, bookID: comparison.id, title: comparison.title)
             }
-            .environment(\.readerTabBar, comparison == nil ? tabBar : nil)
-            .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         }
+        .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         .sheet(isPresented: $choosingPDF) { chooser }
         .onChange(of: isTabActive) { _, active in if !active { choosingPDF = false } }
         .onChange(of: tab.comparisonID) { _, id in
@@ -111,40 +107,45 @@ struct ReaderPDFSplitView: View {
         let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter)
         let split = comparison != nil
         let page = (side == .primary ? primaryPosition : comparisonPosition)?.pageIndex
-        return VStack(spacing: 0) {
-            if split {
-                Button { context.activate() } label: {
-                    HStack {
-                        Label(title, systemImage: context.isReading ? "smallcircle.filled.circle" : "circle")
-                            .lineLimit(1)
-                        Spacer(minLength: 5)
-                        if let page { Text("Page \(page + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
-                    }
-                    .font(.subheadline)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(context.isReading ? Color.primary : Color.secondary)
-                .background(.bar)
-                .accessibilityLabel(side == .primary ? "Left pane, \(title)" : "Right pane, \(title)")
-                .accessibilityValue(page.map { String(localized: "Page \($0 + 1)") } ?? "")
-                .accessibilityAddTraits(context.isReading ? .isSelected : [])
-                Divider()
-            }
-            ReaderBookView(bookID: bookID, positionWriter: positionWriter,
-                           initialLocation: side == .comparison && bookID == tab.id ? comparisonStart : nil,
-                           canWritePosition: { context.isReading }, onViewportLocation: { location in
-                if side == .primary && primaryPosition != location { primaryPosition = location }
-                if side == .comparison && comparisonPosition != location { comparisonPosition = location }
-            })
-            .id(bookID)
-            .environment(\.readerTabIsActive, context.isReading)
-            .environment(\.readerPDFPane, split ? context : nil)
-        }
+        return ReaderBookView(bookID: bookID, positionWriter: positionWriter,
+                              initialLocation: side == .comparison && bookID == tab.id ? comparisonStart : nil,
+                              canWritePosition: { context.isReading }, onViewportLocation: { location in
+            if side == .primary && primaryPosition != location { primaryPosition = location }
+            if side == .comparison && comparisonPosition != location { comparisonPosition = location }
+        })
+        .id(bookID)
+        .environment(\.readerTabIsActive, context.isReading)
+        .environment(\.readerPDFPane, split ? context : nil)
         .frame(minWidth: split ? 235 : 0, maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) {
+            if split && tabBarHeight > 0 {
+                paneHeader(title, page: page, context: context)
+                    .padding(.top, tabBarHeight)
+            }
+        }
+    }
+
+    private func paneHeader(_ title: String, page: Int?, context: ReaderPDFPaneContext) -> some View {
+        Button { context.activate() } label: {
+            HStack {
+                Label(title, systemImage: context.isReading ? "smallcircle.filled.circle" : "circle")
+                    .lineLimit(1)
+                Spacer(minLength: 5)
+                if let page { Text("Page \(page + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary) }
+            }
+            .font(.subheadline)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(context.isReading ? Color.primary : Color.secondary)
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+        .accessibilityLabel(context.side == .primary ? "Left pane, \(title)" : "Right pane, \(title)")
+        .accessibilityValue(page.map { String(localized: "Page \($0 + 1)") } ?? "")
+        .accessibilityAddTraits(context.isReading ? .isSelected : [])
     }
 
     private var chooser: some View {

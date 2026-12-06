@@ -324,6 +324,8 @@ final class ReaderPDFNavigationView: PDFView {
     #if os(iOS)
     private weak var observedPinch: UIPinchGestureRecognizer?
     private var pinchStart: (pageScale: CGFloat, gestureScale: CGFloat)?
+    private var pinchAnchor: (page: PDFPage, point: CGPoint)?
+    private let fallbackPinch = UIPinchGestureRecognizer()
     private lazy var recognizedWordMenu = UIEditMenuInteraction(delegate: self)
     #endif
 
@@ -1469,6 +1471,15 @@ final class ReaderPDFNavigationView: PDFView {
         requestFitUpdate()
     }
     #else
+    var extendsUnderSystemBars = false
+
+    override var safeAreaInsets: UIEdgeInsets {
+        let insets = super.safeAreaInsets
+        // PDFKit uses these insets when calculating automatic zoom.
+        guard extendsUnderSystemBars else { return insets }
+        return UIEdgeInsets(top: 0, left: insets.left, bottom: 0, right: insets.right)
+    }
+
     var hasScrollMomentum: Bool { enclosingScrollView(where: { $0.isDecelerating }) != nil }
     var isZoomingReadingViewport: Bool { pinchStart != nil || scrollView?.isZooming == true }
 
@@ -1479,41 +1490,94 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        if extendsUnderSystemBars, let scrollView, scrollView.contentInsetAdjustmentBehavior != .never {
+            scrollView.contentInsetAdjustmentBehavior = .never
+        }
         bindPositionScroll()
         updateOCRCitation()
         scheduleRestoreIfLaidOut()
         requestFitUpdate()
-        let pinch = scrollView?.pinchGestureRecognizer
+        observeReadingPinch()
+    }
+
+    private func observeReadingPinch() {
+        if fallbackPinch.state == .began || fallbackPinch.state == .changed { return }
+        let native = nativeReadingPinch()
+        if fallbackPinch.view == nil { addGestureRecognizer(fallbackPinch) }
+        fallbackPinch.isEnabled = document != nil && native == nil
+        let pinch = native ?? (fallbackPinch.isEnabled ? fallbackPinch : nil)
         guard observedPinch !== pinch else { return }
         observedPinch?.removeTarget(self, action: #selector(keepPinchZoom(_:)))
         pinchStart = nil
+        pinchAnchor = nil
         observedPinch = pinch
         pinch?.addTarget(self, action: #selector(keepPinchZoom(_:)))
+    }
+
+    private func nativeReadingPinch() -> UIPinchGestureRecognizer? {
+        if let pinch = scrollView?.pinchGestureRecognizer, pinch.isEnabled { return pinch }
+        var candidate = documentView ?? self
+        while true {
+            if let pinch = candidate.gestureRecognizers?.compactMap({ $0 as? UIPinchGestureRecognizer })
+                .first(where: { $0 !== fallbackPinch && $0.isEnabled }) { return pinch }
+            guard candidate !== self, let parent = candidate.superview else { return nil }
+            candidate = parent
+        }
     }
 
     @objc private func keepPinchZoom(_ pinch: UIPinchGestureRecognizer) {
         switch pinch.state {
         case .began:
             pinchStart = (scaleFactor, pinch.scale)
+            if pinch === fallbackPinch {
+                let focus = pinch.location(in: self)
+                pinchAnchor = page(for: focus, nearest: true).map { (page: $0, point: convert(focus, to: $0)) }
+            }
             beginManualZoom()
             autoScales = false
+        case .changed where pinch === fallbackPinch:
+            if let scale = readingPinchScale(pinch) { applyFallbackPinch(scale, at: pinch.location(in: self)) }
         case .ended:
-            guard let start = pinchStart, start.gestureScale > 0 else { return }
+            let scale = readingPinchScale(pinch)
+            if let scale, pinch === fallbackPinch { applyFallbackPinch(scale, at: pinch.location(in: self)) }
             pinchStart = nil
-            let scale = start.pageScale * pinch.scale / start.gestureScale
+            pinchAnchor = nil
+            guard let scale, pinch !== fallbackPinch else { return }
             let document = document
             // Commit the final scale after the native recognizer finishes updating PDFView.
             Task { [weak self, weak pinch] in
                 guard let self, let pinch, observedPinch === pinch,
                       self.document === document,
                       pinch.state == .possible || pinch.state == .ended else { return }
-                scaleFactor = min(maxScaleFactor, max(minScaleFactor, scale))
+                if abs(scaleFactor - scale) > 0.0001 { scaleFactor = scale }
             }
         case .cancelled, .failed:
             pinchStart = nil
+            pinchAnchor = nil
         default:
             break
         }
+    }
+
+    private func readingPinchScale(_ pinch: UIPinchGestureRecognizer) -> CGFloat? {
+        guard let start = pinchStart, start.gestureScale > 0 else { return nil }
+        let scale = start.pageScale * pinch.scale / start.gestureScale
+        guard scale.isFinite else { return nil }
+        return min(maxScaleFactor, max(minScaleFactor, scale))
+    }
+
+    private func applyFallbackPinch(_ scale: CGFloat, at focus: CGPoint) {
+        guard abs(scaleFactor - scale) > 0.0001 else { return }
+        scaleFactor = scale
+        guard let anchor = pinchAnchor, let scrollView else { return }
+        let displayed = convert(anchor.point, from: anchor.page)
+        let origin = scrollView.contentOffset
+        let inset = scrollView.adjustedContentInset
+        let maxX = max(-inset.left, scrollView.contentSize.width - scrollView.bounds.width + inset.right)
+        let maxY = max(-inset.top, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
+        let x = min(maxX, max(-inset.left, origin.x + displayed.x - focus.x))
+        let y = min(maxY, max(-inset.top, origin.y + displayed.y - focus.y))
+        scrollView.setContentOffset(CGPoint(x: x, y: y), animated: false)
     }
 
     private var scrollView: UIScrollView? { enclosingScrollView(where: { _ in true }) }
