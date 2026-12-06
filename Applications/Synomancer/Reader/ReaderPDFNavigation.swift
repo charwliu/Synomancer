@@ -16,7 +16,10 @@ enum ReaderPDFPageLookup: Equatable {
         let query = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return .invalid }
         if !physicalOnly {
-            let matches = labels.indices.filter { labels[$0] == query }
+            let exact = labels.indices.filter { labels[$0] == query }
+            let matches = exact.isEmpty
+                ? labels.indices.filter { labels[$0]?.compare(query, options: .caseInsensitive) == .orderedSame }
+                : exact
             if matches.count == 1, let index = matches.first { return .page(index) }
             if !matches.isEmpty { return .matches(matches) }
         }
@@ -1625,6 +1628,10 @@ struct ReaderPDFPageJumpView: View {
             .pickerStyle(.segmented)
             TextField(physicalOnly ? "Physical page number" : "Label or page number", text: $input)
                 .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
                 .focused($isEditing)
                 .onSubmit(submit)
             if case .matches(let indices) = result {

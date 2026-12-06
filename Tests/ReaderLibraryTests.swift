@@ -2954,6 +2954,11 @@ struct ReaderLibraryTests {
 
         let labels: [String?] = ["cover", "1", "iv", "1", nil]
         precondition(ReaderPDFPageLookup.resolve(" iv ", labels: labels) == .page(2))
+        precondition(ReaderPDFPageLookup.resolve("IV", labels: labels) == .page(2))
+        let romanLabels: [String?] = ["iv", "IV", "iv", nil]
+        precondition(ReaderPDFPageLookup.resolve("IV", labels: romanLabels) == .page(1))
+        precondition(ReaderPDFPageLookup.resolve("iv", labels: romanLabels) == .matches([0, 2]))
+        precondition(ReaderPDFPageLookup.resolve("Iv", labels: romanLabels) == .matches([0, 1, 2]))
         precondition(ReaderPDFPageLookup.resolve("1", labels: labels) == .matches([1, 3]))
         precondition(ReaderPDFPageLookup.resolve("1", labels: labels, physicalOnly: true) == .page(0))
         precondition(ReaderPDFPageLookup.resolve("5", labels: labels) == .page(4))
