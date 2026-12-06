@@ -40,6 +40,8 @@ let nativePageCurl = false
 let pageTurnEffect = 'curl'
 let searchChapter
 let indexedSearchOverlay
+let indexedSearchRequest
+let movingToIndexedSearchHit = false
 let citationOverlay
 const markColors = { yellow: '#efba29', green: '#54b581', blue: '#58a2e6', pink: '#e871a2' }
 
@@ -627,7 +629,7 @@ function readingProgress(detail) {
 }
 
 function announceLocation(reading) {
-    if (lastLocation) post('location', { location: lastLocation, progress, reading })
+    if (lastLocation && !movingToIndexedSearchHit) post('location', { location: lastLocation, progress, reading })
 }
 
 function startNavigation() {
@@ -658,11 +660,15 @@ function installReadingScroll(target) {
     })
 }
 
-function prepareJump() {
-    if (lastLocation?.selector) {
-        const { selector, pagePoint } = lastLocation
+function rememberJumpOrigin(origin) {
+    if (origin?.selector) {
+        const { selector, pagePoint } = origin
         reader.history.replaceState(pagePoint ? { selector, pagePoint } : selector)
     }
+}
+
+function prepareJump() {
+    rememberJumpOrigin(lastLocation)
     startNavigation()
 }
 
@@ -1070,6 +1076,25 @@ function clearIndexedSearch() {
     }
 }
 
+function showsIndexedSearchHit(hit, page) {
+    const doc = hit?.range.startContainer.ownerDocument
+    if (!doc || page?.doc !== doc) return false
+    const frame = doc.defaultView?.frameElement
+    if (!frame?.clientWidth || !frame.clientHeight) return false
+    const bounds = frame.getBoundingClientRect()
+    const viewport = reader.renderer.getBoundingClientRect()
+    const scaleX = bounds.width / frame.clientWidth
+    const scaleY = bounds.height / frame.clientHeight
+    if (!(scaleX > 0 && scaleY > 0)) return false
+    const left = Math.max(bounds.left, viewport.left, 0)
+    const top = Math.max(bounds.top, viewport.top, 0)
+    const right = Math.min(bounds.right, viewport.right, window.innerWidth)
+    const bottom = Math.min(bounds.bottom, viewport.bottom, window.innerHeight)
+    return hit.geometry.getClientRects().some(rect => rect.width > 0 && rect.height > 0
+        && Math.max(bounds.left + rect.left * scaleX, left) < Math.min(bounds.left + rect.right * scaleX, right)
+        && Math.max(bounds.top + rect.top * scaleY, top) < Math.min(bounds.top + rect.bottom * scaleY, bottom))
+}
+
 window.reader = {
     openBook,
     validatePublication,
@@ -1211,55 +1236,72 @@ window.reader = {
         return { passages, done: start + passages.length >= chapter.length }
     },
     clearIndexedSearch() {
-        anchorTicket++
+        indexedSearchRequest = undefined
         clearIndexedSearch()
     },
-    async goToIndexedSearchHit(index, passage, offset, length, match) {
+    cancelIndexedSearchHit(requestID) {
+        if (indexedSearchRequest?.id === requestID) indexedSearchRequest = undefined
+    },
+    async goToIndexedSearchHit(index, passage, offset, length, match, requestID) {
         if (!ready) return false
         const ticket = ++anchorTicket
         const before = navigationVersion
-        await appearanceQueue.catch(() => {})
-        const chapter = await loadSearchChapter(index)
-        if (ticket !== anchorTicket || before !== navigationVersion) return 'superseded'
-        if (!indexedPassageRange(chapter, passage, offset, length, match)) return false
-        return queueNavigation(async () => {
-            if (ticket !== anchorTicket || before !== navigationVersion) return 'superseded'
-            clearIndexedSearch()
-            reader.clearSearch()
-            const origin = lastLocation
-            prepareJump()
-            const navigating = navigationVersion
-            const isCurrent = () => ticket === anchorTicket && navigating === navigationVersion
-            let renderedHit
-            silentJumps.add(navigating)
-            try {
-                await reader.renderer.goTo({
-                    index,
-                    anchor: doc => {
-                        if (!isCurrent() || !doc) return null
-                        renderedHit = indexedPassageRange(searchPassages(doc), passage, offset, length, match)
-                        return renderedHit?.range ?? null
-                    },
-                })
-                if (!isCurrent()) return 'superseded'
-                const page = reader.renderer.getContents().find(item => item.index === index)
-                if (!renderedHit || page?.doc !== renderedHit.range.startContainer.ownerDocument) {
-                    const previous = origin?.selector && reader.resolveNavigation(navigationTarget(origin))
-                    if (previous) await reader.renderer.goTo(previous)
-                    return isCurrent() ? false : 'superseded'
+        const request = { id: requestID }
+        indexedSearchRequest = request
+        const isCurrent = version => indexedSearchRequest === request && ticket === anchorTicket && version === navigationVersion
+        try {
+            await appearanceQueue.catch(() => {})
+            const chapter = await loadSearchChapter(index)
+            if (!isCurrent(before)) return 'superseded'
+            if (!indexedPassageRange(chapter, passage, offset, length, match)) return false
+            return await queueNavigation(async () => {
+                if (!isCurrent(before)) return 'superseded'
+                clearIndexedSearch()
+                reader.clearSearch()
+                const origin = lastLocation
+                startNavigation()
+                const navigating = navigationVersion
+                let renderedHit
+                let committed = false
+                movingToIndexedSearchHit = true
+                try {
+                    const landed = await reader.renderer.goTo({
+                        index,
+                        anchor: doc => {
+                            if (!isCurrent(navigating) || !doc) return null
+                            renderedHit = indexedPassageRange(searchPassages(doc), passage, offset, length, match)
+                            return renderedHit?.range ?? null
+                        },
+                    })
+                    if (!isCurrent(navigating)) return 'superseded'
+                    const page = reader.renderer.getContents().find(item => item.index === index)
+                    if (landed === false || !showsIndexedSearchHit(renderedHit, page)) return false
+                    if (page.overlayer) {
+                        const key = 'foliate-search:reader-index'
+                        page.overlayer.add(key, renderedHit.geometry, Overlayer.outline)
+                        indexedSearchOverlay = { key, overlayer: page.overlayer }
+                    }
+                    rememberJumpOrigin(origin)
+                    reader.history.pushState(reader.getCFI(index, renderedHit.range))
+                    committed = true
+                    return true
+                } finally {
+                    try {
+                        // Keep speculative relocations private, including the move back before the next queued jump.
+                        if (!committed && navigationVersion === navigating && origin?.selector) {
+                            const previous = reader.resolveNavigation(navigationTarget(origin))
+                            if (previous) await reader.renderer.goTo(previous)
+                            rememberJumpOrigin(origin)
+                        }
+                    } finally {
+                        movingToIndexedSearchHit = false
+                        if (committed) announceLocation(true)
+                    }
                 }
-                if (page.overlayer) {
-                    const key = 'foliate-search:reader-index'
-                    page.overlayer.add(key, renderedHit.geometry, Overlayer.outline)
-                    indexedSearchOverlay = { key, overlayer: page.overlayer }
-                }
-                reader.history.pushState(reader.getCFI(index, renderedHit.range))
-                announceLocation(true)
-                return true
-            } finally {
-                silentJumps.delete(navigating)
-            }
-        })
+            })
+        } finally {
+            if (indexedSearchRequest === request) indexedSearchRequest = undefined
+        }
     },
     style(options) {
         const apply = () => reflowAppearance(options)

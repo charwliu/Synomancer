@@ -776,7 +776,9 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     private(set) var canGoBack = false
     private(set) var canGoForward = false
     private(set) var matches: [SearchItem] = []
-    private(set) var searching = false
+    private var isSearchingWeb = false
+    private var searchNavigation: UUID?
+    var searching: Bool { isSearchingWeb || searchNavigation != nil }
     let textIndex = ReaderSearchSession()
     private(set) var searchNavigationError: String?
     private(set) var ready = false
@@ -839,6 +841,7 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     }
 
     func deactivate() {
+        cancelIndexedSearchNavigation()
         guard let browser else { return }
         #if os(macOS)
         if let responder = browser.window?.firstResponder as? NSView, responder.isDescendant(of: browser) {
@@ -886,6 +889,8 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     func stop() {
         stopReading()
         textIndex.stop()
+        isSearchingWeb = false
+        searchNavigation = nil
         #if os(iOS)
         cancelPageTurn()
         #endif
@@ -1144,24 +1149,32 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     func search(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         matches.removeAll()
+        searchNavigation = nil
         invoke("window.reader.clearIndexedSearch()", [:])
         if textIndex.unitCount > 0 && textIndex.error == nil {
-            searching = false
+            isSearchingWeb = false
             invoke("void window.reader.search('')", [:])
             textIndex.search(trimmed)
         } else {
             textIndex.clearMatches()
-            searching = !trimmed.isEmpty
+            isSearchingWeb = !trimmed.isEmpty
             invoke("void window.reader.search(query)", ["query": trimmed])
         }
     }
 
     func cancelSearch() {
         textIndex.cancel()
-        if searching {
-            searching = false
+        cancelIndexedSearchNavigation()
+        if isSearchingWeb {
+            isSearchingWeb = false
             invoke("void window.reader.search('')", [:])
         }
+    }
+
+    private func cancelIndexedSearchNavigation() {
+        guard let request = searchNavigation else { return }
+        searchNavigation = nil
+        invoke("window.reader.cancelIndexedSearchHit(request)", ["request": request.uuidString])
     }
 
     func openSearchHit(_ hit: ReaderSearchHit) {
@@ -1169,14 +1182,18 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
         #if os(iOS)
         cancelPageTurn()
         #endif
+        let request = UUID()
+        searchNavigation = request
         Task { [weak self, weak browser] in
-            guard let self, let browser, self.browser === browser else { return }
+            guard let self, let browser, self.browser === browser, searchNavigation == request else { return }
             let result = try? await browser.callAsyncJavaScript(
-                "return await window.reader.goToIndexedSearchHit(unit, passage, offset, length, match)",
+                "return await window.reader.goToIndexedSearchHit(unit, passage, offset, length, match, request)",
                 arguments: ["unit": hit.unit, "passage": hit.passage, "offset": hit.range.location,
-                            "length": hit.range.length, "match": hit.match], in: nil, contentWorld: .page)
-            if self.browser === browser, result as? String != "superseded", result as? Bool != true {
-                self.searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
+                            "length": hit.range.length, "match": hit.match, "request": request.uuidString], in: nil, contentWorld: .page)
+            guard self.browser === browser, searchNavigation == request else { return }
+            searchNavigation = nil
+            if result as? String != "superseded", result as? Bool != true {
+                searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
             }
         }
     }
@@ -1384,6 +1401,8 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         stopReading()
         textIndex.cancel()
+        isSearchingWeb = false
+        searchNavigation = nil
         error = String(localized: "The book renderer closed unexpectedly. Reopen the book to continue.")
     }
 
@@ -1475,10 +1494,10 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
 
     private func receiveSearch(_ value: Any?) {
         if value as? String == "done" {
-            searching = false
+            isSearchingWeb = false
             return
         }
-        guard searching, let value, JSONSerialization.isValidJSONObject(value),
+        guard isSearchingWeb, let value, JSONSerialization.isValidJSONObject(value),
               let data = try? JSONSerialization.data(withJSONObject: value),
               let result = try? JSONDecoder().decode(SearchResult.self, from: data)
         else { return }

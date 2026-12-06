@@ -5743,6 +5743,7 @@ struct ReaderLibraryTests {
         try await checkWebExcerptCitation(in: root, fixedLayout: false)
         try await checkWebExcerptCitation(in: root, fixedLayout: true)
         try await checkRubySearch(in: root)
+        try await checkWebSearchNavigation(in: root)
         try await checkNativeRubySearch(in: root)
         try checkNativeRubyAccessibility(in: root)
         try await checkLongSelection(in: root)
@@ -11415,6 +11416,100 @@ struct ReaderLibraryTests {
             precondition(result as? String == "ok", "Ruby search: \(String(describing: result))")
         }
         print("EPUB ruby base text, annotation search and exact overlays passed")
+    }
+
+    @MainActor
+    private static func checkWebSearchNavigation(in root: URL) async throws {
+        func chapter(_ html: String) -> String { "<html><body>\(html)</body></html>" }
+        let filler = String(repeating: "<p>Repeated paragraph filling the earlier pages of the chapter.</p>", count: 110)
+        let source = try makeEPUB(in: root, name: "Web Search Navigation", chapterMarkup: chapter("<p>Original position.</p>"),
+                                  additionalChapters: [chapter(filler + "<p>First target.</p>"), chapter("<p>Second target.</p>")])
+        let capture = SearchLocationCapture()
+        let browser = try await openPublicationFixture(source, handler: capture, width: 520)
+        let result = try await browser.callAsyncJavaScript("""
+            const api = window.reader;
+            const view = document.querySelector('foliate-view');
+            const renderer = view.renderer;
+            const move = renderer.goTo.bind(renderer);
+            const first = (await api.searchChapterBatch(1, 0)).passages;
+            const passage = first.indexOf('First target.');
+            const initial = view.lastLocation.cfi;
+            const hasBack = view.history.canGoBack;
+            const hasForward = view.history.canGoForward;
+            if (passage < 0) return 'missing test passage';
+            const visibleChapter = () => renderer.getContents()[0]?.index;
+            function afterFirstLanding() {
+                let landed, resume;
+                const arrived = new Promise(resolve => { landed = resolve; });
+                const released = new Promise(resolve => { resume = resolve; });
+                renderer.goTo = async target => {
+                    const result = await move(target);
+                    if (target.index === 1) {
+                        renderer.goTo = move;
+                        landed();
+                        await released;
+                    }
+                    return result;
+                };
+                return { arrived, resume };
+            }
+            const aborted = afterFirstLanding();
+            const canceled = api.goToIndexedSearchHit(1, passage, 0, 13, 'First target.', 'cancel');
+            await aborted.arrived;
+            const reachedFirst = visibleChapter() === 1;
+            api.cancelIndexedSearchHit('cancel');
+            aborted.resume();
+            if (await canceled !== 'superseded' || !reachedFirst || visibleChapter() !== 0
+                    || view.lastLocation.cfi !== initial || view.history.canGoBack !== hasBack
+                    || view.history.canGoForward !== hasForward) return 'cancel did not restore the original viewport';
+
+            renderer.goTo = target => move(target.index === 1
+                ? { ...target, anchor: doc => { target.anchor(doc); return 0; } } : target);
+            const missed = await api.goToIndexedSearchHit(1, passage, 0, 13, 'First target.', 'offscreen');
+            renderer.goTo = move;
+            if (missed !== false || visibleChapter() !== 0 || view.history.canGoBack !== hasBack)
+                return 'an offscreen match was committed';
+
+            const delayed = afterFirstLanding();
+            const replaced = api.goToIndexedSearchHit(1, passage, 0, 13, 'First target.', 'obsolete');
+            await delayed.arrived;
+            const replacement = api.goToIndexedSearchHit(2, 0, 0, 14, 'Second target.', 'replacement');
+            api.cancelIndexedSearchHit('obsolete');
+            delayed.resume();
+            if (await replaced !== 'superseded' || await replacement !== true || visibleChapter() !== 2
+                    || view.history.previous !== initial) return 'replacement recorded a provisional origin';
+            if (renderer.getContents()[0].overlayer.element.querySelectorAll('rect').length !== 1)
+                return 'replacement did not outline the matching run';
+            await api.navigate('back');
+            if (visibleChapter() !== 0 || view.lastLocation.cfi !== initial || !view.history.canGoForward)
+                return 'history did not return to the pre-search location';
+            return 'ok';
+            """, in: nil, contentWorld: .page)
+        guard result as? String == "ok" else {
+            throw ReaderFailure.storage("Web search navigation: \(String(describing: result))")
+        }
+        for _ in 0..<100 where !capture.positions.contains(where: { $0.resource == "chapter-3.xhtml" && $0.reading }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard !capture.positions.contains(where: { $0.resource == "chapter-2.xhtml" }),
+              capture.positions.filter({ $0.reading && $0.resource == "chapter-3.xhtml" }).count == 1 else {
+            throw ReaderFailure.storage("Unexpected location reports during Web search: \(capture.positions)")
+        }
+        print("Web search suppressed provisional positions, restored the origin on cancellation and verified the replacement in the viewport")
+    }
+
+    @MainActor
+    private final class SearchLocationCapture: NSObject, WKScriptMessageHandler {
+        var positions: [(resource: String, reading: Bool)] = []
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard let body = message.body as? String,
+                  let event = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
+                  event["event"] as? String == "location",
+                  let resource = (event["location"] as? [String: Any])?["resource"] as? String,
+                  let reading = event["reading"] as? Bool else { return }
+            positions.append((resource, reading))
+        }
     }
 
     @MainActor
