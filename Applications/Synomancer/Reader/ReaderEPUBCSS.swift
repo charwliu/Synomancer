@@ -398,6 +398,17 @@ struct ReaderEPUBCSS {
         return components
     }
 
+    static func words(in source: Substring) -> [Substring] {
+        var start = source.startIndex
+        var words: [Substring] = []
+        for index in boundaries(in: source, for: [" ", "\t", "\r", "\n", "\u{000C}"]) {
+            if start < index { words.append(source[start..<index]) }
+            start = source.index(after: index)
+        }
+        if start < source.endIndex { words.append(source[start...]) }
+        return words
+    }
+
     private static func boundaries(in source: Substring, for separators: Set<Character>) -> some Sequence<String.Index> {
         var depth = 0
         var quote: Character?

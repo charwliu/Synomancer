@@ -1194,7 +1194,18 @@ struct ReaderEPUBFixedPage {
             if element.name != "svg" {
                 let content = CGRect(x: x + padding.left, y: y + padding.top, width: widthForText,
                                      height: max(0, boxHeight - insetHeight))
-                let mask = try svgMask(style, bounds: rect, geometry: .html(border: rect, content: content),
+                var maskStyle = style
+                if style["mask-image"]?.localizedCaseInsensitiveContains("currentcolor") == true,
+                   ReaderEPUBCSSGradient.resolvedColor(style["color"]) == nil {
+                    for depth in (0..<element.path.count).reversed() {
+                        guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))),
+                              let color = css.declarations(for: ancestor)["color"],
+                              ReaderEPUBCSSGradient.resolvedColor(color) != nil else { continue }
+                        maskStyle["color"] = color
+                        break
+                    }
+                }
+                let mask = try svgMask(maskStyle, bounds: rect, geometry: .html(border: rect, content: content),
                                        viewport: size, transform: .identity, clip: drawingClip, em: em,
                                        resources: resources, chain: [])
                 Layer.composite(1, mask: mask, layers: &layers, in: layers.indices)
@@ -1481,6 +1492,13 @@ struct ReaderEPUBFixedPage {
                         ReaderEPUBSVGMask.Content(region: tiles.region, mode: mode, linearLuminance: false,
                                                   artwork: .image(tiles, reference))
                     }
+                    return .init(content: content, composite: entry.composite)
+                case .gradient(let gradient, let mode, let placement, let color):
+                    let content = placement.tiles(natural: nil, geometry: geometry, transform: transform, visible: clip, em: em)
+                        .map { tiles in
+                            ReaderEPUBSVGMask.Content(region: tiles.region, mode: mode, linearLuminance: false,
+                                                      artwork: .gradient(tiles, gradient, color, em: em))
+                        }
                     return .init(content: content, composite: entry.composite)
                 case nil:
                     return .init(content: nil, composite: entry.composite)

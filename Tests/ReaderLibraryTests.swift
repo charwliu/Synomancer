@@ -6583,6 +6583,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
+        try await checkNativeEPUBCSSGradientMasks(in: root)
         try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
@@ -11678,7 +11679,7 @@ struct ReaderLibraryTests {
             }
         }
         for (name, definitions, paint) in [
-            ("CSS gradient", "", "style=\"mask-image:linear-gradient(black, white)\""),
+            ("CSS image set", "", "style=\"mask-image:image-set(url(cover.png) 1x)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
             ("unsupported viewport size", "<mask id=\"m\"><svg width=\"calc(100% - 1px)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
              "mask=\"url(#m)\"")
@@ -11892,6 +11893,97 @@ struct ReaderLibraryTests {
             }
         }
         print("Fixed CSS bitmap masks preserved image alpha and luminance, tiling, geometry, SVG composition and link geometry")
+    }
+
+    private static func checkNativeEPUBCSSGradientMasks(in root: URL) async throws {
+        typealias Sample = (x: Int, y: Int, green: Int)
+        let cases: [(declaration: String, samples: [Sample])] = [
+            ("mask-image:linear-gradient(to right, transparent, white)", [(25, 50, 191), (75, 50, 64)]),
+            ("mask:linear-gradient(90deg in srgb, rgb(255 255 255 / 0), rgb(0 0 0 / 1)) luminance",
+             [(25, 50, 255), (75, 50, 255)]),
+            ("mask:linear-gradient(to right, black 20% 40%, white 40% 60%, black 60%) luminance",
+             [(15, 50, 255), (30, 50, 255), (50, 50, 0), (75, 50, 255)]),
+            ("mask:linear-gradient(to right, transparent, 25%, white)", [(25, 50, 128), (50, 50, 75)]),
+            ("mask:radial-gradient(ellipse 40px 20px at 50% 50%, white 50%, transparent 50%)",
+             [(65, 50, 0), (74, 50, 255), (50, 35, 255), (50, 45, 0)]),
+            ("mask:repeating-radial-gradient(circle at center, white 0px 10px, transparent 10px 20px)",
+             [(55, 50, 0), (65, 50, 255), (75, 50, 0)]),
+            ("mask:repeating-linear-gradient(90deg, white 0 12px, transparent 12px 24px)",
+             [(6, 50, 0), (18, 50, 255), (31, 50, 0)]),
+            ("mask:repeating-linear-gradient(90deg, white 0px, transparent 0px)", [(50, 50, 127), (75, 75, 127)]),
+            ("mask:conic-gradient(from 90deg at center, white 0turn .5turn, transparent .5turn 1turn)",
+             [(75, 75, 0), (75, 25, 255), (25, 75, 0), (25, 25, 255)]),
+            ("mask:repeating-conic-gradient(from 0deg, white 0deg 45deg, transparent 45deg 90deg)",
+             [(60, 25, 0), (75, 40, 255), (75, 60, 0)]),
+            ("mask:linear-gradient(transparent 50%, white 50%) top left / 20px 40px repeat",
+             [(6, 10, 255), (6, 30, 0), (26, 50, 255), (26, 70, 0)]),
+            ("mask:linear-gradient(90deg, transparent, white) intersect, url(#left) add, url('../cover.png') right top / 25% 100% no-repeat",
+             [(25, 50, 223), (65, 50, 255), (87, 50, 32)]),
+            ("mask:linear-gradient(to top right, transparent, white)", [(25, 75, 191), (75, 25, 64)]),
+            ("mask:linear-gradient(90deg in srgb-linear, black, white) luminance", [(50, 50, 67)]),
+            ("mask:linear-gradient(90deg, #000 10px, #fff, #000 90px) luminance", [(30, 50, 128), (50, 50, 0), (70, 50, 128)])
+        ]
+        let stylesheet = cases.enumerated().map { index, example in ".mask\(index) { \(example.declaration); }" }.joined(separator: "\n")
+        let tiles = cases.indices.map { index in
+            """
+            <a href="#target"><rect class="mask\(index)" x="\(20 + (index % 5) * 125)" y="\(20 + (index / 5) * 120)"
+              width="100" height="100" fill="red"/></a>
+            """
+        }.joined()
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="650" height="420">
+          <style>@import 'styles/masks.css';</style>
+          <defs><mask id="left" maskContentUnits="objectBoundingBox">
+            <rect width=".5" height="1" fill="white" opacity=".5"/>
+          </mask></defs>
+          \(tiles)
+          <rect id="target" x="20" y="383" width="20" height="20" fill="blue"/>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <title>Gradient mask XHTML</title><meta name="viewport" content="width=650,height=420"/>
+        </head><body style="margin:0;color:white">
+          <div style="position:absolute;left:80px;top:40px;width:200px;height:100px;background-color:red;
+               mask:linear-gradient(to right,black,currentColor) luminance"/>
+        </body></html>
+        """
+        let svgSamples = cases.enumerated().flatMap { index, example in
+            example.samples.map { (x: $0.x + 20 + 125 * (index % 5), y: $0.y + 20 + 120 * (index / 5), green: $0.green) }
+        }
+        let htmlSamples: [Sample] = [(130, 90, 191), (180, 90, 128), (230, 90, 64)]
+        for (markup, isSVG, samples) in [(svg, true, svgSamples), (html, false, htmlSamples)] {
+            let file = try makeEPUB(in: root, name: "CSS gradient masks \(isSVG)", chapterMarkup: markup,
+                                    stylesheet: stylesheet, stylesheetPath: "styles/masks.css", fixedLayout: true, svgChapter: isSVG)
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            precondition(native, "Fixed CSS gradient masks use the native reading path")
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 500, height: 340), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 650
+                func point(_ x: Int, _ y: Int) -> CGPoint {
+                    CGPoint(x: page.minX + (CGFloat(x) + 0.5) * scale, y: page.minY + (CGFloat(y) + 0.5) * scale)
+                }
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                for sample in samples {
+                    let whereOnPage = point(sample.x, sample.y)
+                    let offset = Int(whereOnPage.y) * bitmap.bytesPerRow + Int(whereOnPage.x) * 4
+                    let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(actual, [255, sample.green, sample.green]).allSatisfy { abs($0 - $1) <= 9 },
+                                 "Gradient (\(sample.x), \(sample.y)) SVG \(isSVG) \(zoom): \(actual), expected green \(sample.green)")
+                }
+                if isSVG {
+                    precondition(layout.graphicalLink(at: point(45, 70), onPage: 0)
+                                 == .book(.init(path: chapter.reference.path, fragment: "target")))
+                }
+            }
+        }
+        print("Fixed CSS gradient masks preserved premultiplied stops, hints, repetition, color spaces, clipping and SVG layers")
     }
 
     private static func checkNativeEPUBSVGExternalMasks(in root: URL) async throws {
