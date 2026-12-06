@@ -1242,6 +1242,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if position.spineID?.hasPrefix("epub-spine:") == true {
             return (package as? ReaderEPUBPackage)?.fixedSection(for: position, revision: revision)
         }
+        let resource = position.resource.map { $0.precomposedStringWithCanonicalMapping }
+        let resourceIndices = resource.flatMap { path in
+            spineByPath[path] ?? path.removingPercentEncoding.flatMap { spineByPath[$0.precomposedStringWithCanonicalMapping] }
+        }
+        if let savedRevision = position.publicationRevision, savedRevision != revision {
+            // OPF identifiers and CFI package steps belong to the edition that wrote the anchor.
+            // Only a uniquely identified resource can scope quotation matching in another edition.
+            guard package is ReaderEPUBPackage, let resourceIndices, resourceIndices.count == 1 else { return nil }
+            return resourceIndices[0]
+        }
         // A catalogue path can recover a chapter, but only the original text can verify its anchor.
         let chapterPath: [String]?
         if allowsChapterPath, position.publicationRevision == revision, position.epubRangeEnd == nil,
@@ -1252,18 +1262,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
             chapterPath = nil
         }
         let mapped = chapterPath.flatMap { sectionByChapterPath[$0] }
-        let resource = position.resource.map { $0.precomposedStringWithCanonicalMapping }
-        let resourceIndices = resource.flatMap { path in
-            spineByPath[path] ?? path.removingPercentEncoding.flatMap { spineByPath[$0.precomposedStringWithCanonicalMapping] }
-        }
         let spineIndices = position.spineID.flatMap { spineByID[$0] }
         if package is ReaderKF8ReflowPublication || package is ReaderMOBI6Publication,
            let spineID = position.spineID, spineID.hasPrefix("kf8:") || spineID.hasPrefix("mobi6:") {
             if let spineIndices, spineIndices.count == 1 { return spineIndices[0] }
             if spineIndices == nil, chapterPath == nil { return nil }
         }
-        if position.publicationRevision == nil || position.publicationRevision == revision,
-           let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
+        if let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
            let index = package.spine.firstIndex(where: {
                $0.cfiSteps.map(\.index) == cfi.package.map(\.index)
                    && zip(cfi.package, $0.cfiSteps).allSatisfy { stored, actual in stored.id == nil || stored.id == actual.id }

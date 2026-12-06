@@ -6258,6 +6258,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBChapterPath(in: root)
+        try await checkNativeEPUBEditionScope(in: root)
         try await checkNativeEPUBApproximateResume(in: root)
         try await checkNativeEPUBSpineSelection(in: root)
         try checkKF8TextSource()
@@ -8496,6 +8497,90 @@ struct ReaderLibraryTests {
         let jumped = await jump.value
         precondition(jumped?.chapterPath == titlePath && readingWrites == 1 && other.canGoBack)
         print("Native EPUB chapter paths restored a legacy resume, bookmark and highlight with verified quotes")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBEditionScope(in root: URL) async throws {
+        let quote = "The brass index points to the northern jetty."
+        let repeated = "The lantern flickers."
+        let context = String(repeating: "The tide was low after midnight. ", count: 4)
+        func chapter(_ title: String) -> String {
+            "<html><body><h1>\(title)</h1><p>\(context)\(quote) \(context)</p><p>\(repeated) \(repeated)</p></body></html>"
+        }
+        let original = try makeEPUB(in: root, name: "Original edition scope", chapterMarkup: chapter("North Pier"),
+                                    additionalChapters: [chapter("South Pier")])
+        let name = "Revised edition scope"
+        let current = try makeEPUB(in: root, name: name, chapterMarkup: chapter("North Pier revised"),
+                                   additionalChapters: [chapter("South Pier revised")])
+        let folder = root.appending(path: name)
+        let manifest = folder.appending(path: "book.opf")
+        let opf = try String(contentsOf: manifest, encoding: .utf8)
+            .replacingOccurrences(of: #"id="chapter" href="chapter.xhtml""#, with: #"id="extra0" href="chapter.xhtml""#)
+            .replacingOccurrences(of: #"id="extra0" href="chapter-2.xhtml""#, with: #"id="chapter" href="chapter-2.xhtml""#)
+        try opf.write(to: manifest, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: current)
+        try zipEPUB(current, source: folder,
+                    entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "chapter.xhtml", "chapter-2.xhtml"])
+
+        let library = ReaderLibrary(root: root.appending(path: "Edition scope library"))
+        let book = try await library.importBook(from: current)
+        let originalRevision = SHA256.hash(data: try Data(contentsOf: original)).map { String(format: "%02x", $0) }.joined()
+        let originalChapter = try ReaderEPUBPackage(file: original).chapter(at: 0)
+        let match = (originalChapter.text.string as NSString).range(of: quote)
+        let point = match.location..<match.location
+        let range = match.location..<NSMaxRange(match)
+        let anchor = ReaderEPUBAnchor.location(in: originalChapter, range: point, revision: originalRevision,
+                                               spineID: "chapter", sectionCount: 2)!
+        let highlight = ReaderEPUBAnchor.location(in: originalChapter, range: range, revision: originalRevision,
+                                                  spineID: "chapter", sectionCount: 2)!
+        let bookmark = ReaderBookmark(bookID: book.id, location: anchor, title: "North Pier bookmark")
+        let mark = ReaderTextMark(bookID: book.id, location: highlight, color: .yellow, note: "North Pier annotation")
+        try await library.addBookmark(bookmark)
+        try await library.saveTextMark(mark)
+
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        session.setViewport(.init(width: 620, height: 510))
+        var readingWrites = 0
+        await session.open(file: current, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, reading in if reading { readingWrites += 1 } },
+                           restored: nil, external: { _ in })
+        guard let decoy = session.layout, decoy.chapter.reference.path == "chapter-2.xhtml" else {
+            throw ReaderFailure.storage("The chapter that reused the original ID did not open first.")
+        }
+        await session.reloadMarks()
+        precondition(session.marks == [mark] && session.displayedHighlights(in: decoy).isEmpty,
+                     "A new chapter reused the old ID and received the highlight.")
+        let origin = session.presentation
+        let jump = Task { await session.goToAnchor(bookmark.location, recordsReading: true) }
+        for _ in 0..<200 where session.presentation == origin { try await Task.sleep(for: .milliseconds(5)) }
+        guard session.presentation != origin, let layout = session.layout, layout.chapter.reference.path == "chapter.xhtml" else {
+            jump.cancel()
+            throw ReaderFailure.storage("The bookmark did not reach the original resource in the new edition.")
+        }
+        let selected = (layout.chapter.text.string as NSString).range(of: quote)
+        precondition(session.readingOffset == selected.location && readingWrites == 0)
+        precondition(session.displayedHighlights(in: layout).contains {
+            $0.markID == mark.id && $0.range == (selected.location..<NSMaxRange(selected))
+        })
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        let resolved = await jump.value
+        precondition(resolved?.publicationRevision == book.id && readingWrites == 1)
+
+        let arrived = session.presentation
+        var missing = bookmark.location
+        missing.resource = "missing.xhtml"
+        var ambiguous = bookmark.location
+        ambiguous.quote = repeated
+        for unresolved in [missing, ambiguous] {
+            let result = await session.goToAnchor(unresolved, recordsReading: true)
+            precondition(result == nil && session.positionError != nil && session.presentation == arrived && readingWrites == 1)
+            session.clearPositionError()
+        }
+        let stored = try await library.readingState(for: book.id)
+        let marks = try await library.textMarks(for: book.generation)
+        precondition(stored?.bookmarks == [bookmark] && marks == [mark])
+        print("Native EPUB edition scope retained the resource despite reused IDs and kept unresolved anchors")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {
