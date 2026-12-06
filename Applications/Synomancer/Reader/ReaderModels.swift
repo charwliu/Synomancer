@@ -311,6 +311,8 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var alternateLastReadAt: Date?
     var removedAt: Date?
     var requiresPassword = false
+    // Encryption also applies to PDFs that open without a user password.
+    var pdfEncrypted: Bool?
     var coverPreview: Data?
     var metadataEdited: Bool?
     // A missing value is a record written by clients that uploaded before publishing the book.
@@ -342,9 +344,15 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
             if metadataEdited != true { self.author = original }
         }
         if let language = metadata.language, !language.isEmpty, language.utf8.count <= 128 { self.language = language }
-        if let cover = metadata.coverPreview, !cover.isEmpty, cover.count <= ReaderPublicationMetadata.maximumCoverBytes {
+        if pdfEncrypted != true, let cover = metadata.coverPreview, !cover.isEmpty,
+           cover.count <= ReaderPublicationMetadata.maximumCoverBytes {
             coverPreview = cover
         }
+    }
+
+    mutating func recordPDFEncryption() {
+        pdfEncrypted = true
+        coverPreview = nil
     }
 
     var generation: ReaderBookGeneration { .init(bookID: id, number: libraryGeneration ?? 0) }

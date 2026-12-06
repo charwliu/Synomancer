@@ -31,6 +31,7 @@ enum ReaderCloudMerge {
             let book = try decoder.decode(ReaderBook.self, from: payload)
             guard isFingerprint(book.id), (1...ReaderLibrary.maximumBookSize).contains(book.bytes),
                   (book.coverPreview?.count ?? 0) <= ReaderPublicationMetadata.maximumCoverBytes,
+                  book.pdfEncrypted == nil || book.format == .pdf,
                   book.pdfImportName.map({ book.format == .pdf && ReaderNotebook.validName($0) }) ?? true,
                   (book.language?.utf8.count ?? 0) <= 128,
                   ReaderRestoredBookSource.valid(book.restoredCitationSources, original: true),
@@ -525,25 +526,33 @@ enum ReaderCloudMerge {
     }
 
     static func keepingBookDetails(in payload: Data?, from previous: Data?) throws -> Data? {
-        guard let payload, let previous else { return payload }
-        let prior = try dictionary(previous)
+        guard let payload else { return nil }
+        let prior = try previous.map(dictionary) ?? [:]
         var fields = try dictionary(payload)
-        guard prior["id"] == fields["id"], prior["format"] == fields["format"],
-              (prior["libraryGeneration"] as? Int ?? 0) == (fields["libraryGeneration"] as? Int ?? 0) else { return payload }
         let incoming = fields
-        try retainCitationSources(in: &fields, from: prior)
-        for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName"] where fields[key] == nil || fields[key] is NSNull {
-            fields[key] = prior[key]
+        let sameGeneration = sameBookGeneration(fields, prior)
+        if sameGeneration {
+            try retainCitationSources(in: &fields, from: prior)
+            for key in ["originalTitle", "originalAuthor", "language", "coverPreview", "preferredEditionID", "pdfImportName"] where fields[key] == nil || fields[key] is NSNull {
+                fields[key] = prior[key]
+            }
+            let uploadKey = "originalFileUploaded"
+            if let uploaded = prior[uploadKey] as? Bool, uploaded || fields[uploadKey] == nil || fields[uploadKey] is NSNull {
+                fields[uploadKey] = NSNumber(value: uploaded)
+            }
+            // Importing the original PDF annotations is a one-way transition within a generation.
+            let annotationKey = "nativePDFAnnotationVersion"
+            if let version = prior[annotationKey] as? NSNumber, fields["format"] as? String == "pdf",
+               ((fields[annotationKey] as? NSNumber)?.intValue ?? 0) < version.intValue {
+                fields[annotationKey] = version
+            }
         }
-        let uploadKey = "originalFileUploaded"
-        if let uploaded = prior[uploadKey] as? Bool, uploaded || fields[uploadKey] == nil || fields[uploadKey] is NSNull {
-            fields[uploadKey] = NSNumber(value: uploaded)
-        }
-        // Importing the original PDF annotations is a one-way transition within a generation.
-        let annotationKey = "nativePDFAnnotationVersion"
-        if let version = prior[annotationKey] as? NSNumber, fields["format"] as? String == "pdf",
-           ((fields[annotationKey] as? NSNumber)?.intValue ?? 0) < version.intValue {
-            fields[annotationKey] = version
+        if fields["format"] as? String == "pdf",
+           [incoming, sameGeneration ? prior : [:]].contains(where: {
+               $0["pdfEncrypted"] as? Bool == true || $0["requiresPassword"] as? Bool == true
+           }) {
+            fields["pdfEncrypted"] = NSNumber(value: true)
+            fields.removeValue(forKey: "coverPreview")
         }
         guard fields != incoming else { return payload }
         return try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)

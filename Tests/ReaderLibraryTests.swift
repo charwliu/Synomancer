@@ -167,6 +167,7 @@ struct ReaderLibraryTests {
         try await checkPDFRecognitionCache(root: temporary.appending(path: "PDF Recognition"), source: first)
         try checkPDFRecognitionRaster(source: first)
         try await checkPrivatePDFRecognition(root: temporary.appending(path: "Private PDF OCR"))
+        try await checkEncryptedPDFCoverPreviews(root: temporary.appending(path: "Private PDF Covers"), unencrypted: first)
         try await checkMixedPDFRecognition(root: temporary.appending(path: "Mixed PDF OCR"))
         try await checkLibraryBackup(root: temporary.appending(path: "Backups"), first: first, second: second)
         try await checkBackupAfterPermanentDeletion(root: temporary.appending(path: "Closed Backup"), first: first, second: second)
@@ -499,6 +500,78 @@ struct ReaderLibraryTests {
                                                           for: book.generation)
             preconditionFailure("A closed book accepted a late OCR page")
         } catch ReaderFailure.missingBook {}
+    }
+
+    private static func checkEncryptedPDFCoverPreviews(root: URL, unencrypted: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "Encrypted without user password.pdf")
+        let permissions = [kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: "",
+                           kCGPDFContextAccessPermissions: CGPDFAccessPermissions.allowsContentCopying.rawValue] as CFDictionary
+        var box = CGRect(x: 0, y: 0, width: 320, height: 240)
+        let canvas = CGContext(source as CFURL, mediaBox: &box, permissions)!
+        canvas.beginPDFPage(nil)
+        canvas.fill(CGRect(x: 16, y: 24, width: 160, height: 70))
+        canvas.endPDFPage()
+        canvas.closePDF()
+        let pdf = PDFDocument(url: source)!
+        precondition(pdf.isEncrypted && !pdf.isLocked && pdf.allowsCopying && pdf.page(at: 0)?.pageRef != nil)
+
+        let libraryRoot = root.appending(path: "Local")
+        let library = ReaderLibrary(root: libraryRoot)
+        let protected = try await library.importBook(from: source)
+        let ordinary = try await library.importBook(from: unencrypted)
+        guard let cover = ordinary.coverPreview else { preconditionFailure("Plain PDF lost its cover preview") }
+        precondition(protected.pdfEncrypted == true && !protected.requiresPassword && protected.coverPreview == nil)
+        let original = try await library.file(for: protected)
+        let protectedBytes = try Data(contentsOf: source)
+        precondition(try! Data(contentsOf: original) == protectedBytes)
+
+        var legacy = protected
+        legacy.pdfEncrypted = nil
+        legacy.coverPreview = cover
+        let legacyChange = try remote(legacy, kind: .book, id: legacy.id, version: "legacy-cover").change
+        let legacyRoot = root.appending(path: "Legacy")
+        let books = legacyRoot.appending(path: "Books")
+        try FileManager.default.createDirectory(at: books, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: source, to: books.appending(path: original.lastPathComponent))
+        let legacyDatabase = try ReaderDatabase(url: legacyRoot.appending(path: "Library.sqlite"))
+        try legacyDatabase.transaction { try legacyDatabase.save(legacy, kind: .book, id: legacy.id) }
+        let upgraded = ReaderLibrary(root: legacyRoot)
+        let queue = try await upgraded.pendingCloudChanges()
+        let removal = queue.first { $0.kind == .book && $0.id == protected.id }!
+        let repaired = try JSONDecoder().decode(ReaderBook.self, from: removal.payload!)
+        precondition(repaired == protected)
+        let backup = try await upgraded.freezeBackup()
+        precondition(backup.catalog.books == [protected])
+
+        let peer = ReaderLibrary(root: root.appending(path: "Peer"))
+        _ = try await peer.applyCloudCatalogPage([.init(change: legacyChange, systemFields: Data())],
+                                                 account: "covers", checkpoint: Data([1]))
+        let installed = try await peer.installCloudFile(source, for: legacy)
+        precondition(try! Data(contentsOf: installed) == protectedBytes)
+        let peerQueue = try await peer.pendingCloudChanges()
+        let peerRemoval = peerQueue.first { $0.kind == .book && $0.id == protected.id }!
+        try await peer.acknowledgeCloudChange(peerRemoval, systemFields: Data())
+
+        legacy.title = "Renamed by an older device"
+        legacy.metadataEdited = true
+        let late = try remote(legacy, kind: .book, id: legacy.id, version: "late-legacy-cover")
+        _ = try await peer.applyCloudCatalogPage([late], account: "covers", checkpoint: Data([2]))
+        let peerBooks = try await peer.snapshot().books
+        precondition(peerBooks.first?.title == legacy.title)
+        precondition(peerBooks.first?.pdfEncrypted == true && peerBooks.first?.coverPreview == nil)
+
+        let legacyBackup = try ReaderBackupCatalog(records: [
+            .init(kind: .book, id: legacy.id, payload: legacyChange.payload!),
+        ])
+        let workspace = try ReaderBackupWorkspace()
+        try FileManager.default.copyItem(at: source, to: workspace.file(ReaderFileIdentity(legacy)))
+        let restored = ReaderLibrary(root: root.appending(path: "Restored"))
+        let preview = try await restored.previewRestore(.init(catalog: legacyBackup, workspace: workspace))
+        try await restored.restoreBackup(preview, replaceConflicts: true)
+        let restoredBooks = try await restored.snapshot().books
+        precondition(restoredBooks.first?.pdfEncrypted == true && restoredBooks.first?.coverPreview == nil)
+        print("Encrypted PDF covers stayed out of import, upgraded catalog, synchronization and restored backups")
     }
 
     private static func checkPrivatePDFRecognition(root: URL) async throws {

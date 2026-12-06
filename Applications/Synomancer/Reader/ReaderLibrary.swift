@@ -383,6 +383,7 @@ actor ReaderLibrary {
     }
 
     func previewRestore(_ contents: ReaderBackupContents) throws -> ReaderBackupPreview {
+        var encryptedPDFs = Set<String>()
         for book in contents.catalog.books {
             try Task.checkCancellation()
             let file = contents.workspace.file(ReaderFileIdentity(book))
@@ -391,6 +392,7 @@ actor ReaderLibrary {
             if book.format == .pdf {
                 guard let document = PDFDocument(url: file), document.isLocked || document.pageCount > 0
                 else { throw ReaderBackupError.invalidArchive }
+                if document.isEncrypted || document.isLocked { encryptedPDFs.insert(book.id) }
             }
         }
         for edition in contents.catalog.editions {
@@ -409,9 +411,20 @@ actor ReaderLibrary {
         }
         let database = try store()
         let libraryRoot = try root()
+        let catalog: ReaderBackupCatalog
+        if encryptedPDFs.isEmpty {
+            catalog = contents.catalog
+        } else {
+            catalog = try ReaderBackupCatalog(records: contents.catalog.records.map { record in
+                guard record.kind == .book, encryptedPDFs.contains(record.id) else { return record }
+                var book = try JSONDecoder().decode(ReaderBook.self, from: record.payload)
+                book.recordPDFEncryption()
+                return .init(kind: .book, id: record.id, payload: try JSONEncoder().encode(book))
+            })
+        }
         return try database.transaction {
             let generations = try backupDestinationGenerations(contents.catalog, in: database)
-            let restored = try contents.catalog.restoring(generations: generations)
+            let restored = try catalog.restoring(generations: generations)
             var existing: [ReaderBackupRecord.Key: Data] = [:]
             var conflicts: [ReaderBackupRecord] = []
             for record in restored.records {
@@ -694,12 +707,16 @@ actor ReaderLibrary {
                 book.requiresPassword = document.isLocked
                 if !document.isLocked {
                     let attributes = document.documentAttributes
-                    let cover = document.allowsCopying ? document.page(at: 0)?.pageRef.flatMap(Self.pdfCover) : nil
+                    let cover = !document.isEncrypted && document.allowsCopying
+                        ? document.page(at: 0)?.pageRef.flatMap(Self.pdfCover) : nil
                     book.applyPublicationMetadata(.init(title: attributes?[PDFDocumentAttribute.titleAttribute] as? String,
                                                         author: attributes?[PDFDocumentAttribute.authorAttribute] as? String,
                                                         coverPreview: cover))
                 }
             }
+        }
+        if let document = originalPDF, document.isEncrypted || document.isLocked {
+            book.recordPDFEncryption()
         }
         if let metadata { book.applyPublicationMetadata(metadata) }
         if format == .pdf, book.pdfImportName == nil {
@@ -1368,7 +1385,12 @@ actor ReaderLibrary {
         guard try canDownload(book.generation) else { throw ReaderFailure.missingBook }
         let directory = try root().appending(path: "Books", directoryHint: .isDirectory)
         let target = Self.fileURL(book, in: directory)
-        if FileManager.default.fileExists(atPath: target.path) { return target }
+        if FileManager.default.fileExists(atPath: target.path) {
+            if book.format == .pdf && book.coverPreview != nil && Self.isEncryptedPDF(at: target) {
+                try confirmCloudOriginal(book.generation, encryptedPDF: true)
+            }
+            return target
+        }
         let stage = directory.appending(path: ".\(UUID().uuidString).download")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (hash, size) = try Self.copyAndHash(source: source, destination: stage)
@@ -1376,7 +1398,7 @@ actor ReaderLibrary {
             throw ReaderFailure.invalidCloudData
         }
         try Task.checkCancellation()
-        try confirmCloudOriginal(book.generation)
+        try confirmCloudOriginal(book.generation, encryptedPDF: book.format == .pdf && Self.isEncryptedPDF(at: stage))
         try FileManager.default.moveItem(at: stage, to: target)
         return target
     }
@@ -1623,13 +1645,15 @@ actor ReaderLibrary {
         }
     }
 
-    func confirmCloudOriginal(_ scope: ReaderBookGeneration) throws {
+    func confirmCloudOriginal(_ scope: ReaderBookGeneration, encryptedPDF: Bool = false) throws {
         let database = try store()
         try database.transaction {
             guard var book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
-                  book.generation == scope, book.originalFileUploaded == false, try !database.isClosed(scope) else { return }
-            book.originalFileUploaded = true
-            try database.save(book, kind: .book, id: book.id)
+                  book.generation == scope, try !database.isClosed(scope) else { return }
+            let original = book
+            if book.originalFileUploaded == false { book.originalFileUploaded = true }
+            if encryptedPDF && book.format == .pdf { book.recordPDFEncryption() }
+            if book != original { try database.save(book, kind: .book, id: book.id) }
         }
     }
 
@@ -3393,10 +3417,20 @@ actor ReaderLibrary {
 
     private func store() throws -> ReaderDatabase {
         if let database { return database }
-        let value = try ReaderDatabase(url: root().appending(path: "Library.sqlite"))
+        let root = try root()
+        let value = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
         try value.migrateRetiredNoteRevisions()
+        let originals = root.appending(path: "Books", directoryHint: .isDirectory)
+        try value.migrateEncryptedPDFCoverPreviews { book in
+            Self.isEncryptedPDF(at: Self.fileURL(book, in: originals))
+        }
         database = value
         return value
+    }
+
+    private static func isEncryptedPDF(at url: URL) -> Bool {
+        guard FileManager.default.isReadableFile(atPath: url.path), let document = PDFDocument(url: url) else { return false }
+        return document.isEncrypted || document.isLocked
     }
 
     private static func fileURL(_ book: ReaderBook, in directory: URL) -> URL {

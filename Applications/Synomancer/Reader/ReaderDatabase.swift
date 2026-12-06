@@ -633,6 +633,20 @@ final class ReaderDatabase {
         }
     }
 
+    func migrateEncryptedPDFCoverPreviews(isEncrypted: (ReaderBook) -> Bool) throws {
+        let key = "reader:encrypted-pdf-covers-v1"
+        guard try checkpoint(for: key) == nil else { return }
+        try transaction {
+            for var book in try read(.book, as: ReaderBook.self)
+                where book.format == .pdf && book.coverPreview != nil {
+                guard book.pdfEncrypted == true || book.requiresPassword || isEncrypted(book) else { continue }
+                book.recordPDFEncryption()
+                try save(book, kind: .book, id: book.id)
+            }
+            try writeCheckpoint(account: key, checkpoint: Data([1]))
+        }
+    }
+
     private func retiredNoteRevision(_ id: String) throws -> ReaderRetiredNoteRevision? {
         guard let marker = try read(.noteRevisionRetirement, id: id, as: ReaderRetiredNoteRevision.self),
               try notePhase(marker.noteID) == .retired else { return nil }
