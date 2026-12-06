@@ -120,6 +120,97 @@ struct ReaderEPUBFixedPage {
         }
     }
 
+    /// A bitmap-only font can paint a glyph without exposing a Core Text vector outline.
+    final class BitmapGlyphClips {
+        private struct Key: Hashable {
+            let font: CTFont
+            let glyph: CGGlyph
+
+            static func == (lhs: Self, rhs: Self) -> Bool {
+                lhs.glyph == rhs.glyph && CFEqual(lhs.font, rhs.font)
+            }
+
+            func hash(into hasher: inout Hasher) {
+                hasher.combine(glyph)
+                hasher.combine(CFHash(font))
+            }
+        }
+
+        private var paths: [Key: CGPath] = [:]
+
+        func outline(for character: CGGlyph, in font: CTFont) throws -> CGPath? {
+            let key = Key(font: font, glyph: character)
+            if let cached = paths[key] { return cached.isEmpty ? nil : cached }
+            let path = try Self.trace(character, in: font)
+            if paths.count < 128 { paths[key] = path ?? CGMutablePath() }
+            return path
+        }
+
+        private static func trace(_ character: CGGlyph, in font: CTFont) throws -> CGPath? {
+            var glyph = character
+            let bounds = CTFontGetBoundingRectsForGlyphs(font, .default, &glyph, nil, 1)
+            guard !bounds.isEmpty, !bounds.isInfinite else { return nil }
+            let longestSide = max(bounds.width, bounds.height)
+            // Sample in glyph space so a normalized objectBoundingBox glyph has the same detail.
+            let scale = min(256, max(128, longestSide * 3)) / longestSide
+            let left = floor(bounds.minX * scale) - 1
+            let right = ceil(bounds.maxX * scale) + 1
+            let bottom = floor(bounds.minY * scale) - 1
+            let top = ceil(bounds.maxY * scale) + 1
+            guard [scale, left, right, bottom, top].allSatisfy(\.isFinite),
+                  right > left, right - left <= 260, top > bottom, top - bottom <= 260 else { return nil }
+            let width = Int(right - left), height = Int(top - bottom)
+            guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                                               | CGBitmapInfo.byteOrder32Big.rawValue),
+                  let pixels = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            context.translateBy(x: -left, y: -bottom)
+            context.scaleBy(x: scale, y: scale)
+            context.setFillColor(CGColor(gray: 0, alpha: 1))
+            var position = CGPoint.zero
+            CTFontDrawGlyphs(font, &glyph, &position, 1, context)
+
+            var peak: UInt8 = 0
+            for row in 0..<height {
+                let bytes = pixels.advanced(by: row * context.bytesPerRow)
+                for column in 0..<width { peak = max(peak, bytes[4 * column + 3]) }
+            }
+            guard peak > 0 else { return nil }
+            // Keep covered interiors of partially transparent artwork while excluding soft edge fringes.
+            let threshold = max(1, peak / 4)
+            let outline = CGMutablePath()
+            var open: [Range<Int>: Int] = [:]
+            for row in 0...height {
+                if row.isMultiple(of: 32) { try Task.checkCancellation() }
+                var continued: [Range<Int>: Int] = [:]
+                if row < height {
+                    let bytes = pixels.advanced(by: row * context.bytesPerRow)
+                    var column = 0
+                    while column < width {
+                        if bytes[4 * column + 3] < threshold {
+                            column += 1
+                            continue
+                        }
+                        let start = column
+                        repeat { column += 1 } while column < width && bytes[4 * column + 3] >= threshold
+                        let span = start..<column
+                        continued[span] = open.removeValue(forKey: span) ?? row
+                    }
+                }
+                // Merge identical horizontal runs across rows before converting to a path.
+                for (span, start) in open {
+                    outline.addRect(CGRect(x: span.lowerBound, y: start, width: span.count, height: row - start))
+                }
+                open = continued
+            }
+            guard !outline.isEmpty else { return nil }
+            let unit = 1 / scale
+            var map = CGAffineTransform(a: unit, b: 0, c: 0, d: -unit, tx: left * unit, ty: top * unit)
+            return outline.copy(using: &map)
+        }
+    }
+
     struct PositionedText {
         struct RunSlice {
             let run: CTRun
@@ -156,15 +247,16 @@ struct ReaderEPUBFixedPage {
             return (cell, transform)
         }
 
-        func appendOutline(to outline: CGMutablePath) throws {
+        func appendOutline(to outline: CGMutablePath, bitmapClips: BitmapGlyphClips) throws {
             if warp != nil {
                 for glyph in warpedGlyphs { outline.addPath(glyph.path) }
                 return
             }
-            try glyphOutlines { path, _ in outline.addPath(path) }
+            try glyphOutlines(bitmapClips: bitmapClips) { path, _ in outline.addPath(path) }
         }
 
         func glyphOutlines(where include: (NSDictionary) -> Bool = { _ in true },
+                           bitmapClips: BitmapGlyphClips? = nil,
                            _ append: (CGPath, NSDictionary) throws -> Void) throws {
             let slices = cluster?.runs ?? (CTLineGetGlyphRuns(line) as! [CTRun]).map {
                 RunSlice(run: $0, glyphs: 0..<CTRunGetGlyphCount($0))
@@ -184,12 +276,14 @@ struct ReaderEPUBFixedPage {
                 let matrix = CTRunGetTextMatrix(run)
                 for index in glyphs.indices {
                     if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                    if let glyph = CTFontCreatePathForGlyph(font, glyphs[index], nil) {
-                        let origin = positions[index]
-                        var map = matrix.concatenating(.init(translationX: origin.x, y: origin.y))
-                            .concatenating(pageTransform)
-                        if let path = glyph.copy(using: &map) { try append(path, attributes) }
-                    }
+                    let vector = CTFontCreatePathForGlyph(font, glyphs[index], nil)
+                    let outline = if let vector, !vector.isEmpty { vector }
+                        else { try bitmapClips?.outline(for: glyphs[index], in: font) }
+                    guard let outline else { continue }
+                    let origin = positions[index]
+                    var map = matrix.concatenating(.init(translationX: origin.x, y: origin.y))
+                        .concatenating(pageTransform)
+                    if let path = outline.copy(using: &map) { try append(path, attributes) }
                 }
             }
         }
@@ -2020,6 +2114,7 @@ struct ReaderEPUBFixedPage {
         let svgTextInstance: ReaderEPUBTypography.SVGTextInstance
         let layoutRange: (Range<Int>) -> Range<Int>
         let svgResources: ReaderEPUBSVGResources?
+        private let bitmapClips = BitmapGlyphClips()
 
         init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [ReaderEPUBChapter.Element]],
              text: NSAttributedString, definitionText: NSAttributedString,
@@ -2051,7 +2146,7 @@ struct ReaderEPUBFixedPage {
                                          instanceVariables: host.map { css.computedVariables(for: $0) } ?? [:])
             for layer in layers {
                 guard case .positionedText(let text) = layer.content else { continue }
-                try text.appendOutline(to: outline)
+                try text.appendOutline(to: outline, bitmapClips: bitmapClips)
                 let (path, transform) = text.cellOutline
                 cells.addPath(path, transform: transform)
             }
@@ -2125,7 +2220,8 @@ struct ReaderEPUBFixedPage {
                 let (positioned, chunks) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
                                                                    source: source, text: text, layoutRange: layoutRange,
                                                                    transform: transform, clip: clip, link: link,
-                                                                   viewBox: viewBox ?? CGRect(origin: .zero, size: viewport))
+                                                                   viewBox: viewBox ?? CGRect(origin: .zero, size: viewport),
+                                                                   bitmapClips: asClip ? bitmapClips : nil)
                 var layers = positioned
                 var opacityRanges: [(Range<Int>, CGFloat)] = []
                 if !opacitySpans.isEmpty {
@@ -2345,7 +2441,8 @@ struct ReaderEPUBFixedPage {
                                            nodes: [(ReaderEPUBChapter.Element, Range<Int>, [String: String])],
                                            typesetter: CTTypesetter, source: NSString, text: NSAttributedString,
                                            layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
-                                           link: ReaderEPUBChapter.Link?, viewBox: CGRect) throws -> ([Layer], [Range<Int>]) {
+                                           link: ReaderEPUBChapter.Link?, viewBox: CGRect,
+                                           bitmapClips: BitmapGlyphClips?) throws -> ([Layer], [Range<Int>]) {
             let viewport = viewBox.size
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], []) }
@@ -2479,7 +2576,7 @@ struct ReaderEPUBFixedPage {
                                                 pageTransform: transform, advanceBounds: extent.minX...extent.maxX)
                             var positioned = PositionedText(line: line, baseline: .zero, transform: .identity, cluster: cluster)
                             var glyphs: [(CGPath, CGColor)] = []
-                            try positioned.glyphOutlines { outline, attributes in
+                            try positioned.glyphOutlines(bitmapClips: bitmapClips) { outline, attributes in
                                 let value = attributes[kCTForegroundColorAttributeName] as AnyObject?
                                 let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
                                 glyphs.append((warp.outline(outline), color ?? CGColor(gray: 0, alpha: 1)))

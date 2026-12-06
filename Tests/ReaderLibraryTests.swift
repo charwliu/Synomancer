@@ -6592,6 +6592,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSCalculatedClips(in: root)
         try await checkNativeEPUBCSSViewportClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
+        try await checkNativeEPUBSVGBitmapClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBOpacityExpressions(in: root)
         try await checkNativeEPUBSVGCSSTransforms(in: root)
@@ -13594,6 +13595,96 @@ struct ReaderLibraryTests {
             precondition(layout.sourceCharacter(at: point(71, 95), onPage: 0) == nil)
         }
         print("Native SVG glyph clips matched visible outlines, nested intersections, text instances, object units and link holes")
+    }
+
+    private static func checkNativeEPUBSVGBitmapClips(in root: URL) async throws {
+        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, 105, nil)
+        let emoji = NSAttributedString(string: "🍩", attributes: [.init(kCTFontAttributeName as String): font])
+        let line = CTLineCreateWithAttributedString(emoji)
+        let run = (CTLineGetGlyphRuns(line) as! [CTRun]).first!
+        var glyph: CGGlyph = 0
+        CTRunGetGlyphs(run, CFRange(location: 0, length: 1), &glyph)
+        let selectedFont = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as! CTFont
+        precondition(CTFontCreatePathForGlyph(selectedFont, glyph, nil) == nil, "The probe must use a bitmap-only glyph")
+
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="430">
+          <style>.bitmap { font-family: Apple Color Emoji; font-size: 105px; }</style>
+          <defs>
+            <clipPath id="direct"><text class="bitmap" x="35" y="125" fill="none" opacity="0">🍩</text></clipPath>
+            <path id="rail" d="M42 248 H192"/>
+            <text id="stamp" class="bitmap"><textPath href="#rail" method="stretch">🍩</textPath></text>
+            <clipPath id="reuse"><use href="#stamp" transform="rotate(6 96 210)"/></clipPath>
+            <clipPath id="normalized" clipPathUnits="objectBoundingBox">
+              <text x=".05" y=".85" font-family="Apple Color Emoji" font-size=".82">🍩</text>
+            </clipPath>
+          </defs>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="415" width="9" height="9" fill="#ff00ff"/>
+          <a href="chapter-2.xhtml#destination"><rect id="first" width="205" height="146" fill="red" clip-path="url(#direct)"/></a>
+          <text class="bitmap" x="315" y="125">🍩</text>
+          <a href="chapter-2.xhtml#destination"><rect id="second" y="147" width="205" height="122" fill="red" clip-path="url(#reuse)"/></a>
+          <text class="bitmap" transform="translate(280) rotate(6 96 210)"><textPath href="#rail">🍩</textPath></text>
+          <a href="chapter-2.xhtml#destination"><rect id="third" x="36" y="278" width="140" height="110" fill="red" clip-path="url(#normalized)"/></a>
+          <text x=".05" y=".85" font-family="Apple Color Emoji" font-size=".82" transform="translate(316 278) scale(140 110)">🍩</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=430"/></head>
+          <body style="margin:0">
+            <div id="destination" style="position:absolute;left:60px;top:45px;width:80px;height:42px;background-color:#00ff00"/>
+            <p style="position:absolute;left:42px;top:150px">Bitmap clip destination</p>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG bitmap clips", chapterMarkup: svg, additionalChapters: [xhtml],
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 500, height: 380), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: Int, _ y: Int) -> CGPoint {
+                CGPoint(x: page.minX + CGFloat(x) * page.width / 600, y: page.minY + CGFloat(y) * page.height / 430)
+            }
+            func pixel(_ x: Int, _ y: Int) -> [Int] {
+                let p = point(x, y)
+                let i = Int(p.y) * bitmap.bytesPerRow + 4 * Int(p.x)
+                return (0..<3).map { Int(bytes[i + $0]) }
+            }
+            precondition(pixel(87, 79) == [255, 255, 255] && layout.graphicalLink(at: point(87, 79), onPage: 0) == nil,
+                         "The clear center of the bitmap glyph must remain outside the clip")
+            precondition(pixel(87, 112)[1] < 16 && layout.graphicalLink(at: point(87, 112), onPage: 0) == link,
+                         "The painted ring must retain its link")
+            precondition(layout.sourceCharacter(at: point(87, 112), onPage: 0) == nil)
+            for (name, rows) in [("first", 29..<142), ("second", 150..<266), ("third", 282..<385)] {
+                var visible = 0
+                var mismatches = 0
+                for y in stride(from: rows.lowerBound, to: rows.upperBound, by: 3) {
+                    for x in stride(from: 25, to: 170, by: 3) {
+                        let nearby = [(0, 0), (-3, 0), (3, 0), (0, -3), (0, 3)].map { dx, dy in
+                            (255 - (pixel(x + 280 + dx, y + dy).min() ?? 255))
+                        }
+                        let filled = nearby.allSatisfy { $0 >= 55 }
+                        guard filled || nearby.allSatisfy({ $0 < 6 }) else { continue }
+                        if filled { visible += 1 }
+                        if filled ? pixel(x, y)[1] > 26 : pixel(x, y)[1] < 230 { mismatches += 1 }
+                        if layout.graphicalLink(at: point(x, y), onPage: 0) != (filled ? link : nil) { mismatches += 1 }
+                    }
+                }
+                precondition(visible >= 240 && mismatches < 30,
+                             "Bitmap clip \(name) at \(zoom): \(visible) interior samples, \(mismatches) mismatches")
+                precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: name)!) != nil)
+            }
+        }
+        print("Native SVG bitmap glyph clips matched drawn ink, transparent holes, stretched instances, object units and link geometry")
     }
 
     private static func checkNativeEPUBSVGOpacity(in root: URL) async throws {
