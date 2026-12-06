@@ -80,12 +80,12 @@ struct ReaderEPUBCSS {
             self.direct = direct
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
             guard let last = terms.last, last.matches(element) else { return false }
             if direct.isEmpty { return true }
             var path = element.path
             var ancestors = [element]
-            while !path.isEmpty {
+            while !path.isEmpty, path != instanceRoot {
                 path.removeLast()
                 guard let ancestor = chapter.element(at: path) else { break }
                 ancestors.append(ancestor)
@@ -245,8 +245,8 @@ struct ReaderEPUBCSS {
         }
     }
 
-    func declarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
-        resolved(for: element).mapValues(\.value)
+    func declarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
+        resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
     func background(for element: ReaderEPUBChapter.Element) -> ReaderEPUBReference? {
@@ -257,11 +257,13 @@ struct ReaderEPUBCSS {
         return Self.reference(address.url, from: declaration.path, publication: publication)
     }
 
-    private func resolved(for element: ReaderEPUBChapter.Element) -> [String: Declaration] {
+    private func resolved(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: Declaration] {
         let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
         var keys = Set(classKeys + ["*", element.name])
         if let id = element.id { keys.insert("#\(id)") }
-        let matching = keys.flatMap { indexed[$0] ?? [] }.filter { $0.selector.matches(element, in: chapter) }.sorted {
+        let matching = keys.flatMap { indexed[$0] ?? [] }.filter {
+            $0.selector.matches(element, in: chapter, instanceRoot: instanceRoot)
+        }.sorted {
             ($0.specificity, $0.order) < ($1.specificity, $1.order)
         }
         var result: [String: Declaration] = [:]

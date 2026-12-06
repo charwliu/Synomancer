@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
         try await checkNativeEPUBSVGClips(in: root)
+        try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
@@ -11106,7 +11107,7 @@ struct ReaderLibraryTests {
         for (name, definitions, value) in [
             ("external SVG clip", "", "url(other.svg#crop)"),
             ("cyclic SVG clip", "<clipPath id=\"crop\" clip-path=\"url(#crop)\"><rect width=\"30\" height=\"30\"/></clipPath>", "url(#crop)"),
-            ("glyph outline SVG clip", "<clipPath id=\"crop\"><text y=\"30\">Erased</text></clipPath>", "url(#crop)")
+            ("indirect SVG clip", "<g id=\"shape\"><rect width=\"20\" height=\"20\"/></g><clipPath id=\"crop\"><use href=\"#shape\"/></clipPath>", "url(#crop)")
         ] {
             let markup = """
             <svg xmlns="http://www.w3.org/2000/svg" width="150" height="150">
@@ -11118,6 +11119,91 @@ struct ReaderLibraryTests {
             precondition(!canOpenNative, "Unsupported clip entered native reader: \(name)")
         }
         print("Native SVG clip paths preserved painted geometry, image and text hits, selection, visible anchors and compatibility routing")
+    }
+
+    private static func checkNativeEPUBSVGTextClips(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="540" height="510">
+          <style>
+            .big { font: bold 112px Helvetica; font-family: Helvetica; font-size: 112px; font-weight: bold; }
+            .letters { font-family: Helvetica; font-size: 61px; font-weight: bold; }
+            .template text { font-size: 13px; }
+          </style>
+          <defs>
+            <clipPath id="column"><rect width="99" height="165"/></clipPath>
+            <clipPath id="outline" clip-path="url(#column)" clip-rule="evenodd">
+              <text class="big" x="28" y="134" fill="none" stroke="blue" stroke-width="14" opacity="0">O</text>
+              <rect x="65" y="91" width="13" height="8"/>
+              <text x="10" y="24" visibility="hidden">Hidden decoration</text>
+            </clipPath>
+            <path id="slope" d="M 9 108 L 179 80"/>
+            <g class="template"><text id="letters" rotate="7 -8"><textPath href="#slope" startOffset="7">S<tspan font-size="112%">O</tspan></textPath></text></g>
+            <clipPath id="instance" transform="translate(4 1)">
+              <use href="#letters" class="letters" x="12" y="160" transform="translate(6 24)"/>
+            </clipPath>
+            <clipPath id="object" clipPathUnits="objectBoundingBox">
+              <text x=".08" y=".83" font-family="Helvetica" font-size=".86" font-weight="bold">O</text>
+            </clipPath>
+          </defs>
+          <a href="#ink"><rect id="ink" width="205" height="165" fill="red" clip-path="url(#outline)"/></a>
+          <text class="big" x="308" y="134" fill="red">O</text>
+          <a href="#reuse"><rect id="reuse" y="166" width="220" height="160" fill="red" clip-path="url(#instance)"/></a>
+          <text class="letters" rotate="7 -8" transform="translate(302 185)" fill="red"><textPath href="#slope" startOffset="7">S<tspan font-size="112%">O</tspan></textPath></text>
+          <a href="#scaled"><rect id="scaled" x="20" y="345" width="164" height="109" fill="red" clip-path="url(#object)"/></a>
+          <text x=".08" y=".83" transform="translate(300 345) scale(164 109)" font-family="Helvetica" font-size=".86" font-weight="bold" fill="red">O</text>
+          <text x="20" y="489" font-size="25">Outline test</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG text clips", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(chapter.searchPassages() == ["O", "SO", "O", "Outline test"])
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let viewport = zoom == .actualSize ? CGSize(width: 540, height: 510) : CGSize(width: 450, height: 418)
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 540
+            func point(_ x: Int, _ y: Int) -> CGPoint {
+                CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func green(_ x: Int, _ y: Int) -> Int {
+                let sample = point(x, y)
+                return Int(bytes[Int(sample.y) * bitmap.bytesPerRow + 4 * Int(sample.x) + 1])
+            }
+            for (name, rows) in [("ink", 10..<155), ("reuse", 180..<319), ("scaled", 345..<450)] {
+                var ink = 0
+                var mismatches = 0
+                let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: name))
+                for y in stride(from: rows.lowerBound, to: rows.upperBound, by: 2) {
+                    for x in stride(from: 8, to: 208, by: 2) {
+                        if name == "ink", (63...79).contains(x), (89...100).contains(y) { continue }
+                        if name == "ink", (97...100).contains(x) { continue }
+                        let reference = [green(x + 280, y), green(x + 278, y), green(x + 282, y),
+                                         green(x + 280, y - 2), green(x + 280, y + 2)]
+                        let insideColumn = name != "ink" || x < 97
+                        let filled = insideColumn && reference.allSatisfy { $0 < 10 }
+                        guard filled || !insideColumn || reference.allSatisfy({ $0 > 245 }) else { continue }
+                        if filled { ink += 1 }
+                        if (filled ? green(x, y) > 25 : green(x, y) < 230) { mismatches += 1 }
+                        let link = layout.graphicalLink(at: point(x, y), onPage: 0)
+                        if link != (filled ? target : nil) { mismatches += 1 }
+                    }
+                }
+                precondition(ink > 190 && mismatches < 20, "SVG glyph clip \(name) at \(zoom): \(ink) ink points, \(mismatches) mismatches")
+                precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: name)!) != nil)
+            }
+            precondition(green(71, 95) < 20 && green(71, 83) > 235)
+            precondition(layout.graphicalLink(at: point(71, 95), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "ink")))
+            precondition(layout.graphicalLink(at: point(71, 83), onPage: 0) == nil)
+            precondition(layout.sourceCharacter(at: point(71, 95), onPage: 0) == nil)
+        }
+        print("Native SVG glyph clips matched visible outlines, nested intersections, text instances, object units and link holes")
     }
 
     private static func checkNativeEPUBSVGOpacity(in root: URL) async throws {

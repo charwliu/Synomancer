@@ -4,7 +4,9 @@ import Foundation
 /// All returned paths use nonzero winding. Normalize each silhouette before taking
 /// the union so overlapping children never cancel each other or fill one another's holes.
 final class ReaderEPUBSVGClips {
-    private typealias Element = ReaderEPUBChapter.Element
+    typealias Element = ReaderEPUBChapter.Element
+    typealias TextGeometry = (Element, Element?, [String: String], CGSize) throws -> (outline: CGPath, cells: CGPath)
+    private static let inheritedKeys = ["clip-rule", "visibility", "text-anchor", "direction", "dominant-baseline"]
     private let chapter: ReaderEPUBChapter
     private let css: ReaderEPUBCSS
     private let children: [[Int]: [Element]]
@@ -41,23 +43,23 @@ final class ReaderEPUBSVGClips {
                 let style = properties(of: child)
                 guard hasSupportedTransform(style), supports(style["clip-path"], visited: next) else { return false }
                 if child.name == "use" {
-                    guard let reference = shapeReference(child) else { return false }
-                    let referenceStyle = properties(of: reference)
+                    guard let reference = geometryReference(child) else { return false }
+                    let referenceStyle = properties(of: reference, instanceRoot: reference.name == "text" ? reference.path : nil)
                     return hasSupportedTransform(referenceStyle) && supports(referenceStyle["clip-path"], visited: next)
                 }
-                return Self.isShape(child)
+                return Self.isGeometry(child)
             }
         if supported || visited.isEmpty { validated[element.path] = supported }
         return supported
     }
 
-    func path(for value: String?, bounds: CGRect, viewport: CGSize,
-              transform: CGAffineTransform) throws -> CGPath? {
-        try path(for: value, bounds: bounds, viewport: viewport, transform: transform, visited: [])
+    func path(for value: String?, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
+              textGeometry: TextGeometry) throws -> CGPath? {
+        try path(for: value, bounds: bounds, viewport: viewport, transform: transform, visited: [], textGeometry: textGeometry)
     }
 
     private func path(for value: String?, bounds: CGRect, viewport: CGSize,
-                      transform: CGAffineTransform, visited: Set<[Int]>) throws -> CGPath? {
+                      transform: CGAffineTransform, visited: Set<[Int]>, textGeometry: TextGeometry) throws -> CGPath? {
         guard let element = definition(value), visited.count < 64, !visited.contains(element.path) else { return nil }
         try Task.checkCancellation()
         let objectBounds = units(for: element) == "objectBoundingBox"
@@ -74,35 +76,53 @@ final class ReaderEPUBSVGClips {
         var rawBounds: CGRect = .null
         for child in children[element.path, default: []] where !Self.descriptive(child) {
             try Task.checkCancellation()
-            if let shape = try silhouette(of: child, viewport: coordinateSize, inherited: inherited, visited: next) {
+            if let shape = try silhouette(of: child, viewport: coordinateSize, inherited: inherited, visited: next,
+                                          textGeometry: textGeometry) {
                 rawBounds = rawBounds.union(shape.bounds)
                 outline = outline.isEmpty ? shape.path : outline.union(shape.path)
             }
         }
-        try clip(&outline, to: style["clip-path"], bounds: rawBounds, viewport: coordinateSize, visited: next)
+        try clip(&outline, to: style["clip-path"], bounds: rawBounds, viewport: coordinateSize, visited: next,
+                 textGeometry: textGeometry)
         return Self.map(outline, through: map)
     }
 
-    private func silhouette(of element: Element, viewport: CGSize, inherited: [String: String], visited: Set<[Int]>) throws
+    private func silhouette(of element: Element, viewport: CGSize, inherited: [String: String], visited: Set<[Int]>,
+                            textGeometry: TextGeometry) throws
         -> (path: CGPath, bounds: CGRect)? {
         let style = properties(of: element)
-        let reference = element.name == "use" ? shapeReference(element) : nil
+        let reference = element.name == "use" ? geometryReference(element) : nil
         let geometry = reference ?? element
-        let shapeStyle = reference.map { properties(of: $0) } ?? style
+        let shapeStyle = reference.map { properties(of: $0, instanceRoot: $0.name == "text" ? $0.path : nil) } ?? style
         guard style["display"] != "none", shapeStyle["display"] != "none",
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "hidden",
-              Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse",
-              let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: viewport, attributes: shapeStyle) else { return nil }
+              Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse" else { return nil }
+        let outline: CGPath
+        var raw: CGPath
+        if geometry.name == "text" {
+            var values = shapeStyle
+            for key in Self.inheritedKeys {
+                values[key] = Self.cascaded(key, in: [shapeStyle, style, inherited])
+            }
+            let text = try textGeometry(geometry, reference == nil ? nil : element, values, viewport)
+            outline = text.outline
+            raw = text.cells
+        } else {
+            guard let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: viewport, attributes: shapeStyle) else { return nil }
+            outline = shape
+            raw = shape
+        }
         let rule: CGPathFillRule = Self.cascaded("clip-rule", in: [shapeStyle, style, inherited]) == "evenodd" ? .evenOdd : .winding
-        var result = shape.normalized(using: rule)
-        try clip(&result, to: shapeStyle["clip-path"], bounds: shape.boundingBoxOfPath, viewport: viewport, visited: visited)
-        var raw = shape
+        var result = outline.normalized(using: rule)
+        try clip(&result, to: shapeStyle["clip-path"], bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
+                 textGeometry: textGeometry)
         var map = affine(style)
         if reference != nil {
             let referenceTransform = affine(shapeStyle)
             result = Self.map(result, through: referenceTransform)
             raw = Self.map(raw, through: referenceTransform)
-            try clip(&result, to: style["clip-path"], bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited)
+            try clip(&result, to: style["clip-path"], bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
+                     textGeometry: textGeometry)
             let translation = CGAffineTransform(
                 translationX: ReaderEPUBFixedPage.length(style["x"], relative: viewport.width) ?? 0,
                 y: ReaderEPUBFixedPage.length(style["y"], relative: viewport.height) ?? 0)
@@ -112,8 +132,9 @@ final class ReaderEPUBSVGClips {
     }
 
     private func clip(_ outline: inout CGPath, to value: String?, bounds: CGRect, viewport: CGSize,
-                      visited: Set<[Int]>) throws {
-        if let clip = try path(for: value, bounds: bounds, viewport: viewport, transform: .identity, visited: visited) {
+                      visited: Set<[Int]>, textGeometry: TextGeometry) throws {
+        if let clip = try path(for: value, bounds: bounds, viewport: viewport, transform: .identity, visited: visited,
+                               textGeometry: textGeometry) {
             outline = outline.intersection(clip)
         }
     }
@@ -130,15 +151,15 @@ final class ReaderEPUBSVGClips {
         return element
     }
 
-    private func shapeReference(_ element: Element) -> Element? {
+    private func geometryReference(_ element: Element) -> Element? {
         guard let href = element.attributes["href"], href.hasPrefix("#"),
               let reference = href.dropFirst().removingPercentEncoding.flatMap(chapter.element(withFragment:)),
-              Self.isShape(reference) else { return nil }
+              Self.isGeometry(reference) else { return nil }
         return reference
     }
 
-    private func properties(of element: Element) -> [String: String] {
-        element.attributes.merging(css.declarations(for: element)) { _, value in value }
+    private func properties(of element: Element, instanceRoot: [Int]? = nil) -> [String: String] {
+        element.attributes.merging(css.declarations(for: element, instanceRoot: instanceRoot)) { _, value in value }
     }
 
     private func inheritedProperties(at path: [Int]) -> [String: String] {
@@ -146,7 +167,7 @@ final class ReaderEPUBSVGClips {
         var inherited: [String: String] = [:]
         while let element = chapter.element(at: path) {
             let style = properties(of: element)
-            for key in ["clip-rule", "visibility"] where inherited[key] == nil && style[key] != "inherit" {
+            for key in Self.inheritedKeys where inherited[key] == nil && style[key] != "inherit" {
                 inherited[key] = style[key]
             }
             if path.isEmpty { break }
@@ -172,8 +193,9 @@ final class ReaderEPUBSVGClips {
         values.lazy.compactMap { $0[property] }.first { $0 != "inherit" }
     }
 
-    private static func isShape(_ element: Element) -> Bool {
-        element.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBFixedPage.svgShapeNames.contains(element.name)
+    private static func isGeometry(_ element: Element) -> Bool {
+        element.namespace == ReaderEPUBMarkup.svgNamespace
+            && (element.name == "text" || ReaderEPUBFixedPage.svgShapeNames.contains(element.name))
     }
 
     private static func descriptive(_ element: Element) -> Bool {

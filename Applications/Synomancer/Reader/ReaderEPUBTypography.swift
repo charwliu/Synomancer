@@ -92,6 +92,7 @@ struct ReaderEPUBTypography {
 
     let attributed: NSAttributedString
     let svgDefinitionText: NSAttributedString
+    let svgTextInstance: (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
@@ -116,28 +117,10 @@ struct ReaderEPUBTypography {
             try Task.checkCancellation()
             let parent = Array(element.path.dropLast())
             let inherited = styles[parent] ?? initialStyle
-            var style = Self.defaultStyle(for: element, inherited: inherited)
-            var declarations = stylesheet.declarations(for: element)
-            let svg = chapter.fixedMarkup && element.namespace == ReaderEPUBMarkup.svgNamespace
-            if svg {
-                let properties = element.attributes.filter {
-                    ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
-                     "text-decoration", "fill", "color"].contains($0.key)
-                }
-                declarations = properties.merging(declarations) { _, cssValue in cssValue }
-                for key in ["font-size", "letter-spacing"] {
-                    if let raw = declarations[key], Double(raw) != nil { declarations[key] = raw + "px" }
-                }
-                style.svgFill = declarations["fill"] ?? inherited.svgFill ?? "black"
-                style.underline = inherited.underline
-            }
-            Self.apply(declarations, to: &style, inherited: inherited, baseSize: baseSize)
-            if svg, let authoredSize = declarations["font-size"],
-               let size = Self.length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
-                style.size = size
-            }
+            let declarations = stylesheet.declarations(for: element)
+            let style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
+                                           fixed: chapter.fixedMarkup, baseSize: baseSize)
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
-            if chapter.fixedMarkup, let color = declarations["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
             styles[element.path] = style
             if style.combination != nil {
                 combinationScopes[element.path] = style.combination == inherited.combination
@@ -221,6 +204,40 @@ struct ReaderEPUBTypography {
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
+        // A text instance inherits from <use>. Its stylesheet selectors are scoped to the referenced subtree.
+        var instanceChildren: [[Int]: [ReaderEPUBChapter.Element]]?
+        svgTextInstance = { host, root in
+            let range = root.svgDefinitionRange ?? root.range
+            guard chapter.fixedMarkup, !range.isEmpty else { return nil }
+            let definition = root.svgDefinitionRange != nil
+            let original = definition ? chapter.svgDefinitionText.string as NSString : source
+            let result = NSMutableAttributedString(string: original.substring(with: NSRange(range)))
+            if instanceChildren == nil {
+                instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
+            }
+            func format(_ element: ReaderEPUBChapter.Element, inherited: Style, paragraph: Style?) throws {
+                try Task.checkCancellation()
+                let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
+                guard !span.isEmpty else { return }
+                let values = stylesheet.declarations(for: element, instanceRoot: root.path)
+                var style = Self.resolvedStyle(for: element, declarations: values, inherited: inherited,
+                                               fixed: true, baseSize: baseSize)
+                style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
+                var attributes = Self.attributes(for: style, mode: .horizontal, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+                if let paragraph {
+                    attributes[.init(kCTParagraphStyleAttributeName as String)] = Self.paragraph(paragraph, appearance: appearance)
+                    if style.direction != paragraph.direction, style.direction != .natural {
+                        attributes[.init(kCTWritingDirectionAttributeName as String)] = [style.direction.rawValue]
+                    }
+                }
+                result.setAttributes(attributes, range: NSRange(location: span.lowerBound - range.lowerBound, length: span.count))
+                for child in instanceChildren?[element.path] ?? [] {
+                    try format(child, inherited: style, paragraph: paragraph ?? style)
+                }
+            }
+            try format(root, inherited: styles[host.path] ?? initialStyle, paragraph: nil)
+            return result
+        }
     }
 
     func imageAlternative(_ value: String, at offset: Int, mode: ReaderEPUBWritingMode? = nil) -> NSMutableAttributedString {
@@ -420,6 +437,32 @@ struct ReaderEPUBTypography {
         // Ignore tiny optical overshoots on round letters and keep the optical lift subtle.
         guard descent.isFinite, descent > em * 0.04 else { return 0 }
         return min(descent * 0.75, em * 0.15)
+    }
+
+    private static func resolvedStyle(for element: ReaderEPUBChapter.Element, declarations: [String: String],
+                                      inherited: Style, fixed: Bool, baseSize: CGFloat) -> Style {
+        let svg = fixed && element.namespace == ReaderEPUBMarkup.svgNamespace
+        var style = defaultStyle(for: element, inherited: inherited)
+        var values = declarations
+        if svg {
+            let properties = element.attributes.filter {
+                ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
+                 "text-decoration", "fill", "color"].contains($0.key)
+            }
+            values = properties.merging(values) { _, new in new }
+            for key in ["font-size", "letter-spacing"] {
+                if let value = values[key], Double(value) != nil { values[key] = value + "px" }
+            }
+            style.svgFill = values["fill"] ?? inherited.svgFill ?? "black"
+            style.underline = inherited.underline
+        }
+        apply(values, to: &style, inherited: inherited, baseSize: baseSize)
+        if svg, let authoredSize = values["font-size"],
+           let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
+            style.size = size
+        }
+        if fixed, let color = values["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
+        return style
     }
 
     private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {
