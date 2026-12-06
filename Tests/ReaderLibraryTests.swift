@@ -599,6 +599,9 @@ struct ReaderLibraryTests {
             let selected = ReaderPDFOCRWordSelection.word(at: point, in: chinese, rotation: 0)
             precondition(selected?.text == "书库" && selected?.startOffset == sourceTerm.location)
             precondition(selected?.regions == [glyphs.reduce(CGRect.null) { $0.union($1.bounds) }])
+            let pressedWord = ReaderPDFOCRSelection(word: selected!, page: 0)
+            precondition(pressedWord.start.offset == sourceTerm.location && pressedWord.end.offset == NSMaxRange(sourceTerm))
+            precondition(pressedWord.wordHit == .init(page: 0, line: scanLine.id, offset: glyph.range.lowerBound))
         }
         let scanHits = try await ReaderPDFOCRSearchResult.find("书库", on: [
             .init(id: pageID, rotation: 0, bounds: scanPage.page(at: 0)!.bounds(for: .cropBox), lines: chinese),
@@ -714,6 +717,13 @@ struct ReaderLibraryTests {
         precondition(forward?.text == "春风吹过河岸。\n船已到港", forward?.text ?? "Missing OCR range")
         precondition(forward?.text.utf8.elementsEqual(backward?.text.utf8 ?? "".utf8) == true)
         precondition(forward?.start == from && backward?.start == from && backward?.end == to)
+        precondition(forward?.wordHit == nil && backward?.wordHit == nil)
+        var sharedWordBox = line("Harbor", page: 0, x: 50, y: 500, width: 72)
+        let wordBounds = sharedWordBox.bounds
+        sharedWordBox.glyphs = sharedWordBox.glyphs?.map { .init(range: $0.range, bounds: wordBounds) }
+        let sharedWord = ReaderPDFOCRWordSelection.word(at: CGPoint(x: 99, y: 505), in: [sharedWordBox], rotation: 0)!
+        let sharedSelection = ReaderPDFOCRSelection(word: sharedWord, page: 0)
+        precondition(sharedSelection.text == "Harbor" && sharedSelection.wordHit == nil && sharedSelection.start.offset == 0)
         let fragments = backward?.fragments ?? []
         precondition(fragments.map(\.page) == [0, 1, 2] && fragments.map { $0.regions.count } == [1, 2, 1])
         precondition(fragments[0].regions.first?.minX == first.glyphs?[2].bounds.minX)
@@ -1751,6 +1761,14 @@ struct ReaderLibraryTests {
         let fromRecognizedWord = try passage(ReaderPDFSpeech(document: document, recognition: recognition, selection: nil,
                                                                origin: .recognized(page: 0, line: recognized.id, offset: 1)))
         precondition(fromRecognizedWord == "二。下一页。", fromRecognizedWord)
+        var duplicate = recognition[0]!.first!
+        duplicate.glyphs = (0..<3).map { offset in
+            let character = NSRange(location: source.range(of: "左二。").location + offset, length: 1)
+            return .init(range: offset..<(offset + 1), bounds: page.selection(for: character)!.bounds(for: page))
+        }
+        let fromDuplicate = try passage(ReaderPDFSpeech(document: document, recognition: [0: [duplicate, recognized]],
+                                                         selection: nil, origin: .recognized(page: 0, line: duplicate.id, offset: 1)))
+        precondition(fromDuplicate == "二。右一。右二。下一页。", fromDuplicate)
 
         func visibleGrapheme(_ value: String, on page: PDFPage) -> CGRect {
             let range = (page.string! as NSString).range(of: value)
@@ -1788,6 +1806,14 @@ struct ReaderLibraryTests {
         let rotated = try passage(ReaderPDFSpeech(document: scannedDocument, recognition: [0: [scanned]], selection: nil,
                                                   origin: .viewport([.init(index: 0, region: rightClip)])))
         precondition(rotated == "二。下一页。", rotated)
+        let hit = CGPoint(x: 349, y: 598)
+        let fromScannedHit = try passage(ReaderPDFSpeech(document: scannedDocument, recognition: [0: [scanned]], selection: nil,
+                                                        origin: .point(page: 0, point: hit)))
+        precondition(fromScannedHit == "二。下一页。", fromScannedHit)
+        scanned.glyphs?.remove(at: 1)
+        let unmapped = try passage(ReaderPDFSpeech(document: scannedDocument, recognition: [0: [scanned]], selection: nil,
+                                                   origin: .point(page: 0, point: hit)))
+        precondition(unmapped.isEmpty)
         print("PDF speech preserved column order, clipped the selection, and spoke recognized text without native duplicates")
         print("PDF viewport narration skipped visible margins and began at the first exposed native or OCR grapheme")
     }

@@ -243,6 +243,11 @@ final class ReaderPDFNavigationView: PDFView {
     }
     private var readerWord: ReaderPDFWordSelection?
     private var holdsReaderWord = false
+    #if os(iOS)
+    private var nativeMenuReadingOrigin = ReaderPDFSpeech.Origin.fromSelection
+    private static let nativeReadingMenu = "NativePDFReading"
+    private static let ocrWordPressMenu = "OCRWordPress"
+    #endif
     private(set) var fitMode: ReaderPDFFitMode?
     private var fitNeedsUpdate = false
     private(set) var isFitting = false
@@ -356,6 +361,13 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     func selectReaderWord(at point: CGPoint, holding: Bool = false) -> Bool {
+        #if os(iOS)
+        if holding, let selected = selectedOCRText, let document, let page = page(for: point, nearest: false),
+           selected.contains(convert(point, to: page), on: document.index(for: page)) {
+            presentOCREditMenu(at: point)
+            return true
+        }
+        #endif
         clearOCRSelection()
         guard selectsReaderWords, !isInMarkupMode, let page = page(for: point, nearest: false) else { return false }
         let location = convert(point, to: page)
@@ -400,7 +412,7 @@ final class ReaderPDFNavigationView: PDFView {
             guard let document = self.document else { return }
             ocrSelection = (document, .init(word: word, page: document.index(for: page)))
             ocrSelectionChanged()
-            presentOCREditMenu(at: convert(location, from: page))
+            presentOCREditMenu(at: convert(location, from: page), wordPress: holding)
         }
         if !accepted {
             recognizedWordRequest = nil
@@ -548,10 +560,11 @@ final class ReaderPDFNavigationView: PDFView {
         NotificationCenter.default.post(name: .PDFViewSelectionChanged, object: self)
     }
 
-    private func presentOCREditMenu(at point: CGPoint) {
+    private func presentOCREditMenu(at point: CGPoint, wordPress: Bool = false) {
         #if os(iOS)
         if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
-        recognizedWordMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: point))
+        let identifier = wordPress ? Self.ocrWordPressMenu as NSString : nil
+        recognizedWordMenu.presentEditMenu(with: UIEditMenuConfiguration(identifier: identifier, sourcePoint: point))
         #endif
     }
 
@@ -749,8 +762,7 @@ final class ReaderPDFNavigationView: PDFView {
         let page = page(for: point, nearest: false)
         let pagePoint = page.map { convert(point, to: $0) }
         if let active = selectedOCRText, let page, let pagePoint, let document,
-           let fragment = active.fragments.first(where: { $0.page == document.index(for: page) }),
-           fragment.regions.contains(where: { $0.contains(pagePoint) }) {
+           active.contains(pagePoint, on: document.index(for: page)) {
             let menu = NSMenu()
             menu.autoenablesItems = false
             func add(_ title: String, action: Selector) {
@@ -828,6 +840,21 @@ final class ReaderPDFNavigationView: PDFView {
         showDefinition(for: NSAttributedString(string: word), at: CGPoint(x: bounds.minX, y: bounds.midY))
     }
     #elseif os(iOS)
+    func containsNativeSelection(at point: CGPoint) -> Bool {
+        guard let page = page(for: point, nearest: false) else { return false }
+        let location = convert(point, to: page)
+        return currentSelection?.selectionsByLine().contains { $0.bounds(for: page).contains(location) } == true
+    }
+
+    func presentNativeReadingMenu(at point: CGPoint, existingSelection: Bool) {
+        guard selectsReaderWords, readAloud != nil, selectedOCRText == nil, let document,
+              let page = page(for: point, nearest: false), containsNativeSelection(at: point) else { return }
+        nativeMenuReadingOrigin = existingSelection ? .fromSelection
+            : .point(page: document.index(for: page), point: convert(point, to: page))
+        if recognizedWordMenu.view == nil { addInteraction(recognizedWordMenu) }
+        recognizedWordMenu.presentEditMenu(with: .init(identifier: Self.nativeReadingMenu as NSString, sourcePoint: point))
+    }
+
     func updateSelectionMenu(_ builder: any UIMenuBuilder) {
         guard builder.system == .context, let document, !document.isLocked, document.allowsCopying,
               currentSelection?.string?.isEmpty == false else { return }
@@ -1442,7 +1469,27 @@ final class ReaderPDFNavigationView: PDFView {
 extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate {
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
                              suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard selectedOCRText != nil else { return nil }
+        if (configuration.identifier as? String) == Self.nativeReadingMenu {
+            guard currentSelection?.string?.isEmpty == false else { return nil }
+            let origin = nativeMenuReadingOrigin
+            let fromHere = String(localized: "Read from Here")
+            let selected = String(localized: "Read Selection")
+            func withoutReadingActions(_ action: UIMenuElement) -> UIMenuElement? {
+                guard action.title != fromHere, action.title != selected else { return nil }
+                guard let menu = action as? UIMenu else { return action }
+                let children = menu.children.compactMap(withoutReadingActions)
+                return children.isEmpty ? nil : menu.replacingChildren(children)
+            }
+            var actions = suggestedActions.compactMap(withoutReadingActions)
+            actions.append(UIAction(title: fromHere, image: UIImage(systemName: "play")) {
+                [weak self] _ in self?.readAloud?(origin)
+            })
+            actions.append(UIAction(title: selected, image: UIImage(systemName: "text.cursor")) {
+                [weak self] _ in self?.readAloud?(.selection)
+            })
+            return UIMenu(children: actions)
+        }
+        guard let selection = selectedOCRText else { return nil }
         var actions: [UIMenuElement] = [
             UIAction(title: String(localized: "Copy"), image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in self?.copy(nil) },
             UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "character.book.closed")) {
@@ -1465,17 +1512,23 @@ extension ReaderPDFNavigationView: @preconcurrency UIEditMenuInteractionDelegate
             })
         }
         if readAloud != nil {
+            let fromWordHit = (configuration.identifier as? String) == Self.ocrWordPressMenu
+            let start = (fromWordHit ? selection.wordHit : nil) ?? selection.start
             actions.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "text.cursor")) {
                 [weak self] _ in self?.readAloud?(.selection)
             })
             actions.append(UIAction(title: String(localized: "Read from Here"), image: UIImage(systemName: "play")) {
-                [weak self] _ in self?.readAloud?(.fromSelection)
+                [weak self] _ in self?.readAloud?(.recognized(page: start.page, line: start.line, offset: start.offset))
             })
         }
         return UIMenu(children: actions)
     }
 
     func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+        if (configuration.identifier as? String) == Self.nativeReadingMenu, let selection = currentSelection,
+           let page = page(for: configuration.sourcePoint, nearest: false) {
+            return convert(selection.bounds(for: page), from: page).intersection(bounds)
+        }
         return visibleOCRSelectionBounds ?? .null
     }
 }

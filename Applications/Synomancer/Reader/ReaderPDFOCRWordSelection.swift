@@ -7,6 +7,8 @@ struct ReaderPDFOCRWordSelection: Sendable {
     let startOffset: Int
     let endLineID: UUID
     let endOffset: Int
+    let hitLineID: UUID
+    let hitOffset: Int?
 
     private struct Row {
         let line: ReaderPDFRecognizedLine
@@ -49,9 +51,13 @@ struct ReaderPDFOCRWordSelection: Sendable {
         guard !result.isEmpty, !regions.isEmpty,
               let first = rows.first(where: { $0.logical.contains(word.lowerBound) }),
               let last = rows.first(where: { $0.logical.contains(word.upperBound - 1) }) else { return nil }
+        let hitText = hit.line.text as NSString
+        let sharesBox = hit.line.glyphs?.contains { $0.bounds == hit.glyph.bounds && $0.range != hit.glyph.range } == true
+        let hitOffset = sharesBox ? nil : hitText.rangeOfComposedCharacterSequence(at: hit.glyph.range.lowerBound).location
         return Self(text: result, regions: regions,
                     startLineID: first.line.id, startOffset: word.lowerBound - first.logical.lowerBound,
-                    endLineID: last.line.id, endOffset: word.upperBound - last.logical.lowerBound)
+                    endLineID: last.line.id, endOffset: word.upperBound - last.logical.lowerBound,
+                    hitLineID: hit.line.id, hitOffset: hitOffset)
     }
 
     static func bounds(of selection: Range<Int>, in line: ReaderPDFRecognizedLine) -> CGRect? {
@@ -162,12 +168,18 @@ struct ReaderPDFOCRSelection: Sendable {
 
     let start: Endpoint
     let end: Endpoint
+    let wordHit: Endpoint?
     let text: String
     let fragments: [Fragment]
+
+    func contains(_ point: CGPoint, on page: Int) -> Bool {
+        fragments.contains { $0.page == page && $0.regions.contains { $0.contains(point) } }
+    }
 
     init(word: ReaderPDFOCRWordSelection, page: Int) {
         start = Endpoint(page: page, line: word.startLineID, offset: word.startOffset)
         end = Endpoint(page: page, line: word.endLineID, offset: word.endOffset)
+        wordHit = word.hitOffset.map { Endpoint(page: page, line: word.hitLineID, offset: $0) }
         text = word.text
         fragments = [Fragment(page: page, regions: word.regions)]
     }
@@ -186,6 +198,7 @@ struct ReaderPDFOCRSelection: Sendable {
         let forward = (a, anchor.offset) < (b, head.offset)
         start = forward ? anchor : head
         end = forward ? head : anchor
+        wordHit = nil
         let first = min(a, b)
         let last = max(a, b)
         let margins = ReaderPDFTranslation.repeatedMargins(on: Array(indices), page: { index in

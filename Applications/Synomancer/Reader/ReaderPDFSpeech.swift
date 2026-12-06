@@ -137,8 +137,9 @@ final class ReaderPDFSpeech {
         let full = page.selection(for: page.bounds(for: .cropBox))
         let native = ReaderPDFTranslation.readingLines(on: page, pageIndex: index, selection: full)
         let ocr: [Line] = ReaderPDFRecognition.merge([], adding: recognition).compactMap { line in
-            guard !ReaderPDFRecognition.hasNativeText(line.text, in: line.bounds, on: page),
-                  let bounds = ReaderPDFTranslation.displayed(line.bounds, rotation: page.rotation) else { return nil }
+            guard let bounds = ReaderPDFTranslation.displayed(line.bounds, rotation: page.rotation) else { return nil }
+            if native.contains(where: { $0.bounds?.intersects(bounds) == true }),
+               ReaderPDFRecognition.hasNativeText(line.text, in: line.bounds, on: page) { return nil }
             return Line(text: line.text, page: index, bounds: bounds, recognition: line)
         }
         let all = (native + ocr).sorted {
@@ -156,9 +157,17 @@ final class ReaderPDFSpeech {
                 offset = location
             case .point(let position):
                 let point = displayPoint(position, on: page)
-                first = ordered.firstIndex { $0.bounds?.contains(point) == true }
-                if let first, let range = ordered[first].sourceRange {
-                    offset = character(at: position, on: page, source: source, in: range)
+                for (lineIndex, line) in ordered.enumerated() where line.bounds?.contains(point) == true {
+                    if let recognized = line.recognition, let glyphs = recognized.glyphs, !glyphs.isEmpty {
+                        guard let hit = firstOCRCharacter(in: recognized, glyphs: glyphs,
+                                                          where: { $0.contains(position) }) else { continue }
+                        recognizedOffset = hit
+                    } else if let range = line.sourceRange {
+                        guard let hit = character(at: position, on: page, source: source, in: range) else { continue }
+                        offset = hit
+                    }
+                    first = lineIndex
+                    break
                 }
                 // A context command on an image or blank margin has no text start.
                 if first == nil { return "" }
@@ -183,10 +192,39 @@ final class ReaderPDFSpeech {
                 }
                 if first == nil { return "" }
             case .recognized(let line, let start):
-                guard let match = ordered.firstIndex(where: { $0.recognition?.id == line }),
-                      (0..<ordered[match].text.utf16.count).contains(start) else { return "" }
-                first = match
-                recognizedOffset = start
+                if let match = ordered.firstIndex(where: { $0.recognition?.id == line }),
+                   (0..<ordered[match].text.utf16.count).contains(start) {
+                    first = match
+                    recognizedOffset = start
+                } else if let duplicate = recognition.first(where: { $0.id == line }),
+                          let glyph = duplicate.glyphs?.first(where: { $0.range.contains(start) }),
+                          ReaderPDFRecognition.hasNativeText(duplicate.text, in: duplicate.bounds, on: page) {
+                    // When the text layer supplies this line, carry the explicit OCR hit over to it.
+                    let point = CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY)
+                    let sharedBoxOffsets = duplicate.glyphs?.filter { $0.bounds == glyph.bounds }
+                        .map(\.range.lowerBound) ?? []
+                    guard let displayedBox = ReaderPDFTranslation.displayed(glyph.bounds, rotation: page.rotation) else { return "" }
+                    for (lineIndex, row) in ordered.enumerated() where row.bounds?.intersects(displayedBox) == true {
+                        guard let range = row.sourceRange else { continue }
+                        let match = source.range(of: duplicate.text, options: .literal, range: NSRange(range))
+                        let native: Int?
+                        if match.location != NSNotFound, (0..<match.length).contains(start),
+                           source.range(of: duplicate.text, options: [.literal, .backwards], range: NSRange(range)) == match {
+                            native = source.rangeOfComposedCharacterSequence(at: match.location + start).location
+                        } else if sharedBoxOffsets.count == 1 {
+                            native = character(at: point, on: page, source: source, in: range)
+                        } else if start == sharedBoxOffsets.min() {
+                            native = firstVisibleCharacter(in: glyph.bounds, on: page, source: source, range: range)
+                        } else {
+                            native = nil
+                        }
+                        guard let native else { continue }
+                        first = lineIndex
+                        offset = native
+                        break
+                    }
+                }
+                if first == nil { return "" }
             }
         }
         if ocr.isEmpty, let full, !isViewport(start) {
@@ -219,10 +257,15 @@ final class ReaderPDFSpeech {
             guard let displayedLine, displayedLine.minX >= bounds.minX, displayedLine.maxX <= bounds.maxX else { return nil }
             return 0
         }
+        return firstOCRCharacter(in: line, glyphs: glyphs, where: { $0.intersects(region) })
+    }
+
+    private static func firstOCRCharacter(in line: ReaderPDFRecognizedLine, glyphs: [ReaderPDFRecognizedLine.Glyph],
+                                          where matches: (CGRect) -> Bool) -> Int? {
         let source = line.text as NSString
         return glyphs.compactMap { glyph -> Int? in
             guard !glyph.range.isEmpty, glyph.range.lowerBound >= 0, glyph.range.upperBound <= source.length,
-                  glyph.bounds.intersects(region), !source.substring(with: NSRange(glyph.range)).allSatisfy(\.isWhitespace) else { return nil }
+                  matches(glyph.bounds), !source.substring(with: NSRange(glyph.range)).allSatisfy(\.isWhitespace) else { return nil }
             return source.rangeOfComposedCharacterSequence(at: glyph.range.lowerBound).location
         }.min()
     }
@@ -234,21 +277,21 @@ final class ReaderPDFSpeech {
     }
 
     private static func character(at point: CGPoint, on page: PDFPage, source: NSString, in range: Range<Int>) -> Int? {
-        firstCharacter(on: page, source: source, in: range, skipWhitespace: false) { $0.contains(point) }
+        firstCharacter(on: page, source: source, in: range) { $0.contains(point) }
     }
 
     private static func firstVisibleCharacter(in region: CGRect, on page: PDFPage, source: NSString, range: Range<Int>) -> Int? {
-        firstCharacter(on: page, source: source, in: range, skipWhitespace: true) { $0.intersects(region) }
+        firstCharacter(on: page, source: source, in: range) { $0.intersects(region) }
     }
 
-    private static func firstCharacter(on page: PDFPage, source: NSString, in range: Range<Int>, skipWhitespace: Bool,
+    private static func firstCharacter(on page: PDFPage, source: NSString, in range: Range<Int>,
                                        meets: (CGRect) -> Bool) -> Int? {
         guard range.lowerBound >= 0, range.upperBound <= source.length else { return nil }
         var index = range.lowerBound
         while index < range.upperBound {
             let cluster = source.rangeOfComposedCharacterSequence(at: index)
             index = NSMaxRange(cluster)
-            if skipWhitespace, source.substring(with: cluster).allSatisfy(\.isWhitespace) { continue }
+            if source.substring(with: cluster).allSatisfy(\.isWhitespace) { continue }
             if let selection = page.selection(for: cluster), meets(selection.bounds(for: page)) { return cluster.location }
         }
         return nil

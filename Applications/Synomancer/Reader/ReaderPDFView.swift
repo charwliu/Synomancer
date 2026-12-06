@@ -3516,6 +3516,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
         weak var surface: ReaderPageKeySurface?
         private var wordOrigin: CGPoint?
         private var pressesRecognizedWord = false
+        private var pressesNativeSelection = false
         private var movingOCRHandle: Bool?
 
         override init() {
@@ -3531,6 +3532,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             wordPress.delegate = self
             wordPress.minimumPressDuration = 0.45
             wordPress.cancelsTouchesInView = false
+            tap.require(toFail: wordPress)
             ocrHandlePan.addTarget(self, action: #selector(didDragOCRHandle))
             ocrHandlePan.delegate = self
             ocrHandlePan.maximumNumberOfTouches = 1
@@ -3553,10 +3555,13 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             if gestureRecognizer === wordPress, !view.selectsReaderWords { return false }
             var target = touch.view
             while let node = target, node !== view {
-                if node is UIControl || node is UITextView { return false }
+                if node is UIControl || (node as? UITextView)?.isEditable == true { return false }
                 target = node.superview
             }
-            if gestureRecognizer === wordPress { pressesRecognizedWord = view.canSelectRecognizedWord(at: point) }
+            if gestureRecognizer === wordPress {
+                pressesRecognizedWord = view.canSelectRecognizedWord(at: point)
+                pressesNativeSelection = view.containsNativeSelection(at: point)
+            }
             return true
         }
 
@@ -3589,7 +3594,7 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             if let view = tap.view as? ReaderPDFNavigationView {
                 let hadSelection = view.selectedOCRText != nil || view.isSelectingOCR
                 view.clearOCRSelection()
-                if hadSelection { return }
+                if hadSelection || view.currentSelection?.string?.isEmpty == false { return }
             }
             surface?.focusReader()
             toggleControls?()
@@ -3600,15 +3605,26 @@ private struct ReaderPDFPlatformView: UIViewControllerRepresentable {
             let point = wordPress.location(in: view)
             switch wordPress.state {
             case .began:
-                if view.selectReaderWord(at: point, holding: true) { wordOrigin = point }
+                wordOrigin = point
+                if !pressesNativeSelection { _ = view.selectReaderWord(at: point, holding: true) }
             case .changed:
                 if let wordOrigin, hypot(point.x - wordOrigin.x, point.y - wordOrigin.y) > wordPress.allowableMovement {
+                    self.wordOrigin = nil
                     view.releaseReaderWord()
                 }
             case .cancelled, .ended, .failed:
                 view.releaseReaderWord()
-                if pressesRecognizedWord, wordPress.state != .ended { view.clearOCRSelection() }
+                if wordPress.state == .ended, let wordOrigin, !pressesRecognizedWord {
+                    let existing = pressesNativeSelection
+                    Task { @MainActor [weak view] in
+                        await Task.yield()
+                        view?.presentNativeReadingMenu(at: wordOrigin, existingSelection: existing)
+                    }
+                } else if pressesRecognizedWord, wordPress.state != .ended {
+                    view.clearOCRSelection()
+                }
                 pressesRecognizedWord = false
+                pressesNativeSelection = false
                 wordOrigin = nil
             default: break
             }
