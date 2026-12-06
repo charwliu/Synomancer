@@ -120,8 +120,8 @@ final class ReaderEPUBSVGGradients {
         guard definition.radial, definition.spread != .pad, definition.stops.count > 1 else { return true }
         let (focus, focalRadius, center, radius) = definition.circles(
             in: definition.userSpace ? viewport : CGSize(width: 1, height: 1))
-        return radius == 0 || (center == focus && radius == focalRadius)
-            || radius - focalRadius > hypot(center.x - focus.x, center.y - focus.y)
+        let drift = hypot(center.x - focus.x, center.y - focus.y)
+        return radius == 0 || radius <= focalRadius || radius - focalRadius != drift
     }
 
     func paint(for address: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
@@ -164,18 +164,30 @@ final class ReaderEPUBSVGGradients {
             if !extends {
                 let expansion = radius - focalRadius
                 let drift = hypot(center.x - focus.x, center.y - focus.y)
-                guard expansion > drift else { return nil }
+                if expansion <= -drift { return .empty }
                 let distance = corners.map { hypot($0.x - focus.x, $0.y - focus.y) }.max() ?? 0
-                let lower = -focalRadius / expansion
-                let upper = max(1, (distance - focalRadius) / (expansion - drift))
-                guard lower.isFinite, upper.isFinite else { return nil }
-                interval = lower...upper
+                if expansion > drift {
+                    let lower = -focalRadius / expansion
+                    let upper = max(1, (distance - focalRadius) / (expansion - drift))
+                    guard lower.isFinite, upper.isFinite else { return nil }
+                    interval = lower...upper
+                } else {
+                    guard drift > abs(expansion) else { return nil }
+                    // For a point on circle t, the reverse triangle inequality gives
+                    // |t| * (drift - |expansion|) <= distance + focalRadius.
+                    // Extend in both directions, but stop any contracting circle at radius zero.
+                    let bound = max(1, (distance + focalRadius) / (drift - abs(expansion)))
+                    let lower = expansion > 0 ? max(-bound, -focalRadius / expansion) : -bound
+                    let upper = expansion < 0 ? min(bound, -focalRadius / expansion) : bound
+                    guard lower.isFinite, upper.isFinite else { return nil }
+                    interval = lower...upper
+                }
             }
             guard let function = function(interval) else { return nil }
             shading = CGShading(radialSpace: definition.space, start: interpolate(focus, center, at: interval.lowerBound),
                                 startRadius: max(0, focalRadius + (radius - focalRadius) * interval.lowerBound),
                                 end: interpolate(focus, center, at: interval.upperBound),
-                                endRadius: focalRadius + (radius - focalRadius) * interval.upperBound,
+                                endRadius: max(0, focalRadius + (radius - focalRadius) * interval.upperBound),
                                 function: function, extendStart: extends, extendEnd: extends)
         } else {
             let start = definition.point("x1", "y1", defaultX: "0%", defaultY: "0%", in: coordinateSize)

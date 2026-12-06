@@ -11410,15 +11410,74 @@ struct ReaderLibraryTests {
             precondition(anchor.map { abs($0.x - 270.0 / 600) < 0.001 && abs($0.y - 60.0 / 360) < 0.001 } == true)
         }
         let source = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
-          <defs><radialGradient id="gradient" fx="150%" spreadMethod="repeat"><stop/><stop offset="1"/></radialGradient></defs>
-          <rect width="150" height="150" fill="url(#gradient)"/>
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="280">
+          <defs>
+            <radialGradient id="external-focus" gradientUnits="userSpaceOnUse" fx="220" fy="70"
+                            cx="120" cy="70" r="40" spreadMethod="repeat">
+              <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </radialGradient>
+            <radialGradient id="reflected-focus" href="#external-focus"
+                            gradientTransform="translate(270 0)" spreadMethod="reflect"/>
+            <radialGradient id="sliding" href="#external-focus" fx="180" fy="195" fr="20"
+                            cx="140" cy="195" r="20"/>
+            <radialGradient id="shrinking" href="#external-focus" fx="450" fy="195" fr="40"
+                            cx="390" cy="195" r="20" spreadMethod="reflect"/>
+            <radialGradient id="overlapping" href="#external-focus" fx="520" fy="251" fr="35"
+                            cx="512" cy="250" r="14"/>
+          </defs>
+          <a href="#detail"><rect id="chart" x="20" y="20" width="240" height="110"
+                                  fill="url(#external-focus) orange"/></a>
+          <path d="M290 70H530" stroke="url(#reflected-focus)" stroke-width="20"/>
+          <rect x="20" y="152" width="240" height="90" fill="url(#sliding)"/>
+          <rect x="295" y="152" width="225" height="75" fill="url(#shrinking)"/>
+          <rect x="490" y="232" width="55" height="38" fill="url(#overlapping) orange"/>
+          <text id="detail" x="28" y="265" font-size="18">Graph detail</text>
         </svg>
         """
         let fixture = try makeEPUB(in: root, name: "Radial repetition with an external focal circle", chapterMarkup: source,
                                    fixedLayout: true, svgChapter: true)
         let canOpenNative = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
-        precondition(!canOpenNative, "Unsupported radial repetition entered the native layout")
+        precondition(canOpenNative)
+        let focusedPublication = try ReaderEPUBPackage(file: fixture)
+        let focusedChapter = try focusedPublication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: focusedPublication, chapter: focusedChapter,
+                configuration: .init(viewport: .init(width: 497, height: 322), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let p = point(x, y)
+                let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let color = (0..<3).map { Int(pixels[offset + $0]) }
+                precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= 14 },
+                             "Unexpected conical gradient at \(x), \(y): \(color), expected \(expected)")
+            }
+            // On the centerline the outermost valid circle has t = (220 - x) / (100 - 40).
+            check(145, 70, [191, 0, 64])
+            check(190, 70, [128, 0, 127])
+            check(245, 70, [255, 255, 255])
+            check(145, 125, [255, 255, 255])
+            check(415, 70, [64, 0, 191])
+            check(415, 85, [255, 255, 255])
+            // Equal radii form a strip with t = (200 - x) / 40, including negative repetitions.
+            check(230, 195, [191, 0, 64])
+            check(90, 195, [64, 0, 191])
+            check(90, 225, [255, 255, 255])
+            // The shrinking cone stops at t == 2, where the radius reaches zero.
+            check(370, 195, [128, 0, 127])
+            check(430, 195, [64, 0, 191])
+            check(302, 195, [255, 255, 255])
+            check(520, 249, [255, 255, 255])
+            let link = ReaderEPUBChapter.Link.book(.init(path: focusedChapter.reference.path, fragment: "detail"))
+            precondition(layout.graphicalLink(at: point(145, 70), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(275, 70), onPage: 0) == nil)
+        }
         print("Native SVG gradients preserved local templates, color stops, coordinates, spread, paths and link geometry")
     }
 
