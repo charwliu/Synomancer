@@ -16,6 +16,7 @@ enum ReaderEPUBWritingMode: Equatable {
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
+    static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
     private static let svgStrokeProperties: Set<String> = [
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "vector-effect"
@@ -32,6 +33,77 @@ struct ReaderEPUBTypography {
                 self = .digits(count)
             } else { return nil }
         }
+    }
+
+    private enum SVGBaseline: String, Hashable {
+        case alphabetic, central, middle, ideographic, mathematical, hanging
+        case textTop = "text-top"
+        case textBottom = "text-bottom"
+
+        init?(_ value: String) {
+            switch value {
+            case "text-before-edge", "before-edge": self = .textTop
+            case "text-after-edge", "after-edge": self = .textBottom
+            case "auto": self = .alphabetic
+            default: self.init(rawValue: value)
+            }
+        }
+
+        func height(in font: CTFont) -> CGFloat {
+            let baseline: CFString
+            let fallback: CGFloat
+            switch self {
+            case .alphabetic: return 0
+            case .middle: return CTFontGetXHeight(font) / 2
+            case .textTop: return CTFontGetAscent(font)
+            case .textBottom: return -CTFontGetDescent(font)
+            case .central:
+                baseline = kCTBaselineClassIdeographicCentered
+                fallback = (CTFontGetAscent(font) - CTFontGetDescent(font)) / 2
+            case .ideographic:
+                baseline = kCTBaselineClassIdeographicLow
+                fallback = -CTFontGetDescent(font)
+            case .hanging:
+                baseline = kCTBaselineClassHanging
+                fallback = CTFontGetSize(font) * 0.6
+            case .mathematical:
+                baseline = kCTBaselineClassMath
+                fallback = CTFontGetXHeight(font) / 2
+            }
+            // Align the font's selected baseline to zero so Core Text can apply its font tables.
+            let line = CTLineCreateWithAttributedString(NSAttributedString(string: " ", attributes: [
+                .init(kCTFontAttributeName as String): font,
+                .init(kCTBaselineClassAttributeName as String): baseline,
+                .init(kCTBaselineReferenceInfoAttributeName as String): [baseline as String: 0]
+            ]))
+            guard let run = (CTLineGetGlyphRuns(line) as! [CTRun]).first,
+                  CTRunGetGlyphCount(run) > 0 else { return fallback }
+            var origin = CGPoint.zero
+            CTRunGetPositions(run, CFRange(location: 0, length: 1), &origin)
+            return origin.y.isFinite ? -origin.y : fallback
+        }
+    }
+
+    private enum SVGLineHeight: Equatable {
+        case normal, points(CGFloat), multiple(CGFloat)
+
+        func points(in font: CTFont) -> CGFloat {
+            switch self {
+            case .normal: return CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font)
+            case .points(let height): return height
+            case .multiple(let multiple): return CTFontGetSize(font) * multiple
+            }
+        }
+    }
+
+    private struct SVGBaselineStyle: Equatable {
+        var inText = false
+        var dominant = SVGBaseline.alphabetic
+        var alignment: SVGBaseline?
+        var lineHeight = SVGLineHeight.normal
+        var ownShift: CGFloat = 0
+        var shift: CGFloat = 0
+        var offset: CGFloat = 0
     }
 
     private struct Style: Equatable {
@@ -53,6 +125,7 @@ struct ReaderEPUBTypography {
         var svgFill: String?
         var svgFillOpacity: CGFloat = 1
         var svgStroke: [String: String] = [:]
+        var svgBaseline = SVGBaselineStyle()
     }
 
     private struct StyledElement {
@@ -119,6 +192,25 @@ struct ReaderEPUBTypography {
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
+        var fontCache: [FontKey: CTFont] = [:]
+        var baselineHeights: [CTFont: [SVGBaseline: CGFloat]] = [:]
+
+        func resolve(_ element: ReaderEPUBChapter.Element, declarations: [String: String], inherited: Style) -> Style {
+            var style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
+                                           fixed: chapter.fixedMarkup, baseSize: baseSize)
+            if chapter.fixedMarkup {
+                Self.resolveSVGBaseline(for: element, declarations: declarations, inherited: inherited, style: &style,
+                    font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded) },
+                    height: { baseline, font in
+                        if let cached = baselineHeights[font]?[baseline] { return cached }
+                        let height = baseline.height(in: font)
+                        baselineHeights[font, default: [:]][baseline] = height
+                        return height
+                    })
+            }
+            return style
+        }
+
         var styles: [[Int]: Style] = [:]
         var combinationScopes: [[Int]: [Int]] = [:]
         var horizontalCandidates: [HorizontalBlock] = []
@@ -132,8 +224,7 @@ struct ReaderEPUBTypography {
             let inherited = styles[parent] ?? initialStyle
             let declarations = chapter.fixedMarkup && element.namespace == ReaderEPUBMarkup.svgNamespace
                 ? stylesheet.svgDeclarations(for: element) : stylesheet.declarations(for: element)
-            let style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
-                                           fixed: chapter.fixedMarkup, baseSize: baseSize)
+            let style = resolve(element, declarations: declarations, inherited: inherited)
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
             styles[element.path] = style
             if style.combination != nil {
@@ -170,7 +261,6 @@ struct ReaderEPUBTypography {
         horizontalBlocks = blocks
         let horizontalRanges = blocks.map(\.element.range)
         var stylesByRange: [[Int]: Style] = [:]
-        var fontCache: [FontKey: CTFont] = [:]
         let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
@@ -238,8 +328,7 @@ struct ReaderEPUBTypography {
             case let .use(path, ancestors):
                 instanceRoot = path
                 hostStyle = ancestors.reduce(initialStyle) { inherited, ancestor in
-                    var style = Self.resolvedStyle(for: ancestor.element, declarations: ancestor.declarations,
-                                                   inherited: inherited, fixed: true, baseSize: baseSize)
+                    var style = resolve(ancestor.element, declarations: ancestor.declarations, inherited: inherited)
                     style.language = ancestor.element.language ?? inherited.language
                     return style
                 }
@@ -249,8 +338,7 @@ struct ReaderEPUBTypography {
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
                 guard !span.isEmpty else { return }
                 let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot)
-                var style = Self.resolvedStyle(for: element, declarations: values, inherited: inherited,
-                                               fixed: true, baseSize: baseSize)
+                var style = resolve(element, declarations: values, inherited: inherited)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
                 var attributes = Self.attributes(for: style, mode: .horizontal, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 if let paragraph {
@@ -507,6 +595,87 @@ struct ReaderEPUBTypography {
         return style
     }
 
+    static func supportsSVGBaseline(_ properties: [String: String]) -> Bool {
+        let defaults = ["inherit", "initial", "unset", "revert", "revert-layer"]
+        for name in ["dominant-baseline", "alignment-baseline"] {
+            guard let value = properties[name] else { continue }
+            if !(defaults.contains(value) || SVGBaseline(value) != nil || (name == "alignment-baseline" && value == "baseline")) {
+                return false
+            }
+        }
+        guard let shift = properties["baseline-shift"] else { return true }
+        return (defaults + ["baseline", "super", "sub"]).contains(shift)
+            || svgShiftInUserUnits(shift) != nil || ReaderEPUBCSSMeasurement(shift) != nil
+    }
+
+    private static func svgShiftInUserUnits(_ value: String) -> CGFloat? {
+        guard let points = Double(value), abs(points) <= 32_768 else { return nil }
+        return CGFloat(points)
+    }
+
+    private static func resolveSVGBaseline(for element: ReaderEPUBChapter.Element, declarations: [String: String],
+                                           inherited: Style, style: inout Style, font: (Style) -> CTFont,
+                                           height: (SVGBaseline, CTFont) -> CGFloat) {
+        func property(_ key: String) -> String? {
+            (declarations[key] ?? element.attributes[key])?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+        if let lineHeight = property("line-height") {
+            if ["normal", "initial", "revert", "revert-layer"].contains(lineHeight) {
+                style.svgBaseline.lineHeight = .normal
+            } else if let multiple = Double(lineHeight), multiple.isFinite, multiple >= 0 {
+                style.svgBaseline.lineHeight = .multiple(min(CGFloat(multiple), 64))
+            } else if let length = ReaderEPUBCSSMeasurement(lineHeight, nonnegative: true) {
+                style.svgBaseline.lineHeight = .points(length.resolve(relative: style.size, em: style.size))
+            }
+        }
+        guard element.namespace == ReaderEPUBMarkup.svgNamespace else { return }
+        let authoredDominant = property("dominant-baseline")
+        if let value = authoredDominant {
+            if let baseline = SVGBaseline(value) { style.svgBaseline.dominant = baseline }
+            else if ["initial", "revert", "revert-layer"].contains(value) { style.svgBaseline.dominant = .alphabetic }
+        }
+        guard element.name == "text" || inherited.svgBaseline.inText else { return }
+        style.svgBaseline.inText = true
+        let changesDominant = authoredDominant.map { SVGBaseline($0) != nil || ["initial", "revert", "revert-layer"].contains($0) } ?? false
+        if element.name == "text" || changesDominant { style.svgBaseline.alignment = nil }
+        if let value = property("alignment-baseline"), value != "inherit" {
+            style.svgBaseline.alignment = value == "auto" ? nil : SVGBaseline(value)
+        }
+        let alignment = style.svgBaseline.alignment ?? style.svgBaseline.dominant
+        let shift = property("baseline-shift")
+        let own: CGFloat
+        switch shift {
+        case "inherit":
+            own = inherited.svgBaseline.ownShift
+        case "sub", "super":
+            let superscript = shift == "super"
+            let parent = font(inherited)
+            let size = CTFontGetSize(parent)
+            let fallback = superscript ? size / 3 : size / 5
+            let offset = superscript ? 24 : 16
+            if let data = CTFontCopyTable(parent, CTFontTableTag(kCTFontTableOS2), []), CFDataGetLength(data) > offset + 1,
+               let bytes = CFDataGetBytePtr(data), CTFontGetUnitsPerEm(parent) > 0 {
+                let units = Int16(bitPattern: UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1]))
+                let distance = CGFloat(units) * size / CGFloat(CTFontGetUnitsPerEm(parent))
+                own = (superscript ? 1 : -1) * (distance > 0 ? distance : fallback)
+            } else {
+                own = superscript ? fallback : -fallback
+            }
+        default:
+            if let shift, let points = svgShiftInUserUnits(shift) {
+                own = points
+            } else if let shift, let amount = ReaderEPUBCSSMeasurement(shift) {
+                let current = font(style)
+                own = amount.resolve(relative: style.svgBaseline.lineHeight.points(in: current), em: CTFontGetSize(current))
+            } else { own = 0 }
+        }
+        style.svgBaseline.ownShift = own
+        style.svgBaseline.shift = inherited.svgBaseline.shift + own
+        let baselineHeight = alignment == .alphabetic ? 0 : height(alignment, font(style))
+        // Page coordinates increase downwards. A positive CSS shift raises the glyph.
+        style.svgBaseline.offset = baselineHeight - style.svgBaseline.shift
+    }
+
     private static func defaultStyle(for element: ReaderEPUBChapter.Element, inherited: Style) -> Style {
         var style = inherited
         if element.link != nil {
@@ -601,8 +770,8 @@ struct ReaderEPUBTypography {
         return value == "0" ? 0 : nil
     }
 
-    private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
-                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
+    private static func styledFont(for style: Style, appearance: ReaderWebAppearance,
+                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> CTFont {
         let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
@@ -618,6 +787,14 @@ struct ReaderEPUBTypography {
                           useEmbeddedFonts: appearance.font == .publication && !style.monospace)
         let font = fonts[key] ?? makeFont(key, embedded: &embedded)
         fonts[key] = font
+        return font
+    }
+
+    private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
+                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
+        let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
+        let font = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
+        let size = CTFontGetSize(font)
         let spacing: CGFloat? = switch appearance.letterSpacing {
         case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
         case .tight: -size * 0.025
@@ -658,6 +835,7 @@ struct ReaderEPUBTypography {
             // A plain tspan must clear the paint installed by its parent.
             attributes[svgPaint] = painting as NSDictionary
         }
+        if style.svgBaseline.inText { attributes[svgBaselineOffset] = style.svgBaseline.offset }
         return attributes
     }
 

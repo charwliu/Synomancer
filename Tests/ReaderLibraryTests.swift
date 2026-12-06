@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
         try await checkNativeEPUBSVGUse(in: root)
+        try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -11224,6 +11225,123 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
         }
         print("Native SVG use resolved local and packaged symbols, group inheritance, viewport transforms, clipping, cycles and links")
+    }
+
+    private static func checkNativeEPUBSVGBaseline(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="342" font-family="Menlo" font-size="40">
+          <style>
+            .middle { dominant-baseline: middle; }
+            .tier { line-height: 2; }
+            .lower { baseline-shift: sub; }
+          </style>
+          <defs>
+            <path id="level" d="M25 279H330"/>
+            <clipPath id="raised-clip">
+              <text x="414" y="276" font-size="42" baseline-shift="20">H</text>
+            </clipPath>
+            <symbol id="glyph" width="50" height="80" viewBox="0 0 50 80">
+              <text x="9" y="35" font-size="32" fill="#633c94">H</text>
+            </symbol>
+          </defs>
+          <text id="ordinary" x="28" y="81">H</text>
+          <a href="chapter-2.xhtml#destination"><text id="middle" x="112" y="81" class="middle" fill="#166fc4">H</text></a>
+          <text id="central" x="198" y="81" dominant-baseline="central">H</text>
+          <text id="top" x="283" y="53" alignment-baseline="text-before-edge">H</text>
+          <text id="bottom" x="369" y="93" alignment-baseline="text-after-edge">H</text>
+          <text id="hanging" x="450" y="54" dominant-baseline="hanging">H</text>
+          <text id="math" x="535" y="81" dominant-baseline="mathematical">H</text>
+          <g dominant-baseline="middle">
+            <text x="26" y="192" class="tier" font-size="40">H<tspan id="raised" font-size="32" baseline-shift="25%"
+              fill="#a4254a">H<tspan id="nested" font-size="20" baseline-shift="-5">H</tspan></tspan><tspan id="after">H</tspan>
+            </text>
+          </g>
+          <text x="228" y="192" class="tier"><tspan id="super" font-size="28" baseline-shift="super">H</tspan><tspan
+             id="sub" font-size="28" class="lower">H</tspan><tspan id="restored" font-size="28">H</tspan></text>
+          <text x="370" y="192" font-size="30" dominant-baseline="ideographic" id="ideo">H</text>
+          <text x="457" y="192" font-size="30" baseline-shift="calc(0.3em + 3px)" id="calculated">H</text>
+          <text font-size="30" fill="#0c7853"><textPath href="#level" method="stretch" startOffset="28" baseline-shift="12px"
+             id="shifted-path">PATH</textPath></text>
+          <rect x="400" y="213" width="110" height="84" fill="#d77c12" clip-path="url(#raised-clip)"/>
+          <use id="baseline-use" href="#glyph" x="520" y="214" dominant-baseline="middle"/>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="325" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=342"/></head>
+          <body><p id="destination">Baseline destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG baseline positions", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true)
+        let supports = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supports, "Native preflight must recognize SVG baseline controls")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 508, height: 352), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
+            func box(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
+                              width: rect.width / scale, height: rect.height / scale)
+            }
+            func font(_ size: CGFloat) -> CTFont { CTFontCreateWithName("Menlo" as CFString, size, nil) }
+            func baseline(_ id: String, size: CGFloat = 40) -> CGFloat { box(id).minY + CTFontGetAscent(font(size)) }
+            func close(_ observed: CGFloat, _ expected: CGFloat, _ note: String) {
+                precondition(abs(observed - expected) < 0.4, "\(note): \(observed), expected \(expected)")
+            }
+            close(baseline("ordinary"), 81, "Alphabetic baseline")
+            close(baseline("middle"), 81 + CTFontGetXHeight(font(40)) / 2, "x-height midpoint")
+            precondition((92...97).contains(baseline("central")), "Ideographic center did not use Core Text metrics")
+            close(box("top").minY, 53, "Text top legacy alias")
+            close(box("bottom").maxY, 93, "Text bottom legacy alias")
+            precondition((79...86).contains(baseline("hanging")), "Hanging baseline did not use Core Text metrics")
+            precondition((89...94).contains(baseline("math")), "Mathematical baseline missing")
+            close(baseline("raised", size: 32), 192 + CTFontGetXHeight(font(32)) / 2 - 16, "Unitless line-height in a smaller span")
+            close(baseline("nested", size: 20), 192 + CTFontGetXHeight(font(20)) / 2 - 16 + 5, "Nested shifts accumulate")
+            close(baseline("after"), 192 + CTFontGetXHeight(font(40)) / 2, "Following text keeps its own baseline")
+            precondition(baseline("super", size: 28) < baseline("restored", size: 28) - 6)
+            precondition(baseline("sub", size: 28) > baseline("restored", size: 28) + 3)
+            close(baseline("restored", size: 28), 192, "The superscript does not move the text cursor")
+            precondition((186...191).contains(baseline("ideo", size: 30)), "Ideographic-under baseline missing")
+            close(baseline("calculated", size: 30), 180, "Calculated length")
+            close(baseline("shifted-path", size: 30), 267, "Shift follows the local normal on textPath")
+            let graphic = layout.fixedGraphicPoint(for: chapter.element(withFragment: "baseline-use")!)!
+            close(graphic.y * 342, 249 + CTFontGetXHeight(font(32)) / 2
+                  + (CTFontGetDescent(font(32)) - CTFontGetAscent(font(32))) / 2, "use inherits the corrected baseline")
+            let original = chapter.element(withFragment: "middle")!.range
+            let cell = box("middle")
+            for fraction: CGFloat in [0.25, 0.75] {
+                let linkPosition = point(cell.minX + cell.width * fraction, cell.midY)
+                let hit = layout.hit(at: linkPosition, onPage: 0)!
+                precondition(original.contains(hit.logicalOffset)
+                             || (hit.logicalOffset == original.upperBound && hit.affinity == .before))
+                precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
+                             == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+            }
+            let anchor = ReaderEPUBAnchor.location(in: chapter, range: original, revision: "fixture",
+                                                    spineID: publication.spine[0].resource.id, sectionCount: 2)!
+            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == original)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap, selection: original)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func color(_ x: Int, _ y: Int, _ rgb: [Int]) -> Bool {
+                let probe = point(CGFloat(x), CGFloat(y))
+                let index = Int(probe.y) * bitmap.bytesPerRow + Int(probe.x) * 4
+                return (0..<3).allSatisfy { abs(Int(pixels[index + $0]) - rgb[$0]) < 14 }
+            }
+            precondition((413..<445).contains { x in (229..<253).contains { color(x, $0, [215, 124, 18]) } },
+                         "A shifted glyph must clip using its visible outline")
+            precondition(!(413..<445).contains { x in (262..<285).contains { color(x, $0, [215, 124, 18]) } },
+                         "No clipping ink should appear below the raised glyph")
+        }
+        print("Native SVG baseline alignment preserved font metrics, nested shifts, path normals, clipping, links and CFI")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

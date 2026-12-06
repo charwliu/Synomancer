@@ -816,9 +816,7 @@ struct ReaderEPUBFixedPage {
                   let list = textList(value)
                   return !list.isEmpty && list.allSatisfy { textAngle($0) != nil }
               }) ?? true,
-              properties["dominant-baseline"].map({ ["auto", "alphabetic"].contains($0) }) ?? true,
-              properties["alignment-baseline"].map({ ["auto", "baseline", "alphabetic"].contains($0) }) ?? true,
-              properties["baseline-shift"].map({ ["baseline", "0", "0px"].contains($0) }) ?? true,
+              ReaderEPUBTypography.supportsSVGBaseline(properties),
               properties["text-anchor"].map({ ["start", "middle", "end"].contains($0) }) ?? true else { return false }
         if geometryOnly { return true }
         func supportsPaint(_ value: String) -> Bool {
@@ -2073,7 +2071,17 @@ struct ReaderEPUBFixedPage {
             let paint = asClip || !nodes.contains {
                 isSVGPaintReference($0.2["fill"]) || $0.2["stroke"].map { $0 != "none" } == true
             } ? nil : resolvePaint
-            if !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
+            let styledRange = layoutRange(sourceRange)
+            var shiftedBaseline = false
+            if styledRange.upperBound <= text.length {
+                text.enumerateAttribute(ReaderEPUBTypography.svgBaselineOffset, in: NSRange(styledRange)) { value, _, stop in
+                    if let offset = value as? CGFloat, offset != 0 {
+                        shiftedBaseline = true
+                        stop.pointee = true
+                    }
+                }
+            }
+            if shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
@@ -2260,6 +2268,7 @@ struct ReaderEPUBFixedPage {
             let position: TextPosition
             let carry: CGPoint
             let relativeX: CGFloat
+            let baselineOffset: CGFloat
             var shift: CGFloat = 0
             var scale: CGFloat = 1
 
@@ -2389,7 +2398,10 @@ struct ReaderEPUBFixedPage {
                 }
                 let entry = entries[entryIndex]
                 relativeX += carry.x + entry.delta.x
-                resolved.append(TextCluster(glyphs: cluster, position: entry, carry: carry, relativeX: relativeX))
+                let baseline = text.attribute(ReaderEPUBTypography.svgBaselineOffset, at: cluster.range.lowerBound,
+                                              effectiveRange: nil) as? CGFloat ?? 0
+                resolved.append(TextCluster(glyphs: cluster, position: entry, carry: carry, relativeX: relativeX,
+                                            baselineOffset: baseline))
                 entryIndex += 1
             }
             if !lengths.isEmpty { try adjustTextLengths(lengths, clusters: &resolved) }
@@ -2479,7 +2491,8 @@ struct ReaderEPUBFixedPage {
                 }
                 cursor.x += entry.delta.x
                 cursor.y += entry.delta.y
-                let origin = CGPoint(x: cursor.x + text.pivot - lineStart + text.shift - lengthShift, y: cursor.y)
+                let origin = CGPoint(x: cursor.x + text.pivot - lineStart + text.shift - lengthShift,
+                                     y: cursor.y + text.baselineOffset)
                 enclosing = enclosing.union(text.cell.offsetBy(dx: origin.x - text.x, dy: origin.y))
                 chunk.append((text: text, origin: origin))
             }
