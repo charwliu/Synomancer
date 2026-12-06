@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 import simd
 
-/// SVG filter primitives are evaluated in the element's own coordinates, before its clip, mask and opacity.
+/// Filter chains use the element's own coordinates, before its clip, mask and opacity.
 final class ReaderEPUBSVGFilters {
     typealias Element = ReaderEPUBChapter.Element
 
@@ -105,6 +105,11 @@ final class ReaderEPUBSVGFilters {
         let linearRGB: Bool
     }
 
+    private enum Effect {
+        case reference(Definition)
+        case function(Operation)
+    }
+
     struct Plan {
         fileprivate struct Step {
             let operation: Operation
@@ -113,10 +118,15 @@ final class ReaderEPUBSVGFilters {
             let region: (CGRect) -> CGRect
         }
 
+        fileprivate struct Pass {
+            let region: CGRect
+            let steps: [Step]
+            let linearRGB: Bool
+        }
+
         fileprivate let region: CGRect
         fileprivate let transform: CGAffineTransform
-        fileprivate let steps: [Step]
-        fileprivate let linearRGB: Bool
+        fileprivate let passes: [Pass]
         let bounds: CGRect
 
         func draw(in context: CGContext, limit: Int?,
@@ -125,45 +135,61 @@ final class ReaderEPUBSVGFilters {
             let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
             let width = region.width * hypot(device.a, device.b)
             let height = region.height * hypot(device.c, device.d)
-            guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
-            // Named results stay within one filter grid. Nested groups get a smaller budget.
-            let budget = min(limit ?? 2_097_152, 12_582_912 / (steps.count + 4))
+            guard width.isFinite, height.isFinite, width > 0, height > 0, let first = passes.first else { return }
+            // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
+            let work = passes.reduce(0) { $0 + max(1, $1.steps.count) }
+            let budget = min(limit ?? 2_097_152, 12_582_912 / (work + 4))
             guard budget > 0 else { return }
             let density = min(1, 4096 / width, 4096 / height, sqrt(CGFloat(budget) / width / height))
             let raster = RasterGrid(region: region, width: max(1, Int(width * density)),
-                                    height: max(1, Int(height * density)), linearRGB: linearRGB)
-            guard let graphic = raster.render(in: region, { bitmap in
+                                    height: max(1, Int(height * density)), linearRGB: first.linearRGB)
+            let graphic = raster.render(in: first.region) { bitmap in
                 bitmap.concatenate(transform.inverted())
                 source(bitmap, max(raster.scaleX, raster.scaleY), budget / 2)
-            }) else { return }
-            let sourceGraphic = Raster(image: graphic, region: region)
+            }
+            var output = Raster(image: graphic, region: first.region)
+            for pass in passes {
+                output = evaluate(pass, source: output, in: raster)
+            }
+            guard let image = output.image else { return }
+            context.saveGState()
+            context.clip(to: bounds)
+            context.concatenate(transform)
+            raster.draw(image, in: context)
+            context.restoreGState()
+        }
+
+        private func evaluate(_ pass: Pass, source: Raster, in raster: RasterGrid) -> Raster {
+            let sourceGrid = raster.workingSpace(linearRGB: pass.linearRGB)
+            let input: CGImage?
+            if pass.region.contains(source.region) || source.image == nil {
+                input = source.image
+            } else {
+                input = sourceGrid.render(in: pass.region) { sourceGrid.draw(source.image, in: $0) }
+            }
+            let sourceGraphic = Raster(image: input, region: pass.region)
             var sourceAlpha: Raster?
             var results: [Raster] = []
-            for step in steps {
+            for step in pass.steps {
                 let inputs = step.inputs.map { input -> Raster in
                     switch input {
                     case .graphic: return sourceGraphic
                     case .alpha:
                         if let sourceAlpha { return sourceAlpha }
-                        let image = raster.silhouette(of: sourceGraphic, color: CGColor(gray: 0, alpha: 1))
-                        let alpha = Raster(image: image, region: region)
+                        let image = sourceGrid.silhouette(of: sourceGraphic, color: CGColor(gray: 0, alpha: 1))
+                        let alpha = Raster(image: image, region: pass.region)
                         sourceAlpha = alpha
                         return alpha
                     case .result(let index): return results[index]
                     }
                 }
                 let defaultRegion = inputs.reduce(CGRect.null) { $0.union($1.region) }
-                let output = step.region(defaultRegion.isNull ? region : defaultRegion).intersection(region)
-                let grid = RasterGrid(region: region, width: raster.width, height: raster.height, linearRGB: step.linearRGB)
+                let output = step.region(defaultRegion.isNull ? pass.region : defaultRegion).intersection(pass.region)
+                let grid = raster.workingSpace(linearRGB: step.linearRGB)
                 let image = grid.evaluate(step.operation, inputs: inputs, output: output)
                 results.append(Raster(image: image, region: output))
             }
-            guard let image = (results.last ?? sourceGraphic).image else { return }
-            context.saveGState()
-            context.clip(to: bounds)
-            context.concatenate(transform)
-            raster.draw(image, in: context)
-            context.restoreGState()
+            return results.last ?? sourceGraphic
         }
     }
 
@@ -180,6 +206,10 @@ final class ReaderEPUBSVGFilters {
         var scaleX: CGFloat { CGFloat(width) / region.width }
         var scaleY: CGFloat { CGFloat(height) / region.height }
         private var pixels: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+
+        func workingSpace(linearRGB: Bool) -> Self {
+            RasterGrid(region: region, width: width, height: height, linearRGB: linearRGB)
+        }
 
         private func bitmap() -> CGContext? {
             let colorSpace = CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
@@ -363,19 +393,40 @@ final class ReaderEPUBSVGFilters {
     }
 
     func supports(_ value: String?) -> Bool {
-        !Self.usesFilter(value) || definition(value) != nil
+        !Self.usesFilter(value) || effects(value, em: 16, color: nil) != nil
     }
 
-    func plan(for value: String?, bounds: CGRect, viewport: CGSize, transform: CGAffineTransform, clip: CGRect) -> Plan? {
-        guard let filter = definition(value) else { return nil }
+    func plan(for value: String?, bounds: CGRect, ink: CGRect? = nil, viewport: CGSize,
+              transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16, color: CGColor? = nil) -> Plan? {
+        guard let effects = effects(value, em: em, color: color), !effects.isEmpty else { return nil }
+        var previous = ink ?? bounds
+        var passes: [Plan.Pass] = []
+        for effect in effects {
+            let pass: Plan.Pass
+            switch effect {
+            case .reference(let filter):
+                pass = Self.pass(for: filter, bounds: bounds, viewport: viewport)
+            case .function(let operation):
+                let region = Self.functionBounds(operation, input: previous)
+                let step = Plan.Step(operation: operation, inputs: [.graphic], linearRGB: false) { _ in region }
+                pass = Plan.Pass(region: region, steps: [step], linearRGB: false)
+            }
+            previous = pass.region
+            passes.append(pass)
+        }
+        let region = passes.reduce(CGRect.null) { $0.union($1.region) }
+        let determinant = transform.a * transform.d - transform.b * transform.c
+        let valid = !previous.isEmpty && determinant.isFinite && determinant != 0
+        let output = valid ? previous.applying(transform).intersection(clip) : .null
+        return Plan(region: region, transform: transform, passes: passes, bounds: output)
+    }
+
+    private static func pass(for filter: Definition, bounds: CGRect, viewport: CGSize) -> Plan.Pass {
         let sheet = CGRect(origin: .zero, size: viewport)
         let basis = filter.units == .objectBoundingBox ? bounds : sheet
         let defaultRegion = basis.insetBy(dx: -0.1 * basis.width, dy: -0.1 * basis.height)
         let region = basis.isEmpty ? .null : filter.region.resolve(in: basis, units: filter.units, defaults: defaultRegion)
         let primitiveBasis = filter.primitiveUnits == .objectBoundingBox ? bounds : sheet
-        let determinant = transform.a * transform.d - transform.b * transform.c
-        let valid = !region.isEmpty && determinant.isFinite && determinant != 0
-        let output = valid ? region.applying(transform).intersection(clip) : .null
         func dimensions(_ size: CGSize) -> CGSize {
             guard filter.primitiveUnits == .objectBoundingBox else { return size }
             guard !bounds.isNull else { return .zero }
@@ -395,13 +446,158 @@ final class ReaderEPUBSVGFilters {
                                     units: filter.primitiveUnits, defaults: $0)
             }
         }
-        return Plan(region: region, transform: transform, steps: steps, linearRGB: filter.linearRGB, bounds: output)
+        return Plan.Pass(region: region, steps: steps, linearRGB: filter.linearRGB)
     }
 
-    private func definition(_ value: String?) -> Definition? {
-        guard let value, let address = ReaderEPUBCSS.address(in: value.drop(while: \.isWhitespace)),
-              address.rest.allSatisfy(\.isWhitespace), address.url.hasPrefix("#"),
-              let reference = ReaderEPUBReference(href: address.url, from: scope.chapter.reference.path),
+    private static func functionBounds(_ operation: Operation, input: CGRect) -> CGRect {
+        guard !input.isEmpty else { return .null }
+        switch operation {
+        case .blur(let deviation):
+            return input.insetBy(dx: -3 * deviation.width, dy: -3 * deviation.height)
+        case let .shadow(offset, deviation, _):
+            let shadow = input.offsetBy(dx: offset.width, dy: offset.height)
+                .insetBy(dx: -3 * deviation.width, dy: -3 * deviation.height)
+            return input.union(shadow)
+        default:
+            return input
+        }
+    }
+
+    private func effects(_ value: String?, em: CGFloat, color: CGColor?) -> [Effect]? {
+        guard let value, Self.usesFilter(value) else { return [] }
+        guard value.utf8.count <= 16_384 else { return nil }
+        var remaining = value.drop(while: \.isWhitespace)
+        var effects: [Effect] = []
+        var work = 0
+        while !remaining.isEmpty {
+            guard effects.count < 16 else { return nil }
+            if let address = ReaderEPUBCSS.address(in: remaining) {
+                guard let filter = definition(address.url) else { return nil }
+                effects.append(.reference(filter))
+                work += max(1, filter.primitives.count)
+                remaining = address.rest
+            } else {
+                guard let function = Self.function(in: remaining),
+                      let operation = Self.cssOperation(function.name, arguments: function.arguments, em: em, color: color) else { return nil }
+                effects.append(.function(operation))
+                work += 1
+                remaining = function.rest
+            }
+            guard work <= 64 else { return nil }
+            remaining = remaining.drop(while: \.isWhitespace)
+        }
+        return effects
+    }
+
+    private static func function(in text: Substring) -> (name: String, arguments: Substring, rest: Substring)? {
+        guard let open = text.firstIndex(of: "("), open != text.startIndex else { return nil }
+        let name = text[..<open].lowercased()
+        let start = text.index(after: open)
+        var depth = 1
+        for index in text[start...].indices {
+            if text[index] == "(" { depth += 1 }
+            if text[index] == ")" { depth -= 1 }
+            if depth == 0 { return (name, text[start..<index], text[text.index(after: index)...]) }
+        }
+        return nil
+    }
+
+    private static func cssOperation(_ name: String, arguments: Substring, em: CGFloat, color: CGColor?) -> Operation? {
+        let argument = arguments.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch name {
+        case "blur":
+            guard let radius = argument.isEmpty ? 0 : cssLength(argument, em: em), radius >= 0 else { return nil }
+            return .blur(CGSize(width: radius, height: radius))
+        case "drop-shadow":
+            return cssShadow(arguments, em: em, color: color)
+        case "hue-rotate":
+            guard let angle = cssDegrees(argument) else { return nil }
+            return colorMatrix(["type": "hueRotate", "values": String(Double(angle))])
+        default:
+            let percentage = argument.hasSuffix("%")
+            let digits = percentage ? String(argument.dropLast()) : argument
+            guard let parsed = argument.isEmpty ? 1 : number(digits), parsed >= 0 else { return nil }
+            let amount = Float(parsed / (percentage ? 100 : 1))
+            switch name {
+            case "brightness":
+                return rgbTransfer(slope: amount, intercept: 0)
+            case "contrast":
+                return rgbTransfer(slope: amount, intercept: (1 - amount) / 2)
+            case "invert":
+                let fraction = min(1, amount)
+                return rgbTransfer(slope: 1 - 2 * fraction, intercept: fraction)
+            case "opacity":
+                return .transfer([.identity, .identity, .identity,
+                                  .linear(slope: min(1, amount), intercept: 0)])
+            case "grayscale":
+                let luma: SIMD4<Float> = SIMD4(0.2126, 0.7152, 0.0722, 0)
+                return cssMatrix(red: luma, green: luma, blue: luma, amount: min(1, amount))
+            case "sepia":
+                return cssMatrix(red: SIMD4(0.393, 0.769, 0.189, 0), green: SIMD4(0.349, 0.686, 0.168, 0),
+                                 blue: SIMD4(0.272, 0.534, 0.131, 0), amount: min(1, amount))
+            case "saturate":
+                return colorMatrix(["type": "saturate", "values": String(amount)])
+            default:
+                return nil
+            }
+        }
+    }
+
+    private static func rgbTransfer(slope: Float, intercept: Float) -> Operation {
+        let transfer = Transfer.linear(slope: slope, intercept: intercept)
+        return .transfer([transfer, transfer, transfer, .identity])
+    }
+
+    private static func cssMatrix(red: SIMD4<Float>, green: SIMD4<Float>, blue: SIMD4<Float>, amount: Float) -> Operation {
+        let useInput = 1 - amount
+        let rows = [red * amount + SIMD4(useInput, 0, 0, 0), green * amount + SIMD4(0, useInput, 0, 0),
+                    blue * amount + SIMD4(0, 0, useInput, 0), SIMD4<Float>(0, 0, 0, 1)]
+        return .colorMatrix(simd_float4x4(rows: rows), bias: .zero)
+    }
+
+    private static func cssLength(_ source: String, em: CGFloat) -> CGFloat? {
+        if number(source) == 0 { return 0 }
+        let lower = source.lowercased()
+        let units: [(String, CGFloat)] = [("rem", 16), ("em", em), ("px", 1), ("pt", 4.0 / 3), ("pc", 16),
+                                         ("in", 96), ("cm", 96 / 2.54), ("mm", 96 / 25.4), ("q", 96 / 101.6)]
+        guard let unit = units.first(where: { lower.hasSuffix($0.0) }),
+              let magnitude = number(String(lower.dropLast(unit.0.count))) else { return nil }
+        let length = magnitude * unit.1
+        return length.isFinite && abs(length) <= 32_768 ? length : nil
+    }
+
+    private static func cssDegrees(_ source: String) -> CGFloat? {
+        if source.isEmpty || number(source) == 0 { return 0 }
+        let lower = source.lowercased()
+        let units: [(String, CGFloat)] = [("grad", 0.9), ("rad", 180 / .pi), ("deg", 1), ("turn", 360)]
+        guard let unit = units.first(where: { lower.hasSuffix($0.0) }),
+              let magnitude = number(String(lower.dropLast(unit.0.count))) else { return nil }
+        return (magnitude * unit.1).truncatingRemainder(dividingBy: 360)
+    }
+
+    private static func cssShadow(_ source: Substring, em: CGFloat, color: CGColor?) -> Operation? {
+        let current = color ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+        var lengths: [CGFloat] = []
+        var paint: CGColor?
+        for word in ReaderEPUBCSS.words(in: source) {
+            let token = String(word)
+            if let length = cssLength(token, em: em) {
+                lengths.append(length)
+            } else if paint == nil {
+                paint = token.lowercased() == "currentcolor" ? current : ReaderEPUBCSSGradient.resolvedColor(token)
+                guard paint != nil else { return nil }
+            } else { return nil }
+        }
+        guard (2...3).contains(lengths.count) else { return nil }
+        let radius = lengths.count == 3 ? lengths[2] : 0
+        guard radius >= 0 else { return nil }
+        return .shadow(offset: CGSize(width: lengths[0], height: lengths[1]),
+                       deviation: CGSize(width: radius, height: radius), color: paint ?? current)
+    }
+
+    private func definition(_ address: String) -> Definition? {
+        guard address.hasPrefix("#"),
+              let reference = ReaderEPUBReference(href: address, from: scope.chapter.reference.path),
               let fragment = reference.fragment, let element = scope.chapter.element(withFragment: fragment),
               element.name == "filter", element.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }
         if let definition = validated[element.path] { return definition }

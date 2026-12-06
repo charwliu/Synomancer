@@ -6583,6 +6583,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
+        try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
@@ -11110,6 +11111,110 @@ struct ReaderLibraryTests {
             check(290, 238, [24, 66, 173])
         }
         print("Native SVG matrices, channel transfers, blend modes and arithmetic preserved color spaces, alpha and crop regions")
+    }
+
+    private static func checkNativeEPUBCSSFilters(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="460" height="300" color-interpolation-filters="linearRGB">
+          <defs>
+            <filter id="paint"><feFlood flood-color="red" result="red"/>
+              <feComposite in="red" in2="SourceAlpha" operator="in"/>
+            </filter>
+            <clipPath id="edge"><rect width="63" height="55"/></clipPath>
+          </defs>
+          <style>.chain { filter: brightness(50%) invert(1); }</style>
+          <rect x="20" y="30" width="60" height="52" fill="#804020" class="chain"/>
+          <rect x="110" y="30" width="60" height="52" fill="#804020" filter="invert(100%)brightness(.5)"/>
+          <rect x="200" y="30" width="60" height="52" fill="blue" filter="opacity(50%) url('#paint') grayscale()"/>
+          <rect x="290" y="30" width="60" height="52" fill="red" filter="hue-rotate(.333333turn)"/>
+          <rect x="380" y="30" width="60" height="52" fill="white" filter="sepia()"/>
+          <g transform="translate(50 128)" color="#0000ff" font-size="20">
+            <a href="#caption"><rect width="52" height="50" fill="red"
+              filter="drop-shadow(1em 8px 2px currentColor)" clip-path="url(#edge)"/></a>
+          </g>
+          <rect x="164" y="128" width="65" height="50" fill="#804020" filter="contrast(0)"/>
+          <rect x="270" y="128" width="65" height="50" fill="red" filter="saturate(0%)"/>
+          <rect x="375" y="128" width="60" height="50" fill="red" filter="blur(4px)"/>
+          <text id="caption" x="35" y="246" font-size="24" filter="brightness() opacity(80%)">Filtered CSS plate</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=460,height=300"/>
+          <style>.panel { filter: invert(); background-color: red; width: 150px; height: 60px; }</style>
+        </head><body style="margin:0">
+          <div style="position:absolute;left:55px;top:55px;width:150px;height:88px">
+            <div class="panel">
+              <div style="position:absolute;left:25px;top:20px;width:35px;height:30px;background-color:#ff00ff"/>
+            </div>
+          </div>
+          <div style="position:absolute;left:275px;top:55px;width:55px;height:60px;background-color:#fff;
+              filter:drop-shadow(rgba(0,0,255,.5) 15px 0)"/>
+          <p style="position:absolute;left:60px;top:160px;font-size:24px;filter:brightness() opacity(70%)">Selectable XHTML caption</p>
+        </body></html>
+        """
+        for (markup, isSVG) in [(svg, true), (xhtml, false)] {
+            let file = try makeEPUB(in: root, name: "CSS filters \(isSVG)", chapterMarkup: markup, fixedLayout: true, svgChapter: isSVG)
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            precondition(native)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 430, height: 330), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 460
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                }
+                func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                    let position = point(x, y)
+                    let offset = Int(position.y) * bitmap.bytesPerRow + Int(position.x) * 4
+                    return (0..<3).map { Int(bytes[offset + $0]) }
+                }
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 6) {
+                    let rgb = pixel(x, y)
+                    precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                                 "Unexpected CSS filter color at \(x), \(y): \(rgb), expected \(expected)")
+                }
+                if isSVG {
+                    check(50, 52, [191, 223, 239])
+                    check(135, 52, [64, 96, 112])
+                    check(230, 52, [155, 155, 155])
+                    check(315, 52, [0, 113, 0])
+                    check(410, 52, [255, 255, 239])
+                    check(80, 153, [255, 0, 0])
+                    check(108, 153, [0, 0, 255])
+                    check(117, 153, [255, 255, 255])
+                    check(192, 153, [128, 128, 128])
+                    check(295, 153, [54, 54, 54])
+                    let softened = pixel(372, 153)
+                    precondition(softened[0] > 249 && (165...228).contains(softened[1]) && softened[1] == softened[2],
+                                 "Unexpected CSS blur sample \(softened)")
+                    precondition(layout.graphicalLink(at: point(80, 153), onPage: 0) == .book(.init(path: chapter.reference.path, fragment: "caption")))
+                    precondition(layout.graphicalLink(at: point(108, 153), onPage: 0) == nil)
+                } else {
+                    check(68, 66, [0, 255, 255])
+                    check(90, 88, [0, 255, 0])
+                    check(300, 83, [255, 255, 255])
+                    check(337, 83, [127, 127, 255])
+                }
+                let text = isSVG ? "Filtered CSS plate" : "Selectable XHTML caption"
+                let range = (chapter.text.string as NSString).range(of: text)
+                precondition(range.location != NSNotFound)
+                precondition(!layout.selectionRects(for: range.location..<(range.location + range.length), onPage: 0).isEmpty)
+            }
+        }
+        for (name, value) in [("negative blur", "blur(-1px)"), ("missing argument delimiter", "brightness(.5"),
+                              ("missing reference", "invert() url(#absent)")] {
+            let invalid = try makeEPUB(in: root, name: "Invalid CSS filter \(name)", chapterMarkup: svg
+                .replacingOccurrences(of: "brightness(50%) invert(1)", with: value), fixedLayout: true, svgChapter: true)
+            let native = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
+            precondition(!native)
+        }
+        print("Native CSS filter chains preserved sRGB ordering, SVG references, cropped shadows, XHTML containing blocks and selection")
     }
 
     private static func checkNativeEPUBSVGGradients(in root: URL) async throws {

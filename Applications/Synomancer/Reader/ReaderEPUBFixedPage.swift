@@ -214,6 +214,20 @@ struct ReaderEPUBFixedPage {
             return groupsStarting.reduce(contentBounds) { $0.union($1.bounds) }
         }
 
+        fileprivate var filterInkBounds: CGRect {
+            guard !skipsPainting else { return .null }
+            let ink: CGRect
+            switch content {
+            case .text(_, let rect): ink = rect.intersection(clip)
+            case .positionedText(let text):
+                let (path, transform) = text.cellOutline
+                ink = ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath.intersection(clip)
+            case .fill(_, let rect): ink = rect.intersection(clip)
+            default: ink = graphicBounds
+            }
+            return groupsStarting.reduce(ink) { $0.union($1.filter?.bounds ?? .null) }
+        }
+
         func visibleBounds(of rect: CGRect, transform: CGAffineTransform) -> CGRect {
             let bounds = rect.applying(transform).intersection(clip)
             guard !bounds.isEmpty, let pathClip else { return bounds }
@@ -617,6 +631,9 @@ struct ReaderEPUBFixedPage {
             if !isSVG {
                 if let clip = style["clip-path"], clip != "none" { return false }
                 if let opacity = style["opacity"], opacity != "none", opacity != "1" { return false }
+                if ReaderEPUBSVGFilters.usesFilter(style["filter"]) {
+                    guard ownsFixedBox(element, style: style), filters.supports(style["filter"]) else { return false }
+                }
                 if ReaderEPUBSVGMasks.usesMask(style) {
                     guard ownsFixedBox(element, style: style), masks.supports(style, viewport: size) else { return false }
                 }
@@ -625,8 +642,7 @@ struct ReaderEPUBFixedPage {
                 let nestedSVG = element.name == "svg" && svgViewports[parent] != nil
                 guard (nestedSVG || (clipText && element.name == "text")), affine(transform) != nil else { return false }
             }
-            return (style["float"] == nil || style["float"] == "none")
-                && (isSVG || !ReaderEPUBSVGFilters.usesFilter(style["filter"]))
+            return style["float"] == nil || style["float"] == "none"
         }
     }
 
@@ -1111,11 +1127,28 @@ struct ReaderEPUBFixedPage {
             return children[element.path, default: []].contains(where: ownsBox)
         }
 
+        private func filterStyle(for element: ReaderEPUBChapter.Element) -> (em: CGFloat, color: CGColor?) {
+            var em: CGFloat = 16
+            var foreground: CGColor?
+            for depth in 0...element.path.count {
+                guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { continue }
+                let style = css.declarations(for: ancestor)
+                if let size = length(style["font-size"] ?? ancestor.attributes["font-size"], relative: em, em: em), size > 0 {
+                    em = size
+                }
+                if let color = ReaderEPUBCSSGradient.resolvedColor(style["color"] ?? ancestor.attributes["color"]) {
+                    foreground = color
+                }
+            }
+            return (em, foreground)
+        }
+
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip: CGRect,
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources) throws -> (height: CGFloat, layers: [Layer]) {
             try Task.checkCancellation()
             let style = css.svgDeclarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden" else { return (0, []) }
+            let appliesCSSFilter = element.name != "svg" && ReaderEPUBSVGFilters.usesFilter(style["filter"])
             let absolute = style["position"] == "absolute"
             let relative = style["position"] == "relative"
             let base = absolute ? containing : flow
@@ -1184,7 +1217,8 @@ struct ReaderEPUBFixedPage {
                 contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources)
                 flowHeight = contentFrame.height
             } else {
-                let nextContaining = absolute || relative ? frame : containing
+                let establishesContainingBlock = absolute || relative || (appliesCSSFilter && element.name != "html")
+                let nextContaining = establishesContainingBlock ? frame : containing
                 var groups: [(z: Int, layers: [Layer])] = []
                 var offset = element.range.lowerBound
                 func addText(until limit: Int) {
@@ -1245,7 +1279,17 @@ struct ReaderEPUBFixedPage {
                 let mask = try svgMask(maskStyle, bounds: rect, geometry: .html(border: rect, content: content),
                                        viewport: size, transform: .identity, clip: drawingClip, em: em,
                                        resources: resources, chain: [])
-                Layer.composite(1, mask: mask, layers: &layers, in: layers.indices)
+                let filter: ReaderEPUBSVGFilters.Plan?
+                if appliesCSSFilter {
+                    let localInk = layers.reduce(CGRect.null) { $0.union($1.filterInkBounds) }
+                        .offsetBy(dx: -rect.minX, dy: -rect.minY)
+                    let filterStyle = filterStyle(for: element)
+                    filter = filters.plan(for: style["filter"], bounds: CGRect(origin: .zero, size: rect.size),
+                                          ink: localInk, viewport: rect.size,
+                                          transform: CGAffineTransform(translationX: rect.minX, y: rect.minY),
+                                          clip: clip, em: filterStyle.em, color: filterStyle.color)
+                } else { filter = nil }
+                Layer.composite(1, mask: mask, filter: filter, layers: &layers, in: layers.indices)
             }
             if element.name != "svg", element.range.isEmpty || element.name == "img" {
                 resources.recordGraphicAnchor(for: element, layers: layers)
@@ -1414,8 +1458,16 @@ struct ReaderEPUBFixedPage {
                                                                 viewport: CGRect(origin: .zero, size: viewport))
                 let groupMask = try svgMask(style, bounds: objectBounds, geometry: geometry, viewport: viewport, transform: clipSpace,
                                             clip: clip, resources: resources, chain: maskChain)
-                let filter = filters.plan(for: style["filter"], bounds: objectBounds, viewport: viewport,
-                                          transform: clipSpace, clip: clip)
+                let filter: ReaderEPUBSVGFilters.Plan?
+                if ReaderEPUBSVGFilters.usesFilter(style["filter"]) {
+                    let local = clipSpace.inverted()
+                    let ink = layers.reduce(strokeBounds) { bounds, layer in
+                        layer.groupsStarting.compactMap(\.filter).reduce(bounds) { $0.union($1.bounds.applying(local)) }
+                    }
+                    let filterStyle = filterStyle(for: element)
+                    filter = filters.plan(for: style["filter"], bounds: objectBounds, ink: ink, viewport: viewport,
+                                          transform: clipSpace, clip: clip, em: filterStyle.em, color: filterStyle.color)
+                } else { filter = nil }
                 Layer.composite(opacity, clip: groupClip, mask: groupMask, filter: filter, layers: &layers, in: layers.indices)
                 return layers
             }
@@ -1495,8 +1547,10 @@ struct ReaderEPUBFixedPage {
                                                                     viewport: CGRect(origin: .zero, size: viewport))
                     let referenceMask = try svgMask(paintStyle, bounds: fill, geometry: geometry, viewport: viewport,
                                                    transform: map, clip: clip, resources: resources, chain: maskChain)
-                    let referenceFilter = filters.plan(for: paintStyle["filter"], bounds: fill, viewport: viewport,
-                                                       transform: map, clip: clip)
+                    let filterStyle = filterStyle(for: element)
+                    let referenceFilter = filters.plan(for: paintStyle["filter"], bounds: fill, ink: stroke, viewport: viewport,
+                                                       transform: map, clip: clip, em: filterStyle.em,
+                                                       color: ReaderEPUBCSSGradient.resolvedColor(paintStyle["color"]) ?? filterStyle.color)
                     Layer.composite(svgOpacity(paintStyle["opacity"], inheriting: opacity) ?? 1, clip: layer.pathClip,
                                     mask: referenceMask, filter: referenceFilter, layers: &layers, in: layers.indices)
                 }
