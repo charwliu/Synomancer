@@ -938,9 +938,9 @@ final class ReaderPDFNavigationView: PDFView {
         restoreReadingTarget(.page(page, region: region), canProceed: canProceed, finished: finished)
     }
 
-    func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil,
+    func restoreReadingTarget(_ target: ReadingTarget, canProceed: (() -> Bool)? = nil, notifyOnReplacement: Bool = true,
                               finished: @escaping (ReadingRestoreResult) -> Void) {
-        cancelReadingRestore()
+        cancelReadingRestore(notify: notifyOnReplacement)
         guard let document, target.page.document === document else {
             finished(.unavailable)
             return

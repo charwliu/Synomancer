@@ -1903,7 +1903,8 @@ struct ReaderPDFView: View {
 
     private func restoreVisibleTarget(_ target: ReaderPDFNavigationView.ReadingTarget, in document: PDFDocument,
                                       from origin: ReaderPDFJumpHistory.Viewport?, point: ReaderPDFPagePoint? = nil,
-                                      recordHistory: Bool = true,
+                                      recordHistory: Bool = true, notifyOnReplacement: Bool = true,
+                                      restoresFailedSearch: Bool = false,
                                       finished: @escaping (ReaderLocation?) -> Void) {
         guard pdfView.document === document, target.page.document === document else {
             finished(nil)
@@ -1919,9 +1920,15 @@ struct ReaderPDFView: View {
             #else
             true
             #endif
-        }) { result in
+        }, notifyOnReplacement: notifyOnReplacement) { result in
             guard result == .visible, pdfView.document === document else {
-                if result == .unavailable { operationError = String(localized: "Could not display the requested PDF page.") }
+                if result == .unavailable {
+                    operationError = String(localized: "Could not display the requested PDF page.")
+                    if restoresFailedSearch {
+                        cancelSearchJump()
+                        return
+                    }
+                }
                 finished(nil)
                 return
             }
@@ -1954,7 +1961,7 @@ struct ReaderPDFView: View {
         #else
         let ownsViewport = isTabActive && !pdfView.isZoomingReadingViewport
         #endif
-        return ownsViewport && !restoring && !pdfView.isFitting && !pdfView.isRestoringReadingPage
+        return ownsViewport && !restoring && pendingJump == nil && !pdfView.isFitting && !pdfView.isRestoringReadingPage
     }
 
     private var allowsReadingMomentum: Bool {
@@ -1988,6 +1995,7 @@ struct ReaderPDFView: View {
         activePageID = pageID
         let changed = reportedPageID != pageID
         reportedPageID = pageID
+        guard pendingJump == nil else { return }
         let userNavigation = canCaptureReadingPosition && changed
             && navigationInput.canReportPageChange(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
                                                    allowingMomentum: allowsReadingMomentum)
@@ -2086,7 +2094,8 @@ struct ReaderPDFView: View {
         activatePositionPane()
         pendingJump = PendingJump(origin: origin, isSearch: isSearch)
         pdfView.setCurrentSelection(nil, animate: false)
-        restoreVisibleTarget(target, in: document, from: origin, recordHistory: traversal == nil) { location in
+        restoreVisibleTarget(target, in: document, from: origin, recordHistory: traversal == nil,
+                             restoresFailedSearch: isSearch) { location in
             pendingJump = nil
             guard let location else { return }
             if let traversal {
@@ -2103,9 +2112,18 @@ struct ReaderPDFView: View {
     }
 
     private func cancelSearchJump() {
-        guard pendingJump?.isSearch == true else { return }
-        pendingJump = nil
-        pdfView.cancelReadingRestore(notify: false)
+        guard let jump = pendingJump, jump.isSearch else { return }
+        guard let origin = jump.origin, let document, pdfView.document === document,
+              let index = pageIDs.firstIndex(of: origin.pageID), let page = document.page(at: index) else {
+            pendingJump = nil
+            pdfView.cancelReadingRestore(notify: false)
+            return
+        }
+        pendingJump = PendingJump(origin: origin, isSearch: false)
+        let target = ReaderPDFNavigationView.ReadingTarget.history(origin, page: page, fingerprint: documentFingerprint)
+        restoreVisibleTarget(target, in: document, from: nil, recordHistory: false, notifyOnReplacement: false) { _ in
+            pendingJump = nil
+        }
     }
 
     private func rectangle(from start: CGPoint, to end: CGPoint) -> CGRect {

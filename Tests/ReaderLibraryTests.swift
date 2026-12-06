@@ -2225,11 +2225,50 @@ struct ReaderLibraryTests {
         try await Task.sleep(for: .milliseconds(60))
         precondition(confirmations == [.visible, .visible, .cancelled, .visible, .cancelled])
         precondition(view.isReadingPageVisible(scanPage, region: scanBox))
+        try await checkPDFSearchCancellation(view, originPage: textPage, originRegion: lower,
+                                             targets: [(textPage, upper), (scanPage, scanBox)])
         try await checkPDFDestinationHistory(view, page: textPage, upper: upper, lower: lower, window: window)
         try await checkPDFBookmarkAndAnnotationAnchors(view, document: document, scanRegion: scanBox,
                                                       source: url, in: temporary)
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
+    }
+
+    @MainActor
+    private static func checkPDFSearchCancellation(_ view: ReaderPDFNavigationView, originPage: PDFPage,
+                                                  originRegion: CGRect, targets: [(PDFPage, CGRect)]) async throws {
+        typealias Result = ReaderPDFNavigationView.ReadingRestoreResult
+        let fingerprint = "canceled PDF search fixture"
+        var opened: Result?
+        view.restoreReadingPage(originPage, region: originRegion) { opened = $0 }
+        for _ in 0..<100 where opened == nil { try await Task.sleep(for: .milliseconds(10)) }
+        guard opened == .visible, let originalScroll = view.scrollPosition(fingerprint: fingerprint) else {
+            throw ReaderFailure.storage("The PDF search fixture did not capture its origin.")
+        }
+        let original = ReaderPDFJumpHistory.Viewport(pageID: "origin", point: view.currentDestination?.point,
+                                                     scroll: originalScroll)
+        for (targetPage, targetRegion) in targets {
+            var checks = 0
+            var abandoned: Result?
+            view.restoreReadingPage(targetPage, region: targetRegion, canProceed: {
+                checks += 1
+                return checks == 1
+            }) { abandoned = $0 }
+            for _ in 0..<100 where !view.isReadingPageVisible(targetPage, region: targetRegion) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(view.isReadingPageVisible(targetPage, region: targetRegion) && view.isRestoringReadingPage)
+            precondition(abandoned == nil && !view.isReadingPageVisible(originPage, region: originRegion))
+
+            var returned: Result?
+            view.restoreReadingTarget(.history(original, page: originPage, fingerprint: fingerprint),
+                                      notifyOnReplacement: false) { returned = $0 }
+            for _ in 0..<100 where returned == nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(returned == .visible && abandoned == nil && !view.isRestoringReadingPage)
+            precondition(view.isReadingPageVisible(originPage, region: originRegion))
+            precondition(view.scrollPosition(fingerprint: fingerprint)?.isNear(originalScroll) == true)
+        }
+        print("Canceled PDF search restored the exact scroll position after same-page and cross-page moves without delivering the old confirmation")
     }
 
     @MainActor
