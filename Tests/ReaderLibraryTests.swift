@@ -6593,6 +6593,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSViewportClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
+        try await checkNativeEPUBOpacityExpressions(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
@@ -13585,16 +13586,112 @@ struct ReaderLibraryTests {
                              "Wrong opacity for shaped text span \(index): \(faded.darkest)")
             }
         }
-        let expression = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="150" height="150">
-          <g style="opacity: calc(.25 + .25)"><rect width="120" height="120" fill="red"/></g>
+        print("Native SVG opacity isolated objects, nested groups, referenced shapes, raster images and shaped text without changing links")
+    }
+
+    private static func checkNativeEPUBOpacityExpressions(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
+          <style>.half { --strength: 80%; opacity: min(calc(var(--strength) - 30%), 75%); }</style>
+          <defs>
+            <linearGradient id="fade">
+              <stop offset="0" stop-color="red" stop-opacity="max(30%, 50%)"/>
+              <stop offset="1" stop-color="red" stop-opacity="calc(.25 * 2)"/>
+            </linearGradient>
+            <filter id="flood"><feFlood flood-color="#008000" flood-opacity="calc(.15 + .35)"/></filter>
+          </defs>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+          <g class="half">
+            <a href="chapter-2.xhtml#destination"><rect x="30" y="40" width="110" height="70" fill="red"/></a>
+            <rect x="95" y="40" width="85" height="70" fill="blue"/>
+          </g>
+          <g fill-opacity="calc(.2 + .3)" stroke-opacity="clamp(10%, 75% - 25%, 80%)">
+            <rect x="218" y="48" width="76" height="60" fill="red" stroke="blue" stroke-width="16"
+              fill-opacity="inherit" stroke-opacity="unset"/>
+          </g>
+          <rect x="325" y="40" width="75" height="70" fill="url(#fade)"/>
+          <rect x="440" y="40" width="80" height="70" fill="red" filter="url(#flood)"/>
+          <rect x="30" y="150" width="75" height="65" fill="blue" filter="opacity(clamp(0%, 10% + 40%, 100%))"/>
+          <rect x="135" y="150" width="75" height="65" fill="red" opacity="calc(-20%)"/>
+          <rect x="245" y="150" width="75" height="65" fill="#008000" opacity="max(1, 2)"/>
+          <text x="354" y="192" font-family="Menlo" font-size="24" opacity="calc(50%)">Selectable</text>
         </svg>
         """
-        let compatibility = try makeEPUB(in: root, name: "SVG opacity expression", chapterMarkup: expression,
-                                         fixedLayout: true, svgChapter: true)
-        let expressionOpensNatively = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
-        precondition(!expressionOpensNatively)
-        print("Native SVG opacity isolated objects, nested groups, referenced shapes, raster images and shaped text without changing links")
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body style="margin:0">
+            <div id="destination" style="position:absolute;left:30px;top:30px;width:190px;height:90px;background-color:red;opacity:calc(50%)">
+              <div style="position:absolute;left:70px;top:0;width:90px;height:90px;background-color:blue"/>
+            </div>
+            <div style="position:absolute;left:245px;top:30px;width:160px;height:90px;background-color:red;opacity:50%">
+              <div style="position:absolute;left:40px;top:0;width:90px;height:90px;background-color:blue;opacity:inherit"/>
+            </div>
+            <div style="position:absolute;left:440px;top:30px;width:110px;height:90px;opacity:calc(50%)">
+              <svg xmlns="http://www.w3.org/2000/svg" width="100" height="70" opacity="inherit"><rect width="100" height="70" fill="red"/></svg>
+            </div>
+            <div style="position:absolute;left:30px;top:155px;width:80px;height:65px;background-color:#008000;
+              filter:opacity(calc(50%));opacity:calc(.5)"/>
+            <div style="position:absolute;left:135px;top:155px;width:80px;height:65px;background-color:#00ff00"/>
+            <p style="position:absolute;left:265px;top:155px;opacity:calc(.5)">Selectable XHTML caption</p>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS opacity expressions", chapterMarkup: svg,
+                                additionalChapters: [xhtml], fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Opacity expressions must open through the native fixed reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let redOnWhite = [255, 128, 128], blueOnWhite = [128, 128, 255]
+        for index in 0...1 {
+            let chapter = try publication.chapter(at: index)
+            let caption = (chapter.text.string as NSString).range(of: "Selectable")
+            precondition(caption.location != NSNotFound)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: page.minX + x * page.width / 600, y: page.minY + y * page.height / 350)
+                }
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                    let sample = point(x, y)
+                    let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                    let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 8 },
+                                 "Unexpected chapter \(index + 1) opacity pixel at \(x),\(y): \(actual), expected \(expected)")
+                }
+                if index == 0 {
+                    check(60, 68, redOnWhite)
+                    check(115, 68, blueOnWhite)
+                    check(249, 70, redOnWhite)
+                    check(214, 70, blueOnWhite)
+                    check(344, 70, redOnWhite)
+                    check(385, 70, redOnWhite)
+                    check(465, 70, [128, 192, 128])
+                    check(67, 170, blueOnWhite)
+                    check(154, 170, [255, 255, 255])
+                    check(264, 170, [0, 128, 0])
+                    precondition(layout.graphicalLink(at: point(60, 68), onPage: 0) ==
+                                 .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+                } else {
+                    check(65, 62, redOnWhite)
+                    check(130, 62, blueOnWhite)
+                    check(322, 62, [191, 128, 191])
+                    check(470, 60, [255, 191, 191])
+                    check(50, 173, [191, 223, 191])
+                }
+                let range = caption.location..<(caption.location + caption.length)
+                precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
+            }
+        }
+        for value in ["calc(.25 + 25%)", "calc(0px)", "calc(.5 / 0)", "calc(.2+.3)"] {
+            precondition(ReaderEPUBFixedPage.svgOpacity(value, inheriting: 1) == nil, "Accepted invalid opacity \(value)")
+        }
+        print("Native fixed pages resolved CSS opacity math for groups, paint, filters, XHTML and nested SVG")
     }
 
     private static func checkNativeEPUBSVGMasks(in root: URL) async throws {

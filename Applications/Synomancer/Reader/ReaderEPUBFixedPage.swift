@@ -748,7 +748,11 @@ struct ReaderEPUBFixedPage {
                 if let clip = style["clip-path"], clip != "none" {
                     guard ownsFixedBox(element, style: style), clips.supports(clip) else { return false }
                 }
-                if let opacity = style["opacity"], opacity != "none", opacity != "1" { return false }
+                if let value = style["opacity"] {
+                    guard let opacity = svgOpacity(value, inheriting: 1),
+                          ownsFixedBox(element, style: style)
+                            || (opacity == 1 && value.lowercased() != "inherit") else { return false }
+                }
                 if ReaderEPUBSVGFilters.usesFilter(style["filter"]) {
                     guard filters.supports(style["filter"]),
                           ownsFixedBox(element, style: style) || !filters.applies(style["filter"]) else { return false }
@@ -786,6 +790,13 @@ struct ReaderEPUBFixedPage {
             if properties[key] == "inherit" || properties[key] == "unset" { properties[key] = inherited[key] }
             if properties[key] == "initial" { properties[key] = key == "fill" ? "black" : "none" }
         }
+        for key in ["fill-opacity", "stroke-opacity"] {
+            switch properties[key]?.lowercased() {
+            case "inherit", "unset": properties[key] = inherited[key]
+            case "initial", "revert", "revert-layer": properties[key] = nil
+            default: break
+            }
+        }
         return properties
     }
 
@@ -793,13 +804,9 @@ struct ReaderEPUBFixedPage {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines) else { return 1 }
         switch value.lowercased() {
         case "inherit": return parent
-        case "none", "initial", "unset", "revert": return 1
-        default: break
+        case "none", "initial", "unset", "revert", "revert-layer": return 1
+        default: return ReaderEPUBCSSMeasurement.numberOrPercentage(value).map { min(1, max(0, $0)) }
         }
-        let percentage = value.hasSuffix("%")
-        let number = percentage ? String(value.dropLast()) : value
-        guard let alpha = Double(number), alpha.isFinite else { return nil }
-        return min(1, max(0, CGFloat(alpha) / (percentage ? 100 : 1)))
     }
 
     static func isSVGPaintReference(_ value: String?) -> Bool {
@@ -1340,10 +1347,12 @@ struct ReaderEPUBFixedPage {
         }
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip: CGRect,
-                 link inherited: ReaderEPUBChapter.Link?, resources: Resources) throws -> (height: CGFloat, layers: [Layer]) {
+                 link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1) throws
+            -> (height: CGFloat, layers: [Layer]) {
             try Task.checkCancellation()
             let style = css.svgDeclarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden" else { return (0, []) }
+            let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
             let absolute = style["position"] == "absolute"
             let relative = style["position"] == "relative"
@@ -1410,7 +1419,8 @@ struct ReaderEPUBFixedPage {
                     flowHeight = contentFrame.height
                 }
             } else if element.name == "svg" {
-                contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources)
+                contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources,
+                                   parentOpacity: parentOpacity)
                 flowHeight = contentFrame.height
             } else {
                 let establishesContainingBlock = absolute || relative || (appliesCSSFilter && element.name != "html")
@@ -1439,7 +1449,7 @@ struct ReaderEPUBFixedPage {
                     let nextFlow = CGRect(origin: start, size: CGSize(width: contentFrame.width,
                                                                     height: max(0, contentFrame.height - flowHeight)))
                     let result = try box(child, flow: nextFlow, containing: nextContaining, clip: drawingClip, link: link,
-                                         resources: resources)
+                                         resources: resources, parentOpacity: opacity)
                     groups.append((Int(css.declarations(for: child)["z-index"] ?? "") ?? 0, result.layers))
                     flowHeight += result.height
                 }
@@ -1500,7 +1510,7 @@ struct ReaderEPUBFixedPage {
                         for index in layers.indices { layers[index].intersectClip(pathClip) }
                     }
                 } else { pathClip = nil }
-                Layer.composite(1, clip: pathClip, mask: mask, filter: filter, layers: &layers, in: layers.indices)
+                Layer.composite(opacity, clip: pathClip, mask: mask, filter: filter, layers: &layers, in: layers.indices)
             }
             if element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
                 for index in layers.indices { layers[index].anchorPaths.append(element.path) }
@@ -1579,11 +1589,13 @@ struct ReaderEPUBFixedPage {
         }
 
         func svg(_ element: ReaderEPUBChapter.Element, in rect: CGRect, clip: CGRect,
-                 link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false) throws -> [Layer] {
+                 link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false,
+                 parentOpacity: CGFloat = 1) throws -> [Layer] {
             let direction = clips.rightToLeft(element, style: css.svgDeclarations(for: element)) ? "rtl" : "ltr"
             return try svgNode(element, transform: .identity, clip: clip.intersection(rect),
                            inherited: ["fill": "black", "stroke": "none", "direction": direction], link: link,
-                           viewport: rect.size, resources: resources, rootViewport: (rect, stretchesViewBox))
+                           viewport: rect.size, resources: resources, parentOpacity: parentOpacity,
+                           rootViewport: (rect, stretchesViewBox))
         }
 
         private func svgNode(_ element: ReaderEPUBChapter.Element, transform: CGAffineTransform, clip: CGRect,
@@ -2681,7 +2693,7 @@ struct ReaderEPUBFixedPage {
                                   source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> Vector {
         var map = transform
         func paint(_ key: String, outline: CGPath, inHostSpace: Bool = false) throws -> Vector.Paint? {
-            let opacity = min(1, max(0, length(style["\(key)-opacity"], relative: 1) ?? 1))
+            let opacity = svgOpacity(style["\(key)-opacity"], inheriting: 1) ?? 1
             let ink = inHostSpace ? ReaderEPUBSVGClips.map(outline, through: transform.inverted()).boundingBoxOfPath
                 : outline.boundingBoxOfPath
             let mapped = inHostSpace ? outline : outline.copy(using: &map)

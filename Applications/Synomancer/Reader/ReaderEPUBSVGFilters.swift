@@ -620,6 +620,10 @@ final class ReaderEPUBSVGFilters {
             return .blur(CGSize(width: radius, height: radius))
         case "drop-shadow":
             return cssShadow(arguments, em: em, color: color)
+        case "opacity":
+            let amount = argument.isEmpty ? 1 : ReaderEPUBCSSMeasurement.numberOrPercentage(argument, nonnegative: true)
+            guard let amount else { return nil }
+            return .transfer([.identity, .identity, .identity, .linear(slope: Float(min(1, amount)), intercept: 0)])
         case "hue-rotate":
             guard let angle = cssDegrees(argument) else { return nil }
             return colorMatrix(["type": "hueRotate", "values": String(Double(angle))])
@@ -636,9 +640,6 @@ final class ReaderEPUBSVGFilters {
             case "invert":
                 let fraction = min(1, amount)
                 return rgbTransfer(slope: 1 - 2 * fraction, intercept: fraction)
-            case "opacity":
-                return .transfer([.identity, .identity, .identity,
-                                  .linear(slope: min(1, amount), intercept: 0)])
             case "grayscale":
                 let luma: SIMD4<Float> = SIMD4(0.2126, 0.7152, 0.0722, 0)
                 return cssMatrix(red: luma, green: luma, blue: luma, amount: min(1, amount))
@@ -999,8 +1000,9 @@ final class ReaderEPUBSVGFilters {
     private static func floodColor(_ values: [String: String], inherited: [String: String]) -> CGColor? {
         let paint = values["flood-color"] ?? "black"
         let value = paint.lowercased() == "currentcolor" ? values["color"] ?? inherited["color"] ?? "black" : paint
+        let inheritedOpacity = ReaderEPUBFixedPage.svgOpacity(inherited["flood-opacity"], inheriting: 1) ?? 1
         guard let color = ReaderEPUBFixedPage.color(value),
-              let opacity = ReaderEPUBFixedPage.length(values["flood-opacity"] ?? "1", relative: 1) else { return nil }
-        return color.copy(alpha: color.alpha * min(1, max(0, opacity)))
+              let opacity = ReaderEPUBFixedPage.svgOpacity(values["flood-opacity"], inheriting: inheritedOpacity) else { return nil }
+        return color.copy(alpha: color.alpha * opacity)
     }
 }

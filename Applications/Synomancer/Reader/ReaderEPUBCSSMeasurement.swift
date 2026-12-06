@@ -3,7 +3,7 @@ import Foundation
 /// A typed CSS calculation whose percentages and font-relative terms resolve at the point of use.
 struct ReaderEPUBCSSMeasurement {
     enum Dimension {
-        case length, angle, number
+        case length, angle, number, percentage
     }
 
     private enum Unit: String {
@@ -188,7 +188,13 @@ struct ReaderEPUBCSSMeasurement {
                                                   allowsViewportUnits: allowsViewportUnits) else { return nil }
                     unit = parsed
                 }
-                term = Term(value: .literal(number, unit), dimension: unit?.dimension ?? .number)
+                let tokenDimension: Dimension
+                if unit == .percent, dimension == .percentage || dimension == .number {
+                    tokenDimension = .percentage
+                } else {
+                    tokenDimension = unit?.dimension ?? .number
+                }
+                term = Term(value: .literal(number, unit), dimension: tokenDimension)
             } else { term = nil }
             tokens.append(Token(text: name, term: term, separated: !gap.isEmpty))
             end = NSMaxRange(match.range)
@@ -205,6 +211,17 @@ struct ReaderEPUBCSSMeasurement {
             value = term.value
         }
         self.nonnegative = nonnegative
+    }
+
+    static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> CGFloat? {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let percentage = value.hasSuffix("%")
+        if let number = Double(percentage ? String(value.dropLast()) : value), number.isFinite {
+            guard !nonnegative || number >= 0 else { return nil }
+            return CGFloat(number / (percentage ? 100 : 1))
+        }
+        let dimension: Dimension = value.contains("%") ? .percentage : .number
+        return Self(value, dimension: dimension, nonnegative: nonnegative)?.resolve(relative: 1, em: 0)
     }
 
     func resolve(relative: CGFloat, em: CGFloat, viewport: CGSize? = nil) -> CGFloat {

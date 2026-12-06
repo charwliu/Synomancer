@@ -345,11 +345,11 @@ final class ReaderEPUBSVGGradients {
                 style["color"].flatMap { $0 == "inherit" || $0 == "currentColor" ? nil : $0 } ?? inherited["color"]
             } else { style["stop-color"] }
             let rgb = ReaderEPUBFixedPage.color(color) ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
-            let alpha = ReaderEPUBFixedPage.length(style["stop-opacity"], relative: 1) ?? 1
+            let alpha = ReaderEPUBFixedPage.svgOpacity(style["stop-opacity"], inheriting: 1) ?? 1
             let position = ReaderEPUBFixedPage.length(stop.attributes["offset"], relative: 1) ?? 0
             offset = max(offset, min(1, position))
             var components = rgb.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
-            components[3] *= min(1, max(0, alpha))
+            components[3] *= alpha
             return Stop(position: offset, components: SIMD4(Double(components[0]), Double(components[1]),
                                                               Double(components[2]), Double(components[3])))
         }
