@@ -2526,6 +2526,10 @@ final class ReaderEPUBLayout {
 
     static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
         if package.isSVGImage(reference) { return ReaderEPUBSVGImages(publication: package).size(of: reference) }
+        return try rasterSize(reference, in: package)
+    }
+
+    static func rasterSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
         guard let source = try imageSource(reference, in: package),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -2545,8 +2549,8 @@ final class ReaderEPUBLayout {
         return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
     }
 
-    nonisolated private static func decodedImage(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication,
-                                                maxSize: Int) -> CGImage? {
+    nonisolated static func decodedImage(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication,
+                                         maxSize: Int) -> CGImage? {
         guard let source = try? imageSource(reference, in: package) else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

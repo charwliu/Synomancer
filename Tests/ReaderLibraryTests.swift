@@ -6619,6 +6619,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGStretchedTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try await checkNativeEPUBEmbeddedSVGImages(in: root)
+        try await checkNativeEPUBNestedSVGImages(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -14953,7 +14954,7 @@ struct ReaderLibraryTests {
                                     (161, 146, 0), (237, 219, 0),
                                     (280, 145, 255), (280, 166, 0), (280, 215, 255),
                                     (420, 175, 191), (420, 219, 255), (481, 219, 145),
-                                    (543, 176, 0), (591, 176, 255), (173, 269, 255), (290, 269, 255)]
+                                    (543, 176, 0), (591, 176, 0), (173, 269, 255), (290, 269, 255)]
         let htmlSamples: [Sample] = [(115, 130, 255), (131, 130, 0), (276, 130, 0), (286, 130, 255), (150, 104, 255)]
         for (markup, isSVG, samples) in [(svg, true, svgSamples), (html, false, htmlSamples)] {
             let file = try makeEPUB(in: root, name: "Packaged SVG mask image \(isSVG)", chapterMarkup: markup,
@@ -19243,6 +19244,7 @@ struct ReaderLibraryTests {
         let paper = [255, 244, 192]
         let red = [255, 0, 0]
         let blue = [0, 0, 255]
+        let amber = [235, 181, 41]
         func render(_ chapter: ReaderEPUBChapter, in book: ReaderEPUBPackage, size: CGSize,
                     zoom: ReaderWebAppearance.FixedZoom) throws -> (ReaderEPUBLayout, CGContext) {
             let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
@@ -19262,7 +19264,7 @@ struct ReaderLibraryTests {
             let page = layout.fixedPageBounds(onPage: 0)!
             let scale = page.width / 460
             func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
-            for (x, y, color) in [(30,20,red), (150,76,blue), (140,20,paper), (50,79,paper), (220,60,red), (220,28,paper),
+            for (x, y, color) in [(30,20,red), (150,76,blue), (140,20,paper), (50,79,amber), (220,60,red), (220,28,paper),
                                    (208,170,red), (208,140,paper), (160,230,blue), (285,158,[0,255,0]), (390,160,paper),
                                    (45,285,red), (115,285,paper)] {
                 check(bitmap, point(CGFloat(x), CGFloat(y)), color)
@@ -19318,6 +19320,98 @@ struct ReaderLibraryTests {
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
         precondition(!usesNative)
         print("Embedded native SVG preserved viewport fitting, transparent paint, masks, image previews, host links and static resource isolation")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBNestedSVGImages(in root: URL) async throws {
+        let composite = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="300" height="180" viewBox="0 0 300 180">
+          <rect width="300" height="180" fill="#f6e5f1"/>
+          <image href="../cover.png" x="10" y="10" width="58" height="48" preserveAspectRatio="none"/>
+          <foreignObject x="95" y="10" width="86" height="54">
+            <div xmlns="http://www.w3.org/1999/xhtml" style="position:relative">
+              <img src="../cover.png" style="position:absolute;left:10px;top:2px;width:56px;height:48px"/>
+            </div>
+          </foreignObject>
+          <image href="sub/leaf.pic" x="192" y="10" width="48" height="60"/>
+          <image href="./sub/leaf.pic" x="244" y="10" width="48" height="60"/>
+          <foreignObject x="10" y="95" width="66" height="40">
+            <div xmlns="http://www.w3.org/1999/xhtml" style="height:40px;background-image:url(../cover.png);background-size:100% 100%"/>
+          </foreignObject>
+          <image href="./composite.svg" x="100" y="92" width="65" height="40" preserveAspectRatio="none"/>
+          <image href="../missing.svg" x="172" y="92" width="54" height="40"/>
+          <image href="https://example.invalid/image.svg" x="232" y="92" width="54" height="40"/>
+          <text x="10" y="165" font-size="16" fill="#001a62">Resource-only label</text>
+        </svg>
+        """
+        let leaf = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="60" viewBox="0 0 48 60">
+          <rect width="48" height="60" fill="#00b3c4"/>
+          <image href="../../cover.png" x="7" y="7" width="34" height="27" preserveAspectRatio="none"/>
+          <image href="../composite.svg" x="6" y="42" width="36" height="14" preserveAspectRatio="none"/>
+        </svg>
+        """
+        let start = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=420,height=340"/></head><body>
+          <p style="position:absolute;left:24px;top:15px">Packaged artwork</p>
+          <a href="chapter-2.xhtml#target"><img id="composite" src="art/composite.svg" alt="Composite artwork"
+             style="position:absolute;left:24px;top:56px;width:300px;height:180px"/></a>
+          <img src="art/composite.svg" alt="Composite preview" style="position:absolute;left:334px;top:62px;width:72px;height:43.2px"/>
+        </body></html>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=420,height=340"/></head><body>
+          <p id="target" style="position:absolute;left:24px;top:20px;color:#125c08;font-size:26px">Artwork destination</p>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Nested SVG artwork", chapterMarkup: start, additionalChapters: [next],
+                               fixedLayout: true, svgImages: ["art/composite.svg": composite, "art/sub/leaf.pic": leaf])
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        precondition(chapter.searchPassages() == ["Packaged artwork"])
+        let config = ReaderEPUBLayout.Configuration(viewport: CGSize(width: 420, height: 340), appearance: .init(fixedZoom: .actualSize))
+        let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
+        let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+        layout.draw(page: 0, in: buffer)
+        let artwork = CGPoint(x: 24, y: 56)
+        let paper = [246, 229, 241]
+        let blueGreen = [0, 179, 196]
+        let amber = [235, 181, 41]
+        func sample(_ bytes: UnsafePointer<UInt8>, stride: Int, position: CGPoint, expected: [Int]) {
+            let offset = Int(position.y) * stride + Int(position.x) * 4
+            let actual = (0..<3).map { Int(bytes[offset + $0]) }
+            precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 12 },
+                         "SVG child pixel at \(position): \(actual), expected \(expected)")
+        }
+        let points = [(39,34,amber), (133,36,amber), (43,115,amber), (216,31,amber), (268,31,amber),
+                      (216,55,blueGreen), (268,55,blueGreen), (130,112,paper), (190,112,paper), (250,112,paper)]
+        for (x, y, color) in points {
+            sample(buffer.data!.assumingMemoryBound(to: UInt8.self), stride: buffer.bytesPerRow,
+                   position: CGPoint(x: artwork.x + CGFloat(x), y: artwork.y + CGFloat(y)), expected: color)
+        }
+        let tap = CGPoint(x: artwork.x + 133, y: artwork.y + 36)
+        precondition(layout.graphicalLink(at: tap, onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+        let preview = await layout.imagePreview(at: tap, onPage: 0)?.load()
+        let bitmap = preview!
+        let previewData = bitmap.dataProvider!.data!
+        let bytes = CFDataGetBytePtr(previewData)!
+        let scale = CGFloat(bitmap.width) / 300
+        withExtendedLifetime(previewData) {
+            for (x, y, color) in points {
+                sample(bytes, stride: bitmap.bytesPerRow, position: CGPoint(x: CGFloat(x) * scale, y: CGFloat(y) * scale), expected: color)
+            }
+        }
+        let library = ReaderLibrary(root: root.appending(path: "Nested SVG library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(config.viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: config.appearance,
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.layout?.imagePreview(at: tap, onPage: 0)?.reference.path == "art/composite.svg")
+        print("Nested packaged SVG and XHTML images preserved raster references, repeated children, clipping, cyclic gaps, previews and host links")
     }
 
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,

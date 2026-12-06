@@ -14,14 +14,31 @@ final class ReaderEPUBSVGImages {
         }
     }
 
+    private final class RasterSize {
+        let value: CGSize?
+
+        init(_ value: CGSize?) { self.value = value }
+    }
+
+    private final class ImageTraversal {
+        var active = Set<String>()
+        // A subtree can contain repeated references even when none of its paths form a cycle.
+        var remainingImages = 256
+    }
+
     private let publication: any ReaderReflowPublication
     let resources: ReaderEPUBSVGResources
     private let layouts = NSCache<NSString, Layout>()
+    private let rasterSizes = NSCache<NSString, RasterSize>()
+    private let rasters = NSCache<NSString, CGImage>()
 
     init(publication: any ReaderReflowPublication) {
         self.publication = publication
         resources = ReaderEPUBSVGResources(publication: publication)
         layouts.countLimit = 16
+        rasterSizes.countLimit = 256
+        rasters.totalCostLimit = 32 * 1024 * 1024
+        rasters.countLimit = 32
     }
 
     func supports(_ reference: ReaderEPUBReference) -> Bool {
@@ -41,13 +58,22 @@ final class ReaderEPUBSVGImages {
 
     @discardableResult
     func draw(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext, svgImageElement: Bool) -> Bool {
+        drawSVG(reference, in: rect, context: context, svgImageElement: svgImageElement, traversal: ImageTraversal())
+    }
+
+    @discardableResult
+    private func drawSVG(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext,
+                         svgImageElement: Bool, traversal: ImageTraversal) -> Bool {
+        guard !Task.isCancelled, rect.intersects(context.boundingBoxOfClipPath), traversal.active.count < 16,
+              traversal.active.insert(reference.path).inserted else { return false }
+        defer { traversal.active.remove(reference.path) }
         guard case .document(let document, _) = resources.image(for: reference),
               let layout = layout(for: document, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
-        ReaderEPUBFixedPage.drawLayers(layout.page.layers, in: context) { _, range, rect, canvas in
+        ReaderEPUBFixedPage.drawLayers(layout.page.layers, in: context, scale: Self.density(in: context)) { _, range, rect, canvas in
             let bounds = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
             let frame = CTFramesetterCreateFrame(layout.text, CFRange(location: range.lowerBound, length: range.count),
                                                  CGPath(rect: bounds, transform: nil), nil)
@@ -57,8 +83,52 @@ final class ReaderEPUBSVGImages {
             canvas.textMatrix = .identity
             CTFrameDraw(frame, canvas)
             canvas.restoreGState()
+        } drawImage: { reference, frame, canvas, _, isSVGImageElement in
+            guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
+                  traversal.remainingImages > 0 else { return }
+            traversal.remainingImages -= 1
+            if self.publication.isSVGImage(reference) {
+                self.drawSVG(reference, in: frame, context: canvas, svgImageElement: isSVGImageElement, traversal: traversal)
+            } else {
+                self.drawRaster(reference, in: frame, context: canvas)
+            }
         }
         return true
+    }
+
+    private static func density(in context: CGContext) -> CGFloat {
+        let transform = context.ctm
+        return max(hypot(transform.a, transform.b), hypot(transform.c, transform.d))
+    }
+
+    private func rasterSize(_ reference: ReaderEPUBReference) -> CGSize? {
+        guard reference.fragment == nil, !Task.isCancelled else { return nil }
+        let key = reference.path as NSString
+        if let cached = rasterSizes.object(forKey: key) { return cached.value }
+        let size = try? ReaderEPUBLayout.rasterSize(reference, in: publication)
+        if !Task.isCancelled { rasterSizes.setObject(RasterSize(size), forKey: key) }
+        return size
+    }
+
+    private func drawRaster(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext) {
+        guard let size = rasterSize(reference) else { return }
+        let pixels = max(rect.width, rect.height) * Self.density(in: context)
+        guard pixels.isFinite, pixels > 0 else { return }
+        let maximum = Int(min(max(size.width, size.height), max(1, pixels.rounded(.up)), 4096))
+        let key = "\(reference.path):\(maximum)" as NSString
+        let image: CGImage
+        if let cached = rasters.object(forKey: key) {
+            image = cached
+        } else {
+            guard let decoded = ReaderEPUBLayout.decodedImage(reference, in: publication, maxSize: maximum) else { return }
+            image = decoded
+            if !Task.isCancelled { rasters.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height) }
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
     }
 
     func preview(_ reference: ReaderEPUBReference) -> CGImage? {
@@ -84,12 +154,18 @@ final class ReaderEPUBSVGImages {
         var appearance = ReaderWebAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
+        var references = Set<String>()
         guard let typography = try? ReaderEPUBTypography(chapter: document.chapter, stylesheet: document.stylesheet,
                                                           appearance: appearance),
               let page = try? ReaderEPUBFixedPage(chapter: document.chapter, css: document.stylesheet,
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
-                alternativeText: { typography.imageAlternative($0, at: $1) }, imageSize: { _ in nil }) else { return nil }
+                alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,
+                imageSize: { reference in
+                    guard references.contains(reference.path) || references.count < 256 else { return nil }
+                    references.insert(reference.path)
+                    return self.publication.isSVGImage(reference) ? self.size(of: reference) : self.rasterSize(reference)
+                }) else { return nil }
         let layout = Layout(page, text: typography.attributed)
         if !Task.isCancelled { layouts.setObject(layout, forKey: key) }
         return layout
