@@ -633,16 +633,23 @@ final class ReaderDatabase {
         }
     }
 
-    func migrateEncryptedPDFCoverPreviews(isEncrypted: (ReaderBook) -> Bool) throws {
-        let key = "reader:encrypted-pdf-covers-v1"
+    func migrateProtectedPDFRecords(isEncrypted: (ReaderBook) -> Bool) throws {
+        let key = "reader:protected-pdf-records-v2"
         guard try checkpoint(for: key) == nil else { return }
         try transaction {
-            for var book in try read(.book, as: ReaderBook.self)
-                where book.format == .pdf && book.coverPreview != nil {
-                guard book.pdfEncrypted == true || book.requiresPassword || isEncrypted(book) else { continue }
-                book.recordPDFEncryption()
-                try save(book, kind: .book, id: book.id)
+            var protected = Set<ReaderBookGeneration>()
+            for var book in try read(.book, as: ReaderBook.self) where book.format == .pdf {
+                if book.allowsPersistentAIHistory {
+                    guard book.pdfEncrypted == nil, isEncrypted(book) else { continue }
+                    book.recordPDFEncryption()
+                    try save(book, kind: .book, id: book.id)
+                } else if book.coverPreview != nil {
+                    book.recordPDFEncryption()
+                    try save(book, kind: .book, id: book.id)
+                }
+                protected.insert(book.generation)
             }
+            try removeProtectedBookConversations(protected)
             try writeCheckpoint(account: key, checkpoint: Data([1]))
         }
     }
@@ -715,10 +722,17 @@ final class ReaderDatabase {
         try read(.noteLifecycle, id: id.uuidString, as: ReaderNoteLifecycle.self)?.phase ?? .active
     }
 
+    private func isProtectedAIHistory(_ source: ReaderAIConversationSource?) throws -> Bool {
+        guard let scope = source?.bookScope, let book = try read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope else { return false }
+        return !book.allowsPersistentAIHistory
+    }
+
     private func acceptsAIRecord(kind: ReaderRecordKind, id: String, payload: Data) throws -> Bool {
         try ReaderCloudMerge.decode(.init(kind: kind, id: id, version: "record", payload: payload))
         let source = try ReaderPendingChange(kind: kind, id: id, version: "record", payload: payload).aiHistorySource()
         if case .note(let note) = source, try notePhase(note) == .retired { return false }
+        if try isProtectedAIHistory(source) { return false }
         let decoder = JSONDecoder()
         let existing = try recordPayload(table: "reader_records", kind: kind, id: id)
         if kind == .aiTurn {
@@ -746,6 +760,18 @@ final class ReaderDatabase {
             try forgetRecord(kind: .aiTurn, id: turn.recordID)
         }
         for closure in try readAIRecords(.aiClosure, source: source, as: ReaderAIConversationClosure.self) {
+            try forgetRecord(kind: .aiClosure, id: closure.recordID)
+        }
+    }
+
+    private func removeProtectedBookConversations(_ scopes: Set<ReaderBookGeneration>) throws {
+        guard !scopes.isEmpty else { return }
+        for turn in try read(.aiTurn, as: ReaderAIRecordedTurn.self) where
+            turn.source.bookScope.map(scopes.contains) == true {
+            try forgetRecord(kind: .aiTurn, id: turn.recordID)
+        }
+        for closure in try read(.aiClosure, as: ReaderAIConversationClosure.self) where
+            closure.source.bookScope.map(scopes.contains) == true {
             try forgetRecord(kind: .aiClosure, id: closure.recordID)
         }
     }
@@ -850,7 +876,10 @@ final class ReaderDatabase {
 
     func backupCatalogRecords() throws -> [ReaderBackupRecord] {
         let records = try backupRecords()
-        let books = Set(try records.filter { $0.kind == .book }.compactMap { try $0.scope() })
+        let books = Set(try records.filter { $0.kind == .book }.compactMap { record -> ReaderBookGeneration? in
+            let book = try JSONDecoder().decode(ReaderBook.self, from: record.payload)
+            return book.allowsPersistentAIHistory ? book.generation : nil
+        })
         let notes = Set(try records.filter { $0.kind.rawValue == "noteRevision" }
             .map { try JSONDecoder().decode(ReaderAIHistoryNoteID.self, from: $0.payload).noteID })
         let tags = Set(records.filter { $0.kind == .noteTag }.map(\.id))
@@ -1096,6 +1125,7 @@ final class ReaderDatabase {
             for remote in changes {
                 let change = remote.change
                 try ReaderCloudMerge.decode(change)
+                if change.kind.isAIHistory, try isProtectedAIHistory(change.aiHistorySource()) { continue }
                 if change.kind == .noteRevision, let payload = change.payload {
                     if let prior = notePayloads[change.id] {
                         guard let combined = try ReaderCloudMerge.coalescingNoteRevisions(prior, payload)
@@ -1451,6 +1481,15 @@ final class ReaderDatabase {
 
     private func writePayload(_ payload: Data?, kind: ReaderRecordKind, id: String) throws {
         if let payload {
+            if kind == .book {
+                let book = try JSONDecoder().decode(ReaderBook.self, from: payload)
+                if !book.allowsPersistentAIHistory {
+                    let previous = try read(.book, id: id, as: ReaderBook.self)
+                    if previous?.generation != book.generation || previous?.allowsPersistentAIHistory != false {
+                        try removeProtectedBookConversations([book.generation])
+                    }
+                }
+            }
             try withStatement("""
                 INSERT INTO reader_records (kind, id, payload) VALUES (?, ?, ?)
                 ON CONFLICT (kind, id) DO UPDATE SET payload = excluded.payload

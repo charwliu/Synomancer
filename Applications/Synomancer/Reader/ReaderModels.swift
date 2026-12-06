@@ -357,6 +357,8 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
 
     var generation: ReaderBookGeneration { .init(bookID: id, number: libraryGeneration ?? 0) }
 
+    var allowsPersistentAIHistory: Bool { !requiresPassword && pdfEncrypted != true }
+
     var primaryPosition: ReaderPositionCandidate? {
         location.map { .init(location: $0, lastReadAt: lastReadAt, revision: positionRevision) }
     }

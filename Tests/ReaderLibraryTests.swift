@@ -529,6 +529,8 @@ struct ReaderLibraryTests {
         var legacy = protected
         legacy.pdfEncrypted = nil
         legacy.coverPreview = cover
+        try await checkProtectedPDFAIHistory(library: library, book: protected, original: source, legacy: legacy,
+                                             root: root.appending(path: "Private History"))
         let legacyChange = try remote(legacy, kind: .book, id: legacy.id, version: "legacy-cover").change
         let legacyRoot = root.appending(path: "Legacy")
         let books = legacyRoot.appending(path: "Books")
@@ -572,6 +574,82 @@ struct ReaderLibraryTests {
         let restoredBooks = try await restored.snapshot().books
         precondition(restoredBooks.first?.pdfEncrypted == true && restoredBooks.first?.coverPreview == nil)
         print("Encrypted PDF covers stayed out of import, upgraded catalog, synchronization and restored backups")
+    }
+
+    private static func checkProtectedPDFAIHistory(library: ReaderLibrary, book: ReaderBook, original: URL,
+                                                   legacy: ReaderBook, root: URL) async throws {
+        let source = ReaderAIConversationSource.book(book.generation, revision: nil)
+        let turn = ReaderAIRecordedTurn(id: UUID(), source: source, generation: 1, parentID: nil, createdAt: .now,
+                                        question: "Protected question", answer: "Protected reply")
+        let closure = ReaderAIConversationClosure(source: source, generation: 0)
+        do {
+            _ = try await library.saveAIConversationTurn(turn)
+            preconditionFailure("A passwordless encrypted PDF entered persistent AI history")
+        } catch ReaderFailure.missingBook {}
+        do {
+            _ = try await library.aiConversation(source)
+            preconditionFailure("A passwordless encrypted PDF exposed persistent history")
+        } catch ReaderFailure.missingBook {}
+        let local = try await library.pendingCloudChanges()
+        precondition(!local.contains { $0.kind.isAIHistory })
+
+        let action = try remote(turn, kind: .aiTurn, id: turn.recordID, version: "old-answer")
+        let reset = try remote(closure, kind: .aiClosure, id: closure.recordID, version: "old-clear")
+        let knownBook = try remote(book, kind: .book, id: book.id, version: "known-protected")
+        let peerRoot = root.appending(path: "Peer")
+        let peer = ReaderLibrary(root: peerRoot)
+        _ = try await peer.applyCloudCatalogPage([action, reset], account: "private-ai", checkpoint: Data([1]))
+        let database = try ReaderDatabase(url: peerRoot.appending(path: "Library.sqlite"))
+        let orphan = try database.read(.aiTurn, id: turn.recordID, as: ReaderAIRecordedTurn.self)
+        precondition(orphan == turn, "History arriving before its book must remain recoverable for ordinary titles")
+        _ = try await peer.applyCloudCatalogPage([knownBook], account: "private-ai", checkpoint: Data([2]))
+        try await peer.stageCloudChanges([action, reset])
+        try runTestSQL("""
+            CREATE TEMP TABLE no_protected_ai_inbox (count INTEGER CHECK (count = 0));
+            INSERT INTO no_protected_ai_inbox SELECT COUNT(*) FROM reader_cloud_inbox WHERE kind IN ('aiTurn', 'aiClosure');
+            """, at: peerRoot.appending(path: "Library.sqlite"))
+        _ = try await peer.applyCloudCatalogPage([action, reset], account: "private-ai", checkpoint: Data([3]))
+        let records = try database.read(.aiTurn, as: ReaderAIRecordedTurn.self)
+        let closures = try database.read(.aiClosure, as: ReaderAIConversationClosure.self)
+        let pending = try await peer.pendingCloudChanges()
+        precondition(records.isEmpty && closures.isEmpty && !pending.contains { $0.kind.isAIHistory })
+        let catalog = try await peer.freezeBackup()
+        precondition(!catalog.catalog.records.contains { $0.kind.isAIHistory })
+
+        let legacyRoot = root.appending(path: "Upgrade")
+        let originals = legacyRoot.appending(path: "Books")
+        try FileManager.default.createDirectory(at: originals, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: original, to: originals.appending(path: book.id + ".pdf"))
+        var noCover = legacy
+        noCover.coverPreview = nil
+        let previousDatabase = try ReaderDatabase(url: legacyRoot.appending(path: "Library.sqlite"))
+        try previousDatabase.transaction {
+            try previousDatabase.save(noCover, kind: .book, id: noCover.id)
+            try previousDatabase.save(closure, kind: .aiClosure, id: closure.recordID)
+            try previousDatabase.save(turn, kind: .aiTurn, id: turn.recordID)
+        }
+        let upgraded = ReaderLibrary(root: legacyRoot)
+        let upgradedQueue = try await upgraded.pendingCloudChanges()
+        let upgradedSnapshot = try await upgraded.snapshot()
+        precondition(upgradedSnapshot.books.first?.pdfEncrypted == true)
+        precondition(!upgradedQueue.contains { $0.kind.isAIHistory })
+        let upgradedBook = try previousDatabase.read(.aiTurn, id: turn.recordID, as: ReaderAIRecordedTurn.self)
+        precondition(upgradedBook == nil)
+
+        let workspace = try ReaderBackupWorkspace()
+        try FileManager.default.copyItem(at: original, to: workspace.file(ReaderFileIdentity(book)))
+        let oldCatalog = try ReaderBackupCatalog(records: [
+            .init(kind: .aiTurn, id: turn.recordID, payload: action.change.payload!),
+            .init(kind: .aiClosure, id: closure.recordID, payload: reset.change.payload!),
+            .init(kind: .book, id: legacy.id, payload: JSONEncoder().encode(legacy)),
+        ])
+        let restored = ReaderLibrary(root: root.appending(path: "Restored"))
+        let preview = try await restored.previewRestore(.init(catalog: oldCatalog, workspace: workspace))
+        precondition(preview.newRecords == 1 && preview.restoredCatalog.records.allSatisfy { $0.kind == .book })
+        try await restored.restoreBackup(preview, replaceConflicts: true)
+        let restoredQueue = try await restored.pendingCloudChanges()
+        precondition(restoredQueue.allSatisfy { $0.kind == .book })
+        print("Protected PDF AI history was rejected or removed during local persistence, upgrade, sync replay and backup restore")
     }
 
     private static func checkPrivatePDFRecognition(root: URL) async throws {

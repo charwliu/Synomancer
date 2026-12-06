@@ -345,7 +345,7 @@ struct ReaderBackupPreview: Sendable {
     let existing: [ReaderBackupRecord.Key: Data]
     let conflicts: [ReaderBackupRecord]
 
-    var newRecords: Int { contents.catalog.records.count - existing.count }
+    var newRecords: Int { restoredCatalog.records.count - existing.count }
 }
 
 enum ReaderBackupArchive {

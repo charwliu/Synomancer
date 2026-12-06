@@ -415,7 +415,10 @@ actor ReaderLibrary {
         if encryptedPDFs.isEmpty {
             catalog = contents.catalog
         } else {
-            catalog = try ReaderBackupCatalog(records: contents.catalog.records.map { record in
+            catalog = try ReaderBackupCatalog(records: contents.catalog.records.compactMap { record in
+                if record.kind.isAIHistory, let scope = try record.scope(), encryptedPDFs.contains(scope.bookID) {
+                    return nil
+                }
                 guard record.kind == .book, encryptedPDFs.contains(record.id) else { return record }
                 var book = try JSONDecoder().decode(ReaderBook.self, from: record.payload)
                 book.recordPDFEncryption()
@@ -705,6 +708,7 @@ actor ReaderLibrary {
             }
             if let document = originalPDF {
                 book.requiresPassword = document.isLocked
+                book.pdfEncrypted = document.isEncrypted || document.isLocked
                 if !document.isLocked {
                     let attributes = document.documentAttributes
                     let cover = !document.isEncrypted && document.allowsCopying
@@ -3377,8 +3381,12 @@ actor ReaderLibrary {
         guard source.isValid else { throw ReaderFailure.invalidCloudData }
         if let scope = source.bookScope {
             guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
-                  book.generation == scope, book.removedAt == nil, !book.requiresPassword,
+                  book.generation == scope, book.removedAt == nil, book.allowsPersistentAIHistory,
                   try !database.isClosed(scope) else { throw ReaderFailure.missingBook }
+            if book.format == .pdf, book.pdfEncrypted == nil {
+                let originals = try root().appending(path: "Books", directoryHint: .isDirectory)
+                if Self.isEncryptedPDF(at: Self.fileURL(book, in: originals)) { throw ReaderFailure.missingBook }
+            }
         } else if case .note(let id) = source, try !database.hasAINoteSource(id) {
             throw ReaderAIConversationError.sourceUnavailable
         }
@@ -3421,7 +3429,7 @@ actor ReaderLibrary {
         let value = try ReaderDatabase(url: root.appending(path: "Library.sqlite"))
         try value.migrateRetiredNoteRevisions()
         let originals = root.appending(path: "Books", directoryHint: .isDirectory)
-        try value.migrateEncryptedPDFCoverPreviews { book in
+        try value.migrateProtectedPDFRecords { book in
             Self.isEncryptedPDF(at: Self.fileURL(book, in: originals))
         }
         database = value
