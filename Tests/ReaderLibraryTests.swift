@@ -6598,6 +6598,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBSVGSpatialFilters(in: root)
+        try await checkNativeEPUBSVGTextures(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGPackagedFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
@@ -11764,7 +11765,7 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
         }
         let unsupported = svg.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"5 0\"/>",
-                                                   with: "<feTurbulence baseFrequency=\".1\"/>")
+                                                   with: "<feConvolveMatrix order=\"1\" kernelMatrix=\"1\"/>")
         let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
                                    fixedLayout: true, svgChapter: true)
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
@@ -11887,6 +11888,131 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
         }
         print("Native SVG spatial filters matched premultiplied morphology, channel displacement, primitive clipping and original interaction geometry")
+    }
+
+    private static func checkNativeEPUBSVGTextures(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="flat" filterUnits="userSpaceOnUse" x="20" y="30" width="90" height="75">
+              <feTurbulence type="fractalNoise" baseFrequency="0"/>
+            </filter>
+            <filter id="cloud" filterUnits="userSpaceOnUse" x="140" y="30" width="90" height="77">
+              <feTurbulence type="fractalNoise" baseFrequency=".065 .047" seed="9" numOctaves="3"/>
+            </filter>
+            <filter id="cloudRepeat" href="#cloud"/>
+            <filter id="cloudAbs" filterUnits="userSpaceOnUse" x="140" y="30" width="90" height="77">
+              <feTurbulence baseFrequency=".065 .047" seed="9" numOctaves="3"/>
+            </filter>
+            <filter id="object" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox">
+              <feTurbulence type="fractalNoise" baseFrequency="4 5" seed="-7"/>
+            </filter>
+            <filter id="seamless" filterUnits="userSpaceOnUse" x="40" y="160" width="220" height="100">
+              <feTurbulence type="fractalNoise" baseFrequency=".072 .095" numOctaves="2" seed="7" stitchTiles="stitch"
+                x="63" y="172" width="48" height="33" result="texture"/>
+              <feTile in="texture"/>
+            </filter>
+            <filter id="swatch" filterUnits="userSpaceOnUse" x="285" y="160" width="245" height="120">
+              <feFlood x="318" y="177" width="24" height="10" flood-color="red" result="red"/>
+              <feFlood x="318" y="187" width="24" height="9" flood-color="blue" result="blue"/>
+              <feMerge x="318" y="177" width="24" height="28" result="swatch">
+                <feMergeNode in="red"/><feMergeNode in="blue"/>
+              </feMerge>
+              <feTile in="swatch"/>
+            </filter>
+            <filter id="displaced" filterUnits="userSpaceOnUse" x="38" y="280" width="155" height="62">
+              <feTurbulence baseFrequency="0" result="zero"/>
+              <feDisplacementMap in="SourceGraphic" in2="zero" scale="20" xChannelSelector="R" yChannelSelector="G"/>
+            </filter>
+          </defs>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+          <a href="chapter-2.xhtml#destination"><rect x="38" y="44" width="56" height="44" filter="url(#flat)"/></a>
+          <rect x="150" y="40" width="65" height="54" filter="url(#cloud)"/>
+          <rect x="150" y="40" width="65" height="54" filter="url(#cloudRepeat)" transform="translate(120)"/>
+          <rect x="150" y="40" width="65" height="54" filter="url(#cloudAbs)" transform="translate(240)"/>
+          <rect x="40" y="109" width="65" height="38" filter="url(#object)"/>
+          <rect x="130" y="109" width="130" height="38" filter="url(#object)"/>
+          <rect x="63" y="172" width="48" height="33" filter="url(#seamless)"/>
+          <rect x="318" y="177" width="24" height="28" filter="url(#swatch)"/>
+          <rect x="65" y="286" width="46" height="39" fill="#008000" filter="url(#displaced)"/>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body style="margin:0">
+            <div id="destination" style="position:absolute;left:60px;top:45px;width:80px;height:42px;background-color:#00ff00"/>
+            <p style="position:absolute;left:42px;top:150px">Texture destination</p>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG textures", chapterMarkup: svg, additionalChapters: [xhtml],
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "SVG turbulence and tiles must be supported in fixed pages")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let white = [255, 255, 255], red = [255, 0, 0], blue = [0, 0, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 600, y: page.minY + y * page.height / 350)
+            }
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 8) {
+                let actual = pixel(x, y)
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected \(zoom) texture at \(x),\(y): \(actual), expected \(expected)")
+            }
+            check(27, 62, [191, 191, 191])
+            check(62, 62, [191, 191, 191])
+            check(17, 62, white)
+            if zoom == .actualSize {
+                // Independent Park–Miller / bilinear lattice reference at pixel centers, over white.
+                check(169, 58, [166, 191, 180])
+                check(208, 93, [197, 148, 174])
+                check(409, 58, [175, 175, 169])
+                check(448, 93, [221, 232, 217])
+            }
+            check(289, 58, pixel(169, 58), tolerance: 18)
+            precondition(pixel(187, 76) != pixel(169, 58))
+            check(166.5, 130, pixel(58.25, 130), tolerance: 17)
+            check(123, 184, pixel(75, 184), tolerance: 17)
+            check(171, 217, pixel(75, 184), tolerance: 17)
+            check(52, 183, pixel(100, 183), tolerance: 17)
+            check(111, 181, pixel(110, 181), tolerance: 17)
+            check(36, 183, white)
+            check(324, 181, red)
+            check(324, 190, blue)
+            check(324, 201, white)
+            check(300, 209, red)
+            check(348, 218, blue)
+            check(348, 229, white)
+            for (y, expected) in [(182, red), (191, blue)] {
+                let first = point(292, CGFloat(y)), last = point(525, CGFloat(y))
+                for column in Int(first.x)...Int(last.x) {
+                    let offset = Int(first.y) * bitmap.bytesPerRow + column * 4
+                    precondition(expected.indices.allSatisfy { abs(Int(bytes[offset + $0]) - expected[$0]) < 14 },
+                                 "Visible seam in the repeating SVG tile at bitmap column \(column)")
+                }
+            }
+            check(534, 181, white)
+            check(73, 297, white)
+            check(83, 304, [0, 128, 0])
+            precondition(layout.graphicalLink(at: point(27, 62), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(62, 62), onPage: 0) ==
+                         .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+        }
+        print("Native SVG textures matched seeded noise, alternate modes, stitched and colored tiles, displacement and original hit geometry")
     }
 
     private static func checkNativeEPUBSVGColorFilters(in root: URL) async throws {
@@ -12105,7 +12231,7 @@ struct ReaderLibraryTests {
             <filter id="cycle" href="#loop"/><filter id="loop" href="#cycle"/>
             <filter id="isolated" href="../other.svg#paint"/>
             <filter id="empty"/><filter id="keep"><feOffset/></filter>
-            <filter id="unknown"><feTurbulence baseFrequency=".1"/></filter>
+            <filter id="unknown"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
             <rect id="shape" width="15" height="15"/>
           </defs>
         </svg>
@@ -12701,7 +12827,7 @@ struct ReaderLibraryTests {
             <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
             <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
           </defs>
-          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
+          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
         </svg>
         """
         let blocked = """
@@ -13273,7 +13399,7 @@ struct ReaderLibraryTests {
             <clipPath id="letters"><text font-size="50" font-family="Helvetica"><textPath href="#slope">Stamp</textPath></text></clipPath>
             <clipPath id="strip"><rect x="172" y="302" width="252" height="84"/></clipPath>
           </defs>
-          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
+          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
         </svg>
         """
         let second = """
@@ -14233,7 +14359,7 @@ struct ReaderLibraryTests {
             fixedLayout: true, svgChapter: true,
             svgImages: ["asset.svg": """
                 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
-                  <defs><filter id="effect"><feTurbulence baseFrequency=".1"/></filter></defs>
+                  <defs><filter id="effect"><feConvolveMatrix order="1" kernelMatrix="1"/></filter></defs>
                   <rect width="80" height="80" filter="url(#effect)"/>
                 </svg>
                 """])
@@ -14280,7 +14406,7 @@ struct ReaderLibraryTests {
             <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
           </defs>
           <filter id="soften" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="unrelated"><feTurbulence baseFrequency=".1"/></filter>
+          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
         </svg>
         """
         let neighbor = """
@@ -14668,7 +14794,7 @@ struct ReaderLibraryTests {
             <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
             <text id="wrong">External definition prose</text>
           </g></defs>
-          <filter id="decoration"><feTurbulence baseFrequency=".1"/></filter>
+          <filter id="decoration"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
         </svg>
         """
         let svg = """
@@ -18536,7 +18662,7 @@ struct ReaderLibraryTests {
         check(filteredBitmap, .init(x: 100, y: 50), red)
 
         let unsupported = filtered.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"3\"/>",
-                                                         with: "<feTurbulence baseFrequency=\".1\"/>")
+                                                         with: "<feConvolveMatrix order=\"1\" kernelMatrix=\"1\"/>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)

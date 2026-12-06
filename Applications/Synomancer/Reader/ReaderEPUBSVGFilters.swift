@@ -21,12 +21,131 @@ final class ReaderEPUBSVGFilters {
         case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
         case offset(CGSize)
         case flood(CGColor)
+        case turbulence(Noise)
+        case tile
         case composite(CGBlendMode)
         case arithmetic(SIMD4<Float>)
         case colorMatrix(simd_float4x4, bias: SIMD4<Float>)
         case transfer([Transfer])
         case merge
         case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
+    }
+
+    fileprivate struct Noise {
+        struct AxisSample {
+            let lower: Int
+            let upper: Int
+            let fraction: Float
+
+            var blend: Float { fraction * fraction * (3 - 2 * fraction) }
+        }
+
+        private static let latticeSize = 256
+        private static let randomModulus = Int64(2_147_483_647)
+        private let permutation: [Int]
+        private let gradients: [(x: SIMD4<Float>, y: SIMD4<Float>)]
+        let octaves: Int
+        let fractal: Bool
+        let stitches: Bool
+        var frequency: CGSize
+        var origin = CGPoint.zero
+
+        init(frequency: CGSize, seed: Int64, octaves: Int, fractal: Bool, stitches: Bool) {
+            self.frequency = frequency
+            // Beyond 12 octaves the remaining amplitude is below one step of the raster's 8-bit channels.
+            self.octaves = min(12, octaves)
+            self.fractal = fractal
+            self.stitches = stitches
+            let upper = Self.randomModulus - 1
+            var state = seed <= 0 ? 1 - (seed % upper) : min(seed, upper)
+            func nextRandom() -> Int64 {
+                state = (state * 16_807) % Self.randomModulus
+                return state
+            }
+            let range = Int64(2 * Self.latticeSize)
+            var vectors = [(x: SIMD4<Float>, y: SIMD4<Float>)](
+                repeating: (.zero, .zero), count: Self.latticeSize
+            )
+            // The sequence advances through all red gradients, then green, blue and alpha.
+            for channel in 0..<4 {
+                for index in vectors.indices {
+                    var direction: SIMD2<Float>
+                    var squaredLength: Float
+                    repeat {
+                        let x = Float(nextRandom() % range) / Float(Self.latticeSize) - 1
+                        let y = Float(nextRandom() % range) / Float(Self.latticeSize) - 1
+                        direction = SIMD2(x, y)
+                        squaredLength = simd_length_squared(direction)
+                    } while squaredLength <= 0 || squaredLength > 1
+                    direction /= sqrt(squaredLength)
+                    vectors[index].x[channel] = direction.x
+                    vectors[index].y[channel] = direction.y
+                }
+            }
+            var order = Array(vectors.indices)
+            for index in order.indices.reversed() where index > 0 {
+                order.swapAt(index, Int(nextRandom() % Int64(Self.latticeSize)))
+            }
+            permutation = order
+            gradients = vectors
+        }
+
+        func samples(count: Int, first: CGFloat, spacing: CGFloat, start: CGFloat, size: CGFloat,
+                     frequency: CGFloat) -> [[AxisSample]] {
+            let cycles = frequency * size
+            let lowCycles = floor(cycles)
+            let highCycles = ceil(cycles)
+            let period: CGFloat
+            if stitches, cycles.isFinite, cycles > 0, size > 0 {
+                period = lowCycles > 0 && cycles / lowCycles < highCycles / cycles ? lowCycles : highCycles
+            } else {
+                period = 0
+            }
+            let base = period > 0 ? period / size : frequency
+            return (0..<octaves).map { octave in
+                let multiplier = CGFloat(1 << octave)
+                let density = base * multiplier
+                let repeatLength = period * multiplier
+                let endOfTile = floor(start * density + repeatLength)
+                func index(_ coordinate: CGFloat) -> Int {
+                    let wrapped = repeatLength > 0 && coordinate >= endOfTile ? coordinate - repeatLength : coordinate
+                    let residue = wrapped.truncatingRemainder(dividingBy: CGFloat(Self.latticeSize))
+                    guard residue.isFinite else { return 0 }
+                    return Int(residue) & (Self.latticeSize - 1)
+                }
+                return (0..<count).map { offset in
+                    let position = (first + CGFloat(offset) * spacing) * density
+                    guard position.isFinite else { return AxisSample(lower: 0, upper: 0, fraction: 0) }
+                    let lower = floor(position)
+                    return AxisSample(lower: index(lower), upper: index(lower + 1), fraction: Float(position - lower))
+                }
+            }
+        }
+
+        func pixel(horizontal: [[AxisSample]], vertical: [[AxisSample]], x: Int, y: Int) -> SIMD4<Float> {
+            var sum = SIMD4<Float>.zero
+            var amplitude: Float = 1
+            for octave in 0..<octaves {
+                let x = horizontal[octave][x], y = vertical[octave][y]
+                let left = permutation[x.lower], right = permutation[x.upper]
+                let mask = Self.latticeSize - 1
+                let topLeft = gradients[permutation[(left + y.lower) & mask]]
+                let topRight = gradients[permutation[(right + y.lower) & mask]]
+                let bottomLeft = gradients[permutation[(left + y.upper) & mask]]
+                let bottomRight = gradients[permutation[(right + y.upper) & mask]]
+                let dx = x.fraction, dy = y.fraction
+                let topA = dx * topLeft.x + dy * topLeft.y
+                let topB = (dx - 1) * topRight.x + dy * topRight.y
+                let bottomA = dx * bottomLeft.x + (dy - 1) * bottomLeft.y
+                let bottomB = (dx - 1) * bottomRight.x + (dy - 1) * bottomRight.y
+                let top = topA + x.blend * (topB - topA)
+                let bottom = bottomA + x.blend * (bottomB - bottomA)
+                let sample = top + y.blend * (bottom - top)
+                sum += (fractal ? sample : simd_abs(sample)) * amplitude
+                amplitude *= 0.5
+            }
+            return fractal ? (sum + SIMD4(repeating: 1)) * 0.5 : sum
+        }
     }
 
     fileprivate enum Channel: Int {
@@ -166,7 +285,12 @@ final class ReaderEPUBSVGFilters {
             let height = region.height * hypot(device.c, device.d)
             guard width.isFinite, height.isFinite, width > 0, height > 0, let first = passes.first else { return }
             // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
-            let work = passes.reduce(0) { $0 + max(1, $1.steps.count) }
+            let work = passes.reduce(0) { total, pass in
+                total + max(1, pass.steps.reduce(0) { cost, step in
+                    if case .turbulence(let noise) = step.operation { return cost + max(1, noise.octaves) }
+                    return cost + 1
+                })
+            }
             let budget = min(limit ?? 2_097_152, 12_582_912 / (work + 4))
             guard budget > 0 else { return }
             let density = min(1, 4096 / width, 4096 / height, sqrt(CGFloat(budget) / width / height))
@@ -212,10 +336,17 @@ final class ReaderEPUBSVGFilters {
                     case .result(let index): return results[index]
                     }
                 }
-                let defaultRegion = inputs.reduce(CGRect.null) { $0.union($1.region) }
-                let output = step.region(defaultRegion.isNull ? pass.region : defaultRegion).intersection(pass.region)
+                let defaultRegion: CGRect
+                if case .tile = step.operation {
+                    defaultRegion = pass.region
+                } else {
+                    let inputRegion = inputs.reduce(CGRect.null) { $0.union($1.region) }
+                    defaultRegion = inputRegion.isNull ? pass.region : inputRegion
+                }
+                let primitive = step.region(defaultRegion)
+                let output = primitive.intersection(pass.region)
                 let grid = raster.workingSpace(linearRGB: step.linearRGB)
-                let image = grid.evaluate(step.operation, inputs: inputs, output: output)
+                let image = grid.evaluate(step.operation, inputs: inputs, output: output, primitive: primitive)
                 results.append(Raster(image: image, region: output))
             }
             return results.last ?? Raster(image: nil, region: pass.region)
@@ -276,7 +407,7 @@ final class ReaderEPUBSVGFilters {
             }
         }
 
-        func evaluate(_ operation: Operation, inputs: [Raster], output: CGRect) -> CGImage? {
+        func evaluate(_ operation: Operation, inputs: [Raster], output: CGRect, primitive: CGRect) -> CGImage? {
             switch operation {
             case .blur(let deviation):
                 return render(in: output) { draw(blur(inputs[0].image, deviation: deviation), in: $0) }
@@ -292,6 +423,10 @@ final class ReaderEPUBSVGFilters {
                     $0.setFillColor(color)
                     $0.fill(output)
                 }
+            case .turbulence(let noise):
+                return texture(noise, output: output, tile: primitive)
+            case .tile:
+                return tile(inputs[0], output: output)
             case .composite(let mode):
                 return render(in: output) {
                     draw(inputs[1].image, in: $0)
@@ -379,6 +514,81 @@ final class ReaderEPUBSVGFilters {
             guard let image = target.makeImage() else { return nil }
             if output == region { return image }
             return render(in: output) { draw(image, in: $0) }
+        }
+
+        private func pixelRect(_ rect: CGRect) -> CGRect {
+            CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
+                   width: rect.width * scaleX, height: rect.height * scaleY).integral.intersection(pixels)
+        }
+
+        private func texture(_ noise: Noise, output: CGRect, tile: CGRect) -> CGImage? {
+            guard !output.isEmpty, let bitmap = bitmap(),
+                  let buffer = bitmap.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let extent = pixelRect(output)
+            guard !extent.isEmpty else { return nil }
+            let xRange = Int(extent.minX)..<Int(extent.maxX), yRange = Int(extent.minY)..<Int(extent.maxY)
+            let horizontal = noise.samples(count: xRange.count, first: region.minX + (extent.minX + 0.5) / scaleX - noise.origin.x,
+                                           spacing: 1 / scaleX, start: tile.minX - noise.origin.x,
+                                           size: tile.width, frequency: noise.frequency.width)
+            let vertical = noise.samples(count: yRange.count, first: region.minY + (extent.minY + 0.5) / scaleY - noise.origin.y,
+                                         spacing: 1 / scaleY, start: tile.minY - noise.origin.y,
+                                         size: tile.height, frequency: noise.frequency.height)
+            for (sourceY, row) in yRange.enumerated() {
+                let base = buffer.advanced(by: row * bitmap.bytesPerRow)
+                for (sourceX, column) in xRange.enumerated() {
+                    let color = noise.pixel(horizontal: horizontal, vertical: vertical, x: sourceX, y: sourceY)
+                    let alpha = Self.unit(color.w) * 255
+                    let pixel = base.advanced(by: column * 4)
+                    pixel[0] = UInt8((Self.unit(color.x) * alpha).rounded())
+                    pixel[1] = UInt8((Self.unit(color.y) * alpha).rounded())
+                    pixel[2] = UInt8((Self.unit(color.z) * alpha).rounded())
+                    pixel[3] = UInt8(alpha.rounded())
+                }
+            }
+            guard let image = bitmap.makeImage() else { return nil }
+            if output == region { return image }
+            return render(in: output) { draw(image, in: $0) }
+        }
+
+        private func tile(_ input: Raster, output: CGRect) -> CGImage? {
+            guard !input.region.isEmpty, !output.isEmpty, let image = input.image,
+                  let source = bitmap(), let target = bitmap(),
+                  let sourcePixels = source.data?.assumingMemoryBound(to: UInt32.self),
+                  let targetPixels = target.data?.assumingMemoryBound(to: UInt32.self) else { return nil }
+            let extent = pixelRect(output)
+            guard !extent.isEmpty else { return nil }
+            source.draw(image, in: pixels)
+            func sampleIndices(_ range: Range<Int>, tileStart: CGFloat, tileLength: CGFloat, limit: Int) -> [Int] {
+                let tileEnd = tileStart + tileLength
+                let firstFull = min(limit - 1, max(0, Int(ceil(tileStart))))
+                let lastFull = min(limit - 1, max(0, Int(floor(tileEnd)) - 1))
+                let center = min(limit - 1, max(0, Int(floor(tileStart + tileLength / 2))))
+                guard tileLength > 0, firstFull <= lastFull else { return Array(repeating: center, count: range.count) }
+                return range.map { index in
+                    let distance = (CGFloat(index) + 0.5 - tileStart).truncatingRemainder(dividingBy: tileLength)
+                    let local = distance < 0 ? distance + tileLength : distance
+                    // Discard fractional edge coverage from the input primitive's raster clip.
+                    // Repeating those partially covered boundary pixels creates seams at non-integral zoom.
+                    return min(lastFull, max(firstFull, Int(floor(tileStart + local))))
+                }
+            }
+            let xRange = Int(extent.minX)..<Int(extent.maxX), yRange = Int(extent.minY)..<Int(extent.maxY)
+            let columns = sampleIndices(xRange, tileStart: (input.region.minX - region.minX) * scaleX,
+                                        tileLength: input.region.width * scaleX, limit: width)
+            let rows = sampleIndices(yRange, tileStart: (input.region.minY - region.minY) * scaleY,
+                                     tileLength: input.region.height * scaleY, limit: height)
+            let sourceStride = source.bytesPerRow / MemoryLayout<UInt32>.stride
+            let targetStride = target.bytesPerRow / MemoryLayout<UInt32>.stride
+            for (offset, row) in rows.enumerated() {
+                let inputRow = sourcePixels.advanced(by: row * sourceStride)
+                let outputRow = targetPixels.advanced(by: (yRange.lowerBound + offset) * targetStride + xRange.lowerBound)
+                for (column, originalColumn) in columns.enumerated() {
+                    outputRow[column] = inputRow[originalColumn]
+                }
+            }
+            guard let tiled = target.makeImage() else { return nil }
+            if output == region { return tiled }
+            return render(in: output) { draw(tiled, in: $0) }
         }
 
         private func morphology(_ image: CGImage?, radius: CGSize, dilates: Bool, output: CGRect) -> CGImage? {
@@ -550,6 +760,13 @@ final class ReaderEPUBSVGFilters {
                 operation = .morphology(radius: dimensions(radius), dilates: dilates)
             case let .displacement(scale, horizontal, vertical):
                 operation = .displacement(scale: dimensions(scale), horizontal: horizontal, vertical: vertical)
+            case .turbulence(var noise):
+                if filter.primitiveUnits == .objectBoundingBox {
+                    noise.frequency = bounds.isEmpty ? .zero
+                        : CGSize(width: noise.frequency.width / bounds.width, height: noise.frequency.height / bounds.height)
+                    noise.origin = bounds.isNull ? .zero : bounds.origin
+                }
+                operation = .turbulence(noise)
             case .offset(let size): operation = .offset(dimensions(size))
             case let .shadow(offset, deviation, color):
                 operation = .shadow(offset: dimensions(offset), deviation: dimensions(deviation), color: color)
@@ -797,6 +1014,10 @@ final class ReaderEPUBSVGFilters {
                 guard let color = Self.floodColor(values, inherited: style) else { return nil }
                 operation = .flood(color)
                 inputs = []
+            } else if child.name == "feturbulence" {
+                guard let noise = Self.noise(values) else { return nil }
+                operation = .turbulence(noise)
+                inputs = []
             } else if child.name == "femerge" {
                 guard descendants.count <= 24, descendants.allSatisfy({
                     $0.name == "femergenode" && scope.children[$0.path, default: []].allSatisfy(Self.descriptive)
@@ -808,6 +1029,8 @@ final class ReaderEPUBSVGFilters {
                 guard let source = input(values["in"]) else { return nil }
                 inputs = [source]
                 switch child.name {
+                case "fetile":
+                    operation = .tile
                 case "fegaussianblur":
                     guard (values["edgeMode"] ?? values["edgemode"] ?? "none") == "none",
                           let deviation = Self.deviation(values["stdDeviation"] ?? values["stddeviation"], defaultValue: 0) else { return nil }
@@ -995,6 +1218,22 @@ final class ReaderEPUBSVGFilters {
         guard let width = number(values["dx"] ?? String(Double(defaultValue))),
               let height = number(values["dy"] ?? String(Double(defaultValue))) else { return nil }
         return CGSize(width: width, height: height)
+    }
+
+    private static func noise(_ values: [String: String]) -> Noise? {
+        let type = values["type"] ?? "turbulence"
+        let mode = values["stitchTiles"] ?? values["stitchtiles"] ?? "noStitch"
+        let octaves = values["numOctaves"] ?? values["numoctaves"] ?? "1"
+        guard ["turbulence", "fractalNoise"].contains(type), ["noStitch", "stitch"].contains(mode),
+              let frequency = sizePair(values["baseFrequency"] ?? values["basefrequency"], defaultValue: 0),
+              frequency.width >= 0, frequency.height >= 0,
+              let count = Int(octaves.trimmingCharacters(in: .whitespacesAndNewlines)), count >= 0,
+              let value = Double((values["seed"] ?? "0").trimmingCharacters(in: .whitespacesAndNewlines)),
+              value.isFinite else { return nil }
+        let integer = value.rounded(.towardZero)
+        let seed = integer <= 0 ? Int64(integer.truncatingRemainder(dividingBy: 2_147_483_646))
+            : Int64(min(2_147_483_646, integer))
+        return Noise(frequency: frequency, seed: seed, octaves: count, fractal: type == "fractalNoise", stitches: mode == "stitch")
     }
 
     private static func floodColor(_ values: [String: String], inherited: [String: String]) -> CGColor? {

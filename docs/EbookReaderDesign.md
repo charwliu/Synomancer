@@ -350,6 +350,10 @@ iPad 模拟器从书库打开含投影的固定页样书，通过截图核对原
 
 固定页支持形态滤镜 `feMorphology` 和位移贴图 `feDisplacementMap`。形态滤镜沿矩形范围分别扩张或收缩预乘 RGBA 各通道，横纵半径按 `primitiveUnits` 映射到当前像素网格。位移滤镜从第二输入读取指定的 RGBA 通道，颜色通道先解除预乘，再按位移量反向采样原图。原图保留自身色彩空间，亚像素位置以双线性插值采样。两类滤镜都可引用前序步骤，受滤镜区域与步骤裁切限制。图形链接及文字选区沿用原始几何。 [SVG 形态滤镜](https://www.w3.org/TR/filter-effects-1/#feMorphologyElement) · [SVG 位移贴图](https://www.w3.org/TR/filter-effects-1/#feDisplacementMapElement)
 
+固定页可用 `feTurbulence` 生成可复现的分形噪声或湍流纹理。种子、横纵基础频率、倍频层数和工作色彩空间取自书稿，`primitiveUnits` 决定纹理采用用户坐标还是对象包围盒。平铺接缝模式按参考图块调整横纵频率。滤镜像素预算按倍频层数分配，逐像素累计最多 12 层，以适配 8 位滤镜缓冲区。 `feTile` 按 SVG 坐标和输入步骤的起点、尺寸逐像素重复图块，保留图块中的透明部分。像素网格按比例缩放时，相邻的不透明图块仍连续。纹理结果可交给位移贴图等后续步骤。 [SVG 湍流纹理](https://www.w3.org/TR/filter-effects-1/#feTurbulenceElement) · [SVG 滤镜图块](https://www.w3.org/TR/filter-effects-1/#feTileElement)
+
+Mac 适页和原尺寸回归对照独立噪声计算，核对两种纹理、对象包围盒坐标、图块相位、位移和链接几何。iPad 模拟器从书库打开同一样书，逐像素检查缩放下跨多个图块的纯色色带，并验证点按原图形可进入目标页。
+
 Mac 适页和原尺寸回归核对了横纵半径、半透明位移贴图、裁切、书包内引用及选区。iPad 模拟器从书库打开同一样书并核对色值。点按滤镜扩张区域停在原页，点按原图形进入目标页。
 
 SVG 图形和已有独立布局盒的固定 XHTML 元素都可以使用 CSS `filter`。原生支持模糊、亮度、对比度、投影、灰度、色相旋转、反色、透明度、棕褐色及饱和度。列表按书稿顺序执行，支持在 CSS 函数之间穿插同一文档的 SVG `url(#id)` 引用。CSS 函数使用 sRGB 计算，SVG 引用按定义使用自身的工作色彩空间，并把上一步的绘制结果用作 `SourceGraphic`。投影色可继承 `currentColor`，偏移随作者字体单位解析。固定 XHTML 的滤镜盒为绝对定位子元素提供定位基准，并将背景、文字和子元素一起合成。 [CSS Filter Effects](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
