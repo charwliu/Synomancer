@@ -173,9 +173,9 @@ struct ReaderNoteAppendGraph {
         do {
             let revision = try ReaderNoteRevision(merging: base, parents: frontier, operations: ordered, source: bytes,
                                                   answers: answers, modifiedAt: modifiedAt)
-            guard try JSONEncoder().encode(revision).count <= ReaderNoteRevision.maximumPayloadBytes else { return nil }
+            _ = try revision.encodedForStorage()
             return revision
-        } catch ReaderNoteError.tooLarge {
+        } catch ReaderNoteError.tooLarge, ReaderNoteError.tooManyBlocks, ReaderNoteError.revisionTooLarge {
             return nil
         }
     }

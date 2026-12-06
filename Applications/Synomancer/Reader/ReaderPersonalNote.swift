@@ -21,6 +21,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     }
 
     static let maximumBodyBytes = 128 * 1024
+    static let maximumTitleBytes = 4 * 1024
     static let maximumPayloadBytes = 768 * 1024
     static let maximumBlocks = 4096
 
@@ -54,8 +55,10 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
          confirming wikiLink: ReaderNoteLinkBinding? = nil, replacingBinding: Bool = false,
          restoringLinkBindingsFrom snapshot: Self? = nil, embedding associations: [ReaderNoteEmbedBinding] = [],
          updatingExcerpt: ReaderNoteExcerpt? = nil, bindingAISource: ReaderAINoteSourceBinding? = nil) throws {
-        guard source.count <= Self.maximumBodyBytes, title.utf8.count <= 4096 else {
-            throw ReaderNoteError.tooLarge
+        guard source.count <= Self.maximumBodyBytes else { throw ReaderNoteError.bodyTooLarge(source.count) }
+        let titleBytes = title.utf8.count
+        guard titleBytes <= Self.maximumTitleBytes else {
+            throw ReaderNoteError.titleTooLarge(titleBytes)
         }
         let source = Data(source)
         self.id = id
@@ -206,7 +209,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
     }
 
     func validate() throws {
-        guard formatVersion == 1, title.utf8.count <= 4096,
+        guard formatVersion == 1, title.utf8.count <= Self.maximumTitleBytes,
               gitCommit.map(Self.isGitCommit) ?? true,
               sourceLength == source.count, source.count <= Self.maximumBodyBytes,
               String(data: source, encoding: .utf8) != nil, sourceDigest == Data(SHA256.hash(data: source)),
@@ -333,6 +336,12 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
         return ReaderNoteEmbedBinding.preserving(from: self, in: draft, editedBlocks: blocks).first { $0.noteBytes == range }
     }
 
+    func encodedForStorage() throws -> Data {
+        let payload = try JSONEncoder().encode(self)
+        guard payload.count <= Self.maximumPayloadBytes else { throw ReaderNoteError.revisionTooLarge(payload.count) }
+        return payload
+    }
+
     static func isGitCommit(_ value: String) -> Bool {
         [40, 64].contains(value.utf8.count) && value.utf8.allSatisfy {
             (48...57).contains($0) || (97...102).contains($0)
@@ -372,7 +381,7 @@ struct ReaderNoteRevision: Codable, Equatable, Identifiable, Sendable {
 
     private static func makeBlocks(source: Data, previous: Self?, deterministicSeed: UUID? = nil) throws -> [Block] {
         let ranges = blockRanges(in: source)
-        guard ranges.count <= maximumBlocks else { throw ReaderNoteError.tooLarge }
+        guard ranges.count <= maximumBlocks else { throw ReaderNoteError.tooManyBlocks(ranges.count) }
         var known: [Data: [UUID]] = [:]
         if let previous {
             for block in previous.blocks.reversed() {
@@ -453,11 +462,20 @@ enum ReaderNoteSort: String, CaseIterable {
 
 enum ReaderNoteError: LocalizedError {
     case tooLarge, unavailable, versionsChanged, noReadableText, invalidExcerpt
+    case bodyTooLarge(Int), titleTooLarge(Int), tooManyBlocks(Int), revisionTooLarge(Int)
     case operationConflict(String)
 
     var errorDescription: String? {
         switch self {
         case .tooLarge: String(localized: "This note is too large to save. Split it into smaller notes.")
+        case .bodyTooLarge(let bytes):
+            String(localized: "Note text uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumBodyBytes) bytes.")
+        case .titleTooLarge(let bytes):
+            String(localized: "The title uses \(bytes) UTF-8 bytes. The limit is \(ReaderNoteRevision.maximumTitleBytes) bytes.")
+        case .tooManyBlocks(let count):
+            String(localized: "This note has \(count) text blocks. The limit is \(ReaderNoteRevision.maximumBlocks) blocks.")
+        case .revisionTooLarge(let bytes):
+            String(localized: "This note version, including source and metadata, uses \(bytes) bytes. The limit is \(ReaderNoteRevision.maximumPayloadBytes) bytes.")
         case .unavailable: String(localized: "This note version is unavailable.")
         case .versionsChanged: String(localized: "The note versions changed. Review the available versions and try again.")
         case .noReadableText: String(localized: "Add readable text to the note before asking about it.")

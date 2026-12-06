@@ -96,6 +96,10 @@ enum ReaderCloudMerge {
                 throw ReaderFailure.invalidCloudData
             }
             id = revision.id
+        case .noteGitCommit:
+            let commit = try decoder.decode(ReaderNoteGitCommit.self, from: payload)
+            guard commit.valid else { throw ReaderFailure.invalidCloudData }
+            id = commit.id
         case .noteRevision:
             let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
             try revision.validate()

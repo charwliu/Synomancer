@@ -81,6 +81,20 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--github-notes" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkGitHubNotes(in: root)
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--personal-notes" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkMarkdownMath()
+            try await checkPersonalNotes(in: root)
+            try await checkMarkdownWorkspace(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--crash-during-catalog-replay" {
             let arguments = CommandLine.arguments
             let point = CatalogCrashPoint(rawValue: arguments[2])!
@@ -157,7 +171,6 @@ struct ReaderLibraryTests {
         try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
         try await checkNativeSearchCancellation(in: temporary)
-        try await checkPersonalNotes(in: temporary)
         try await checkStableNoteLinks(in: temporary)
         try await checkWikiLinkCompletion(in: temporary)
         try await checkNoteLinks(in: temporary)
@@ -174,6 +187,9 @@ struct ReaderLibraryTests {
         try await checkPDFEditRecovery(root: temporary.appending(path: "PDF Edit Recovery"), first: first, second: second)
         try await checkNativeAnnotationImport(in: temporary)
         try await checkPDFAnnotationSnapshots(in: temporary, original: first)
+        try await checkPersonalNotes(in: temporary)
+        try await checkMarkdownWorkspace(in: temporary)
+        try await checkGitHubNotes(in: temporary)
         try await checkCloudCatalogCheckpoints(in: temporary)
         try await checkCatalogCrashRecovery(in: temporary)
         try await checkReadingPositionWriter(root: temporary.appending(path: "Positions"))
@@ -3510,6 +3526,152 @@ struct ReaderLibraryTests {
         print("PDF exports kept the committed annotation while waiting for a newer snapshot record and honored deletion in either order")
     }
 
+    private static func checkGitHubNotes(in root: URL) async throws {
+        let first = ReaderLibrary(root: root.appending(path: "GitHub Mac"))
+        let second = ReaderLibrary(root: root.appending(path: "GitHub iPad"))
+        let replica = ReaderLibrary(root: root.appending(path: "GitHub Cloud"))
+        var binding = try ReaderGitHubBinding(repository: "owner/notes", branch: "main",
+                                                folder: "Notes", automatic: false)
+        binding.repositoryID = "fixture-repository"
+        try await first.setGitHubNotesBinding(binding)
+        try await second.setGitHubNotesBinding(binding)
+        let original = Data("公开 Markdown\r\n".utf8)
+        let secret = Data("机密笔记\n\n$$\n\\sqrt{x}\n$$\n".utf8)
+        let regular = try await first.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                       title: "Regular", source: original)
+        let privateNote = try await first.savePersonalNote(noteID: UUID(), revisionID: UUID(), baseID: nil,
+                                                           title: "Private title", source: secret, privateNote: true)
+        let initialHead = String(repeating: "1", count: 40)
+        let blank = ReaderGitHubNotesClient.Snapshot(head: initialHead, notes: [], blocked: [])
+        let noKey = try await first.prepareGitHubNotes(blank, binding: binding, canEncrypt: false)
+        precondition(noKey.uploads == [regular] && noKey.skipped == 1)
+        let wrongWorkspaceKey = ReaderGitHubNotesClient.Snapshot(head: initialHead, notes: [],
+                                                                  blocked: [], privateKeyMismatch: true)
+        let gated = try await first.prepareGitHubNotes(wrongWorkspaceKey, binding: binding, canEncrypt: true)
+        precondition(gated.uploads == [regular])
+        let pem = ReaderGitHubNotesClient.newPrivateKey()
+        let macKey = try ReaderGitHubNotesClient.privateKey(pem)!
+        let padKey = try ReaderGitHubNotesClient.privateKey(pem)!
+        let regularFile = try ReaderGitHubNotesClient.publication(regular, key: nil)
+        let encrypted = try ReaderGitHubNotesClient.publication(privateNote, key: macKey)
+        let encryptedFile = encrypted.files.first!
+        precondition(encrypted.files.count == 1 && encryptedFile.key.hasSuffix(".synonote"))
+        precondition(encryptedFile.value.range(of: secret) == nil)
+        precondition(encryptedFile.value.range(of: Data(privateNote.title.utf8)) == nil)
+        let clear = try ReaderGitHubNotesClient.opened(encryptedFile.value, id: privateNote.noteID, key: padKey)
+        precondition(clear == privateNote)
+        let wrongKey = try ReaderGitHubNotesClient.privateKey(ReaderGitHubNotesClient.newPrivateKey())!
+        let wrong = try? ReaderGitHubNotesClient.opened(encryptedFile.value, id: privateNote.noteID, key: wrongKey)
+        let wrongID = try? ReaderGitHubNotesClient.opened(encryptedFile.value, id: UUID(), key: padKey)
+        var tampered = encryptedFile.value
+        tampered[tampered.count - 1] ^= 1
+        let invalidTag = try? ReaderGitHubNotesClient.opened(tampered, id: privateNote.noteID, key: padKey)
+        precondition(wrong == nil && wrongID == nil && invalidTag == nil)
+
+        let commit = String(repeating: "2", count: 40)
+        try await first.confirmGitHubNotes([regularFile, encrypted], commit: commit, binding: binding)
+        let remote = ReaderGitHubNotesClient.Snapshot(head: commit, notes: [
+            .init(id: regular.noteID, markdown: original, metadata: try ReaderGitHubNotesClient.metadata(for: regular),
+                  fingerprint: regularFile.fingerprint),
+            .init(id: privateNote.noteID, markdown: secret, metadata: try ReaderGitHubNotesClient.metadata(for: clear),
+                  fingerprint: encrypted.fingerprint, privateNote: true)
+        ], blocked: [])
+        let pulled = try await second.prepareGitHubNotes(remote, binding: binding, canEncrypt: true)
+        precondition(pulled.imported == 2 && pulled.uploads.isEmpty)
+        let replayed = try await second.prepareGitHubNotes(remote, binding: binding, canEncrypt: true)
+        precondition(replayed.imported == 0 && replayed.uploads.isEmpty)
+        let privateLinks = try await second.gitHubCommits(for: privateNote.noteID)
+        precondition(privateLinks.map(\.commit) == [commit])
+
+        let changes = try await second.pendingCloudChanges().map { ReaderRemoteRecord(change: $0, systemFields: Data()) }
+        _ = try await replica.applyCloudCatalogPage(Array(changes.reversed()), account: "github-notes", checkpoint: Data([1]))
+        let replicated = try await replica.personalNotes()
+        let replicatedCommits = try await replica.gitHubCommits(for: privateNote.noteID)
+        precondition(replicated.contains { $0.current == privateNote } && replicatedCommits == privateLinks)
+
+        let appEdit = try await first.savePersonalNote(noteID: regular.noteID, revisionID: UUID(), baseID: regular.id,
+                                                       title: regular.title, source: original + Data("local\n".utf8))
+        let other = Data("edited in GitHub\n".utf8)
+        let newer = ReaderGitHubNotesClient.Snapshot(head: String(repeating: "3", count: 40), notes: [
+            .init(id: regular.noteID, markdown: other, metadata: try ReaderGitHubNotesClient.metadata(for: regular),
+                  fingerprint: "new-content")
+        ], blocked: [])
+        let conflict = try await first.prepareGitHubNotes(newer, binding: binding, canEncrypt: true)
+        let notes = try await first.personalNotes()
+        precondition(conflict.conflicts == 1 && conflict.uploads.isEmpty)
+        let versions = notes.first(where: { $0.id == regular.noteID })!.versions
+        precondition(Set(versions.map(\.source)) == [appEdit.source, other])
+        print("Private GitHub notes shared one X25519 key, rejected a wrong key, preserved concurrent edits and replicated commit IDs")
+    }
+
+    private static func checkMarkdownWorkspace(in root: URL) async throws {
+        let workspace = root.appending(path: "External Notes")
+        let host = root.appending(path: "External Notes Library")
+        let peer = ReaderLibrary(root: root.appending(path: "External Notes Peer"))
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: host, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: host)
+        let database = try ReaderDatabase(url: host.appending(path: "Library.sqlite"))
+        let id = UUID()
+        let filename = ReaderMarkdownWorkspace.filename(for: id)
+        let file = workspace.appending(path: filename)
+        let original = Data("基础笔记\r\n".utf8)
+        let base = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: nil,
+                                                      title: "External Markdown", source: original)
+        _ = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        let exported = try Data(contentsOf: file)
+        precondition(exported == original)
+
+        let appBytes = original + Data("app edit\n".utf8)
+        let app = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: base.id,
+                                                     title: base.title, source: appBytes)
+        let externalBytes = original + Data("\r\n$$\r\n\\frac{1}{2}\r\n$$\r\n👩‍💻\r\n".utf8)
+        try externalBytes.write(to: file, options: .atomic)
+        let gitManifest = workspace.appending(path: ".synomancer-git.json")
+        let commit = String(repeating: "1", count: 40)
+        func writeManifest(commit: String, source: Data) throws {
+            let digest = SHA256.hash(data: source).map { String(format: "%02x", $0) }.joined()
+            let payload = [filename: ["commit": commit, "sha256": digest]]
+            try JSONEncoder().encode(payload).write(to: gitManifest, options: .atomic)
+        }
+
+        try writeManifest(commit: commit, source: externalBytes)
+        let imported = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        let notes = try await library.personalNotes()
+        let external = notes.first!.versions.first { $0.source == externalBytes }!
+        precondition(imported.addedRevisions && imported.issue == nil)
+        precondition(Set(notes.first!.versions.map(\.source)) == [appBytes, externalBytes])
+        precondition(external.parents == [base.id] && external.gitCommit == commit)
+        let unchanged = try Data(contentsOf: file)
+        precondition(unchanged == externalBytes)
+
+        let records = try await library.pendingCloudChanges().filter { $0.kind == .noteRevision }
+        let remote = records.map { ReaderRemoteRecord(change: $0, systemFields: Data()) }
+        _ = try await peer.applyCloudCatalogPage(Array(remote.reversed()), account: "markdown",
+                                                 checkpoint: Data([1]))
+        let received = try await peer.personalNotes()
+        precondition(received.first?.versions.contains(external) == true)
+
+        let resolved = try await library.savePersonalNote(noteID: id, revisionID: UUID(), baseID: app.id,
+                                                          title: app.title, source: appBytes,
+                                                          resolving: [app.id, external.id])
+        _ = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        let resolvedFile = try Data(contentsOf: file)
+        precondition(resolvedFile == appBytes)
+        let staleManifest = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        precondition(!staleManifest.addedRevisions)
+
+        let nextCommit = String(repeating: "2", count: 64)
+        try writeManifest(commit: nextCommit, source: appBytes)
+        let tagged = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        let taggedRevisions = try await library.personalNotes()
+        precondition(tagged.addedRevisions && taggedRevisions.first?.current.gitCommit == nextCommit)
+        precondition(taggedRevisions.first?.current.parents == [resolved.id])
+        let replayed = try ReaderMarkdownWorkspace.reconcile(in: workspace, database: database)
+        precondition(!replayed.addedRevisions)
+        print("Markdown workspace preserved external edits, simultaneous branches, and verified Git revision sync")
+    }
+
     private static func checkNotebookOrganization(in root: URL) async throws {
         let mac = ReaderLibrary(root: root.appending(path: "Notebook Mac"))
         let iPad = ReaderLibrary(root: root.appending(path: "Notebook iPad"))
@@ -4071,6 +4233,7 @@ struct ReaderLibraryTests {
         await checkMarkdownSourceScrolling()
         await checkNoteListSummary()
         await checkMarkdownDividers()
+        try await checkPersonalNoteSizeLimits(in: root)
         try await checkNotebookOrganization(in: root)
         try await checkNoteTags(in: root)
         try await checkPersonalNoteSearch(in: root)
@@ -4283,6 +4446,39 @@ struct ReaderLibraryTests {
         let list = ReaderMarkdownDocument("- 条目\n\n  ---\n\n- 下一条")
         precondition(list.text == "•  条目\n\u{FFFC}\n•  下一条")
         print("Markdown dividers occupied their own lines without exposing attachment characters in summaries")
+    }
+
+    private static func checkPersonalNoteSizeLimits(in root: URL) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Note Size Limits"))
+        let noteID = UUID()
+        let title = String(repeating: "字", count: 1_365) + "a"
+        let body = Data((String(repeating: "字", count: 43_690) + "ab").utf8)
+        let saved = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: nil,
+                                                       title: title, source: body)
+        precondition(saved.title.utf8.count == 4_096 && saved.source.count == 131_072)
+
+        do {
+            _ = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: saved.id,
+                                                   title: title, source: body + Data([0x61]))
+            preconditionFailure("Saved more than 128 KiB of UTF-8 Markdown")
+        } catch ReaderNoteError.bodyTooLarge(let bytes) { precondition(bytes == 131_073) }
+
+        do {
+            _ = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: saved.id,
+                                                   title: title + "a", source: Data("Short text".utf8))
+            preconditionFailure("Saved more than 4 KiB of UTF-8 title")
+        } catch ReaderNoteError.titleTooLarge(let bytes) { precondition(bytes == 4_097) }
+
+        let shortBlocks = Data(String(repeating: "a\n\n", count: 4_097).utf8)
+        do {
+            _ = try await library.savePersonalNote(noteID: noteID, revisionID: UUID(), baseID: saved.id,
+                                                   title: "Small blocks", source: shortBlocks)
+            preconditionFailure("Saved more than 4,096 blocks")
+        } catch ReaderNoteError.tooManyBlocks(let count) { precondition(count == 4_097) }
+
+        let notes = try await library.personalNotes()
+        precondition(notes.first?.versions == [saved])
+        print("Note saves reported the exceeded limit and preserved the last saved revision")
     }
 
     private static func checkAppendToPickedNote(in root: URL) async throws {

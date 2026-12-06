@@ -127,7 +127,7 @@ struct ReaderBackupCatalog: Sendable {
                 if state.phase == .retired { retiredNotes.insert(state.noteID) }
             case .noteRevisionRetirement:
                 retirementOwners.insert(try decoder.decode(ReaderRetiredNoteRevision.self, from: record.payload).noteID)
-            case .bookmark, .pdfMark, .textMark, .notebook:
+            case .bookmark, .pdfMark, .textMark, .noteGitCommit, .notebook:
                 break
             }
         }
@@ -259,7 +259,7 @@ struct ReaderBackupCatalog: Sendable {
                         return result
                     }
                 }
-            case .bookClosure, .collection, .noteRevision, .aiTurn, .aiClosure, .notebook, .notePlacement,
+            case .bookClosure, .collection, .noteRevision, .noteGitCommit, .aiTurn, .aiClosure, .notebook, .notePlacement,
                  .noteTag, .noteTagLink, .notePin, .noteAttachment, .noteLifecycle, .noteRevisionRetirement:
                 return record
             }

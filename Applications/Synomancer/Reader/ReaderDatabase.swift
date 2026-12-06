@@ -4,7 +4,7 @@ import SQLite3
 enum ReaderRecordKind: String, Codable, Sendable {
     case book, collection, membership, bookmark, pdfMark, textMark, pdfRevision, epubRevision, bookClosure
     case aiTurn, aiClosure
-    case noteRevision, noteAttachment, noteLifecycle, noteRevisionRetirement
+    case noteRevision, noteGitCommit, noteAttachment, noteLifecycle, noteRevisionRetirement
     case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
@@ -179,6 +179,23 @@ final class ReaderDatabase {
                 payload BLOB NOT NULL,
                 PRIMARY KEY (fingerprint, profile, page_id, region)
             );
+            CREATE TABLE IF NOT EXISTS reader_github_notes (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_github_checkpoints (
+                repository TEXT PRIMARY KEY NOT NULL,
+                payload BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_markdown_folder (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                bookmark BLOB NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS reader_markdown_files (
+                note_id TEXT PRIMARY KEY NOT NULL,
+                revision_id TEXT,
+                pending_revision_id TEXT
+            );
             CREATE TABLE IF NOT EXISTS reader_position_clock (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
                 device_id TEXT NOT NULL,
@@ -188,6 +205,97 @@ final class ReaderDatabase {
     }
 
     deinit { sqlite3_close(connection) }
+
+    func githubBinding() throws -> ReaderGitHubBinding? {
+        try withStatement("SELECT payload FROM reader_github_notes WHERE id = 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return nil
+            case SQLITE_ROW:
+                guard let payload = data($0, 0) else { throw failure }
+                return try JSONDecoder().decode(ReaderGitHubBinding.self, from: payload)
+            default: throw failure
+            }
+        }
+    }
+
+    func saveGitHubBinding(_ binding: ReaderGitHubBinding?) throws {
+        guard let binding else { try execute("DELETE FROM reader_github_notes"); return }
+        try withStatement("INSERT OR REPLACE INTO reader_github_notes (id, payload) VALUES (1, ?)") {
+            try bind(JSONEncoder().encode(binding), at: 1, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func gitHubCheckpoint(for key: String) throws -> [UUID: ReaderGitHubCheckpoint] {
+        try withStatement("SELECT payload FROM reader_github_checkpoints WHERE repository = ?") {
+            try bind(key, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_DONE: return [:]
+            case SQLITE_ROW:
+                guard let payload = data($0, 0) else { throw failure }
+                return try JSONDecoder().decode([UUID: ReaderGitHubCheckpoint].self, from: payload)
+            default: throw failure
+            }
+        }
+    }
+
+    func saveGitHubCheckpoint(_ state: [UUID: ReaderGitHubCheckpoint], for key: String) throws {
+        try withStatement("INSERT OR REPLACE INTO reader_github_checkpoints (repository, payload) VALUES (?, ?)") {
+            try bind(key, at: 1, $0)
+            try bind(JSONEncoder().encode(state), at: 2, $0)
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
+
+    func markdownFolderBookmark() throws -> Data? {
+        try withStatement("SELECT bookmark FROM reader_markdown_folder WHERE id = 1") {
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return data($0, 0)
+            case SQLITE_DONE: return nil
+            default: throw failure
+            }
+        }
+    }
+
+    func setMarkdownFolderBookmark(_ bookmark: Data?, keepFiles: Bool) throws {
+        try transaction {
+            if !keepFiles { try execute("DELETE FROM reader_markdown_files") }
+            if let bookmark {
+                try withStatement("INSERT OR REPLACE INTO reader_markdown_folder (id, bookmark) VALUES (1, ?)") {
+                    try bind(bookmark, at: 1, $0)
+                    guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+                }
+            } else {
+                try execute("DELETE FROM reader_markdown_folder")
+            }
+        }
+    }
+
+    func markdownFileState(_ noteID: UUID) throws -> ReaderMarkdownWorkspace.FileState {
+        try withStatement("SELECT revision_id, pending_revision_id FROM reader_markdown_files WHERE note_id = ?") {
+            try bind(noteID.uuidString, at: 1, $0)
+            switch sqlite3_step($0) {
+            case SQLITE_ROW: return .init(revision: text($0, 0), pending: text($0, 1))
+            case SQLITE_DONE: return .init()
+            default: throw failure
+            }
+        }
+    }
+
+    func saveMarkdownFileState(_ state: ReaderMarkdownWorkspace.FileState, for noteID: UUID) throws {
+        try withStatement("""
+            INSERT INTO reader_markdown_files (note_id, revision_id, pending_revision_id) VALUES (?, ?, ?)
+            ON CONFLICT (note_id) DO UPDATE SET
+                revision_id = excluded.revision_id, pending_revision_id = excluded.pending_revision_id
+            """) {
+            try bind(noteID.uuidString, at: 1, $0)
+            if let revision = state.revision { try bind(revision, at: 2, $0) }
+            else if sqlite3_bind_null($0, 2) != SQLITE_OK { throw failure }
+            if let pending = state.pending { try bind(pending, at: 3, $0) }
+            else if sqlite3_bind_null($0, 3) != SQLITE_OK { throw failure }
+            guard sqlite3_step($0) == SQLITE_DONE else { throw failure }
+        }
+    }
 
     func nextPositionVersion(observing versions: [String: Int64], known: [ReaderPositionVersion])
         throws -> ReaderPositionVersion {
@@ -1263,8 +1371,8 @@ final class ReaderDatabase {
         if kind.isAIHistory {
             guard let payload = change.payload, try acceptsAIRecord(kind: kind, id: id, payload: payload) else { return }
         }
-        if kind == .noteRevision {
-            if let marker = try read(.noteRevisionRetirement, id: id, as: ReaderRetiredNoteRevision.self) {
+        if kind == .noteRevision || kind == .noteGitCommit {
+            if kind == .noteRevision, let marker = try read(.noteRevisionRetirement, id: id, as: ReaderRetiredNoteRevision.self) {
                 if let payload = change.payload { try verifyRetiredRevision(payload, matches: marker) }
                 if try notePhase(marker.noteID) == .retired {
                     try applyRetiredNoteRevision(remote)
@@ -1274,6 +1382,7 @@ final class ReaderDatabase {
             guard let incoming = change.payload else { return }
             if let existing = try recordPayload(table: "reader_records", kind: kind, id: id),
                !ReaderCloudMerge.equivalent(existing, incoming) {
+                guard kind == .noteRevision else { throw ReaderFailure.invalidCloudData }
                 guard let combined = try ReaderCloudMerge.coalescingNoteRevisions(existing, incoming)
                 else { throw ReaderNoteError.operationConflict(id) }
                 try writePayload(combined, kind: kind, id: id)

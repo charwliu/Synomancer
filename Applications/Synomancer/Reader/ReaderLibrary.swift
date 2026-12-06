@@ -2198,10 +2198,6 @@ actor ReaderLibrary {
         try database.transaction { try database.remove(.textMark, id: id) }
     }
 
-    func hasPendingPersonalNoteChanges() throws -> Bool {
-        try store().hasPendingPersonalNoteChanges()
-    }
-
     func personalNotes() throws -> [ReaderPersonalNote] {
         try personalNoteShelf().notes
     }
@@ -3152,6 +3148,74 @@ actor ReaderLibrary {
         try database.save(link, kind: .noteTagLink, id: id)
     }
 
+    func aiConversation(_ source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            return try database.aiConversationHistory(for: source)
+        }
+    }
+
+    func aiConversationGeneration(_ source: ReaderAIConversationSource) throws -> Int {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            return try database.aiConversationGeneration(for: source)
+        }
+    }
+
+    func saveAIConversationTurn(_ turn: ReaderAIRecordedTurn) throws -> ReaderAIConversationHistory {
+        try Task.checkCancellation()
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(turn.source, in: database)
+            let history = try database.aiConversationHistory(for: turn.source)
+            guard turn.generation == history.generation, turn.parentID.map(history.contains) ?? true else {
+                throw ReaderAIConversationError.changed
+            }
+            if let saved = try database.read(.aiTurn, id: turn.recordID, as: ReaderAIRecordedTurn.self) {
+                guard saved == turn else { throw ReaderFailure.invalidCloudData }
+                return history
+            }
+            let payload = try JSONEncoder().encode(turn)
+            guard turn.isValid, payload.count <= 256 * 1024 else { throw ReaderAIConversationError.turnTooLarge }
+            try database.savePayload(payload, kind: .aiTurn, id: turn.recordID)
+            try Task.checkCancellation()
+            return try database.aiConversationHistory(for: turn.source)
+        }
+    }
+
+    func closeAIConversation(_ source: ReaderAIConversationSource, generation: Int) throws -> ReaderAIConversationHistory {
+        let database = try store()
+        return try database.transaction {
+            try requireAIConversationSource(source, in: database)
+            let current = try database.aiConversationGeneration(for: source)
+            if current == generation {
+                let closure = ReaderAIConversationClosure(source: source, generation: generation)
+                guard closure.isValid else { throw ReaderAIConversationError.changed }
+                try database.save(closure, kind: .aiClosure, id: closure.recordID)
+            } else if current < generation {
+                throw ReaderAIConversationError.changed
+            }
+            return try database.aiConversationHistory(for: source)
+        }
+    }
+
+    private func requireAIConversationSource(_ source: ReaderAIConversationSource, in database: ReaderDatabase) throws {
+        guard source.isValid else { throw ReaderFailure.invalidCloudData }
+        if let scope = source.bookScope {
+            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, book.removedAt == nil, book.allowsPersistentAIHistory,
+                  try !database.isClosed(scope) else { throw ReaderFailure.missingBook }
+            if book.format == .pdf, book.pdfEncrypted == nil {
+                let originals = try root().appending(path: "Books", directoryHint: .isDirectory)
+                if Self.isEncryptedPDF(at: Self.fileURL(book, in: originals)) { throw ReaderFailure.missingBook }
+            }
+        } else if case .note(let id) = source, try !database.hasAINoteSource(id) {
+            throw ReaderAIConversationError.sourceUnavailable
+        }
+    }
+
     func savePersonalNote(noteID: UUID, revisionID: UUID, baseID: UUID?, title: String, source: Data,
                           resolving expectedHeads: Set<UUID>? = nil, privateNote: Bool = false,
                           aiAnswer: ReaderAINoteAnswerBlock? = nil, notebookID: UUID? = nil,
@@ -3280,9 +3344,7 @@ actor ReaderLibrary {
     }
 
     private func saveNoteRevision(_ revision: ReaderNoteRevision, in database: ReaderDatabase) throws {
-        let data = try JSONEncoder().encode(revision)
-        guard data.count <= ReaderNoteRevision.maximumPayloadBytes else { throw ReaderNoteError.tooLarge }
-        try database.savePayload(data, kind: .noteRevision, id: revision.id.uuidString)
+        try database.savePayload(revision.encodedForStorage(), kind: .noteRevision, id: revision.id.uuidString)
     }
 
     func saveExcerpt(_ draft: ReaderNoteExcerptDraft, comment: String, to noteID: UUID?, title: String,
@@ -3340,72 +3402,56 @@ actor ReaderLibrary {
         }
     }
 
-    func aiConversation(_ source: ReaderAIConversationSource) throws -> ReaderAIConversationHistory {
-        let database = try store()
-        return try database.transaction {
-            try requireAIConversationSource(source, in: database)
-            return try database.aiConversationHistory(for: source)
-        }
+    func githubNotesBinding() throws -> ReaderGitHubBinding? { try store().githubBinding() }
+
+    func setGitHubNotesBinding(_ binding: ReaderGitHubBinding?) throws {
+        try store().saveGitHubBinding(binding)
     }
 
-    func aiConversationGeneration(_ source: ReaderAIConversationSource) throws -> Int {
-        let database = try store()
-        return try database.transaction {
-            try requireAIConversationSource(source, in: database)
-            return try database.aiConversationGeneration(for: source)
-        }
+    func gitHubCommits(for noteID: UUID) throws -> [ReaderNoteGitCommit] {
+        try store().read(.noteGitCommit, as: ReaderNoteGitCommit.self).filter { $0.noteID == noteID }
     }
 
-    func saveAIConversationTurn(_ turn: ReaderAIRecordedTurn) throws -> ReaderAIConversationHistory {
-        try Task.checkCancellation()
+    func gitHubFingerprints(for binding: ReaderGitHubBinding) throws -> [UUID: String] {
         let database = try store()
-        return try database.transaction {
-            try requireAIConversationSource(turn.source, in: database)
-            let history = try database.aiConversationHistory(for: turn.source)
-            guard turn.generation == history.generation, turn.parentID.map(history.contains) ?? true else {
-                throw ReaderAIConversationError.changed
-            }
-            if let saved = try database.read(.aiTurn, id: turn.recordID, as: ReaderAIRecordedTurn.self) {
-                guard saved == turn else { throw ReaderFailure.invalidCloudData }
-                return history
-            }
-            let payload = try JSONEncoder().encode(turn)
-            guard turn.isValid, payload.count <= 256 * 1024 else { throw ReaderAIConversationError.turnTooLarge }
-            try database.savePayload(payload, kind: .aiTurn, id: turn.recordID)
-            try Task.checkCancellation()
-            return try database.aiConversationHistory(for: turn.source)
-        }
+        guard try database.githubBinding() == binding else { throw ReaderGitHubError.changed }
+        return try database.gitHubCheckpoint(for: binding.key).mapValues(\.fingerprint)
     }
 
-    func closeAIConversation(_ source: ReaderAIConversationSource, generation: Int) throws -> ReaderAIConversationHistory {
-        let database = try store()
-        return try database.transaction {
-            try requireAIConversationSource(source, in: database)
-            let current = try database.aiConversationGeneration(for: source)
-            if current == generation {
-                let closure = ReaderAIConversationClosure(source: source, generation: generation)
-                guard closure.isValid else { throw ReaderAIConversationError.changed }
-                try database.save(closure, kind: .aiClosure, id: closure.recordID)
-            } else if current < generation {
-                throw ReaderAIConversationError.changed
-            }
-            return try database.aiConversationHistory(for: source)
-        }
+    func prepareGitHubNotes(_ snapshot: ReaderGitHubNotesClient.Snapshot, binding: ReaderGitHubBinding,
+                           canEncrypt: Bool) throws -> ReaderGitHubReconciliation.Plan {
+        try ReaderGitHubReconciliation.prepare(snapshot, binding: binding, canEncrypt: canEncrypt, database: store())
     }
 
-    private func requireAIConversationSource(_ source: ReaderAIConversationSource, in database: ReaderDatabase) throws {
-        guard source.isValid else { throw ReaderFailure.invalidCloudData }
-        if let scope = source.bookScope {
-            guard let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
-                  book.generation == scope, book.removedAt == nil, book.allowsPersistentAIHistory,
-                  try !database.isClosed(scope) else { throw ReaderFailure.missingBook }
-            if book.format == .pdf, book.pdfEncrypted == nil {
-                let originals = try root().appending(path: "Books", directoryHint: .isDirectory)
-                if Self.isEncryptedPDF(at: Self.fileURL(book, in: originals)) { throw ReaderFailure.missingBook }
-            }
-        } else if case .note(let id) = source, try !database.hasAINoteSource(id) {
-            throw ReaderAIConversationError.sourceUnavailable
-        }
+    func confirmGitHubNotes(_ publications: [ReaderGitHubNotesClient.Publication], commit: String,
+                            binding: ReaderGitHubBinding) throws {
+        try ReaderGitHubReconciliation.confirm(publications, commit: commit, binding: binding, database: store())
+    }
+
+    func markdownWorkspaceFolder() throws -> URL? {
+        try store().markdownFolderBookmark().map(ReaderMarkdownWorkspace.resolve)
+    }
+
+    func linkMarkdownWorkspace(_ folder: URL) throws {
+        let database = try store()
+        let old = try database.markdownFolderBookmark().flatMap { try? ReaderMarkdownWorkspace.resolve($0) }
+        let bookmark = try ReaderMarkdownWorkspace.makeBookmark(folder)
+        try database.setMarkdownFolderBookmark(bookmark, keepFiles: old?.standardizedFileURL == folder.standardizedFileURL)
+    }
+
+    func unlinkMarkdownWorkspace() throws {
+        try store().setMarkdownFolderBookmark(nil, keepFiles: true)
+    }
+
+    func reconcileMarkdownWorkspace() throws -> ReaderMarkdownWorkspace.Result {
+        guard let folder = try markdownWorkspaceFolder() else { return .init() }
+        let access = folder.startAccessingSecurityScopedResource()
+        defer { if access { folder.stopAccessingSecurityScopedResource() } }
+        return try ReaderMarkdownWorkspace.reconcile(in: folder, database: store())
+    }
+
+    func hasPendingPersonalNoteChanges() throws -> Bool {
+        try store().hasPendingPersonalNoteChanges()
     }
 
     private func changeBook(_ id: String, expectedGeneration: Int? = nil, _ update: (inout ReaderBook) throws -> Void) throws {

@@ -206,6 +206,7 @@ private extension ReaderRecordKind {
         case .noteTag: String(localized: "Note Tag")
         case .noteTagLink: String(localized: "Note Tag Assignment")
         case .notePin: String(localized: "Pinned Note")
+        case .noteGitCommit: String(localized: "Note Git Commit")
         case .book: String(localized: "Book")
         case .collection: String(localized: "Collection")
         case .membership: String(localized: "Collection Membership")

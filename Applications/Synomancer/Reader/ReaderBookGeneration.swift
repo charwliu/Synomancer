@@ -155,7 +155,7 @@ struct ReaderClosedFile: Sendable {
 extension ReaderPendingChange {
     func scope() throws -> ReaderBookGeneration? {
         switch kind {
-        case .collection, .bookClosure, .noteRevision, .noteAttachment, .noteLifecycle, .noteRevisionRetirement,
+        case .collection, .bookClosure, .noteRevision, .noteGitCommit, .noteAttachment, .noteLifecycle, .noteRevisionRetirement,
              .notebook, .notePlacement, .noteTag, .noteTagLink, .notePin:
             return nil
         case .aiTurn, .aiClosure:

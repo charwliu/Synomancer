@@ -21,6 +21,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     static let catalogZone = CKRecordZone.ID(zoneName: "ReaderLibraryV1", ownerName: CKCurrentUserDefaultName)
     private static let recordType = "ReaderCatalogItemV1"
+    private static let noteGitCommitRecordType = "ReaderNoteGitCommitV1"
     private static let noteRevisionRecordType = "ReaderNoteRevisionV1"
     private static let noteOrganizationRecordType = "ReaderNoteOrganizationV1"
     private static let noteTagAndPinRecordType = "ReaderNoteOrganizationV2"
@@ -666,7 +667,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
 
     private static func isCatalogRecord(_ record: CKRecord) -> Bool {
         record.recordType == recordType || record.recordType == generationRecordType
-            || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType
+            || record.recordType == editionRecordType || record.recordType == noteRevisionRecordType || record.recordType == noteGitCommitRecordType
             || record.recordType == aiHistoryRecordType || record.recordType == noteOrganizationRecordType
             || record.recordType == noteTagAndPinRecordType || record.recordType == noteAttachmentRecordType
             || record.recordType == noteLifecycleRecordType || record.recordType == noteRevisionRetirementRecordType
@@ -679,6 +680,7 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         if change.kind == .noteRevisionRetirement { return noteRevisionRetirementRecordType }
         if change.kind.isNoteTagOrPin { return noteTagAndPinRecordType }
         if change.kind.isNoteOrganization { return noteOrganizationRecordType }
+        if change.kind == .noteGitCommit { return noteGitCommitRecordType }
         if change.kind == .noteRevision { return noteRevisionRecordType }
         if change.kind == .epubRevision { return editionRecordType }
         if change.kind == .bookClosure { return generationRecordType }
