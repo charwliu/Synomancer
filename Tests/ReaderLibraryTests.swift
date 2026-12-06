@@ -5473,16 +5473,72 @@ struct ReaderLibraryTests {
         let unchanged = try Data(contentsOf: original) == sourceBytes
         precondition(unchanged)
 
-        let restrictedURL = directory.appending(path: "Printing Prohibited.pdf")
-        var box = CGRect(x: 0, y: 0, width: 200, height: 260)
-        let options: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: "fixture-user",
-                                        kCGPDFContextAccessPermissions: 0]
-        guard let restricted = CGContext(restrictedURL as CFURL, mediaBox: &box, options as CFDictionary) else {
-            preconditionFailure("Could not create restricted PDF")
+        func makeProtectedPrintFixture(_ name: String, permissions: CGPDFAccessPermissions) throws -> URL {
+            let url = directory.appending(path: name)
+            var box = CGRect(x: 0, y: 0, width: 200, height: 260)
+            let options: [CFString: Any] = [
+                kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: "fixture-user",
+                kCGPDFContextAccessPermissions: NSNumber(value: permissions.rawValue),
+            ]
+            guard let context = CGContext(url as CFURL, mediaBox: &box, options as CFDictionary) else {
+                throw ReaderFailure.storage("Could not create a protected print fixture.")
+            }
+            for offset: CGFloat in [0, 30] {
+                context.beginPDFPage(nil)
+                context.setStrokeColor(red: 1, green: 0, blue: 0, alpha: 1)
+                context.setLineWidth(4)
+                context.move(to: CGPoint(x: 30, y: 90 + offset))
+                context.addLine(to: CGPoint(x: 80, y: 90 + offset))
+                context.strokePath()
+                context.endPDFPage()
+            }
+            context.closePDF()
+            return url
         }
-        restricted.beginPDFPage(nil)
-        restricted.endPDFPage()
-        restricted.closePDF()
+
+        let printableURL = try makeProtectedPrintFixture("Limited Printing.pdf", permissions: .allowsLowQualityPrinting)
+        let printableOriginal = try Data(contentsOf: printableURL)
+        guard let protected = PDFDocument(url: printableURL) else {
+            preconditionFailure("Could not open the limited printing fixture")
+        }
+        precondition(protected.isLocked && !ReaderPDFPrintJob.canPrint(protected))
+        precondition(protected.unlock(withPassword: "fixture-user") && ReaderPDFPrintJob.canPrint(protected))
+        let protectedJob = try ReaderPDFPrintJob(title: book.title)
+        try await protectedJob.prepare(protected)
+        guard let rasterized = PDFDocument(url: protectedJob.url), rasterized.pageCount == 2 else {
+            preconditionFailure("The limited printing fixture did not produce two printable pages")
+        }
+        for index in 0..<rasterized.pageCount {
+            let output = rasterized.page(at: index)!.pageRef!
+            let y = CGFloat(90 + 30 * index)
+            precondition(output.getBoxRect(.mediaBox).size == CGSize(width: 200, height: 260))
+            precondition(hasRedStroke(near: CGPoint(x: 55, y: y), on: output))
+            precondition(!hasRedStroke(near: CGPoint(x: 55, y: 210 - y), on: output))
+            var resources: CGPDFDictionaryRef?
+            var images: CGPDFDictionaryRef?
+            guard let dictionary = output.dictionary, CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources),
+                  let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &images), let images else {
+                preconditionFailure("The protected print output had no raster image")
+            }
+            var foundImage = false
+            CGPDFDictionaryApplyBlock(images, { _, object, _ in
+                var image: CGPDFStreamRef?
+                guard CGPDFObjectGetValue(object, .stream, &image), let image,
+                      let imageDictionary = CGPDFStreamGetDictionary(image) else { return true }
+                var width: CGPDFInteger = 0
+                var height: CGPDFInteger = 0
+                guard CGPDFDictionaryGetInteger(imageDictionary, "Width", &width),
+                      CGPDFDictionaryGetInteger(imageDictionary, "Height", &height) else { return true }
+                foundImage = true
+                precondition(width == Int(200 * 150.0 / 72) && height == Int(260 * 150.0 / 72))
+                return true
+            }, nil)
+            precondition(foundImage)
+        }
+        let untouched = try Data(contentsOf: printableURL) == printableOriginal
+        precondition(untouched && PDFDocument(url: printableURL)?.isLocked == true)
+
+        let restrictedURL = try makeProtectedPrintFixture("Printing Prohibited.pdf", permissions: [])
         guard let locked = PDFDocument(url: restrictedURL) else { preconditionFailure("Could not open restricted PDF") }
         precondition(locked.isLocked && !ReaderPDFPrintJob.canPrint(locked))
         precondition(locked.unlock(withPassword: "fixture-user") && !ReaderPDFPrintJob.canPrint(locked))
@@ -5493,6 +5549,7 @@ struct ReaderLibraryTests {
         } catch ReaderFailure.storage {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
+        print("Protected PDF printing produced 150 DPI pages after unlock and refused printing when permission was absent")
     }
 
     @MainActor

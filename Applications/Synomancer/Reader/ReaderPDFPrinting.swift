@@ -104,7 +104,10 @@ final class ReaderPDFPrintJob: NSObject {
                 let pixelBounds = CGRect(x: 0, y: 0, width: width, height: height)
                 bitmap.setFillColor(gray: 1, alpha: 1)
                 bitmap.fill(pixelBounds)
-                bitmap.concatenate(source.getDrawingTransform(.cropBox, rect: pixelBounds, rotate: 0, preserveAspectRatio: true))
+                var paper = CGRect(origin: .zero, size: size)
+                // The PDF drawing transform may center a smaller page instead of enlarging it.
+                bitmap.scaleBy(x: CGFloat(width) / paper.width, y: CGFloat(height) / paper.height)
+                bitmap.concatenate(source.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true))
                 bitmap.clip(to: crop)
                 bitmap.drawPDFPage(source)
                 bitmap.translateBy(x: crop.minX, y: crop.minY)
@@ -114,7 +117,6 @@ final class ReaderPDFPrintJob: NSObject {
                     bitmap.restoreGState()
                 }
                 guard let printable = bitmap.makeImage() else { throw Self.preparationError }
-                var paper = CGRect(origin: .zero, size: size)
                 let mediaBox = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
                 output.draw(printable, in: paper)

@@ -2656,11 +2656,13 @@ struct ReaderPDFView: View {
         preparingPrint = Task {
             defer { preparingPrint = nil }
             do {
-                guard await loadMarks() else { return }
+                if !document.isEncrypted {
+                    guard await loadMarks() else { return }
+                }
                 try Task.checkCancellation()
-                guard self.document === document else { throw ReaderFailure.pdfRevisionChanged }
+                guard self.document === document, isTabActive else { throw ReaderFailure.pdfRevisionChanged }
                 let printable: PDFDocument
-                if pendingSnapshotAnnotations.isEmpty {
+                if document.isEncrypted || pendingSnapshotAnnotations.isEmpty {
                     printable = document
                 } else {
                     guard let data = committedPDFData(document), let committed = PDFDocument(data: data),
@@ -2669,7 +2671,7 @@ struct ReaderPDFView: View {
                 }
                 let job = try ReaderPDFPrintJob(title: book.title)
                 try await job.prepare(printable)
-                guard self.document === document, !revisionIsBusy, !writingMarks else {
+                guard self.document === document, isTabActive, !revisionIsBusy, !writingMarks else {
                     throw ReaderFailure.pdfRevisionChanged
                 }
                 try Task.checkCancellation()
