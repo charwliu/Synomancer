@@ -2047,7 +2047,8 @@ actor ReaderLibrary {
                 waitingFor.insert(item.id)
             }
         }
-        return .init(marks: marks.filter { !waitingFor.contains($0.id) }, waitingFor: waitingFor)
+        return .init(marks: marks.filter { !waitingFor.contains($0.id) }, waitingFor: waitingFor,
+                     committedWhileWaiting: marks.filter { waitingFor.contains($0.id) })
     }
 
     func addPDFMarks(_ marks: [ReaderPDFMark]) throws {

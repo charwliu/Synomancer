@@ -56,6 +56,7 @@ enum ReaderPDFAnnotationVersion {
 struct ReaderPDFAnnotationPresentation: Sendable {
     let marks: [ReaderPDFMark]
     let waitingFor: Set<String>
+    let committedWhileWaiting: [ReaderPDFMark]
 }
 
 struct ReaderPendingPDFEdit: Codable, Identifiable, Sendable {

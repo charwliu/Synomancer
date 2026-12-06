@@ -79,6 +79,7 @@ struct ReaderPDFView: View {
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
+    @State private var committedWhileWaiting: [ReaderPDFMark] = []
     @State private var annotationLoad = UUID()
     @State private var showingNote = false
     @State private var noteText = ""
@@ -1300,7 +1301,7 @@ struct ReaderPDFView: View {
                 Button("Export PDF Copy") { prepareExport() }.disabled(!canStartPDFExport)
                 Button("Export Flattened Copy") { prepareExport(flattened: true) }.disabled(!canStartPDFExport)
             }
-            Button("Export Notes as Markdown") { exportNotes() }.disabled(marks.isEmpty)
+            Button("Export Notes as Markdown") { exportNotes() }.disabled(marks.isEmpty && committedWhileWaiting.isEmpty)
         }
     }
 
@@ -1651,6 +1652,7 @@ struct ReaderPDFView: View {
         snapshotAnnotations = ReaderPDFAnnotations.detachSnapshot(revision?.embeddedAnnotations ?? [],
                                                                    from: document, pages: pageIDs)
         pendingSnapshotAnnotations = []
+        committedWhileWaiting = []
         jumpHistory.retainPages(pageIDs)
         selectedPageIDs.formIntersection(Set(pageIDs))
         renderedMarks.removeAll()
@@ -2587,6 +2589,7 @@ struct ReaderPDFView: View {
         do {
             let presentation = try await library.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
             guard self.document === document, annotationLoad == load, !Task.isCancelled else { return false }
+            committedWhileWaiting = presentation.committedWhileWaiting
             if pendingSnapshotAnnotations != presentation.waitingFor {
                 for item in manifest {
                     guard let annotation = snapshotAnnotations[item.id],
@@ -2641,11 +2644,10 @@ struct ReaderPDFView: View {
 
     private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
         finishFormEditing()
-        let provisional = pendingSnapshotAnnotations.compactMap { snapshotAnnotations[$0] }
-            .compactMap { annotation in annotation.page.map { ($0, annotation) } }
-        for (page, annotation) in provisional { page.removeAnnotation(annotation) }
-        defer { for (page, annotation) in provisional { page.addAnnotation(annotation) } }
-        return try? ReaderPDFExportData.representation(of: document, options: options, formSource: document.documentURL)
+        let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
+        return try? ReaderPDFAnnotations.committedRepresentation(of: document, pages: pageIDs, provisional: provisional,
+                                                                  replacingWith: committedWhileWaiting, options: options,
+                                                                  formSource: document.documentURL)
     }
 
     private func printPDF() {
@@ -2657,8 +2659,16 @@ struct ReaderPDFView: View {
                 guard await loadMarks() else { return }
                 try Task.checkCancellation()
                 guard self.document === document else { throw ReaderFailure.pdfRevisionChanged }
+                let printable: PDFDocument
+                if pendingSnapshotAnnotations.isEmpty {
+                    printable = document
+                } else {
+                    guard let data = committedPDFData(document), let committed = PDFDocument(data: data),
+                          committed.pageCount == document.pageCount else { throw ReaderFailure.unsupportedPDFEdit }
+                    printable = committed
+                }
                 let job = try ReaderPDFPrintJob(title: book.title)
-                try await job.prepare(document)
+                try await job.prepare(printable)
                 guard self.document === document, !revisionIsBusy, !writingMarks else {
                     throw ReaderFailure.pdfRevisionChanged
                 }
@@ -2686,7 +2696,9 @@ struct ReaderPDFView: View {
     }
 
     private func exportNotes() {
-        let entries = marks.sorted { ($0.pageIndex, $0.createdAt, $0.id) < ($1.pageIndex, $1.createdAt, $1.id) }
+        let entries = (marks + committedWhileWaiting).sorted {
+            ($0.pageIndex, $0.createdAt, $0.id) < ($1.pageIndex, $1.createdAt, $1.id)
+        }
             .map { mark in
                 let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex)
                 let reference = if let index {
@@ -3009,7 +3021,7 @@ struct ReaderPDFExport: FileDocument {
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let wrapper = FileWrapper(regularFileWithContents: data)
-        wrapper.preferredFilename = filename
+        if let filename { wrapper.preferredFilename = filename }
         return wrapper
     }
 }

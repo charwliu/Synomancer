@@ -91,6 +91,28 @@ enum ReaderPDFAnnotations {
         return detached
     }
 
+    static func committedRepresentation(of document: PDFDocument, pages: [String], provisional: [ReaderPDFEmbeddedAnnotation],
+                                        replacingWith marks: [ReaderPDFMark], options: [PDFDocumentWriteOption: Any] = [:],
+                                        formSource: URL? = nil) throws -> Data {
+        guard !provisional.isEmpty else {
+            return try ReaderPDFExportData.representation(of: document, options: options, formSource: formSource)
+        }
+        // PDFKit can retain removed annotations in the view's accessibility tree.
+        let workspace = try ReaderBackupWorkspace()
+        let source = workspace.directory.appending(path: "Source.pdf")
+        try writeSnapshot(document, to: source, pages: pages, manifest: provisional, formSource: formSource)
+        guard let copy = PDFDocument(url: source), copy.pageCount == document.pageCount,
+              detachSnapshot(provisional, from: copy, pages: pages).count == provisional.count else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        for mark in marks {
+            guard let index = ReaderPDFAnchor.index(in: pages, id: mark.pageID, legacyIndex: mark.pageIndex),
+                  let page = copy.page(at: index), let annotation = self.annotation(for: mark) else { continue }
+            page.addAnnotation(annotation)
+        }
+        return try ReaderPDFExportData.representation(of: copy, options: options, formSource: source)
+    }
+
     static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration)
         -> [(annotation: PDFAnnotation, mark: ReaderPDFMark)] {
         let annotations = page.annotations

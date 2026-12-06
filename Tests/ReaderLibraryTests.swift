@@ -3123,28 +3123,81 @@ struct ReaderLibraryTests {
         let deletionAfterConflict = competing.first { $0.id == updated.id && $0.payload == nil }
         precondition((deletionAfterConflict.flatMap { ReaderPDFAnnotationVersion.counter(of: $0.version) } ?? 0)
                      > (ReaderPDFAnnotationVersion.counter(of: newer) ?? 0))
+        func verifyExport(_ presentation: ReaderPDFAnnotationPresentation, from source: URL,
+                          expectedFirst: String?) throws {
+            guard let document = PDFDocument(url: source) else { throw ReaderFailure.unsupportedPDFEdit }
+            let detached = ReaderPDFAnnotations.detachSnapshot(manifest, from: document, pages: committed.pages)
+            let provisional = manifest.filter { presentation.waitingFor.contains($0.id) }
+            for item in provisional {
+                let index = committed.pages.firstIndex(of: item.pageID)!
+                document.page(at: index)?.addAnnotation(detached[item.id]!)
+            }
+            for mark in presentation.marks {
+                let index = ReaderPDFAnchor.index(in: committed.pages, id: mark.pageID, legacyIndex: mark.pageIndex)!
+                document.page(at: index)?.addAnnotation(ReaderPDFAnnotations.annotation(for: mark)!)
+            }
+            let field = PDFAnnotation(bounds: CGRect(x: 80, y: 120, width: 100, height: 16), forType: .widget, withProperties: nil)
+            field.widgetFieldType = .text
+            field.fieldName = "SnapshotExportValue"
+            field.widgetStringValue = "Current form text"
+            document.page(at: 0)?.addAnnotation(field)
+            let bytes = try ReaderPDFAnnotations.committedRepresentation(of: document, pages: committed.pages,
+                provisional: provisional, replacingWith: presentation.committedWhileWaiting, formSource: source)
+            guard let exported = PDFDocument(data: bytes), let first = exported.page(at: 0), let second = exported.page(at: 1) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            precondition(first.annotations.filter { $0.contents == retained.contents }.count == 1)
+            precondition(first.annotations.first { $0.fieldName == field.fieldName }?.widgetStringValue == field.widgetStringValue)
+            precondition(second.annotations.compactMap(\.contents) == (expectedFirst.map { [$0] } ?? []))
+            let live = document.page(at: 1)!.annotations
+            if let entry = provisional.first, let temporary = detached[entry.id] {
+                precondition(live.count == 1 && live.first === temporary && temporary.contents == updated.contents)
+                let wrongPage = ReaderPDFEmbeddedAnnotation(id: entry.id, pageID: committed.pages[0], version: entry.version)
+                do {
+                    _ = try ReaderPDFAnnotations.committedRepresentation(of: document, pages: committed.pages,
+                        provisional: [wrongPage], replacingWith: presentation.committedWhileWaiting, formSource: source)
+                    preconditionFailure("A provisional annotation manifest with the wrong page was exported")
+                } catch ReaderFailure.unsupportedPDFEdit {}
+                precondition(document.page(at: 1)?.annotations.first === temporary)
+            }
+        }
+
         for deletionFirst in [false, true] {
-            let peer = ReaderLibrary(root: directory.appending(path: "Annotation Snapshot Peer \(deletionFirst)"))
+            let peerRoot = directory.appending(path: "Annotation Snapshot Peer \(deletionFirst)")
+            let peer = ReaderLibrary(root: peerRoot)
             let firstChange = deletionFirst ? deletion : earlier
             try await peer.stageCloudChanges([.init(change: firstChange, systemFields: Data([1]))])
             _ = try await peer.advanceCloudCheckpoint("owner", to: Data([1]))
             try await peer.stageCloudChanges(catalog + [.init(change: retainedChange, systemFields: Data([2]))])
             _ = try await peer.advanceCloudCheckpoint("owner", to: Data([2]))
-            _ = try await peer.installCloudRevision(url, for: committed)
+            let installed = try await peer.installCloudRevision(url, for: committed)
             var presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
             precondition(presentation.marks == [retained])
             precondition(presentation.waitingFor == (deletionFirst ? [] : [updated.id]))
+            precondition(presentation.committedWhileWaiting == (deletionFirst ? [] : [initial]))
+            try verifyExport(presentation, from: installed, expectedFirst: deletionFirst ? nil : initial.contents)
             try await peer.stageCloudChanges([.init(change: edited, systemFields: Data([3]))])
             _ = try await peer.advanceCloudCheckpoint("owner", to: Data([3]))
             presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
             precondition(presentation.waitingFor.isEmpty)
             precondition(Set(presentation.marks.map(\.id)) == (deletionFirst ? [retained.id] : [updated.id, retained.id]))
+            precondition(presentation.committedWhileWaiting.isEmpty)
+            try verifyExport(presentation, from: installed, expectedFirst: deletionFirst ? nil : updated.contents)
             try await peer.stageCloudChanges([.init(change: deletion, systemFields: Data([4])),
                                               .init(change: earlier, systemFields: Data([5]))])
             _ = try await peer.advanceCloudCheckpoint("owner", to: Data([4]))
             presentation = try await peer.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
             precondition(presentation.marks == [retained] && presentation.waitingFor.isEmpty)
+            try verifyExport(presentation, from: installed, expectedFirst: nil)
         }
+
+        let snapshotFirst = ReaderLibrary(root: directory.appending(path: "Annotation Snapshot Before Records"))
+        try await snapshotFirst.stageCloudChanges(catalog + [.init(change: retainedChange, systemFields: Data([1]))])
+        _ = try await snapshotFirst.advanceCloudCheckpoint("owner", to: Data([1]))
+        let initialSnapshot = try await snapshotFirst.installCloudRevision(url, for: committed)
+        let waiting = try await snapshotFirst.pdfAnnotationPresentation(for: book.generation, embedded: manifest)
+        precondition(waiting.waitingFor == [updated.id] && waiting.committedWhileWaiting.isEmpty)
+        try verifyExport(waiting, from: initialSnapshot, expectedFirst: nil)
 
         let archive = try await ReaderBackupArchive.create(from: restarted.freezeBackup())
         let contents = try ReaderBackupArchive.read(archive.url)
@@ -3162,6 +3215,7 @@ struct ReaderLibraryTests {
         precondition(rebased.records.filter { $0.kind == .pdfMark }.allSatisfy { record in
             newManifest.contains { $0.id == record.id }
         })
+        print("PDF exports kept the committed annotation while waiting for a newer snapshot record and honored deletion in either order")
     }
 
     private static func checkNotebookOrganization(in root: URL) async throws {
