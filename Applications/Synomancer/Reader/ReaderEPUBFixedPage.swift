@@ -20,10 +20,11 @@ struct ReaderEPUBFixedPage {
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
         case vector(Vector)
+        case embedded(Embedded)
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
-            case .text, .positionedText, .fill: return false
+            case .text, .positionedText, .fill, .embedded: return false
             case .graphicText(_, let cell): return cell.contains(point)
             case .image(_, let rect): return rect.contains(point)
             case .positionedImage(let image):
@@ -339,6 +340,13 @@ struct ReaderEPUBFixedPage {
         let alreadyInSource: Bool
     }
 
+    struct Embedded {
+        let transform: CGAffineTransform
+        let bounds: CGRect
+        let selectable: Bool
+        var layers: [Layer]
+    }
+
     struct Layer {
         struct TransparencyGroup {
             let opacity: CGFloat
@@ -360,6 +368,15 @@ struct ReaderEPUBFixedPage {
 
         func contains(_ point: CGPoint) -> Bool {
             clip.contains(point) && pathClip?.contains(point) != false && content.contains(point)
+        }
+
+        func graphic(at point: CGPoint) -> Layer? {
+            if case .embedded(let embedded) = content {
+                guard clip.contains(point), pathClip?.contains(point) != false else { return nil }
+                let local = point.applying(embedded.transform.inverted())
+                return embedded.layers.reversed().lazy.compactMap { $0.graphic(at: local) }.first
+            }
+            return contains(point) ? self : nil
         }
 
         fileprivate mutating func intersectClip(_ path: CGPath) {
@@ -442,6 +459,7 @@ struct ReaderEPUBFixedPage {
                 return visibleBounds(of: image.clip.map { image.rect.intersection($0) } ?? image.rect, transform: image.transform)
             case .imageAlternative(let alternative):
                 return visibleBounds(of: CGRect(origin: .zero, size: alternative.size), transform: alternative.transform)
+            case .embedded(let embedded): return visibleBounds(of: embedded.bounds, transform: embedded.transform)
             case .vector(let vector):
                 guard let pathClip else { return vector.bounds.intersection(clip) }
                 let fill = vector.fill.map { Self.clippedBounds(of: $0.path, clip: clip, pathClip: pathClip, rule: vector.fillRule) } ?? .null
@@ -455,6 +473,44 @@ struct ReaderEPUBFixedPage {
             guard case .vector(let vector) = content, !vector.markerBounds.isEmpty else { return shape }
             return shape.union(visibleBounds(of: vector.markerBounds, transform: .identity))
         }
+    }
+
+    struct ProjectedLayer {
+        let layer: Layer
+        let address: [Int]
+        let transform: CGAffineTransform
+        let ancestorClip: CGPath?
+        let selectable: Bool
+
+        func clip(in bounds: CGRect? = nil) -> (rect: CGRect, path: CGPath?) {
+            let rect = bounds.map { layer.clip.intersection($0) } ?? layer.clip
+            if rect.isEmpty { return (.null, nil) }
+            if transform.isIdentity, ancestorClip == nil { return (rect, layer.pathClip) }
+            var map = transform
+            var path = CGPath(rect: rect, transform: &map)
+            if let own = layer.pathClip { path = path.intersection(ReaderEPUBSVGClips.map(own, through: transform)) }
+            if let ancestorClip { path = path.intersection(ancestorClip) }
+            return (path.boundingBoxOfPath, path)
+        }
+    }
+
+    static func forEachLayer(_ layers: [Layer], _ visit: (ProjectedLayer) -> Void) {
+        func walk(_ layers: [Layer], address: [Int], transform: CGAffineTransform, clip: CGPath?, selectable: Bool) {
+            for (index, layer) in layers.enumerated() {
+                let projection = ProjectedLayer(layer: layer, address: address + [index], transform: transform,
+                                                ancestorClip: clip, selectable: selectable)
+                visit(projection)
+                if case .embedded(let embedded) = layer.content {
+                    let ancestor = projection.clip()
+                    guard !ancestor.rect.isEmpty else { continue }
+                    let path = ancestor.path.map { $0.intersection(CGPath(rect: ancestor.rect, transform: nil)) }
+                        ?? CGPath(rect: ancestor.rect, transform: nil)
+                    walk(embedded.layers, address: projection.address, transform: embedded.transform.concatenating(transform),
+                         clip: path, selectable: selectable && embedded.selectable)
+                }
+            }
+        }
+        walk(layers, address: [], transform: .identity, clip: nil, selectable: true)
     }
 
     let size: CGSize
@@ -538,30 +594,52 @@ struct ReaderEPUBFixedPage {
         } else if let root {
             composed = try composer.box(root, flow: sheet, containing: sheet, clip: sheet, link: nil, resources: resources).layers
         } else { composed = [] }
-        for index in composed.indices {
-            if !composed[index].anchorPaths.isEmpty {
-                let bounds = composed[index].graphicBounds
-                if !bounds.isEmpty {
-                    for path in composed[index].anchorPaths { anchors[path, default: .null] = anchors[path, default: .null].union(bounds) }
+        Self.forEachLayer(composed) { item in
+            guard item.selectable, !item.layer.anchorPaths.isEmpty, !item.layer.graphicBounds.isEmpty else { return }
+            let local = item.layer.graphicBounds
+            let bounds: CGRect
+            if let ancestor = item.ancestorClip {
+                var map = item.transform
+                bounds = ancestor.intersection(CGPath(rect: local, transform: &map)).boundingBoxOfPath
+            } else { bounds = local.applying(item.transform) }
+            guard !bounds.isEmpty else { return }
+            for path in item.layer.anchorPaths { anchors[path, default: .null] = anchors[path, default: .null].union(bounds) }
+        }
+        func clearGeometry(_ layers: inout [Layer]) {
+            for index in layers.indices {
+                layers[index].anchorPaths = []
+                layers[index].objectGeometry = nil
+                if case .embedded(var embedded) = layers[index].content {
+                    clearGeometry(&embedded.layers)
+                    layers[index].content = .embedded(embedded)
                 }
             }
-            composed[index].anchorPaths = []
-            composed[index].objectGeometry = nil
         }
+        clearGeometry(&composed)
         layers = composed
         graphicAnchors = anchors
     }
 
+    typealias DrawText = ([Int], Range<Int>, CGRect, CGContext) -> Void
+
     static func drawLayers(_ layers: [Layer], in context: CGContext, scale: CGFloat = 1, maskPixels: Int? = nil,
-                           drawText: ((Int, CGContext) -> Void)? = nil,
+                           drawText: DrawText? = nil,
                            drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)? = nil) {
         func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int, in context: CGContext, scale: CGFloat, limit: Int?) {
             guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
             context.clip(to: layer.clip)
             switch layer.content {
-            case .text:
-                drawText?(index, context)
+            case let .text(range, rect):
+                drawText?([index], range, rect, context)
+            case .embedded(let embedded):
+                context.concatenate(embedded.transform)
+                let density = max(hypot(embedded.transform.a, embedded.transform.b), hypot(embedded.transform.c, embedded.transform.d))
+                let nestedText: DrawText? = drawText.map { text in
+                    { address, range, rect, canvas in text([index] + address, range, rect, canvas) }
+                }
+                drawLayers(embedded.layers, in: context, scale: scale * density, maskPixels: limit,
+                           drawText: nestedText, drawImage: drawImage)
             case .positionedText(let positioned), .graphicText(let positioned, _):
                 positioned.draw(in: context, pixelLimit: limit, drawImage: drawImage)
             case let .image(reference, rect): drawImage?(reference, rect, context, nil, false)
@@ -716,7 +794,7 @@ struct ReaderEPUBFixedPage {
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
                          maskContent: (root: ReaderEPUBChapter.Element, viewport: CGSize)? = nil) -> Bool {
         guard let size = maskContent?.viewport ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
-        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "defs", "use", "a", "image", "title", "desc", "metadata",
+        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata",
                                                "text", "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
             .union(ReaderEPUBSVGGradients.elementNames)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
@@ -1319,6 +1397,11 @@ struct ReaderEPUBFixedPage {
         fileprivate let pageTransform: CGAffineTransform
         fileprivate let advanceBounds: ClosedRange<CGFloat>
 
+        func transformed(by transform: CGAffineTransform) -> TextWarp {
+            TextWarp(path: path, subpath: subpath, stripTransform: stripTransform,
+                     pageTransform: pageTransform.concatenating(transform), advanceBounds: advanceBounds)
+        }
+
         private func project(_ point: CGPoint) -> CGPoint {
             let sample = path.frame(at: point.x, in: subpath)
             return CGPoint(x: sample.point.x + sample.normal.x * point.y,
@@ -1446,10 +1529,11 @@ struct ReaderEPUBFixedPage {
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip: CGRect,
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
-                 cellHeight: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false) throws
+                 cellHeight: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
+                 embeddedRoot: Bool = false) throws
             -> (height: CGFloat, layers: [Layer]) {
             try Task.checkCancellation()
-            let style = css.svgDeclarations(for: element)
+            let style = embeddedRoot ? [:] : css.svgDeclarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden" else { return (0, []) }
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
@@ -1486,8 +1570,8 @@ struct ReaderEPUBFixedPage {
             let alternative = element.name == "img" && intrinsic == nil
                 ? element.attributes["alt"].flatMap(Self.normalizedLabel).map { resources.alternativeText($0, element.range.lowerBound) }
                 : nil
-            let width = length(style["width"] ?? element.attributes["width"], relative: base.width, em: em)
-            let height = length(style["height"] ?? element.attributes["height"], relative: base.height, em: em)
+            let width = embeddedRoot ? nil : length(style["width"] ?? element.attributes["width"], relative: base.width, em: em)
+            let height = embeddedRoot ? nil : length(style["height"] ?? element.attributes["height"], relative: base.height, em: em)
             let insetWidth = contentInsets.left + contentInsets.right
             let insetHeight = contentInsets.top + contentInsets.bottom
             let borderBox = style["box-sizing"] == "border-box"
@@ -1881,9 +1965,11 @@ struct ReaderEPUBFixedPage {
             let link = (staticResource ? nil : element.link) ?? inheritedLink
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             var viewBox = parentViewBox ?? CGRect(origin: .zero, size: parentViewport)
-            let em = style["transform"] == nil ? 16 : filterStyle(for: element).em
+            let em = style["transform"] == nil && element.name != "foreignobject" ? 16 : filterStyle(for: element).em
+            let embeddedFrame = element.name == "foreignobject" ? foreignViewport(style, viewport: viewBox.size, em: em) : nil
             guard let local = svgTransform(element, style: style, view: viewBox, em: em,
                                            cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
+                                           shape: embeddedFrame.map { CGPath(rect: $0, transform: nil) },
                                            pageViewport: resources.pageViewport) else { return [] }
             var map = local.concatenating(transform)
             let determinant = map.a * map.d - map.b * map.c
@@ -2046,6 +2132,28 @@ struct ReaderEPUBFixedPage {
                     }
                 }
                 return try finish(layers, in: map)
+            }
+            if element.name == "foreignobject" {
+                guard let frame = embeddedFrame, !frame.isEmpty else { return [] }
+                let local = CGRect(origin: .zero, size: frame.size)
+                var transform = CGAffineTransform(translationX: frame.minX, y: frame.minY).concatenating(map)
+                let transformedFrame = CGPath(rect: local, transform: &transform)
+                let clipsContents = style["overflow"] != "visible"
+                if clipsContents {
+                    viewportClip = viewportClip.map { $0.intersection(transformedFrame) } ?? transformedFrame
+                }
+                let localClip = clipsContents ? local : clip.applying(transform.inverted())
+                guard !localClip.isEmpty else { return [] }
+                let composer = Composer(textLayout: textLayout, children: children, size: frame.size, gradients: gradients,
+                                        patterns: patterns, markers: markers, clips: clips, masks: masks, filters: filters,
+                                        staticResource: staticResource)
+                let content = try composer.box(element, flow: local, containing: local, clip: localClip, link: link,
+                                               resources: resources, parentOpacity: opacity, embeddedRoot: true).layers
+                let ink = content.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                let embedded = Embedded(transform: transform, bounds: ink, selectable: instance == nil, layers: content)
+                var layer = Layer(content: .embedded(embedded), clip: clip, link: link)
+                if retainGeometry { layer.objectGeometry = (CGPath(rect: frame, transform: nil), map) }
+                return try finish([layer], in: map)
             }
             if element.name == "image" {
                 guard !staticResource else { return [] }
@@ -3097,7 +3205,16 @@ struct ReaderEPUBFixedPage {
         let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
         let frame = outerViewport ? viewport : nil
         return svgTransform(element, style: style, view: viewport, em: 16,
-                            cssTransform: false, outerFrame: frame, pageViewport: viewport.size, checking: true) != nil
+                            cssTransform: false, outerFrame: frame,
+                            shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,
+                            pageViewport: viewport.size, checking: true) != nil
+    }
+
+    private static func foreignViewport(_ style: [String: String], viewport: CGSize, em: CGFloat) -> CGRect {
+        CGRect(x: length(style["x"], relative: viewport.width, em: em) ?? 0,
+               y: length(style["y"], relative: viewport.height, em: em) ?? 0,
+               width: max(0, length(style["width"], relative: viewport.width, em: em) ?? 0),
+               height: max(0, length(style["height"], relative: viewport.height, em: em) ?? 0))
     }
 
     static func svgTransform(_ element: ReaderEPUBChapter.Element, style: [String: String], view: CGRect,

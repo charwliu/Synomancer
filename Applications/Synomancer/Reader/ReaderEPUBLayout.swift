@@ -109,7 +109,7 @@ final class ReaderEPUBLayout {
         let page: ReaderEPUBFixedPage
         let rect: CGRect
         let scale: CGFloat
-        let textLayers: [Int: Column]
+        let textLayers: [[Int]: Column]
 
         var transform: CGAffineTransform {
             CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: scale, y: scale)
@@ -981,7 +981,7 @@ final class ReaderEPUBLayout {
         if let fixed = page.fixedDrawing {
             guard fixed.rect.contains(point) else { return nil }
             let local = point.applying(fixed.transform.inverted())
-            for layer in fixed.page.layers.reversed() where layer.contains(local) {
+            if let layer = fixed.page.layers.reversed().lazy.compactMap({ $0.graphic(at: local) }).first {
                 switch layer.content {
                 case .image(let reference, _): return preview(reference)
                 case .positionedImage(let image): return preview(image.reference)
@@ -1047,10 +1047,7 @@ final class ReaderEPUBLayout {
         }
         guard let fixed = page.fixedDrawing, fixed.rect.contains(point) else { return nil }
         let source = point.applying(fixed.transform.inverted())
-        for layer in fixed.page.layers.reversed() where layer.contains(source) {
-            return layer.link
-        }
-        return nil
+        return fixed.page.layers.reversed().lazy.compactMap { $0.graphic(at: source) }.first?.link
     }
 
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
@@ -1508,8 +1505,8 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        ReaderEPUBFixedPage.drawLayers(fixed.page.layers, in: context, scale: fixed.scale) { index, context in
-            if let column = fixed.textLayers[index] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
+        ReaderEPUBFixedPage.drawLayers(fixed.page.layers, in: context, scale: fixed.scale) { address, _, _, context in
+            if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
         } drawImage: { reference, rect, context, decodeSize, svgImageElement in
             self.drawImage(.init(reference: reference, rect: rect), in: context,
                            decodeSize: decodeSize, svgImageElement: svgImageElement)
@@ -2464,42 +2461,50 @@ final class ReaderEPUBLayout {
         let setter = CTFramesetterCreateWithAttributedString(text)
         let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
         var columns: [Column] = []
-        var textLayers: [Int: Column] = [:]
-        for (index, layer) in page.layers.enumerated() {
+        var textLayers: [[Int]: Column] = [:]
+        ReaderEPUBFixedPage.forEachLayer(page.layers) { item in
+            let layer = item.layer
             if case .positionedText(let text) = layer.content {
+                guard item.selectable else { return }
                 let line = if let cluster = text.cluster {
                     Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal, line: text.line)
                 } else {
                     makeLine(text.line, baseline: text.baseline, mode: .horizontal)
                 }
-                let warpedCell = text.warp == nil ? nil : text.cellOutline.0
-                let bounds = if let warpedCell {
-                    layer.visibleBounds(of: warpedCell, transform: .identity)
+                let crop = item.clip()
+                let transform = text.transform.concatenating(item.transform)
+                let warp = text.warp.map { $0.transformed(by: item.transform) }
+                let warpedCell = warp.map { _ in ReaderEPUBSVGClips.map(text.cellOutline.0, through: item.transform) }
+                let localBounds = if text.warp != nil {
+                    layer.visibleBounds(of: text.cellOutline.0, transform: .identity)
                 } else {
                     layer.visibleBounds(of: line.bounds, transform: text.transform)
                 }
-                guard !bounds.isEmpty else { continue }
-                let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform,
-                                    clipInPage: layer.clip, clipPathInPage: layer.pathClip, warp: text.warp, warpedCell: warpedCell)
+                guard crop.rect.intersects(localBounds.applying(item.transform)) else { return }
+                let column = Column(bounds: line.bounds, lines: [line], frame: nil,
+                                    transform: warp == nil ? transform : .identity, clipInPage: crop.rect,
+                                    clipPathInPage: crop.path, warp: warp, warpedCell: warpedCell)
                 columns.append(column)
-                continue
+                return
             }
-            guard case let .text(range, rect) = layer.content, !range.isEmpty else { continue }
+            guard case let .text(range, rect) = layer.content, !range.isEmpty else { return }
             let clip = rect.intersection(layer.clip)
-            guard !clip.isEmpty else { continue }
+            let crop = item.clip(in: rect)
+            guard !clip.isEmpty, !crop.rect.isEmpty else { return }
             let bounds = CGRect(x: rect.minX, y: page.size.height - rect.maxY, width: rect.width, height: rect.height)
             let frame = CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
                                                  CGPath(rect: bounds, transform: nil), attributes)
             let raw = CTFrameGetLines(frame) as! [CTLine]
-            guard !raw.isEmpty else { continue }
+            guard !raw.isEmpty else { return }
             var origins = [CGPoint](repeating: .zero, count: raw.count)
             CTFrameGetLineOrigins(frame, CFRange(), &origins)
             let lines = zip(raw, origins).map { line, origin in
                 makeLine(line, baseline: CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y), mode: mode)
             }
-            let column = Column(bounds: clip, lines: lines, frame: frame, clipInPage: clip, clipPathInPage: layer.pathClip)
-            columns.append(column)
-            textLayers[index] = column
+            let column = Column(bounds: clip, lines: lines, frame: frame, transform: item.transform,
+                                clipInPage: crop.rect, clipPathInPage: crop.path)
+            if item.selectable { columns.append(column) }
+            textLayers[item.address] = column
         }
         let drawing = FixedDrawing(page: page, rect: placement.rect, scale: placement.scale, textLayers: textLayers)
         return Page(size: placement.canvas, columns: columns, layoutRange: 0..<text.length, fixedDrawing: drawing)

@@ -6571,6 +6571,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedMath(in: root)
         try await checkNativeEPUBFixedTable(in: root)
         try await checkNativeEPUBFixedTableBorders(in: root)
+        try await checkNativeEPUBSVGForeignObject(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -10578,6 +10579,120 @@ struct ReaderLibraryTests {
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.layout?.selectionRects(for: element("first").range, onPage: 0).isEmpty == false)
         print("Native fixed table collapse, shared-edge conflicts, spanning gaps, separate spacing, RTL and source links passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGForeignObject(in root: URL) async throws {
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="400" viewBox="0 0 560 400">
+          <defs><clipPath id="plate"><rect x="10" y="14" width="246" height="168"/></clipPath></defs>
+          <rect x="0" y="0" width="560" height="400" fill="#fff"/>
+          <g transform="translate(128 52) rotate(13)" clip-path="url(#plate)">
+            <foreignObject x="10" y="14" width="260" height="156">
+              <div xmlns="http://www.w3.org/1999/xhtml" style="position:relative;height:156px;background:#f1cdea;font-size:24px">
+                <p id="paragraph" style="margin:8px">Read the <a id="text-link" href="chapter-2.xhtml#destination" style="color:#1758ca">field record</a>.</p>
+                <p style="margin:8px"><math xmlns="http://www.w3.org/1998/Math/MathML" id="equation">
+                  <mfrac><mn>13</mn><mn>29</mn></mfrac>
+                </math></p>
+                <a href="chapter-2.xhtml#destination"><img id="linked-photo" src="cover.png" width="44" height="26"
+                  style="position:absolute;left:35px;top:109px" alt="Survey illustration"/></a>
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 30"
+                     style="position:absolute;left:136px;top:104px;width:60px;height:30px">
+                  <circle id="sample-dot" cx="30" cy="15" r="10" fill="#007931"/>
+                </svg>
+                <p id="overflow" style="position:absolute;top:160px">Outside the insertion rectangle</p>
+                <script>Forbidden document script</script>
+              </div>
+            </foreignObject>
+          </g>
+        </svg>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=560,height=400"/></head><body>
+          <p id="destination" style="position:absolute;left:40px;top:40px;font-size:26px;color:#146500">Field record destination</p>
+          <img id="plate-image" src="plate.svg" width="180" height="72" style="position:absolute;left:40px;top:105px"/>
+        </body></html>
+        """
+        let plate = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="180" height="72" viewBox="0 0 180 72">
+          <foreignObject x="10" y="9" width="160" height="64">
+            <p xmlns="http://www.w3.org/1999/xhtml" style="font-size:23px;color:#c00000">Survey plate</p>
+          </foreignObject>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed SVG XHTML", chapterMarkup: markup, additionalChapters: [next],
+                               fixedLayout: true, svgChapter: true, svgImages: ["plate.svg": plate])
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let second = try book.chapter(at: 1)
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book) && ReaderEPUBLayout.supportsFixedMarkup(second, in: book))
+        precondition(chapter.text.string.contains("field record") && !chapter.text.string.contains("Forbidden document script"))
+        func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
+        let link = element("text-link").range
+        let cfi = chapter.selector(for: link)!
+        precondition(chapter.logicalRange(for: cfi) == link)
+        var sourcePoint: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let view = CGSize(width: 460, height: 360)
+            let config = ReaderEPUBLayout.Configuration(viewport: view, appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let canvas = layout.fixedPageBounds(onPage: 0)!
+            let scale = canvas.width / 560
+            func project(_ location: ReaderPagePoint) -> CGPoint {
+                CGPoint(x: canvas.minX + location.x * canvas.width, y: canvas.minY + location.y * canvas.height)
+            }
+            func center(_ range: Range<Int>) -> CGPoint {
+                let first = layout.selectionRects(for: range, onPage: 0).first!
+                return CGPoint(x: first.midX, y: first.midY)
+            }
+            let hit = layout.hit(at: center(link), onPage: 0)!
+            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            precondition(link.contains(hit.logicalOffset) && chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == target)
+            let anchor = layout.fixedTextPoint(for: link.lowerBound, onPage: 0)!
+            if let sourcePoint { precondition(abs(sourcePoint.x - anchor.x) < 0.0001 && abs(sourcePoint.y - anchor.y) < 0.0001) }
+            sourcePoint = anchor
+            let equation = element("equation").range
+            precondition(layout.formula(at: center(equation), onPage: 0)?.formula.range == equation)
+            precondition(layout.selectionRects(for: element("overflow").range, onPage: 0).isEmpty)
+            let photo = project(layout.fixedGraphicPoint(for: element("linked-photo"))!)
+            let dot = project(layout.fixedGraphicPoint(for: element("sample-dot"))!)
+            precondition(layout.graphicalLink(at: photo, onPage: 0) == target)
+            precondition(layout.imagePreview(at: photo, onPage: 0)?.reference.path == "cover.png")
+            let expected = CGPoint(x: 10 + 35 + 22, y: 14 + 109 + 13)
+                .applying(CGAffineTransform(translationX: 128, y: 52).rotated(by: 13 * .pi / 180))
+            precondition(abs((photo.x - canvas.minX) / scale - expected.x) < 1 && abs((photo.y - canvas.minY) / scale - expected.y) < 1)
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: buffer)
+            func pixel(_ point: CGPoint, in buffer: CGContext) -> [Int] {
+                let bytes = buffer.data!.assumingMemoryBound(to: UInt8.self)
+                let offset = Int(point.y) * buffer.bytesPerRow + Int(point.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            let green = pixel(dot, in: buffer)
+            precondition(green[1] > green[0] + 80 && green[1] > green[2] + 55)
+            let plate = try ReaderEPUBLayout(package: book, chapter: second, configuration: config)
+            let plateBounds = plate.fixedPageBounds(onPage: 0)!
+            let plateBuffer = FormulaBitmap.make(size: plate.pages[0].size)
+            plate.draw(page: 0, in: plateBuffer)
+            let area = CGRect(x: plateBounds.minX + 45 * scale, y: plateBounds.minY + 117 * scale,
+                              width: 156 * scale, height: 47 * scale).integral
+            let red = (Int(area.minY)..<Int(area.maxY)).contains { y in
+                (Int(area.minX)..<Int(area.maxX)).contains { x in
+                    let value = pixel(CGPoint(x: x, y: y), in: plateBuffer)
+                    return value[0] > 120 && value[1] < 70 && value[2] < 70
+                }
+            }
+            precondition(red, "XHTML text was missing when the SVG was used as an image")
+        }
+        let library = ReaderLibrary(root: root.appending(path: "ForeignObject library"))
+        let imported = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 460, height: 360))
+        await session.open(file: file, book: imported, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.layout?.visibleText(onPage: 0).contains("field record") == true)
+        print("Native SVG foreignObject preserved transformed XHTML, MathML, clipped selection, links, image anchors and packaged SVG text")
     }
 
     private enum FormulaBitmap {

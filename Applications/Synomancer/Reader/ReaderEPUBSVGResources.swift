@@ -110,7 +110,7 @@ final class ReaderEPUBSVGResources {
             throw ReaderEPUBError.invalidPackage
         }
         var builder = ReaderEPUBChapterBuilder(reference: reference)
-        try builder.read(root, publicationLanguage: publication.language)
+        try builder.read(root, publicationLanguage: publication.language, fixedMarkup: true)
         func length(_ key: String) -> CGFloat? {
             guard let value = ReaderEPUBFixedPage.length(root.attributes[key]), value > 0 else { return nil }
             return value

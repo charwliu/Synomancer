@@ -58,7 +58,7 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
         }
         let markup = try raw.markup()
         let textSource = try ReaderKF8TextSource.read(bodyIn: markup, bytes: raw.bytes, encoding: raw.encoding)
-        try builder.read(markup, publicationLanguage: language)
+        try builder.read(markup, publicationLanguage: language, fixedMarkup: fixedLayout)
         return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
                               fixedMarkup: fixedLayout, fixedPageSize: originalResolution,
                               kindle: raw, kindleText: textSource)

@@ -1,12 +1,17 @@
 import CoreGraphics
+import CoreText
 import Foundation
 
 /// SVG used as an image has its own viewport and style scope, separate from the reading page.
 final class ReaderEPUBSVGImages {
     private final class Layout {
         let page: ReaderEPUBFixedPage
+        let text: CTFramesetter
 
-        init(_ page: ReaderEPUBFixedPage) { self.page = page }
+        init(_ page: ReaderEPUBFixedPage, text: NSAttributedString) {
+            self.page = page
+            self.text = CTFramesetterCreateWithAttributedString(text)
+        }
     }
 
     private let publication: any ReaderReflowPublication
@@ -37,12 +42,22 @@ final class ReaderEPUBSVGImages {
     @discardableResult
     func draw(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext, svgImageElement: Bool) -> Bool {
         guard case .document(let document, _) = resources.image(for: reference),
-              let page = page(for: document, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
+              let layout = layout(for: document, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
-        ReaderEPUBFixedPage.drawLayers(page.layers, in: context)
+        ReaderEPUBFixedPage.drawLayers(layout.page.layers, in: context) { _, range, rect, canvas in
+            let bounds = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
+            let frame = CTFramesetterCreateFrame(layout.text, CFRange(location: range.lowerBound, length: range.count),
+                                                 CGPath(rect: bounds, transform: nil), nil)
+            canvas.saveGState()
+            canvas.clip(to: rect)
+            canvas.scaleBy(x: 1, y: -1)
+            canvas.textMatrix = .identity
+            CTFrameDraw(frame, canvas)
+            canvas.restoreGState()
+        }
         return true
     }
 
@@ -61,11 +76,11 @@ final class ReaderEPUBSVGImages {
         return bitmap.makeImage()
     }
 
-    private func page(for document: ReaderEPUBSVGResources.Document, viewport: CGSize, svgImageElement: Bool) -> ReaderEPUBFixedPage? {
+    private func layout(for document: ReaderEPUBSVGResources.Document, viewport: CGSize, svgImageElement: Bool) -> Layout? {
         guard viewport.width.isFinite, viewport.height.isFinite, viewport.width > 0, viewport.height > 0,
               !Task.isCancelled else { return nil }
         let key = "\(document.chapter.reference.path):\(viewport.width):\(viewport.height):\(svgImageElement)" as NSString
-        if let layout = layouts.object(forKey: key) { return layout.page }
+        if let layout = layouts.object(forKey: key) { return layout }
         var appearance = ReaderWebAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
@@ -75,7 +90,8 @@ final class ReaderEPUBSVGImages {
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, imageSize: { _ in nil }) else { return nil }
-        if !Task.isCancelled { layouts.setObject(Layout(page), forKey: key) }
-        return page
+        let layout = Layout(page, text: typography.attributed)
+        if !Task.isCancelled { layouts.setObject(layout, forKey: key) }
+        return layout
     }
 }

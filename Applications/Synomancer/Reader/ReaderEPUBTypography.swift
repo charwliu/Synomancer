@@ -207,6 +207,12 @@ struct ReaderEPUBTypography {
                         baselineHeights[font, default: [:]][baseline] = height
                         return height
                     })
+                if element.name == "foreignobject" {
+                    style.svgFill = nil
+                    style.svgFillOpacity = 1
+                    style.svgStroke = [:]
+                    style.svgBaseline = .init()
+                }
             }
             return style
         }
@@ -284,6 +290,10 @@ struct ReaderEPUBTypography {
                 if let definitionRange {
                     definitionOutput.addAttributes(attributes, range: NSRange(definitionRange))
                 } else {
+                    if element.name == "foreignobject" {
+                        output.removeAttribute(Self.svgPaint, range: NSRange(element.range))
+                        output.removeAttribute(Self.svgBaselineOffset, range: NSRange(element.range))
+                    }
                     output.addAttributes(attributes, range: NSRange(element.range))
                 }
             }

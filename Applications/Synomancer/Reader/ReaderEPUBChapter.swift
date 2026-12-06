@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 4
+    static let searchTextVersion = 5
 
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
@@ -319,7 +319,7 @@ extension ReaderEPUBPackage {
             return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: reference)
         }
         let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
-        try builder.read(root, publicationLanguage: language)
+        try builder.read(root, publicationLanguage: language, fixedMarkup: isFixedLayout(spine[spineIndex]))
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
                               fixedMarkup: isFixedLayout(spine[spineIndex]))
     }
@@ -333,6 +333,7 @@ struct ReaderEPUBChapterBuilder {
         var inSVG = false
         var inSVGText = false
         var inSVGDefinitions = false
+        var fixedMarkup = false
     }
 
     let reference: ReaderEPUBReference
@@ -353,8 +354,8 @@ struct ReaderEPUBChapterBuilder {
         self.resolveReference = resolveReference ?? { ReaderEPUBReference(href: $0, from: reference.path) }
     }
 
-    mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?) throws {
-        try visit(root, path: [], inherited: Context(language: publicationLanguage))
+    mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false) throws {
+        try visit(root, path: [], inherited: Context(language: publicationLanguage, fixedMarkup: fixedMarkup))
     }
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
@@ -374,7 +375,7 @@ struct ReaderEPUBChapterBuilder {
     ]
     fileprivate static func isBlock(_ name: String) -> Bool { blocks.contains(name) }
     private static let ignored: Set<String> = [
-        "applet", "audio", "base", "button", "embed", "foreignobject", "form", "frame", "frameset", "iframe", "input",
+        "applet", "audio", "base", "button", "embed", "form", "frame", "frameset", "iframe", "input",
         "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
     ]
 
@@ -393,10 +394,12 @@ struct ReaderEPUBChapterBuilder {
         guard !Self.ignored.contains(name), node.attributes["hidden"] == nil else { return }
 
         let isSVG = node.namespace == ReaderEPUBMarkup.svgNamespace || (node.namespace == nil && (name == "svg" || inherited.inSVG))
+        let embedsMarkup = name == "foreignobject"
+        if embedsMarkup, !isSVG || !inherited.fixedMarkup || inherited.inSVGDefinitions { return }
         let svgText = isSVG && name == "text"
         if inherited.inSVGText, ["title", "desc", "metadata"].contains(name) { return }
         var context = inherited
-        context.inSVG = isSVG
+        context.inSVG = isSVG && !embedsMarkup
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
         context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "symbol" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern" || name == "marker"
                                              || ReaderEPUBSVGGradients.elementNames.contains(name))
@@ -405,7 +408,7 @@ struct ReaderEPUBChapterBuilder {
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
-        let block = Self.isBlock(name) || svgText || (math && node.attributes["display"] == "block")
+        let block = Self.isBlock(name) || svgText || embedsMarkup || (math && node.attributes["display"] == "block")
         if svgText && context.inSVGDefinitions { svgDefinitionText.finishParagraph() }
         if block && !context.inSVGDefinitions { text.finishParagraph() }
         let start = text.length
