@@ -15,7 +15,7 @@ enum ReaderEPUBWritingMode: Equatable {
 
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
-    static let svgStroke = NSAttributedString.Key("SynomancerSVGTextStroke")
+    static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     private static let svgStrokeProperties: Set<String> = [
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "vector-effect"
@@ -124,7 +124,8 @@ struct ReaderEPUBTypography {
             try Task.checkCancellation()
             let parent = Array(element.path.dropLast())
             let inherited = styles[parent] ?? initialStyle
-            let declarations = stylesheet.declarations(for: element)
+            let declarations = chapter.fixedMarkup && element.namespace == ReaderEPUBMarkup.svgNamespace
+                ? stylesheet.svgDeclarations(for: element) : stylesheet.declarations(for: element)
             let style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
                                            fixed: chapter.fixedMarkup, baseSize: baseSize)
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
@@ -226,7 +227,7 @@ struct ReaderEPUBTypography {
                 try Task.checkCancellation()
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
                 guard !span.isEmpty else { return }
-                let values = stylesheet.declarations(for: element, instanceRoot: root.path)
+                let values = stylesheet.svgDeclarations(for: element, instanceRoot: root.path)
                 var style = Self.resolvedStyle(for: element, declarations: values, inherited: inherited,
                                                fixed: true, baseSize: baseSize)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
@@ -602,9 +603,11 @@ struct ReaderEPUBTypography {
         case .regular: 0
         case .wide: size * 0.055
         }
+        let fillsWithSVG = ReaderEPUBFixedPage.isSVGPaintReference(style.svgFill)
         let color: String? = switch style.svgFill {
         case "currentColor": style.color ?? "black"
         case "none": "transparent"
+        case _ where fillsWithSVG: "transparent"
         case let fill?: fill
         case nil: style.color
         }
@@ -621,13 +624,18 @@ struct ReaderEPUBTypography {
         ]
         if let spacing { attributes[.init(kCTKernAttributeName as String)] = spacing }
         if let language = style.language { attributes[.init(kCTLanguageAttributeName as String)] = language }
-        if let stroke = style.svgStroke["stroke"], stroke != "none" {
-            var painting = style.svgStroke
-            painting["stroke"] = stroke == "currentColor" ? style.color ?? "black" : stroke
-            attributes[svgStroke] = painting as NSDictionary
-        } else if style.svgFill != nil {
-            // An unoutlined tspan must clear the attribute already installed by its parent.
-            attributes[svgStroke] = NSDictionary()
+        if style.svgFill != nil {
+            var painting: [String: String] = [:]
+            if let stroke = style.svgStroke["stroke"], stroke != "none" {
+                painting = style.svgStroke
+            }
+            if fillsWithSVG {
+                painting["fill"] = style.svgFill
+                painting["fill-opacity"] = String(Double(style.svgFillOpacity))
+            }
+            if !painting.isEmpty { painting["color"] = style.color }
+            // A plain tspan must clear the paint installed by its parent.
+            attributes[svgPaint] = painting as NSDictionary
         }
         return attributes
     }

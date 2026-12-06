@@ -136,6 +136,7 @@ struct ReaderEPUBFixedPage {
         var cluster: Cluster? = nil
         var warp: TextWarp? = nil
         var warpedGlyphs: [(path: CGPath, color: CGColor)] = []
+        var glyphFills: [Vector.Paint] = []
         var strokesBelow: [Vector.Paint] = []
         var strokesAbove: [Vector.Paint] = []
 
@@ -191,8 +192,11 @@ struct ReaderEPUBFixedPage {
             }
         }
 
-        func draw(in context: CGContext, pixelLimit: Int?) {
-            for stroke in strokesBelow { stroke.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: nil) }
+        func draw(in context: CGContext, pixelLimit: Int?,
+                  drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+            for paint in strokesBelow + glyphFills {
+                paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+            }
             if warp != nil {
                 for glyph in warpedGlyphs {
                     context.setFillColor(glyph.color)
@@ -216,7 +220,9 @@ struct ReaderEPUBFixedPage {
                 }
                 context.restoreGState()
             }
-            for stroke in strokesAbove { stroke.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: nil) }
+            for paint in strokesAbove {
+                paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+            }
         }
     }
 
@@ -304,7 +310,8 @@ struct ReaderEPUBFixedPage {
             case .positionedText(let text):
                 let (path, transform) = text.cellOutline
                 let glyphs = ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath
-                ink = (text.strokesBelow + text.strokesAbove).reduce(glyphs) { $0.union($1.path.boundingBoxOfPath) }.intersection(clip)
+                ink = (text.glyphFills + text.strokesBelow + text.strokesAbove)
+                    .reduce(glyphs) { $0.union($1.path.boundingBoxOfPath) }.intersection(clip)
             case .fill(_, let rect): ink = rect.intersection(clip)
             default: ink = graphicPaintBounds
             }
@@ -458,7 +465,7 @@ struct ReaderEPUBFixedPage {
             switch layer.content {
             case .text:
                 drawText?(index, context)
-            case .positionedText(let positioned): positioned.draw(in: context, pixelLimit: limit)
+            case .positionedText(let positioned): positioned.draw(in: context, pixelLimit: limit, drawImage: drawImage)
             case let .image(reference, rect): drawImage?(reference, rect, context, nil, false)
             case .positionedImage(let image):
                 context.concatenate(image.transform)
@@ -686,7 +693,8 @@ struct ReaderEPUBFixedPage {
                     paintProperties = svgProperties(reference, css: css.svgDeclarations(for: reference),
                                                    inherited: svgStyles[element.path] ?? [:])
                 }
-                if svgShapeNames.contains(element.name) || element.name == "use" {
+                if svgShapeNames.contains(element.name) || element.name == "use" ||
+                    (!clipText && (element.name == "text" || svgTextPaths.contains(parent))) {
                     guard gradients.supportsPaint(paintProperties["fill"]),
                           gradients.supportsPaint(paintProperties["stroke"]),
                           patterns.supportsPaint(paintProperties["fill"], viewport: viewport, inheritedKeys: svgInheritedStyles),
@@ -778,6 +786,11 @@ struct ReaderEPUBFixedPage {
         return min(1, max(0, CGFloat(alpha) / (percentage ? 100 : 1)))
     }
 
+    static func isSVGPaintReference(_ value: String?) -> Bool {
+        guard let value else { return false }
+        return value == "context-fill" || value == "context-stroke" || ReaderEPUBCSS.address(in: value[...]) != nil
+    }
+
     static func supportsSVGText(_ element: ReaderEPUBChapter.Element, properties: [String: String], geometryOnly: Bool) -> Bool {
         guard ["text", "tspan", "textpath", "a"].contains(element.name),
               element.name == "text" || (element.attributes["transform"] == nil && properties["display"] != "none"
@@ -799,12 +812,15 @@ struct ReaderEPUBFixedPage {
               properties["baseline-shift"].map({ ["baseline", "0", "0px"].contains($0) }) ?? true,
               properties["text-anchor"].map({ ["start", "middle", "end"].contains($0) }) ?? true else { return false }
         if geometryOnly { return true }
-        if let stroke = properties["stroke"], stroke != "none",
-           color(stroke == "currentColor" ? properties["color"] ?? "black" : stroke) == nil { return false }
+        func supportsPaint(_ value: String) -> Bool {
+            let fallback = ReaderEPUBCSS.address(in: value[...])?.rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            let paint = fallback ?? value
+            if paint == "none" || paint == "context-fill" || paint == "context-stroke" || fallback == "" { return true }
+            return color(paint == "currentColor" ? properties["color"] ?? "black" : paint) != nil
+        }
         guard svgOpacity(properties["fill-opacity"], inheriting: 1) != nil,
               svgOpacity(properties["stroke-opacity"], inheriting: 1) != nil else { return false }
-        let fill = properties["fill"] ?? "black"
-        return fill == "none" || color(fill == "currentColor" ? properties["color"] ?? "black" : fill) != nil
+        return supportsPaint(properties["fill"] ?? "black") && supportsPaint(properties["stroke"] ?? "none")
     }
 
     static func supportsSVGTextPath(_ properties: [String: String], in chapter: ReaderEPUBChapter,
@@ -1599,7 +1615,10 @@ struct ReaderEPUBFixedPage {
             }
             if element.name == "text" {
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
-                                                  viewport: viewport, opacity: opacity)
+                                                  viewport: viewport, opacity: opacity) { value, color, bounds, ink, opacity in
+                    try resolveSVGPaint(value, color: color, bounds: bounds, ink: ink, opacity: opacity, viewport: viewBox,
+                                        transform: map, resources: resources, chain: resourceChain, contextPaint: contextPaint)
+                }
                 if retainGeometry {
                     for index in layers.indices {
                         guard case .positionedText(let positioned) = layers[index].content else { continue }
@@ -1664,22 +1683,10 @@ struct ReaderEPUBFixedPage {
             if let vector, !vector.isEmpty || markerPath != nil {
                 let bounds = vector.boundingBoxOfPath
                 func source(_ key: String, ink: CGRect, opacity: CGFloat, chain: Set<ReaderEPUBReference>) throws -> Vector.Paint.Source? {
-                    guard var value = paintStyle[key] else { return nil }
-                    if value == "context-fill" || value == "context-stroke" {
-                        return try contextPaint?(String(value.dropFirst("context-".count)), ink.applying(map), opacity, chain)
-                    }
-                    if let address = ReaderEPUBCSS.address(in: value[...]) {
-                        if let paint = try patternPaint(for: address.url, bounds: bounds, viewport: viewBox, transform: map,
-                                                        opacity: opacity, resources: resources, chain: chain)
-                            ?? gradients.paint(for: address.url, bounds: bounds, paintBounds: ink, viewport: viewport,
-                                               opacity: opacity, transform: map) {
-                            return paint
-                        }
-                        value = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                    let resolved = value == "currentColor" ? paintStyle["color"] ?? "black" : value
-                    guard let color = color(resolved) else { return nil }
-                    return .color(color.copy(alpha: color.alpha * opacity) ?? color)
+                    guard let value = paintStyle[key] else { return nil }
+                    return try resolveSVGPaint(value, color: paintStyle["color"], bounds: bounds, ink: ink,
+                                               opacity: opacity, viewport: viewBox, transform: map, resources: resources,
+                                               chain: chain, contextPaint: contextPaint)
                 }
                 var painting = try svgVector(vector, style: paintStyle, transform: map, viewport: viewport) { key, ink, opacity in
                     try source(key, ink: ink, opacity: opacity, chain: resourceChain)
@@ -1768,6 +1775,26 @@ struct ReaderEPUBFixedPage {
                 isMarkerSource: true, markerClip: pathClip, contextPaint: contextPaint)
         }
 
+        private func resolveSVGPaint(_ value: String, color currentColor: String?, bounds: CGRect, ink: CGRect,
+                                     opacity: CGFloat, viewport: CGRect, transform: CGAffineTransform, resources: Resources,
+                                     chain: Set<ReaderEPUBReference>, contextPaint: ContextPaint?) throws -> Vector.Paint.Source? {
+            var paint = value
+            if let address = ReaderEPUBCSS.address(in: value[...]) {
+                if let source = try patternPaint(for: address.url, bounds: bounds, viewport: viewport, transform: transform,
+                                                 opacity: opacity, resources: resources, chain: chain)
+                    ?? gradients.paint(for: address.url, bounds: bounds, paintBounds: ink, viewport: viewport.size,
+                                       opacity: opacity, transform: transform) {
+                    return source
+                }
+                paint = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if paint == "context-fill" || paint == "context-stroke" {
+                return try contextPaint?(String(paint.dropFirst("context-".count)), ink.applying(transform), opacity, chain)
+            }
+            guard let color = color(paint == "currentColor" ? currentColor ?? "black" : paint) else { return nil }
+            return .color(color.copy(alpha: color.alpha * opacity) ?? color)
+        }
+
         private func patternPaint(for address: String, bounds: CGRect, viewport: CGRect, transform: CGAffineTransform,
                                   opacity: CGFloat, resources: Resources, chain: Set<ReaderEPUBReference>) throws -> Vector.Paint.Source? {
             guard let definition = patterns.definition(for: address, inheritedKeys: svgInheritedStyles, chain: chain) else { return nil }
@@ -1851,6 +1878,7 @@ struct ReaderEPUBFixedPage {
     }
 
     private struct SVGTextLayout {
+        typealias PaintResolver = (String, String?, CGRect, CGRect, CGFloat) throws -> Vector.Paint.Source?
         let chapter: ReaderEPUBChapter
         let css: ReaderEPUBCSS
         let children: [[Int]: [ReaderEPUBChapter.Element]]
@@ -1901,7 +1929,7 @@ struct ReaderEPUBFixedPage {
 
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
                     clip: CGRect, link: ReaderEPUBChapter.Link?, viewport: CGSize, opacity: CGFloat, asClip: Bool = false,
-                    instance: NSAttributedString? = nil) throws -> [Layer] {
+                    instance: NSAttributedString? = nil, resolvePaint: PaintResolver? = nil) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
             let inDefinition = element.svgDefinitionRange != nil
             let sourceRange = element.svgDefinitionRange ?? element.range
@@ -1944,7 +1972,9 @@ struct ReaderEPUBFixedPage {
                 }
             }
             try collect(element, style: style, opacity: opacity)
-            let hasStroke = !asClip && nodes.contains { $0.2["stroke"].map { $0 != "none" } == true }
+            let paint = asClip || !nodes.contains {
+                isSVGPaintReference($0.2["fill"]) || $0.2["stroke"].map { $0 != "none" } == true
+            } ? nil : resolvePaint
             if !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
@@ -1974,11 +2004,10 @@ struct ReaderEPUBFixedPage {
                         (layerIndex(at: $0.range.lowerBound)..<layerIndex(at: $0.range.upperBound), $0.opacity)
                     }
                 }
-                if hasStroke {
+                if let paint {
                     let boundaries = Set(opacityRanges.flatMap { [$0.0.lowerBound, $0.0.upperBound] })
-                    for chunk in chunks {
-                        try addStrokes(to: &layers, in: chunk, viewport: viewport, transform: transform, splitAt: boundaries)
-                    }
+                    try addPaints(to: &layers, chunks: chunks, viewport: viewport, transform: transform,
+                                  splitAt: boundaries, resolve: paint)
                 }
                 for (range, opacity) in opacityRanges { Layer.composite(opacity, layers: &layers, in: range) }
                 return layers
@@ -1986,18 +2015,19 @@ struct ReaderEPUBFixedPage {
 
             var layers: [Layer] = []
             var chunk: [PositionedText] = []
+            var chunks: [Range<Int>] = []
             var cursor = CGPoint.zero
             var initialX: CGFloat = 0
             var anchor: CGFloat = 0
             var rightToLeft = false
-            func finishChunk() throws {
+            func finishChunk() {
                 let start = layers.count
                 let offset = (cursor.x - initialX) * anchor
                 for var text in chunk {
                     text.baseline.x -= offset
                     layers.append(Layer(content: .positionedText(text), clip: clip, link: link))
                 }
-                if hasStroke { try addStrokes(to: &layers, in: start..<layers.count, viewport: viewport, transform: transform) }
+                if paint != nil, start < layers.count { chunks.append(start..<layers.count) }
                 chunk.removeAll(keepingCapacity: true)
             }
             for (index, position) in positions.enumerated() {
@@ -2013,7 +2043,7 @@ struct ReaderEPUBFixedPage {
                 let dx = length(attributes["dx"], relative: viewport.width, em: em) ?? 0
                 let dy = length(attributes["dy"], relative: viewport.height, em: em) ?? 0
                 if index == 0 || x != nil || y != nil {
-                    try finishChunk()
+                    finishChunk()
                     cursor = CGPoint(x: (x ?? cursor.x) + dx, y: (y ?? cursor.y) + dy)
                     initialX = cursor.x
                     anchor = switch attributes["text-anchor"] {
@@ -2033,36 +2063,54 @@ struct ReaderEPUBFixedPage {
                 chunk.append(PositionedText(line: line, baseline: baseline, transform: transform))
                 cursor.x += rightToLeft ? -advance : advance
             }
-            try finishChunk()
+            finishChunk()
+            if let paint {
+                try addPaints(to: &layers, chunks: chunks, viewport: viewport, transform: transform, resolve: paint)
+            }
             return layers
         }
 
-        private func addStrokes(to layers: inout [Layer], in range: Range<Int>, viewport: CGSize,
-                                transform: CGAffineTransform, splitAt boundaries: Set<Int> = []) throws {
-            struct StrokeGroup {
+        private func addPaints(to layers: inout [Layer], chunks: [Range<Int>], viewport: CGSize,
+                               transform: CGAffineTransform, splitAt boundaries: Set<Int> = [], resolve: PaintResolver) throws {
+            let inverse = transform.inverted()
+            // Paint servers on a tspan or textPath use the entire text element's glyph cells.
+            let objectBounds = layers.reduce(CGRect.null) { bounds, layer in
+                guard case .positionedText(let text) = layer.content else { return bounds }
+                let (cell, map) = text.cellOutline
+                return bounds.union(ReaderEPUBSVGClips.map(cell, through: map.concatenating(inverse)).boundingBoxOfPath)
+            }
+            for chunk in chunks {
+                try addPaints(to: &layers, in: chunk, viewport: viewport, transform: transform, inverse: inverse,
+                              objectBounds: objectBounds, splitAt: boundaries, resolve: resolve)
+            }
+        }
+
+        private func addPaints(to layers: inout [Layer], in range: Range<Int>, viewport: CGSize,
+                               transform: CGAffineTransform, inverse: CGAffineTransform, objectBounds: CGRect,
+                               splitAt boundaries: Set<Int>, resolve: PaintResolver) throws {
+            struct GlyphGroup {
                 let style: [String: String]
                 let em: CGFloat
                 let outline = CGMutablePath()
                 let first: Int
                 var last: Int
             }
-            let inverse = transform.inverted()
-            let attribute = ReaderEPUBTypography.svgStroke.rawValue
-            var groups: [StrokeGroup] = []
+            let attribute = ReaderEPUBTypography.svgPaint.rawValue
+            var groups: [GlyphGroup] = []
             var beginsGroup = true
             for index in range {
                 if boundaries.contains(index) { beginsGroup = true }
                 guard case .positionedText(let text) = layers[index].content else { continue }
                 try text.glyphOutlines(where: { attributes in
-                    if let style = attributes[attribute] as? [String: String], style["stroke"] != nil { return true }
+                    if let style = attributes[attribute] as? [String: String], !style.isEmpty { return true }
                     beginsGroup = true
                     return false
                 }) { path, attributes in
                     guard let style = attributes[attribute] as? [String: String] else { return }
-                    let em = style.values.contains { $0.contains("em") }
+                    let em = style["stroke"] != nil && style.values.contains { $0.contains("em") }
                         ? CTFontGetSize(attributes[kCTFontAttributeName] as! CTFont) : 16
                     if beginsGroup || groups.last?.style != style || groups.last?.em != em {
-                        groups.append(StrokeGroup(style: style, em: em, first: index, last: index))
+                        groups.append(GlyphGroup(style: style, em: em, first: index, last: index))
                         beginsGroup = false
                     }
                     let groupIndex = groups.count - 1
@@ -2070,13 +2118,23 @@ struct ReaderEPUBFixedPage {
                     groups[groupIndex].last = index
                 }
             }
-            for group in groups {
-                guard let color = color(group.style["stroke"]),
+            for group in groups where !group.outline.isEmpty {
+                if let fill = group.style["fill"], let opacity = svgOpacity(group.style["fill-opacity"], inheriting: 1), opacity > 0,
+                   let source = try resolve(fill, group.style["color"], objectBounds, group.outline.boundingBoxOfPath, opacity),
+                   case .positionedText(var text) = layers[group.first].content {
+                    let path = ReaderEPUBSVGClips.map(group.outline, through: transform)
+                    text.glyphFills.append(Vector.Paint(path: path, source: source))
+                    layers[group.first].content = .positionedText(text)
+                }
+                guard let stroke = group.style["stroke"],
                       let opacity = svgOpacity(group.style["stroke-opacity"], inheriting: 1), opacity > 0,
                       let outline = strokeOutline(group.outline, style: group.style, transform: transform,
                                                   viewport: viewport, em: group.em) else { continue }
+                let ink = outline.inHostSpace
+                    ? ReaderEPUBSVGClips.map(outline.path, through: inverse).boundingBoxOfPath : outline.path.boundingBoxOfPath
+                guard let source = try resolve(stroke, group.style["color"], objectBounds, ink, opacity) else { continue }
                 let path = outline.inHostSpace ? outline.path : ReaderEPUBSVGClips.map(outline.path, through: transform)
-                let paint = Vector.Paint(path: path, source: .color(color.copy(alpha: color.alpha * opacity) ?? color))
+                let paint = Vector.Paint(path: path, source: source)
                 let order = group.style["paint-order"].flatMap(Vector.PaintOperation.order) ?? Vector.PaintOperation.allCases
                 let below = order.first(where: { $0 != .markers }) == .stroke
                 let index = below ? group.first : group.last

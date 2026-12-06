@@ -6573,6 +6573,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
+        try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -10905,6 +10906,103 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG outlined text preserved fill order, styled spans, curved glyphs, opacity, selection and anchors")
+    }
+
+    private static func checkNativeEPUBSVGTextPaint(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="330">
+          <style>@import 'css/deep/paint.css';</style>
+          <defs>
+            <linearGradient id="ramp">
+              <stop offset="0" stop-color="#dc223c"/><stop offset=".5" stop-color="#dc223c"/>
+              <stop offset=".5" stop-color="#1252cf"/><stop offset="1" stop-color="#1252cf"/>
+            </linearGradient>
+            <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="26" y1="0" x2="204" y2="0">
+              <stop offset="0" stop-color="#dd2277"/><stop offset=".5" stop-color="#dd2277"/>
+              <stop offset=".5" stop-color="#2577d6"/><stop offset="1" stop-color="#2577d6"/>
+            </linearGradient>
+            <path id="arc" d="M28 278 Q142 178 280 276"/>
+          </defs>
+          <g font-family="Helvetica" font-weight="bold">
+            <text x="32" y="79" font-size="55" fill="url(#ramp)"><a href="#fallback">
+              <tspan id="left-ink">HH</tspan><tspan x="299" id="right-ink" fill="url(#ramp)">HH</tspan>
+            </a></text>
+            <text x="25" y="160" font-size="48" fill="none" stroke="url(#rim)" stroke-width="6">WIDE</text>
+            <text x="300" y="160" font-size="44" color="#7d2aad" fill="url(#missing) currentColor"
+                  id="fallback">Fallback</text>
+            <text id="pattern-ink" font-size="42" class="packaged"><textPath href="#arc" method="stretch"
+                  startOffset="12">WIDE TYPE</textPath></text>
+            <text id="absent-ink" x="300" y="267" font-size="44" fill="url(#missing)">Absent</text>
+          </g>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="315" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let tile = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <defs><pattern id="tile" patternUnits="userSpaceOnUse" width="12" height="12">
+            <rect width="6" height="12" fill="#237342"/><rect x="6" width="6" height="12" fill="#d88f15"/>
+          </pattern></defs>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG glyph paints", chapterMarkup: svg,
+                                stylesheet: ".packaged { fill: url(../../art/tile.svg#tile) #ee0088; }",
+                                stylesheetPath: "css/deep/paint.css", fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/tile.svg": tile])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "SVG glyph paint fixture must use the native fixed-layout reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func count(_ xs: Range<Int>, _ ys: Range<Int>, rgb: [Int], tolerance: Int = 12) -> Int {
+                var matches = 0
+                for y in ys {
+                    for x in xs {
+                        let row = Int(page.minY + CGFloat(y) * scale)
+                        let column = Int(page.minX + CGFloat(x) * scale)
+                        let index = row * bitmap.bytesPerRow + column * 4
+                        if (0..<3).allSatisfy({ abs(Int(bytes[index + $0]) - rgb[$0]) <= tolerance }) { matches += 1 }
+                    }
+                }
+                return matches
+            }
+            let red = [220, 34, 60]
+            let blue = [18, 82, 207]
+            let left = 25..<130
+            let right = 290..<400
+            let top = 35..<85
+            precondition(count(left, top, rgb: red) > 300 && count(left, top, rgb: blue) == 0,
+                         "The first tspan should use only the left part of the text gradient")
+            precondition(count(right, top, rgb: blue) > 300 && count(right, top, rgb: red) == 0,
+                         "The repositioned tspan should continue the text gradient")
+            precondition(count(20..<106, 120..<167, rgb: [221, 34, 119]) > 125, "Gradient stroke missing on left")
+            precondition(count(125..<175, 120..<167, rgb: [37, 119, 214]) > 100, "Gradient stroke missing on right")
+            precondition(count(295..<497, 123..<163, rgb: [125, 42, 173]) > 220, "Missing currentColor fallback")
+            precondition(count(25..<280, 187..<285, rgb: [35, 115, 66]) > 120, "Missing green tiles on curved text")
+            precondition(count(25..<280, 187..<285, rgb: [216, 143, 21]) > 120, "Missing gold tiles on curved text")
+            precondition(count(296..<458, 230..<272, rgb: [255, 255, 255]) == 162 * 42, "Unexpected ink for a missing paint")
+            for fragment in ["left-ink", "right-ink", "pattern-ink", "absent-ink"] {
+                let range = chapter.element(withFragment: fragment)!.range
+                let rects = layout.selectionRects(for: range, onPage: 0)
+                precondition(rects.contains { rect in
+                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                          range.contains(hit.logicalOffset) else { return false }
+                    return !["left-ink", "right-ink"].contains(fragment) || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
+                        == .book(.init(path: chapter.reference.path, fragment: "fallback"))
+                })
+                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                                                        spineID: publication.spine[0].resource.id, sectionCount: 1)!
+                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+            }
+        }
+        print("Native SVG glyph paints preserve whole-text gradients, reference-based strokes, curved patterns and anchors")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {
