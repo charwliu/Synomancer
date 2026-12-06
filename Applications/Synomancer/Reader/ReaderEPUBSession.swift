@@ -1265,15 +1265,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     @discardableResult
-    private func publish(reading: Bool, notifyingLocation: Bool = true) -> ReaderLocation? {
+    private func publish(reading: Bool, notifyingLocation: Bool = true, fixedViewport: CGRect? = nil) -> ReaderLocation? {
         if reading { pendingJumpOrigin = nil }
         guard let address, let package, let chapter, let layout else { return nil }
         let entry = navigationEntry(contentsEntries, in: chapter, offset: address.offset)
         let page = navigationEntry(pageEntries, in: chapter, offset: address.offset)
-        let lastVisible = fixedSpread?.plan.sections.last ?? address.section
-        let atEnd = lastVisible == package.spine.lastIndex(where: \.isLinear) && pageIndex == layout.pages.count - 1
+        let atEnd = pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
             && (continuousWritingMode == nil || continuousAtEnd)
+            && showsLinearEnd(package.spine.lastIndex(where: \.isLinear), focusedSection: address.section, in: fixedViewport)
         var location: ReaderLocation?
         if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
             let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
@@ -1293,6 +1293,18 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
         if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
         return location
+    }
+
+    private func showsLinearEnd(_ lastSection: Int?, focusedSection: Int, in fixedViewport: CGRect?) -> Bool {
+        guard let lastSection else { return false }
+        guard let spread = fixedSpread else { return focusedSection == lastSection }
+        let geometry = spread.geometry
+        // A new presentation scrolls to its saved focus. A manual pan supplies the measured viewport.
+        guard let page = geometry.rect(for: lastSection),
+              let visible = fixedViewport ?? fixedPanOffset().map({ CGRect(origin: $0, size: geometry.viewport) }),
+              !page.intersection(visible).isEmpty else { return false }
+        // A companion page counts once its center is visible, even if it is vertically cropped.
+        return focusedSection == lastSection || visible.contains(CGPoint(x: page.midX, y: page.midY))
     }
 
     private func installNavigation(_ navigation: ReaderEPUBPackage.Navigation) {
@@ -1439,7 +1451,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelPositionRestoration()
         zoomFocus = nil
         updateFixedPagePoint(point)
-        publish(reading: true)
+        publish(reading: true, fixedViewport: visible)
     }
 
     func showReadingViewport(_ visible: CGRect, tableOffset: CGFloat? = nil, for presentation: UUID) {

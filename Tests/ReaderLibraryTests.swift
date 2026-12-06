@@ -5786,7 +5786,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBSVGText(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
-        try checkNativeEPUBFixedSpreads(in: root)
+        try await checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBApproximateResume(in: root)
@@ -9498,7 +9498,8 @@ struct ReaderLibraryTests {
         print("Fixed EPUB XHTML and SVG missing illustration alternatives, viewport clipping, links, source anchors and zoom passed")
     }
 
-    private static func checkNativeEPUBFixedSpreads(in root: URL) throws {
+    @MainActor
+    private static func checkNativeEPUBFixedSpreads(in root: URL) async throws {
         let source = root.appending(path: "Fixed EPUB spread source")
         let target = root.appending(path: "Fixed EPUB spread.epub")
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
@@ -9625,6 +9626,110 @@ struct ReaderLibraryTests {
             == canvas.minY + canvas.height * bottom.y - frame.minY)
         precondition(!single.showsFixedPoint(bottom, onPage: 0, in: .zero))
         print("Fixed EPUB spreads preserved cover, authored sides, gutter, links, text and the right page across zoom and single-page restore")
+
+        let manifest = try String(contentsOf: source.appending(path: "book.opf"), encoding: .utf8)
+        let finalSpread = manifest.replacingOccurrences(of: #"<itemref idref="right" properties="rendition:spread-none"/>"#, with: "")
+        for direction in ["ltr", "rtl"] {
+            let opf = if direction == "rtl" {
+                finalSpread.replacingOccurrences(of: #"page-progression-direction="ltr""#, with: #"page-progression-direction="rtl""#)
+                    .replacingOccurrences(of: "rendition:page-spread-left", with: "rendition:page-spread-right")
+                    .replacingOccurrences(of: #"properties="page-spread-right""#, with: #"properties="page-spread-left""#)
+            } else {
+                finalSpread
+            }
+            try write(opf, "book.opf")
+            let file = root.appending(path: "Final fixed EPUB spread \(direction).epub")
+            try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.png", "left.xhtml", "right.xhtml"])
+            try await checkNativeEPUBFixedSpreadCompletion(file, in: root, viewport: landscape, rightToLeft: direction == "rtl")
+        }
+        print("Fixed EPUB completion uses the visible final page in both reading directions")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedSpreadCompletion(_ file: URL, in root: URL, viewport: CGSize,
+                                                          rightToLeft: Bool) async throws {
+        let library = ReaderLibrary(root: root.appending(path: "Fixed spread completion library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        let size = CGRect(origin: .zero, size: viewport)
+        var updates: [(location: ReaderLocation, finished: Bool)] = []
+        session.setViewport(viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .double, fixedZoom: .actualSize),
+                           location: { if $2 { updates.append(($0, $1)) } }, restored: nil, external: { _ in })
+        session.navigate("next", "")
+        for _ in 0..<200 {
+            if !updates.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        guard let geometry = session.fixedSpread?.geometry, let first = geometry.rect(for: 1),
+              let last = geometry.rect(for: 2), let opened = updates.last else {
+            throw ReaderFailure.storage("The final fixed spread did not open.")
+        }
+        precondition((last.minX < first.minX) == rightToLeft)
+        let openingViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
+        precondition(!openingViewport.contains(CGPoint(x: last.midX, y: last.midY)))
+        guard !opened.finished, opened.location.reachedPublicationEnd == false else {
+            throw ReaderFailure.storage("A final spread opened on the penultimate page was marked finished.")
+        }
+
+        let firstViewport = size.offsetBy(dx: first.minX, dy: 50)
+        precondition(firstViewport.intersection(last).isEmpty)
+        session.imagePanned(in: firstViewport)
+        precondition(updates.last?.location.resource == "left.xhtml" && updates.last?.finished == false)
+
+        let glimpseX = rightToLeft ? first.minX - 32 : first.maxX - size.width + 32
+        let glimpse = size.offsetBy(dx: glimpseX, dy: 50)
+        precondition(glimpse.intersection(last).width == 32)
+        session.imagePanned(in: glimpse)
+        guard let previous = updates.last, previous.location.resource == "left.xhtml",
+              (previous.location.progression ?? 1) < 1, !previous.finished,
+              previous.location.reachedPublicationEnd == false else {
+            throw ReaderFailure.storage("A glimpse of the facing page prematurely completed the book.")
+        }
+        try await library.savePosition(previous.location, for: book.id, reachedEnd: previous.finished)
+        let reading = try await library.snapshot().books.first { $0.id == book.id }
+        precondition(reading?.status == .reading && reading?.location == previous.location)
+        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { reopened.stop() }
+        let portrait = CGSize(width: viewport.height, height: viewport.width)
+        reopened.setViewport(portrait)
+        await reopened.open(file: file, book: book, edition: nil, initialPosition: reading?.location,
+                            appearance: .init(columns: .single, fixedZoom: .actualSize),
+                            location: { if $2 { updates.append(($0, $1)) } }, restored: nil, external: { _ in })
+        guard let reopenedPage = reopened.layout, let savedPoint = previous.location.pagePoint,
+              let pan = reopened.fixedPanOffset() else {
+            throw ReaderFailure.storage("The saved fixed page did not reopen in portrait.")
+        }
+        precondition(reopenedPage.chapter.spineIndex == 1 && reopened.fixedSpread == nil)
+        precondition(reopenedPage.showsFixedPoint(savedPoint, onPage: 0, in: CGRect(origin: pan, size: portrait)))
+
+        let finalViewport = size.offsetBy(dx: last.minX, dy: 50)
+        session.imagePanned(in: finalViewport)
+        guard let final = updates.last, final.location.resource == "right.xhtml", final.finished,
+              final.location.reachedPublicationEnd == true, final.location.progression == 1 else {
+            throw ReaderFailure.storage("Panning onto the final fixed page did not complete the book.")
+        }
+        try await library.savePosition(final.location, for: book.id, reachedEnd: final.finished)
+        let finished = try await library.snapshot().books.first { $0.id == book.id }
+        precondition(finished?.status == .finished && finished?.location == final.location)
+
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .fitWidth] {
+            let fit = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { fit.stop() }
+            updates = []
+            fit.setViewport(viewport)
+            await fit.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .double, fixedZoom: zoom),
+                           location: { if $2 { updates.append(($0, $1)) } }, restored: nil, external: { _ in })
+            fit.navigate("next", "")
+            for _ in 0..<200 {
+                if !updates.isEmpty { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(updates.last?.location.resource == "left.xhtml" && updates.last?.finished == true)
+        }
     }
 
     private static func checkNativeEPUBCombinedText(in root: URL) throws {
