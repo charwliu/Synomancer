@@ -15,8 +15,8 @@ enum ReaderPDFAnnotations {
 
     static func writeSnapshot(_ document: PDFDocument, to url: URL, pages: [String],
                               manifest: [ReaderPDFEmbeddedAnnotation], formSource: URL? = nil,
-                              insertedFields: ReaderPDFInsertedFields? = nil) throws {
-        try ReaderPDFExportData.writeSnapshot(of: document, to: url, formSource: formSource, insertedFields: insertedFields)
+                              insertedPages: ReaderPDFInsertedPages? = nil) throws {
+        try ReaderPDFExportData.writeSnapshot(of: document, to: url, formSource: formSource, insertedPages: insertedPages)
         guard !manifest.isEmpty else { return }
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),
               let written = PDFDocument(url: url), written.pageCount == document.pageCount

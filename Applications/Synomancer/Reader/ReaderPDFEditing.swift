@@ -261,14 +261,14 @@ enum ReaderPDFEditing {
         let root = PDFOutline()
         try appendOutline(of: output, title: first.title, to: root, in: output, startingAt: 0)
         var usedFields = ReaderPDFExportData.formRoots(in: output)
-        var insertedFields = ReaderPDFInsertedFields()
+        var insertedPages = ReaderPDFInsertedPages()
         var retained: [PDFDocument] = []
         for source in sources.dropFirst() {
             try Task.checkCancellation()
             let start = output.pageCount
             let incoming = try ReaderPDFExportData.isolatingForms(in: source.document, avoiding: usedFields)
             usedFields.formUnion(ReaderPDFExportData.formRoots(in: incoming))
-            insertedFields.append(document: incoming, startingAt: start)
+            insertedPages.append(document: incoming, startingAt: start)
             retained.append(incoming)
             try insertPageCopies(from: incoming, into: output, at: start)
             try appendOutline(of: source.document, title: source.title, to: root, in: output, startingAt: start)
@@ -277,7 +277,7 @@ enum ReaderPDFEditing {
         try Task.checkCancellation()
         let bytes = try withExtendedLifetime(retained) {
             try ReaderPDFExportData.normalized(ReaderPDFExportData.representation(
-                of: output, formSource: output.documentURL, insertedFields: insertedFields))
+                of: output, formSource: output.documentURL, insertedPages: insertedPages))
         }
         guard let check = PDFDocument(data: bytes), check.pageCount == total,
               check.outlineRoot?.numberOfChildren == sources.count else { throw ReaderFailure.unsupportedPDFEdit }

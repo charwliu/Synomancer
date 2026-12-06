@@ -255,6 +255,7 @@ struct ReaderLibraryTests {
         try await checkCatalogBeforeOriginalUpload(in: temporary.appending(path: "Catalog Before Assets"), source: first)
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
+        try await checkInsertedPDFFitDestinations(in: temporary.appending(path: "PDF Fit Navigation"), host: first)
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -13744,6 +13745,85 @@ struct ReaderLibraryTests {
         } catch ReaderFailure.pdfRevisionChanged {}
     }
 
+    @MainActor
+    private static func checkInsertedPDFFitDestinations(in root: URL, host: URL) async throws {
+        let views: [(name: String, values: [CGFloat?])] = [
+            ("Fit", []), ("FitH", [170]), ("FitV", [110]), ("FitR", [70, 80, 100, 115]),
+            ("FitB", []), ("FitBH", [nil]), ("FitBV", [60])
+        ]
+        let references = views.indices.map { "\($0 + 5) 0 R" }.joined(separator: " ")
+        let sourceBytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [\(references)] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] >>"
+        ] + views.enumerated().map { index, item in
+            let coordinates = item.values.map { $0.map { String(describing: $0) } ?? "null" }.joined(separator: " ")
+            let dest = "[4 0 R /\(item.name) \(coordinates)]"
+            let action = index.isMultiple(of: 2) ? "/Dest \(dest)" : "/A << /S /GoTo /D \(dest) >>"
+            let top = 35 + 20 * max(1, index) // Two links share a rectangle.
+            return "<< /Type /Annot /Subtype /Link /Rect [20 \(top - 12) 60 \(top)] \(action) >>"
+        })
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let inserted = root.appending(path: "Fit Links.pdf")
+        try sourceBytes.write(to: inserted)
+
+        func verify(_ document: PDFDocument?, first: Int, target: Int) throws {
+            guard let document, let source = document.page(at: first), let target = document.page(at: target),
+                  let raw = source.pageRef, let dictionary = raw.dictionary else {
+                throw ReaderFailure.storage("Could not reopen the PDF copy with fitted destinations.")
+            }
+            try withExtendedLifetime(raw) {
+                var annotations: CGPDFArrayRef?
+                guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations,
+                      CGPDFArrayGetCount(annotations) == views.count, source.annotations.count == views.count else {
+                    throw ReaderFailure.storage("A link was lost when writing fitted PDF destinations.")
+                }
+                for (index, view) in views.enumerated() {
+                    var annotation: CGPDFDictionaryRef?
+                    var action: CGPDFDictionaryRef?
+                    var destination: CGPDFArrayRef?
+                    var mode: UnsafePointer<CChar>?
+                    guard source.annotations[index].destination?.page === target,
+                          CGPDFArrayGetDictionary(annotations, index, &annotation), let annotation,
+                          CGPDFDictionaryGetDictionary(annotation, "A", &action), let action,
+                          CGPDFDictionaryGetArray(action, "D", &destination), let destination,
+                          CGPDFArrayGetName(destination, 1, &mode), let mode, String(cString: mode) == view.name,
+                          CGPDFArrayGetCount(destination) == 2 + view.values.count else {
+                        throw ReaderFailure.storage("Copied PDF link lost its /\(view.name) destination.")
+                    }
+                    for (offset, value) in view.values.enumerated() {
+                        if let value {
+                            var actual: CGFloat = 0
+                            precondition(CGPDFArrayGetNumber(destination, offset + 2, &actual) && actual == value)
+                        } else {
+                            var actual: CGPDFObjectRef?
+                            precondition(CGPDFArrayGetObject(destination, offset + 2, &actual) && actual != nil
+                                         && CGPDFObjectGetType(actual!) == .null)
+                        }
+                    }
+                }
+            }
+        }
+
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: host)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await library.queuePDFEdit(.insert(after: pages[0]), input: host, inserted: inserted,
+                                                  scope: book.generation, expectedParent: nil, pages: pages)
+        let saved = try await library.commitPDFEdit(edit)
+        let revision = try await library.file(for: saved.revision)
+        try verify(PDFDocument(url: revision), first: 1, target: 2)
+
+        let merged = try ReaderPDFEditing.mergePreparedCopies([
+            ("Host", PDFDocument(url: host)!), ("Source", PDFDocument(url: inserted)!)
+        ])
+        try verify(PDFDocument(data: merged), first: 2, target: 3)
+        let original = try Data(contentsOf: inserted)
+        precondition(original == sourceBytes)
+        print("Inserted and merged PDF pages kept all seven authored fit destinations and their original coordinates")
+    }
+
     private static func makeLinkedPDF() -> Data {
         makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R /PageLabels << /Kids [13 0 R 14 0 R] >> >>",
@@ -13901,10 +13981,10 @@ struct ReaderLibraryTests {
         precondition(PDFDocument(data: textCopy)?.page(at: 0)?.annotations.first?.widgetStringValue == "After")
         let joinedText = PDFDocument(data: textCopy)!
         let incomingText = try ReaderPDFExportData.isolatingForms(in: PDFDocument(data: textOnly)!, from: joinedText)
-        let textFields = ReaderPDFInsertedFields(document: incomingText, startingAt: 1)
+        let textFields = ReaderPDFInsertedPages(document: incomingText, startingAt: 1)
         _ = try ReaderPDFEditing.apply(.insert(incomingText, after: "text"), document: joinedText, pageIDs: ["text"])
         let joinedBytes = try withExtendedLifetime(incomingText) {
-            try ReaderPDFExportData.representation(of: joinedText, insertedFields: textFields)
+            try ReaderPDFExportData.representation(of: joinedText, insertedPages: textFields)
         }
         checkFormTree(joinedBytes, expectedWidgets: 2)
         let joined = PDFDocument(data: joinedBytes)!
@@ -14041,10 +14121,10 @@ struct ReaderLibraryTests {
         blank.page(at: 0)!.removeAnnotation(blank.page(at: 0)!.annotations[0])
         let blankIDs = ReaderPDFAnchor.originalPages(count: 1)
         let sourceForm = PDFDocument(data: source)!
-        let insertedFields = ReaderPDFInsertedFields(document: sourceForm, startingAt: 1)
+        let insertedPages = ReaderPDFInsertedPages(document: sourceForm, startingAt: 1)
         _ = try ReaderPDFEditing.apply(.insert(sourceForm, after: blankIDs[0]), document: blank, pageIDs: blankIDs)
         let firstForm = try withExtendedLifetime(sourceForm) {
-            try ReaderPDFExportData.representation(of: blank, insertedFields: insertedFields)
+            try ReaderPDFExportData.representation(of: blank, insertedPages: insertedPages)
         }
         checkFormTree(firstForm, expectedWidgets: 3)
         let addedFields = buttons(in: PDFDocument(data: firstForm)!)

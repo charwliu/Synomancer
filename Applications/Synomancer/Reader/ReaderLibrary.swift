@@ -1158,9 +1158,9 @@ actor ReaderLibrary {
             guard let pdf = PDFDocument(url: url) else { throw ReaderFailure.unsupportedPDFEdit }
             return try ReaderPDFExportData.isolatingForms(in: pdf, from: document)
         }
-        let insertedFields: ReaderPDFInsertedFields? = if let inserted, case .insert(let anchor) = edit.command,
+        let insertedPages: ReaderPDFInsertedPages? = if let inserted, case .insert(let anchor) = edit.command,
                                                            let index = edit.pages.firstIndex(of: anchor) {
-            ReaderPDFInsertedFields(document: inserted, startingAt: index + 1)
+            ReaderPDFInsertedPages(document: inserted, startingAt: index + 1)
         } else { nil }
         let pages = try ReaderPDFEditing.replay(edit.command, document: document, pageIDs: edit.pages, inserted: inserted)
         let pageIDs = Set(pages)
@@ -1168,7 +1168,7 @@ actor ReaderLibrary {
         // Copied PDFKit widgets can resolve their field names through the inserted document until serialization.
         try withExtendedLifetime(inserted) {
             try ReaderPDFAnnotations.writeSnapshot(document, to: output, pages: pages, manifest: manifest,
-                                                   insertedFields: insertedFields)
+                                                   insertedPages: insertedPages)
         }
         let reopened = try Self.editablePDF(at: output, pages: pages)
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: pages),
