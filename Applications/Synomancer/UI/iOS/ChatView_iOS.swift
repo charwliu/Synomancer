@@ -74,7 +74,7 @@ struct ChatView: View {
             
             guard let selectedModel = selectedModel else { return }
             
-            await onSendMessageTap(
+            onSendMessageTap(
                 message,
                 selectedModel,
                 selectedImage,
