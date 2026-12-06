@@ -64,6 +64,11 @@ final class ReaderEPUBLayout {
         fileprivate let frame: CTFrame?
         fileprivate var transform: CGAffineTransform = .identity
         fileprivate var clipInPage: CGRect?
+        fileprivate var clipPathInPage: CGPath?
+
+        fileprivate func admits(_ pagePoint: CGPoint) -> Bool {
+            clipInPage?.contains(pagePoint) != false && clipPathInPage?.contains(pagePoint) != false
+        }
     }
 
     struct Page {
@@ -696,7 +701,9 @@ final class ReaderEPUBLayout {
                 }
             }
             let clip = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
-            return rectangles.map { $0.applying(column.transform).intersection(clip) }.filter { !$0.isEmpty }
+            return rectangles.map {
+                Self.clippedFixedBounds($0, transform: column.transform, clip: clip, pathClip: column.clipPathInPage)
+            }.filter { !$0.isEmpty }
         }
     }
 
@@ -716,7 +723,7 @@ final class ReaderEPUBLayout {
                 // A horizontal inset can be clipped along the line when the book scrolls sideways.
                 let clipped = line.mode == .horizontal ? exposure.width + 0.01 < line.bounds.width
                     : exposure.height + 0.01 < line.bounds.height
-                if clipped {
+                if clipped || column.clipPathInPage != nil {
                     return firstVisibleTextOffset(onPage: index, in: rect, tableOffset: nil)
                 }
                 return text.sourceOffset(forLayout: line.layoutRange.lowerBound)
@@ -748,6 +755,7 @@ final class ReaderEPUBLayout {
             let clip = column.clipInPage?.applying(fixedTransform) ?? column.bounds.applying(transform)
             let exposure = visible.intersection(clip)
             guard !exposure.isEmpty else { continue }
+            let clipPath = column.clipPathInPage.map { ReaderEPUBSVGClips.map($0, through: fixedTransform) }
             for line in column.lines where line.bounds.applying(transform).intersects(exposure) {
                 let start = text.sourceOffset(forLayout: line.layoutRange.lowerBound)
                 let end = min(first ?? source.length, text.sourceOffset(forLayout: line.layoutRange.upperBound))
@@ -758,7 +766,9 @@ final class ReaderEPUBLayout {
                     offset = NSMaxRange(cluster)
                     guard !source.substring(with: cluster).allSatisfy(\.isWhitespace) else { continue }
                     let rectangles = selectionRects(for: cluster.location..<NSMaxRange(cluster), in: [singleLine])
-                    if rectangles.contains(where: { $0.applying(transform).intersects(exposure) }) {
+                    if rectangles.contains(where: {
+                        !Self.clippedFixedBounds($0, transform: transform, clip: exposure, pathClip: clipPath).isEmpty
+                    }) {
                         first = cluster.location
                         break
                     }
@@ -794,7 +804,7 @@ final class ReaderEPUBLayout {
         let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
         for column in columns {
-            guard column.clipInPage?.contains(point) != false else { continue }
+            guard column.admits(point) else { continue }
             let point = point.applying(column.transform.inverted())
             guard column.bounds.contains(point) else { continue }
             for line in column.lines where line.bounds.contains(point) {
@@ -949,7 +959,7 @@ final class ReaderEPUBLayout {
         if let fixed = page.fixedDrawing {
             guard fixed.rect.contains(point) else { return nil }
             let local = point.applying(fixed.transform.inverted())
-            for layer in fixed.page.layers.reversed() where layer.clip.contains(local) && layer.content.contains(local) {
+            for layer in fixed.page.layers.reversed() where layer.contains(local) {
                 switch layer.content {
                 case .image(let reference, _): return preview(reference)
                 case .positionedImage(let image): return preview(image.reference)
@@ -1015,7 +1025,7 @@ final class ReaderEPUBLayout {
         }
         guard let fixed = page.fixedDrawing, fixed.rect.contains(point) else { return nil }
         let source = point.applying(fixed.transform.inverted())
-        for layer in fixed.page.layers.reversed() where layer.clip.contains(source) && layer.content.contains(source) {
+        for layer in fixed.page.layers.reversed() where layer.contains(source) {
             return layer.link
         }
         return nil
@@ -1032,19 +1042,28 @@ final class ReaderEPUBLayout {
         let page = pages[index]
         if let fixed = page.fixedDrawing {
             return fixedSelection(selection, columns: page.columns, drawing: fixed).map {
-                $0.rect.applying($0.transform).intersection($0.clip)
+                Self.clippedFixedBounds($0.rect, transform: $0.transform, clip: $0.clip, pathClip: $0.pathClip)
             }.filter { !$0.isEmpty }
         }
         return selectionRects(for: selection, in: page.columns)
     }
 
     private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
-        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect)] {
+        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect, pathClip: CGPath?)] {
         columns.flatMap { column in
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
-            return selectionRects(for: selection, in: [column]).map { (rect: $0, transform: transform, clip: clip) }
+            let pathClip = column.clipPathInPage.map { ReaderEPUBSVGClips.map($0, through: drawing.transform) }
+            return selectionRects(for: selection, in: [column]).map { (rect: $0, transform: transform, clip: clip, pathClip: pathClip) }
         }
+    }
+
+    private static func clippedFixedBounds(_ rect: CGRect, transform: CGAffineTransform,
+                                           clip: CGRect, pathClip: CGPath?) -> CGRect {
+        let bounds = rect.applying(transform).intersection(clip)
+        guard !bounds.isEmpty, let pathClip else { return bounds }
+        let outline = ReaderEPUBSVGClips.map(CGPath(rect: rect, transform: nil), through: transform)
+        return outline.intersection(pathClip).intersection(CGPath(rect: clip, transform: nil)).boundingBoxOfPath
     }
 
     #if os(macOS)
@@ -1076,7 +1095,7 @@ final class ReaderEPUBLayout {
                   abs(transform.b) < 0.001, abs(transform.c) < 0.001 else { continue }
             let local = point.applying(transform.inverted())
             guard column.bounds.contains(local),
-                  column.clipInPage?.contains(point.applying(pageTransform.inverted())) != false,
+                  column.admits(point.applying(pageTransform.inverted())),
                   let line = column.lines.first(where: {
                       $0.mode == .horizontal && $0.layoutRange.lowerBound <= start && end <= $0.layoutRange.upperBound
                           && $0.bounds.insetBy(dx: -1, dy: -1).contains(local)
@@ -1256,6 +1275,10 @@ final class ReaderEPUBLayout {
                 for selection in fixedSelection(range, columns: pages[index].columns, drawing: fixed) {
                     context.saveGState()
                     context.clip(to: selection.clip)
+                    if let path = selection.pathClip {
+                        context.addPath(path)
+                        context.clip()
+                    }
                     context.concatenate(selection.transform)
                     context.fill(selection.rect)
                     context.restoreGState()
@@ -1442,9 +1465,9 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        for (index, layer) in fixed.page.layers.enumerated() where !layer.clip.isEmpty {
+        for (index, layer) in fixed.page.layers.enumerated() where !layer.clip.isEmpty && layer.pathClip?.isEmpty != true {
             context.saveGState()
-            context.clip(to: layer.clip)
+            layer.applyClip(in: context)
             switch layer.content {
             case .text:
                 if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
@@ -2438,8 +2461,9 @@ final class ReaderEPUBLayout {
                 } else {
                     makeLine(text.line, baseline: text.baseline, mode: .horizontal)
                 }
-                guard layer.clip.intersects(line.bounds.applying(text.transform)) else { continue }
-                let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform, clipInPage: layer.clip)
+                guard !layer.visibleBounds(of: line.bounds, transform: text.transform).isEmpty else { continue }
+                let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform,
+                                    clipInPage: layer.clip, clipPathInPage: layer.pathClip)
                 columns.append(column)
                 continue
             }
