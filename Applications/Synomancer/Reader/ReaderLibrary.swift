@@ -3152,7 +3152,8 @@ actor ReaderLibrary {
     }
 
     func confirmPersonalNoteLink(_ binding: ReaderNoteLinkBinding, noteID: UUID, baseID: UUID,
-                                 targetRevision: UUID, replacementSource: Data? = nil) throws -> ReaderNoteRevision {
+                                 targetRevision: UUID, replacementSource: Data? = nil,
+                                 replacingUnavailable previous: ReaderNoteLinkBinding? = nil) throws -> ReaderNoteRevision {
         let database = try store()
         return try database.transaction {
             let notes = try personalNotes()
@@ -3160,13 +3161,19 @@ actor ReaderLibrary {
                   let base = note.versions.first(where: { $0.id == baseID }),
                   let destination = binding.destination(from: base, notes: notes, notebooks: []),
                   destination.id.revision == targetRevision else { throw ReaderNoteError.versionsChanged }
-            if replacementSource == nil, let existing = base.wikiLinkBindings?.first(where: { $0.noteBytes == binding.noteBytes }) {
+            let existing = base.wikiLinkBindings?.first { $0.noteBytes == binding.noteBytes }
+            if let previous {
+                guard replacementSource == nil, note.current.id == baseID, existing == previous,
+                      previous.destination(from: base, notes: notes, notebooks: []) == nil else {
+                    throw ReaderNoteError.versionsChanged
+                }
+            } else if replacementSource == nil, let existing {
                 guard existing == binding else { throw ReaderNoteError.versionsChanged }
                 return base
             }
             let revision = try ReaderNoteRevision(noteID: noteID, parents: [base], title: base.title,
                                                   source: replacementSource ?? base.source, confirming: binding,
-                                                  replacingBinding: replacementSource != nil)
+                                                  replacingBinding: replacementSource != nil || previous != nil)
             try saveNoteRevision(revision, in: database)
             return revision
         }

@@ -20,6 +20,54 @@
         }
       }
     },
+    "Choose a new destination for this unavailable link." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请为此不可用的链接选择新目标。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請為此無法使用的連結選擇新目標。"
+          }
+        }
+      }
+    },
+    "Repair Link" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復連結"
+          }
+        }
+      }
+    },
+    "Repair Linked Note" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修复笔记链接"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修復筆記連結"
+          }
+        }
+      }
+    },
     "Align Center" : {
       "localizations" : {
         "zh-Hans" : {

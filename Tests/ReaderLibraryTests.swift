@@ -4978,10 +4978,41 @@ struct ReaderLibraryTests {
         let active = try await mac.personalNoteShelf()
         precondition(active.notes.contains { $0.id == impostor.noteID })
         precondition(movedBinding.destination(from: merged, notes: active.notes, notebooks: active.notebooks) == nil)
+        let alternatives = reorderedMatches[1].target.destinations(from: origin.noteID, isPrivate: false,
+                                                                   notes: active.notes, notebooks: active.notebooks)
+        precondition(alternatives.map(\.noteID) == [impostor.noteID])
+        let replacement = ReaderNoteLinkBinding(source: boundBytes, destination: alternatives[0], revision: impostor)!
+        do {
+            _ = try await mac.confirmPersonalNoteLink(replacement, noteID: origin.noteID, baseID: merged.id,
+                                                      targetRevision: impostor.id)
+            preconditionFailure("Opening a broken link must not reassign it automatically")
+        } catch ReaderNoteError.versionsChanged {}
+        try await mac.restoreTrashedPersonalNote(target.noteID)
+        do {
+            _ = try await mac.confirmPersonalNoteLink(replacement, noteID: origin.noteID, baseID: merged.id,
+                                                      targetRevision: impostor.id, replacingUnavailable: movedBinding)
+            preconditionFailure("The old destination became available before confirmation")
+        } catch ReaderNoteError.versionsChanged {}
+        try await mac.trashPersonalNote(target.noteID)
+        let repaired = try await mac.confirmPersonalNoteLink(replacement, noteID: origin.noteID, baseID: merged.id,
+                                                             targetRevision: impostor.id, replacingUnavailable: movedBinding)
+        precondition(repaired.source == merged.source && repaired.wikiLinkBindings == [replacement])
+        precondition(repaired.linkBinding(at: unboundBytes, in: repaired.source) == nil)
+        precondition(replacement.destination(from: repaired, notes: active.notes, notebooks: active.notebooks)?.noteID == impostor.noteID)
+        do {
+            _ = try await mac.confirmPersonalNoteLink(replacement, noteID: origin.noteID, baseID: merged.id,
+                                                      targetRevision: impostor.id, replacingUnavailable: movedBinding)
+            preconditionFailure("A stale repair request cannot branch the source revision")
+        } catch ReaderNoteError.versionsChanged {}
+        let undone = try await mac.restorePersonalNoteLinkEdit(noteID: origin.noteID, baseID: repaired.id, snapshotID: merged.id)
+        precondition(undone.source == merged.source && undone.wikiLinkBindings == [movedBinding])
+        let redone = try await mac.restorePersonalNoteLinkEdit(noteID: origin.noteID, baseID: undone.id, snapshotID: repaired.id)
+        precondition(redone.source == merged.source && redone.wikiLinkBindings == [replacement])
         let rewritten = try ReaderNoteRevision(noteID: origin.noteID, parents: [reordered], title: reordered.title,
                                                 source: Data("\(second)\r\n\r\n`\(literal)`".utf8))
         precondition(rewritten.wikiLinkBindings == nil)
         print("Confirmed wiki links retained occurrence and target identity through rename, moves, CloudKit replay, backup, and older merge snapshots")
+        print("A broken note link required an explicit repair, rejected a restored target or stale request, and preserved Markdown through undo and redo")
     }
 
     private static func checkConcurrentNoteAppends(in root: URL) async throws {

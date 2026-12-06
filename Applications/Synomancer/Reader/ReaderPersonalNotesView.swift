@@ -50,6 +50,8 @@ struct ReaderPersonalNotesView: View {
     @State private var attachmentSearchRevisions: Set<UUID> = []
     @State private var searchFocus: ReaderCitedNote?
     @State private var noteLinkChoice: NoteLinkChoice?
+    @State private var noteLinkRepair: NoteLinkRepair?
+    @State private var repairDestination: ReaderNoteWikiLink.Destination?
     @State private var savedSearchPassage: ReaderCitedNote?
     @State private var showsAI = false
     @State private var showsLinks = false
@@ -84,6 +86,13 @@ struct ReaderPersonalNotesView: View {
 
     private struct NoteLinkChoice {
         let request: NoteLinkRequest
+        let destinations: [ReaderNoteWikiLink.Destination]
+    }
+
+    private struct NoteLinkRepair: Identifiable {
+        let id = UUID()
+        let request: NoteLinkRequest
+        let previous: ReaderNoteLinkBinding
         let destinations: [ReaderNoteWikiLink.Destination]
     }
 
@@ -176,15 +185,12 @@ struct ReaderPersonalNotesView: View {
                 Button {
                     confirmNoteLink(destination, request: choice.request)
                 } label: {
-                    if let line = destination.line {
-                        Text("\(destination.title) · \(destination.notebook) · Line \(line)")
-                    } else if choice.destinations.filter({ $0.notebook == destination.notebook }).count > 1 {
-                        Text("\(destination.title) · \(destination.notebook) · \(destination.noteID.uuidString.prefix(8))")
-                    } else {
-                        Text("\(destination.title) · \(destination.notebook)")
-                    }
+                    noteLinkDestinationLabel(destination, among: choice.destinations)
                 }
             }
+        }
+        .sheet(item: $noteLinkRepair) { repair in
+            noteLinkRepairSheet(repair)
         }
         .confirmationDialog("Permanently Delete Note?", isPresented: Binding(
             get: { deletionRequest != nil }, set: { if !$0 { deletionRequest = nil } }),
@@ -194,6 +200,63 @@ struct ReaderPersonalNotesView: View {
             }
         } message: { note in
             Text(note.displayTitle)
+        }
+    }
+
+    private func noteLinkRepairSheet(_ repair: NoteLinkRepair) -> some View {
+        NavigationStack {
+            List {
+                Section {
+                    ForEach(repair.destinations) { destination in
+                        Button {
+                            repairDestination = destination
+                        } label: {
+                            HStack {
+                                noteLinkDestinationLabel(destination, among: repair.destinations)
+                                Spacer()
+                                if repairDestination == destination {
+                                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("RepairNoteLinkDestination")
+                        .accessibilityAddTraits(repairDestination == destination ? .isSelected : [])
+                    }
+                } header: {
+                    Text("Choose a new destination for this unavailable link.")
+                }
+            }
+            .navigationTitle("Repair Linked Note")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { noteLinkRepair = nil }
+                        .keyboardShortcut(.cancelAction)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Repair Link") {
+                        guard noteLinkRepair?.id == repair.id, let destination = repairDestination else { return }
+                        noteLinkRepair = nil
+                        confirmNoteLink(destination, request: repair.request, replacingUnavailable: repair.previous)
+                    }
+                    .disabled(repairDestination == nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 380, minHeight: 220)
+        #endif
+    }
+
+    private func noteLinkDestinationLabel(_ destination: ReaderNoteWikiLink.Destination,
+                                          among choices: [ReaderNoteWikiLink.Destination]) -> Text {
+        if let line = destination.line {
+            Text("\(destination.title) · \(destination.notebook) · Line \(line)")
+        } else if choices.filter({ $0.notebook == destination.notebook }).count > 1 {
+            Text("\(destination.title) · \(destination.notebook) · \(destination.noteID.uuidString.prefix(8))")
+        } else {
+            Text("\(destination.title) · \(destination.notebook)")
         }
     }
 
@@ -604,6 +667,16 @@ struct ReaderPersonalNotesView: View {
         guard let (request, resolution, _) = resolveNoteLink(link, markdown: markdown, from: sourceID) else { return }
         switch resolution.destinations.count {
         case 0:
+            if resolution.alreadyBound, let editing = drafts.editors[sourceID],
+               let previous = editing.base.linkBinding(at: request.sourceBytes, in: Data(markdown.utf8)) {
+                let replacements = link.target.destinations(from: sourceID, isPrivate: editing.base.isPrivate,
+                                                            notes: notes, notebooks: notebooks)
+                if !replacements.isEmpty {
+                    repairDestination = nil
+                    noteLinkRepair = NoteLinkRepair(request: request, previous: previous, destinations: replacements)
+                    return
+                }
+            }
             error = String(localized: "The linked note or passage is unavailable. Check its name or anchor in Markdown.")
         case 1:
             openResolvedNoteLink(resolution.destinations[0], request: request, alreadyBound: resolution.alreadyBound)
@@ -633,7 +706,8 @@ struct ReaderPersonalNotesView: View {
         else { confirmNoteLink(destination, request: request) }
     }
 
-    private func confirmNoteLink(_ destination: ReaderNoteWikiLink.Destination, request: NoteLinkRequest) {
+    private func confirmNoteLink(_ destination: ReaderNoteWikiLink.Destination, request: NoteLinkRequest,
+                                 replacingUnavailable previous: ReaderNoteLinkBinding? = nil) {
         guard request.account == cloud.libraryRevision, selection == request.sourceID,
               let editing = drafts.editors[request.sourceID],
               let target = notes.first(where: { $0.id == destination.noteID }),
@@ -643,7 +717,13 @@ struct ReaderPersonalNotesView: View {
         }
         Task {
             do {
-                let confirmed = try await editing.confirmLink(binding, in: request.markdown, targetRevision: destination.id.revision)
+                let confirmed: ReaderNoteRevision
+                if let previous {
+                    confirmed = try await editing.repairLink(binding, replacing: previous, in: request.markdown,
+                                                             targetRevision: destination.id.revision)
+                } else {
+                    confirmed = try await editing.confirmLink(binding, in: request.markdown, targetRevision: destination.id.revision)
+                }
                 guard request.account == cloud.libraryRevision, selection == request.sourceID else { return }
                 followNoteLink(destination, request: request, confirmedSource: confirmed)
             } catch {
@@ -1146,8 +1226,21 @@ fileprivate final class ReaderNoteEditing {
         return (before, after)
     }
 
+    func repairLink(_ binding: ReaderNoteLinkBinding, replacing previous: ReaderNoteLinkBinding, in expected: String,
+                    targetRevision: UUID) async throws -> ReaderNoteRevision {
+        let before = try await savedVersionForAI()
+        let selection = sourceSelection
+        let after = try await replaceCompletedLink(expecting: expected, from: before) { library in
+            try await library.confirmPersonalNoteLink(binding, noteID: before.noteID, baseID: before.id,
+                                                      targetRevision: targetRevision, replacingUnavailable: previous)
+        }
+        registerLinkUndo(from: after, to: before, currentSelection: selection, restoredSelection: selection)
+        return after
+    }
+
     private func restoreCompletedLink(from expected: ReaderNoteRevision, to snapshot: ReaderNoteRevision) async throws {
         let current = try await savedVersionForAI()
+        guard current.wikiLinkBindings == expected.wikiLinkBindings else { throw ReaderNoteError.versionsChanged }
         _ = try await replaceCompletedLink(expecting: expected.markdown, from: current) { library in
             try await library.restorePersonalNoteLinkEdit(noteID: current.noteID, baseID: current.id, snapshotID: snapshot.id)
         }

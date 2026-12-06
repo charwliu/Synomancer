@@ -1499,9 +1499,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            guard let blockTap, blockTap.cancelsTouchesInView else { return true }
+            return gestureRecognizer !== blockTap && other !== blockTap
+        }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            if let blockTap, gestureRecognizer === blockTap {
+                blockTap.cancelsTouchesInView = markedTextRange == nil && noteLinkHit(at: touch.location(in: self)) != nil
+            }
             if gestureRecognizer === wordPress {
                 selectionBeforePress = selectedRange
                 narrationPress = nil
@@ -1634,8 +1640,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             } else {
                 view.tapNoteLinkAt = { [weak view, weak coordinator] offset in
                     guard let view, let settings = coordinator?.settings, view.markedTextRange == nil,
-                          view.text.utf8.elementsEqual(settings.document.text.utf8) else { return false }
-                    return settings.tapNoteLink(at: offset)
+                          view.text.utf8.elementsEqual(settings.document.text.utf8),
+                          let link = settings.noteLink(at: offset), let open = settings.openNoteLink else { return false }
+                    view.resignFirstResponder()
+                    open(link, settings.document.source)
+                    return true
                 }
             }
             if prose != nil {
