@@ -6579,6 +6579,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
+        try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
@@ -11447,7 +11448,7 @@ struct ReaderLibraryTests {
             ("layers", "<mask id=\"m\"><rect width=\"1\" height=\"1\"/></mask>",
              "mask=\"url(#m), url(#m)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
-            ("nested viewport", "<mask id=\"m\"><svg viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\"/></svg></mask>",
+            ("unsupported viewport size", "<mask id=\"m\"><svg width=\"calc(100% - 1px)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
              "mask=\"url(#m)\"")
         ] {
             let source = """
@@ -11461,6 +11462,113 @@ struct ReaderLibraryTests {
             precondition(!opensNatively, "Unsupported mask entered native layout: \(name)")
         }
         print("Native SVG masks preserved alpha and luminance, object units, transforms, nested effects, bitmap sources and hit geometry")
+    }
+
+    private static func checkNativeEPUBSVGNestedViewports(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="450">
+          <style>.viewport { x: 10%; y: 10%; width: 40%; height: 120px; }</style>
+          <defs>
+            <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+            <mask id="nested-mask" mask-type="alpha" maskContentUnits="objectBoundingBox" x="0" y="0" width="1" height="1">
+              <svg x="25%" y="20%" width="50%" height="60%" viewBox="0 0 10 10" preserveAspectRatio="none">
+                <rect x="-5" y="-5" width="20" height="20" fill="white"/>
+              </svg>
+            </mask>
+          </defs>
+          <rect width="600" height="450" fill="#fff2c4"/>
+          <svg class="viewport" viewBox="10 20 120 60" preserveAspectRatio="none">
+            <a href="#target"><rect id="percentage" x="10" y="20" width="25%" height="25%" fill="red"/></a>
+            <svg x="50%" y="80%" width="50%" height="30%">
+              <a href="#target"><rect id="local" width="50%" height="50%" fill="blue"/></a>
+            </svg>
+            <text id="local-label" x="10" y="51" font-size="12">Nested text</text>
+          </svg>
+          <svg x="345" y="45" width="180" height="100" viewBox="10 20 60 60" preserveAspectRatio="xMaxYMin meet">
+            <a href="#target"><rect id="meet" x="10" y="20" width="60" height="60" fill="#008000"/></a>
+          </svg>
+          <svg width="120" height="70" viewBox="0 0 55 80" preserveAspectRatio="xMinYMin slice"
+               style="transform:translate(230px, 265px) rotate(30deg)">
+            <a href="#target"><rect id="slice" width="55" height="75" fill="#ff8800"/></a>
+            <a href="#target"><rect id="outside" x="15" y="60" width="15" height="10" fill="red"/></a>
+            <text id="clipped-label" x="1" y="65" font-size="2">Clipped label</text>
+          </svg>
+          <svg x="420" y="210" width="68" height="55" overflow="visible">
+            <a href="#target"><rect id="overflow" x="-26" y="5" width="120" height="75" fill="purple"/></a>
+          </svg>
+          <svg x="540" y="185" width="0" height="60" overflow="visible">
+            <a href="#target"><rect id="zero-width" width="40" height="40" fill="red"/></a>
+          </svg>
+          <svg x="540" y="245" width="50" height="60" viewBox="0 0 0 50">
+            <a href="#target"><rect id="zero-viewbox" width="40" height="40" fill="red"/></a>
+          </svg>
+          <svg x="340" y="315" width="120" height="80" viewBox="0 0 60 40" clip-path="url(#half)">
+            <a href="#target"><rect id="intersection" x="-20" width="100" height="40" fill="red"/></a>
+          </svg>
+          <rect x="35" y="310" width="130" height="80" fill="#00ff00" mask="url(#nested-mask)"/>
+          <text id="target" x="182" y="428" font-size="25">Viewport verification</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG nested viewports", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "target"))
+        let paper = [255, 242, 196]
+        let rotate = CGAffineTransform(translationX: 230, y: 265).rotated(by: .pi / 6)
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 485, height: 380), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 600
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], linked: Bool = false) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let rgb = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) < 11 },
+                             "Nested SVG paint at \(x), \(y): \(rgb) versus \(expected)")
+                precondition(layout.graphicalLink(at: sample, onPage: 0) == (linked ? link : nil),
+                             "Nested SVG hit at \(x), \(y)")
+            }
+            check(84, 57, [255, 0, 0], linked: true)
+            check(142, 57, paper)
+            check(201, 113, [0, 0, 255], linked: true)
+            check(242, 113, paper)
+            check(459, 89, [0, 128, 0], linked: true)
+            check(391, 89, paper)
+            let inside = CGPoint(x: 36, y: 35).applying(rotate)
+            let outside = CGPoint(x: 27, y: 86).applying(rotate)
+            check(inside.x, inside.y, [255, 136, 0], linked: true)
+            check(outside.x, outside.y, paper)
+            check(406, 274, [128, 0, 128], linked: true)
+            check(552, 200, paper)
+            check(552, 265, paper)
+            check(368, 339, [255, 0, 0], linked: true)
+            check(420, 339, paper)
+            check(327, 339, paper)
+            check(100, 346, [0, 255, 0])
+            check(60, 346, paper)
+            check(100, 382, paper)
+            for id in ["outside", "zero-width", "zero-viewbox"] {
+                precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: id)!) == nil)
+            }
+            let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "intersection")!)!
+            precondition(abs(anchor.x - 370.0 / 600) < 0.001 && abs(anchor.y - 355.0 / 450) < 0.001)
+            let available = chapter.element(withFragment: "local-label")!.range
+            let selection = layout.selectionRects(for: available, onPage: 0)
+            precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= point(60, 45).x - 0.01 })
+            let hidden = chapter.element(withFragment: "clipped-label")!.range
+            precondition(layout.selectionRects(for: hidden, onPage: 0).isEmpty)
+        }
+        print("Nested native SVG viewports preserved percentage geometry, fit modes, transformed clipping, mask viewports, links and selection")
     }
 
     private static func checkNativeEPUBSVGTextMasks(in root: URL) async throws {
@@ -15005,12 +15113,14 @@ struct ReaderLibraryTests {
             <clipPath id="window"><rect x="10" y="20" width="40" height="40"/></clipPath>
             <linearGradient id="warm"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
           </defs>
-          <g clip-path="url(#window)">
-            <rect x="8" y="18" width="22" height="18" fill="url(#warm)"/>
-            <a href="#asset-label"><rect class="accent" x="34" y="44" width="16" height="12"/></a>
-            <image href="../cover.png" x="14" y="47" width="8" height="8"/>
-            <text id="asset-label" x="11" y="40" font-size="3">Inside the SVG</text>
-          </g>
+          <svg x="10" y="20" width="40" height="40" viewBox="0 0 20 20">
+            <g clip-path="url(#window)" transform="translate(-5 -10) scale(.5)">
+              <rect x="8" y="18" width="22" height="18" fill="url(#warm)"/>
+              <a href="#asset-label"><rect class="accent" x="34" y="44" width="16" height="12"/></a>
+              <image href="../cover.png" x="14" y="47" width="8" height="8"/>
+              <text id="asset-label" x="11" y="40" font-size="3">Inside the SVG</text>
+            </g>
+          </svg>
         </svg>
         """
         let responsive = """

@@ -106,7 +106,7 @@ final class ReaderEPUBSVGImages {
             let stylesheet = ReaderEPUBCSS(embeddedSVG: chapter)
             guard ReaderEPUBFixedPage.supports(chapter, css: stylesheet),
                   let size = ReaderEPUBFixedPage.dimensions(chapter, viewport: fallback) else { return Asset(supported: false) }
-            let hasRatio = ReaderEPUBFixedPage.viewBox(element) != nil || (width != nil && height != nil)
+            let hasRatio = ReaderEPUBFixedPage.viewBox(element).map { !$0.isEmpty } == true || (width != nil && height != nil)
             return Asset(document: .init(chapter: chapter, stylesheet: stylesheet, size: size, hasAspectRatio: hasRatio))
         } catch ReaderEPUBError.invalidPackage {
             return Asset(supported: false)
