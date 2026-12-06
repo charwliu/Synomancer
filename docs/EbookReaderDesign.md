@@ -234,6 +234,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 表格在原书页坐标中计算行列，保留表题、合并行列、行和单元格的背景及作者指定的宽高。单元格内的文字、图片、原生公式和链接随整页缩放。选区、书内链接和续读位置继续指向原书的文字或图像坐标。 [CSS 表格布局规范](https://www.w3.org/TR/CSS22/tables.html#model)
 
+固定表格支持合并与独立边框。合并模式按每段共享边的隐藏状态、宽度、线型和来源优先级选边，合并单元格内部的网格线消失。排版给单元格保留获胜边框的一半宽度。独立模式保留作者设定的横纵间距，边框占各自盒内的宽度。两种模式的边框随原书页缩放。 [CSS 表格边框规则](https://www.w3.org/TR/CSS22/tables.html#borders)
+
 固定版式 XHTML 书页复用同一套 MathML 排版。行内公式随正文基线排列，`display="block"` 的独立公式占用自己的布局盒。公式绘制、选区和链接均采用书页坐标，切换适页、适宽或原尺寸时一起缩放，选区仍指向原 MathML 节点。超出书页尺寸的公式可打开原生缩放视图。 [MathML 根元素规范](https://www.w3.org/TR/mathml-core/#the-top-level-math-element)
 
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)

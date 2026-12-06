@@ -111,7 +111,7 @@ struct ReaderEPUBCSS {
         let order: Int
     }
 
-    private static let properties: Set<String> = ["font-family", "font-size", "font-style", "font-weight", "direction",
+    private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "line-height", "letter-spacing", "text-align",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "min-width",
@@ -127,7 +127,9 @@ struct ReaderEPUBCSS {
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-        "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate"]
+        "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
+        "border-collapse", "border-spacing"])
+        .union(ReaderEPUBTableBorders.properties)
 
     private let chapter: ReaderEPUBChapter
     private let publication: (any ReaderReflowPublication)?
@@ -669,7 +671,7 @@ struct ReaderEPUBCSS {
         case "marker":
             return Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
         default:
-            return [property: value]
+            return ReaderEPUBTableBorders.expand(property, value: value) ?? [property: value]
         }
     }
 
@@ -688,7 +690,8 @@ struct ReaderEPUBCSS {
             guard custom || !value.isEmpty else { continue }
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
-            let pending = usesVariables && (property == "mask" || property == "marker")
+            let pending = usesVariables && (property == "mask" || property == "marker"
+                || ReaderEPUBTableBorders.isShorthand(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
                                               shorthand: pending ? property : nil)

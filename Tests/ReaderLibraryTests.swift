@@ -6570,6 +6570,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBMath(in: root)
         try await checkNativeEPUBFixedMath(in: root)
         try await checkNativeEPUBFixedTable(in: root)
+        try await checkNativeEPUBFixedTableBorders(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -10472,6 +10473,111 @@ struct ReaderLibraryTests {
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.layout?.chapter.element(withFragment: "photo") != nil)
         print("Native fixed XHTML table spans, source selection, images, formulas, authored paint, and library opening passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedTableBorders(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <meta name="viewport" content="width=550,height=430"/>
+          <style>
+            #shared { --shared-edge: 8px solid #840096; border: 4px solid #202020; border-collapse:collapse; }
+            .merged { border-right: var(--shared-edge) !important; border-right-style:dotted;
+                      border-bottom: 4px solid currentColor; color: #006e80; }
+            .first { border-left: 3px solid #119932; border-bottom: 7px dashed #119932; }
+            #last { border: 7px solid #e36e00; border-left: hidden; }
+            #separate { border: 4px double #2366b1; border-spacing: 12px 9px; border-collapse:separate; direction:rtl; }
+            #separate td { border: 3px solid hsl(100 70% 35%); }
+          </style>
+        </head><body>
+          <table id="shared" style="position:absolute;left:50px;top:40px;width:312px">
+            <colgroup><col style="border-right:2px dotted #e8005c"/><col/></colgroup>
+            <thead><tr style="border-top:4px solid #a82030">
+              <th id="heading" colspan="2" style="height:32px;border-top:4px solid #326eae;border-bottom:3px solid #326eae">Shared edges</th>
+            </tr></thead>
+            <tbody>
+              <tr style="border-bottom:4px solid #593a28">
+                <td id="merge" class="merged" rowspan="2" style="width:112px;background:#f9e8ff">Merged cell</td>
+                <td id="first" class="first" style="width:160px;height:42px"><a href="chapter-2.xhtml#target" style="color:#315fe0">First reading</a></td>
+              </tr>
+              <tr><td id="last" style="height:42px">Second reading</td></tr>
+            </tbody>
+          </table>
+          <table id="separate" style="position:absolute;left:48px;top:244px;width:256px">
+            <tbody><tr>
+              <td id="rtl-first" style="width:70px;height:40px">First</td><td id="rtl-second" style="width:70px">Second</td>
+            </tr></tbody>
+          </table>
+        </body></html>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=550,height=430"/></head>
+        <body><p style="position:absolute;left:40px;top:40px;color:#186700;font-size:26px" id="target">Shared border destination</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed Table Borders", chapterMarkup: markup,
+                               additionalChapters: [next], fixedLayout: true)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
+        let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
+        func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
+        let table = ReaderEPUBTable(element: element("shared"), children: children)!
+        let model = ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: true,
+                                           rightToLeft: false, spacing: CGSize(width: 10, height: 12)) {
+            (em: 16, color: ReaderEPUBCSSGradient.resolvedColor(css.declarations(for: $0)["color"]))
+        }
+        let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134], origin: .zero)
+        func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
+            paints.last(where: { $0.path.contains(CGPoint(x: x, y: y)) })?.color
+        }
+        let purple = ReaderEPUBFixedPage.color("#840096")
+        precondition(model.spacing == .zero && paint(130, 61) == purple)
+        precondition(paint(130, 112) == nil && paint(130, 18) == nil, "A hidden or spanning edge was painted")
+        precondition(paint(130, 34) == nil && paint(129, 86) == nil, "An edge cap extended into a spanning cell")
+        precondition(paint(-1, -1) == ReaderEPUBFixedPage.color("#326eae"), "The outside corner was left open")
+        precondition(paint(64, 82) == nil && paint(182, 82) == ReaderEPUBFixedPage.color("#e36e00"),
+                     "A border crossed a row span, or a dashed tie beat a solid edge")
+        precondition(paint(64, 0) == ReaderEPUBFixedPage.color("#326eae"), "A row or table beat an equivalent cell border")
+        precondition(paint(64, 134) == ReaderEPUBFixedPage.color("#006e80"), "A shared edge lost its currentColor")
+        precondition(paint(160, 134) == ReaderEPUBFixedPage.color("#e36e00"))
+        precondition(model.insets(for: table.cells.first { $0.element.id == "merge" }!).right == 4)
+        precondition(model.insets(for: table.cells.first { $0.element.id == "last" }!).left == 0)
+
+        precondition(ReaderEPUBLayout.supportsFixedMarkup(chapter, in: package))
+        let viewport = CGSize(width: 420, height: 385)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+            func textBounds(_ id: String) -> CGRect {
+                layout.selectionRects(for: element(id).range, onPage: 0).first!
+            }
+            precondition(textBounds("rtl-first").minX > textBounds("rtl-second").maxX)
+            let first = textBounds("first")
+            let hit = layout.hit(at: CGPoint(x: first.midX, y: first.midY), onPage: 0)!
+            precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            let buffer = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: buffer)
+            let canvas = layout.fixedPageBounds(onPage: 0)!
+            let scale = canvas.width / 550
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let bytes = buffer.data!.assumingMemoryBound(to: UInt8.self)
+                let index = Int(canvas.minY + y * scale) * buffer.bytesPerRow + Int(canvas.minX + x * scale) * 4
+                return (0..<3).map { Int(bytes[index + $0]) }
+            }
+            let gutter = pixel(57, 280)
+            let cellEdge = pixel(65.5, 280)
+            precondition(gutter.allSatisfy { $0 > 248 } && cellEdge[1] > cellEdge[0] + 60,
+                         "Separate borders did not reserve the authored gutter or paint inside the cell")
+        }
+        let library = ReaderLibrary(root: root.appending(path: "Fixed Borders library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.layout?.selectionRects(for: element("first").range, onPage: 0).isEmpty == false)
+        print("Native fixed table collapse, shared-edge conflicts, spanning gaps, separate spacing, RTL and source links passed")
     }
 
     private enum FormulaBitmap {
