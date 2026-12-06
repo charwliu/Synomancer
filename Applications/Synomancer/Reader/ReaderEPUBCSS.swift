@@ -13,17 +13,21 @@ struct ReaderEPUBCSS {
         let value: String
         let important: Bool
         let path: String
+        var shorthand: String? = nil
     }
 
     private struct Compound {
         let tag: String?
         let id: String?
         let classes: [String]
+        let root: Bool
 
         var key: String { id.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
-        var specificity: Int { (id == nil ? 0 : 10_000) + classes.count * 100 + (tag == nil ? 0 : 1) }
+        var specificity: Int { (id == nil ? 0 : 10_000) + (classes.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1) }
 
         init?(_ source: Substring) {
+            root = source.suffix(5).lowercased() == ":root"
+            let source = root ? source.dropLast(":root".count) : source
             var tag: String?
             var id: String?
             var classes: [String] = []
@@ -48,7 +52,7 @@ struct ReaderEPUBCSS {
         }
 
         func matches(_ element: ReaderEPUBChapter.Element) -> Bool {
-            guard tag == nil || tag == element.name, id == nil || id == element.id else { return false }
+            guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id else { return false }
             guard !classes.isEmpty else { return true }
             let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
             return classes.allSatisfy { tokens.contains(Substring($0)) }
@@ -123,12 +127,32 @@ struct ReaderEPUBCSS {
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-        "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "dx", "dy", "rotate"]
+        "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate"]
 
     private let chapter: ReaderEPUBChapter
     private let publication: (any ReaderReflowPublication)?
     private let indexed: [String: [Rule]]
+    private let hasCustomProperties: Bool
+    private let variableCache: VariableCache
     let fontFaces: [FontFace]
+
+    typealias Variables = [String: String]
+
+    private final class VariableCache {
+        final class Entry {
+            let values: Variables
+
+            init(_ values: Variables) { self.values = values }
+        }
+
+        let entries: NSCache<NSString, Entry>
+
+        init() {
+            entries = NSCache()
+            entries.countLimit = 512
+            entries.totalCostLimit = 8 * 1024 * 1024
+        }
+    }
 
     init(chapter: ReaderEPUBChapter, publication: any ReaderReflowPublication) {
         var loader = Stylesheets(publication: publication)
@@ -177,6 +201,10 @@ struct ReaderEPUBCSS {
         }
         self.indexed = indexed
         self.fontFaces = faces
+        hasCustomProperties = indexed.values.contains { rules in
+            rules.contains { $0.declarations.keys.contains(where: Self.isCustomProperty) }
+        } || chapter.elements.contains { $0.attributes["style"]?.contains("--") == true }
+        variableCache = VariableCache()
     }
 
     private struct Stylesheets {
@@ -260,8 +288,10 @@ struct ReaderEPUBCSS {
         resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
-    func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
-        let declarations = resolved(for: element, instanceRoot: instanceRoot)
+    func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
+                         instanceVariables: Variables = [:]) -> [String: String] {
+        let declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
+                                    includePresentationAttributes: element.namespace == ReaderEPUBMarkup.svgNamespace)
         var values = declarations.mapValues(\.value)
         func rebase(_ value: Substring, from path: String) -> String {
             guard let address = Self.address(in: value), !address.url.hasPrefix("#") else { return String(value) }
@@ -331,7 +361,7 @@ struct ReaderEPUBCSS {
         return Self.reference(address.url, from: declaration.path, publication: publication)
     }
 
-    private func resolved(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: Declaration] {
+    private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
         let classKeys = element.attributes["class"]?.split(whereSeparator: \.isWhitespace).map { ".\($0)" } ?? []
         var keys = Set(classKeys + ["*", element.name])
         if let id = element.id { keys.insert("#\(id)") }
@@ -346,6 +376,82 @@ struct ReaderEPUBCSS {
             result.merge(Self.parse(style[...], path: chapter.reference.path), uniquingKeysWith: Self.preferred)
         }
         return result
+    }
+
+    func computedVariables(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
+                           instanceVariables: Variables = [:]) -> Variables {
+        if !hasCustomProperties { return instanceVariables }
+        let cacheKey = instanceRoot == nil ? element.path.map(String.init).joined(separator: "/") as NSString : nil
+        if let cacheKey, let cached = variableCache.entries.object(forKey: cacheKey) { return cached.values }
+        let local = cascaded(for: element, instanceRoot: instanceRoot)
+        let values = computedVariables(for: element, local: local, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
+        if let cacheKey {
+            let cost = values.reduce(0) { $0 + $1.key.utf8.count + $1.value.utf8.count + 32 }
+            variableCache.entries.setObject(VariableCache.Entry(values), forKey: cacheKey, cost: cost)
+        }
+        return values
+    }
+
+    private func computedVariables(for element: ReaderEPUBChapter.Element, local: [String: Declaration],
+                                   instanceRoot: [Int]?, instanceVariables: Variables) -> Variables {
+        let inherited: Variables
+        if element.path == instanceRoot || element.path.isEmpty {
+            inherited = instanceVariables
+        } else if let parent = chapter.element(at: Array(element.path.dropLast())) {
+            inherited = computedVariables(for: parent, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
+        } else { inherited = instanceVariables }
+        let custom = local.filter { Self.isCustomProperty($0.key) }.mapValues(\.value)
+        guard !custom.isEmpty else { return inherited }
+        return VariableResolver(declarations: custom, inherited: inherited).values()
+    }
+
+    private func resolved(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
+                          instanceVariables: Variables = [:], includePresentationAttributes: Bool = false) -> [String: Declaration] {
+        let local = cascaded(for: element, instanceRoot: instanceRoot)
+        var output = local.filter { !Self.isCustomProperty($0.key) }
+        if includePresentationAttributes {
+            for (property, value) in element.attributes where Self.properties.contains(property) && Self.mayUseVariables(value) {
+                let shorthand = property == "marker" || property == "mask" ? property : nil
+                for key in Self.expandShorthand(property, value: value).keys
+                    where output[key] == nil && (shorthand == nil || element.attributes[key] == nil) {
+                    output[key] = Declaration(value: value, important: false, path: chapter.reference.path, shorthand: shorthand)
+                }
+            }
+        }
+        var variables: Variables?
+        for (key, declaration) in output where Self.mayUseVariables(declaration.value) {
+            if variables == nil {
+                variables = hasCustomProperties
+                    ? computedVariables(for: element, local: local, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
+                    : instanceVariables
+            }
+            var value = Self.expandVariables(declaration.value) { variables?[$0] }
+            if value?.isEmpty == true { value = nil }
+            if let shorthand = declaration.shorthand, let expanded = value {
+                value = Self.expandShorthand(shorthand, value: expanded)[key]
+            }
+            if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
+            if value == nil, includePresentationAttributes,
+               element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
+                value = Self.invalidPresentationValue(key)
+            }
+            output[key] = value.map { Declaration(value: $0, important: declaration.important, path: declaration.path) }
+        }
+        return output
+    }
+
+    private static func invalidPresentationValue(_ property: String) -> String? {
+        switch property {
+        case "fill", "stroke": return "unset"
+        case "clip-path", "mask-image", "filter", "marker-start", "marker-mid", "marker-end": return "none"
+        case "opacity", "fill-opacity", "stroke-opacity": return "1"
+        case "x", "y", "cx", "cy", "r", "dx", "dy", "rotate", "baseline-shift": return "0"
+        case "width", "height", "rx", "ry", "dominant-baseline", "alignment-baseline": return "auto"
+        case "visibility": return "visible"
+        case "display": return "inline"
+        case "paint-order": return "initial"
+        default: return nil
+        }
     }
 
     static func families(_ source: String) -> [String] {
@@ -392,31 +498,200 @@ struct ReaderEPUBCSS {
         return url.isEmpty ? nil : (url, rest)
     }
 
+    private static func isCustomProperty(_ name: String) -> Bool {
+        name.hasPrefix("--") && name.count > 2 && name.allSatisfy(isIdentifierCharacter)
+    }
+
+    private static func isIdentifierCharacter(_ character: Character) -> Bool {
+        character.isLetter || character.isNumber || character == "-" || character == "_"
+    }
+
+    private static func mayUseVariables(_ value: String) -> Bool {
+        value.range(of: "var(", options: .caseInsensitive) != nil
+    }
+
+    private struct VariableCall {
+        let range: Range<String.Index>
+        let name: String
+        let fallback: Substring?
+    }
+
+    private static func variableCalls(in source: Substring) -> [VariableCall]? {
+        var result: [VariableCall] = []
+        var index = source.startIndex
+        var quote: Character?
+        var escaped = false
+        while index < source.endIndex {
+            let start = index
+            let character = source[index]
+            source.formIndex(after: &index)
+            if escaped { escaped = false; continue }
+            if character == "\\" { escaped = true; continue }
+            if let active = quote {
+                if character == active { quote = nil }
+                continue
+            }
+            if character == "'" || character == "\"" { quote = character; continue }
+            guard character == "v" || character == "V" || character == "u" || character == "U",
+                  start == source.startIndex || !isIdentifierCharacter(source[source.index(before: start)]) else { continue }
+            let prefix = source[start...].prefix(4).lowercased()
+            guard prefix == "var(" || prefix == "url(",
+                  let body = source.index(start, offsetBy: 4, limitedBy: source.endIndex) else { continue }
+            guard let end = endOfFunction(source[body...]) else { return nil }
+            index = source.index(after: end)
+            if prefix == "url(" { continue }
+            let argument = source[body..<end]
+            let comma = boundaries(in: argument, for: [","]).first(where: { _ in true })
+            let name = argument[..<(comma ?? argument.endIndex)].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard isCustomProperty(name), result.count < 1024 else { return nil }
+            result.append(VariableCall(range: start..<index, name: name, fallback: comma.map { argument[argument.index(after: $0)...] }))
+        }
+        return result
+    }
+
+    private static func endOfFunction(_ source: Substring) -> String.Index? {
+        var depth = 1
+        var quote: Character?
+        var escaped = false
+        for index in source.indices {
+            let character = source[index]
+            if escaped { escaped = false; continue }
+            if character == "\\" { escaped = true; continue }
+            if let active = quote {
+                if character == active { quote = nil }
+            } else if character == "\"" || character == "'" {
+                quote = character
+            } else if character == "(" { depth += 1 }
+            else if character == ")" {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+        }
+        return nil
+    }
+
+    private static let variableLengthLimit = 64 * 1024
+    private static let variableDepthLimit = 64
+
+    private static func expandVariables(_ value: String, depth: Int = 0, lookup: (String) -> String?) -> String? {
+        guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
+              let calls = variableCalls(in: value[...]) else { return nil }
+        if calls.isEmpty { return value }
+        var output = ""
+        var length = 0
+        var cursor = value.startIndex
+        for call in calls {
+            let literal = value[cursor..<call.range.lowerBound]
+            guard let replacement = lookup(call.name) ?? call.fallback.flatMap({
+                expandVariables(String($0), depth: depth + 1, lookup: lookup)
+            }) else { return nil }
+            length += literal.utf8.count + replacement.utf8.count + 2
+            guard length <= variableLengthLimit else { return nil }
+            output += literal
+            // Substitution operates on tokens. Keep adjacent literals from becoming new dimensions or identifiers.
+            output += " " + replacement + " "
+            cursor = call.range.upperBound
+        }
+        let tail = value[cursor...]
+        guard length + tail.utf8.count <= variableLengthLimit else { return nil }
+        output += tail
+        return output.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private final class VariableResolver {
+        private let declarations: Variables
+        private let inherited: Variables
+        private var complete: Variables = [:]
+        private var invalid = Set<String>()
+
+        init(declarations: Variables, inherited: Variables) {
+            self.declarations = declarations
+            self.inherited = inherited
+        }
+
+        private func dependencies(_ value: Substring, depth: Int = 0) -> [String] {
+            guard depth < variableDepthLimit, value.utf8.count <= variableLengthLimit,
+                  let calls = variableCalls(in: value) else { return [] }
+            return calls.flatMap { call in [call.name] + (call.fallback.map { dependencies($0, depth: depth + 1) } ?? []) }
+        }
+
+        func values() -> Variables {
+            var stack: [String] = []
+            var positions: [String: Int] = [:]
+            var visited = Set<String>()
+            func detectCycles(_ name: String) {
+                if let position = positions[name] {
+                    invalid.formUnion(stack[position...])
+                    return
+                }
+                guard let value = declarations[name], visited.insert(name).inserted else { return }
+                guard stack.count < variableDepthLimit else { invalid.insert(name); return }
+                positions[name] = stack.count
+                stack.append(name)
+                for dependency in dependencies(value[...]) { detectCycles(dependency) }
+                stack.removeLast()
+                positions.removeValue(forKey: name)
+            }
+            let names = declarations.keys.sorted()
+            for name in names { detectCycles(name) }
+            var result = inherited
+            for name in names { result[name] = value(for: name, depth: 0) }
+            return result
+        }
+
+        private func value(for name: String, depth: Int) -> String? {
+            if let value = complete[name] { return value }
+            guard !invalid.contains(name), depth < variableDepthLimit else { return nil }
+            guard let raw = declarations[name] else { return inherited[name] }
+            let value: String?
+            switch raw.lowercased() {
+            case "initial": value = nil
+            case "inherit", "unset", "revert", "revert-layer": value = inherited[name]
+            default:
+                value = expandVariables(raw, depth: depth) { [self] in self.value(for: $0, depth: depth + 1) }
+            }
+            if let value { complete[name] = value }
+            else { invalid.insert(name) }
+            return value
+        }
+    }
+
+    private static func validPaintOrder(_ value: String) -> Bool {
+        ["inherit", "initial", "unset", "revert"].contains(value) || ReaderEPUBFixedPage.Vector.PaintOperation.order(value) != nil
+    }
+
+    private static func expandShorthand(_ property: String, value: String) -> [String: String] {
+        switch property {
+        case "mask":
+            return ReaderEPUBSVGMasks.shorthand(value)
+                ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add", "mask-position": "0% 0%",
+                    "mask-size": "auto", "mask-repeat": "repeat", "mask-origin": "border-box", "mask-clip": "border-box"]
+        case "marker":
+            return Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
+        default:
+            return [property: value]
+        }
+    }
+
     private static func parse(_ source: Substring, path: String, allowing properties: Set<String> = properties) -> [String: Declaration] {
         var result: [String: Declaration] = [:]
         for entry in components(source, separatedBy: ";") {
-            let pair = entry.split(separator: ":", maxSplits: 1)
+            let pair = entry.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
             guard pair.count == 2 else { continue }
-            let property = pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            guard properties.contains(property) else { continue }
+            let name = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
+            let custom = isCustomProperty(name)
+            let property = custom ? name : name.lowercased()
+            guard custom || properties.contains(property) else { continue }
             var value = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
             let important = value.lowercased().hasSuffix("!important")
             if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
-            guard !value.isEmpty else { continue }
-            if property == "paint-order", !["inherit", "initial", "unset", "revert"].contains(value),
-               ReaderEPUBFixedPage.Vector.PaintOperation.order(value) == nil { continue }
-            let values: [String: String]
-            if property == "mask" {
-                values = ReaderEPUBSVGMasks.shorthand(value)
-                    ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add", "mask-position": "0% 0%",
-                        "mask-size": "auto", "mask-repeat": "repeat", "mask-origin": "border-box", "mask-clip": "border-box"]
-            } else if property == "marker" {
-                values = Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
-            } else {
-                values = [property: value]
-            }
-            for (key, value) in values {
-                let declaration = Declaration(value: value, important: important, path: path)
+            guard custom || !value.isEmpty else { continue }
+            let usesVariables = mayUseVariables(value)
+            if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
+            let pending = usesVariables && (property == "mask" || property == "marker")
+            for (key, component) in expandShorthand(property, value: value) {
+                let declaration = Declaration(value: pending ? value : component, important: important, path: path,
+                                              shorthand: pending ? property : nil)
                 result[key] = result[key].map { preferred($0, declaration) } ?? declaration
             }
         }

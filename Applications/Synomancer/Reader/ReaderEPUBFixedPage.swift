@@ -694,7 +694,7 @@ struct ReaderEPUBFixedPage {
                     if target.element.name == "svg" || target.element.name == "symbol" {
                         let declarations = target.scope?.css ?? css
                         let own = svgProperties(target.element, css: declarations.svgDeclarations(for: target.element,
-                                                                                                    instanceRoot: target.element.path),
+                            instanceRoot: target.element.path, instanceVariables: css.computedVariables(for: element)),
                                                 inherited: [:])
                         guard useViewport(properties, for: own, in: viewport) != nil else { return false }
                     }
@@ -1287,6 +1287,7 @@ struct ReaderEPUBFixedPage {
             var frame: CGRect?
             var nonScalingStroke: Bool
             var paintScopes: [String: PaintScope]
+            let variables: ReaderEPUBCSS.Variables
         }
 
         private struct PaintScope {
@@ -1585,7 +1586,8 @@ struct ReaderEPUBFixedPage {
                              contextPaint: ContextPaint? = nil, instance: UseInstance? = nil) throws -> [Layer] {
             try Task.checkCancellation()
             if !resourceChain.isEmpty { try resources.consumeResourceNode() }
-            let declarations = css.svgDeclarations(for: element, instanceRoot: instance?.root)
+            let declarations = css.svgDeclarations(for: element, instanceRoot: instance?.root,
+                                                   instanceVariables: instance?.variables ?? [:])
             var style = svgProperties(element, css: declarations, inherited: inherited)
             let instanceRoot = instance?.root == element.path
             let isSymbol = element.name == "symbol"
@@ -1698,11 +1700,13 @@ struct ReaderEPUBFixedPage {
                 let position = CGAffineTransform(translationX: length(style["x"], relative: viewport.width) ?? 0,
                                                  y: length(style["y"], relative: viewport.height) ?? 0).concatenating(map)
                 let composer = if let scope = target.scope { try resources.resourceComposer(scope) } else { self }
+                let variables = css.computedVariables(for: element, instanceRoot: instance?.root,
+                                                      instanceVariables: instance?.variables ?? [:])
                 var inherited = style.filter { svgCarriedStyles.contains($0.key) }
                 let frame: CGRect?
                 if target.element.name == "svg" || target.element.name == "symbol" {
                     let own = svgProperties(target.element, css: composer.css.svgDeclarations(for: target.element,
-                                                                                               instanceRoot: target.element.path),
+                        instanceRoot: target.element.path, instanceVariables: variables),
                                             inherited: inherited)
                     guard let viewport = useViewport(style, for: own, in: viewport), !viewport.isEmpty else { return [] }
                     frame = viewport
@@ -1725,7 +1729,8 @@ struct ReaderEPUBFixedPage {
                     }
                 }
                 let clone = UseInstance(root: target.element.path, ancestors: ancestors + [(element, hostDeclarations)], frame: frame,
-                                        nonScalingStroke: style["vector-effect"] == "non-scaling-stroke", paintScopes: paintScopes)
+                                        nonScalingStroke: style["vector-effect"] == "non-scaling-stroke", paintScopes: paintScopes,
+                                        variables: variables)
                 let content = try composer.svgNode(target.element, transform: position, clip: clip, inherited: inherited, link: link,
                     viewport: viewport, resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
                     resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint, instance: clone)
@@ -1733,11 +1738,12 @@ struct ReaderEPUBFixedPage {
             }
             if element.name == "text" {
                 let typography = try instance.flatMap {
-                    try textLayout.svgTextInstance(.use(root: $0.root, ancestors: $0.ancestors), element)
+                    try textLayout.svgTextInstance(.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables), element)
                 }
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
                                                   viewport: viewport, opacity: opacity, instance: typography,
-                                                  instanceRoot: instance?.root) { value, color, bounds, ink, opacity in
+                                                  instanceRoot: instance?.root,
+                                                  instanceVariables: instance?.variables ?? [:]) { value, color, bounds, ink, opacity in
                     try resolveSVGPaint(value, color: color, bounds: bounds, ink: ink, opacity: opacity, viewport: viewBox,
                                         transform: map, resources: resources, chain: resourceChain, contextPaint: contextPaint,
                                         inheritedScope: instance?.paintScopes[value])
@@ -1789,7 +1795,7 @@ struct ReaderEPUBFixedPage {
                 markers.definition(for: style[key]).map { (key, $0) }
             }
             let markerPath = definitions.isEmpty ? nil : ReaderEPUBSVGMarkers.Path()
-            let vector = svgShape(element, viewport: viewport, markers: markerPath)
+            let vector = svgShape(element, viewport: viewport, attributes: style, markers: markerPath)
             var layers: [Layer] = []
             if let vector, !vector.isEmpty || markerPath != nil {
                 let bounds = vector.boundingBoxOfPath
@@ -2013,7 +2019,8 @@ struct ReaderEPUBFixedPage {
             if host != nil, instance == nil { return (outline, cells) }
             let layers = try self.layers(for: element, style: style, transform: .identity, clip: .infinite, link: nil,
                                          viewport: viewport, opacity: 1, asClip: true, instance: instance,
-                                         instanceRoot: host == nil ? nil : element.path)
+                                         instanceRoot: host == nil ? nil : element.path,
+                                         instanceVariables: host.map { css.computedVariables(for: $0) } ?? [:])
             for layer in layers {
                 guard case .positionedText(let text) = layer.content else { continue }
                 try text.appendOutline(to: outline)
@@ -2025,7 +2032,8 @@ struct ReaderEPUBFixedPage {
 
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
                     clip: CGRect, link: ReaderEPUBChapter.Link?, viewport: CGSize, opacity: CGFloat, asClip: Bool = false,
-                    instance: NSAttributedString? = nil, instanceRoot: [Int]? = nil, resolvePaint: PaintResolver? = nil) throws -> [Layer] {
+                    instance: NSAttributedString? = nil, instanceRoot: [Int]? = nil,
+                    instanceVariables: ReaderEPUBCSS.Variables = [:], resolvePaint: PaintResolver? = nil) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
             let inDefinition = element.svgDefinitionRange != nil
             let sourceRange = element.svgDefinitionRange ?? element.range
@@ -2051,7 +2059,7 @@ struct ReaderEPUBFixedPage {
                     let range = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
                     guard !range.isEmpty else { continue }
                     let inherited = style.filter { svgInheritedStyles.contains($0.key) }
-                    let declarations = css.svgDeclarations(for: child, instanceRoot: instanceRoot)
+                    let declarations = css.svgDeclarations(for: child, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
                     let values = svgProperties(child, css: declarations, inherited: inherited)
                     nodes.append((child, range, values))
                     let childOpacity = svgOpacity(values["opacity"], inheriting: opacity) ?? 1

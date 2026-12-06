@@ -175,7 +175,7 @@ struct ReaderEPUBTypography {
     typealias SVGAncestor = (element: ReaderEPUBChapter.Element, declarations: [String: String])
     enum SVGInstance {
         case clip(host: ReaderEPUBChapter.Element)
-        case use(root: [Int], ancestors: [SVGAncestor])
+        case use(root: [Int], ancestors: [SVGAncestor], variables: ReaderEPUBCSS.Variables)
     }
     typealias SVGTextInstance = (SVGInstance, ReaderEPUBChapter.Element) throws -> NSAttributedString?
     let svgTextInstance: SVGTextInstance
@@ -320,13 +320,16 @@ struct ReaderEPUBTypography {
                 instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
             }
             let instanceRoot: [Int]
+            let variables: ReaderEPUBCSS.Variables
             let hostStyle: Style
             switch instance {
             case .clip(let host):
                 instanceRoot = root.path
+                variables = stylesheet.computedVariables(for: host)
                 hostStyle = styles[host.path] ?? initialStyle
-            case let .use(path, ancestors):
+            case let .use(path, ancestors, inheritedVariables):
                 instanceRoot = path
+                variables = inheritedVariables
                 hostStyle = ancestors.reduce(initialStyle) { inherited, ancestor in
                     var style = resolve(ancestor.element, declarations: ancestor.declarations, inherited: inherited)
                     style.language = ancestor.element.language ?? inherited.language
@@ -337,7 +340,7 @@ struct ReaderEPUBTypography {
                 try Task.checkCancellation()
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
                 guard !span.isEmpty else { return }
-                let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot)
+                let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot, instanceVariables: variables)
                 var style = resolve(element, declarations: values, inherited: inherited)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
                 var attributes = Self.attributes(for: style, mode: .horizontal, appearance: appearance, fonts: &fontCache, embedded: &embedded)

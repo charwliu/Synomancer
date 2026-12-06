@@ -34,8 +34,9 @@ final class ReaderEPUBSVGResources {
         let css: ReaderEPUBCSS
         let children: [[Int]: [ReaderEPUBChapter.Element]]
 
-        func properties(of element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
-            let declarations = css.svgDeclarations(for: element, instanceRoot: instanceRoot)
+        func properties(of element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
+                        instanceVariables: ReaderEPUBCSS.Variables = [:]) -> [String: String] {
+            let declarations = css.svgDeclarations(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
             return ReaderEPUBSVGMarkers.presentationAttributes(element.attributes).merging(declarations) { _, value in value }
         }
     }

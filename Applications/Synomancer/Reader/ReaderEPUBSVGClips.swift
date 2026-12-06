@@ -51,9 +51,10 @@ final class ReaderEPUBSVGClips {
                 guard hasSupportedTransform(style), supports(style["clip-path"], in: scope, visited: next) else { return false }
                 if child.name == "use" {
                     guard let target = geometryReference(child, in: scope) else { return false }
-                    let targetStyle = scope.properties(of: target, instanceRoot: target.name == "text" ? target.path : nil)
+                    let variables = scope.css.computedVariables(for: child)
+                    let targetStyle = scope.properties(of: target, instanceRoot: target.path, instanceVariables: variables)
                     return hasSupportedTransform(targetStyle) && supports(targetStyle["clip-path"], in: scope, visited: next)
-                        && supportsGeometry(target, style: targetStyle, in: scope, instanceRoot: target.name == "text" ? target.path : nil)
+                        && supportsGeometry(target, style: targetStyle, in: scope, instanceRoot: target.path, instanceVariables: variables)
                 }
                 return supportsGeometry(child, style: style, in: scope)
             }
@@ -62,7 +63,7 @@ final class ReaderEPUBSVGClips {
     }
 
     private func supportsGeometry(_ element: Element, style: [String: String], in scope: Scope,
-                                  instanceRoot: [Int]? = nil) -> Bool {
+                                  instanceRoot: [Int]? = nil, instanceVariables: ReaderEPUBCSS.Variables = [:]) -> Bool {
         guard Self.isGeometry(element) else { return false }
         // The chapter preflight already checks elements from the reading document.
         if scope.chapter.reference.path == page.chapter.reference.path { return true }
@@ -78,7 +79,8 @@ final class ReaderEPUBSVGClips {
                       style[key].map { $0 == "horizontal-tb" || $0 == "lr-tb" } ?? true
                   }) else { return false }
             return scope.children[node.path, default: []].allSatisfy { child in
-                Self.descriptive(child) || supportsText(child, style: scope.properties(of: child, instanceRoot: instanceRoot))
+                Self.descriptive(child) || supportsText(child, style: scope.properties(of: child, instanceRoot: instanceRoot,
+                                                                                       instanceVariables: instanceVariables))
             }
         }
         return supportsText(element, style: style)
@@ -134,7 +136,9 @@ final class ReaderEPUBSVGClips {
         let style = scope.properties(of: element)
         let reference = element.name == "use" ? geometryReference(element, in: scope) : nil
         let geometry = reference ?? element
-        let shapeStyle = reference.map { scope.properties(of: $0, instanceRoot: $0.name == "text" ? $0.path : nil) } ?? style
+        let shapeStyle = reference.map {
+            scope.properties(of: $0, instanceRoot: $0.path, instanceVariables: scope.css.computedVariables(for: element))
+        } ?? style
         guard style["display"] != "none", shapeStyle["display"] != "none",
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "hidden",
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse" else { return nil }

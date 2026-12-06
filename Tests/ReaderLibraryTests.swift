@@ -6577,6 +6577,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextLength(in: root)
         try await checkNativeEPUBSVGUse(in: root)
         try await checkNativeEPUBSVGBaseline(in: root)
+        try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -11342,6 +11343,134 @@ struct ReaderLibraryTests {
                          "No clipping ink should appear below the raised glyph")
         }
         print("Native SVG baseline alignment preserved font metrics, nested shifts, path normals, clipping, links and CFI")
+    }
+
+    private static func checkNativeEPUBCSSVariables(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350">
+          <style>@import 'styles/layout.css';
+            :root {
+              --primary: #218354;
+              --Primary: #b02f63;
+              --frozen: var(--primary);
+              --cut: inset(0 calc(var(--gap) + 9px) 0 0);
+              --gap: 11px;
+              --art: url(../art/palette.svg#ink);
+              --alpha: linear-gradient(to bottom, #000 0 50%, transparent 50%) no-repeat;
+            }
+            .local { --primary: #1468b2; --n: 76px; }
+            .priority { --tone: #db8628 !important; --tone: red; fill: var(--tone); }
+            .pick { fill: var(--primary); }
+            .old { fill: var(--frozen); }
+            .reset { fill: var(--absent); }
+            .cycles { --a: var(--primary, var(--b)); --b: var(--a); --safe: var(--b, #7654b1); }
+            .limited { --v0: 70px; --v1: var(--v0) var(--v0); --v2: var(--v1) var(--v1);
+              --v3: var(--v2) var(--v2); --v4: var(--v3) var(--v3); --v5: var(--v4) var(--v4);
+              --v6: var(--v5) var(--v5); --v7: var(--v6) var(--v6); --v8: var(--v7) var(--v7);
+              --v9: var(--v8) var(--v8); --v10: var(--v9) var(--v9); --v11: var(--v10) var(--v10);
+              --v12: var(--v11) var(--v11); --v13: var(--v12) var(--v12); --v14: var(--v13) var(--v13);
+              --v15: var(--v14) var(--v14); --v16: var(--v15) var(--v15);
+              fill: var(--v16, #bf5d1b);
+            }
+          </style>
+          <defs>
+            <symbol id="panel" width="74" height="46" viewBox="0 0 74 46">
+              <rect width="74" height="46" fill="var(--panel, #3f3c47)"/>
+              <text x="8" y="31" font-family="Menlo" font-size="var(--label-size, 18px)" fill="white">AB</text>
+            </symbol>
+          </defs>
+          <g class="local">
+            <a href="chapter-2.xhtml#destination"><rect class="pick" id="clipped" x="22" y="23" width="var(--n)" height="47"
+                   clip-path="var(--cut)"/></a>
+            <rect class="old" x="109" y="23" width="52" height="47"/>
+            <rect x="172" y="23" width="52" height="47" fill="var(--Primary)"/>
+          </g>
+          <rect class="priority" x="235" y="23" width="52" height="47" style="--tone: blue"/>
+          <g fill="#2486a3">
+            <rect class="reset" x="298" y="23" width="52" height="47" fill="red"/>
+            <rect x="361" y="23" width="52" height="47" fill="var(--empty, red)" style="--empty: ;"/>
+          </g>
+          <rect class="cycles" x="426" y="23" width="52" height="47" fill="var(--safe)"/>
+          <rect class="limited" x="489" y="23" width="52" height="47"/>
+          <rect class="imported" x="22" y="99" width="92" height="58"/>
+          <rect class="translucent" x="140" y="99" width="92" height="64" fill="#ac376f"/>
+          <use href="#panel" x="251" y="102" style="--panel: #965128; --label-size: 14px"/>
+          <use href="#panel" x="349" y="102" style="--panel: #215181; --label-size: 24px"/>
+          <use href="art/palette.svg#tile" id="external" x="448" y="102" style="--outer: #26734f"/>
+          <text id="literal" x="24" y="219" style="font-family: 'var(--preserve)', Menlo; font-size: var(--label-size, 22px)">Variable text</text>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let art = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="90" height="62">
+          <defs>
+            <linearGradient id="ink"><stop offset="0" stop-color="#be6832"/><stop offset="1" stop-color="#be6832"/></linearGradient>
+            <symbol id="tile" width="90" height="45" viewBox="0 0 90 45">
+              <rect width="90" height="45" fill="var(--outer, black)"/>
+            </symbol>
+          </defs>
+        </svg>
+        """
+        let stylesheet = """
+        .imported { fill: var(--art); }
+        .translucent { mask: var(--alpha) !important; mask-image: none; }
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body><p id="destination">CSS variable destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native EPUB CSS variables", chapterMarkup: svg,
+                                additionalChapters: [destination], stylesheet: stylesheet,
+                                stylesheetPath: "styles/layout.css", fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/palette.svg": art])
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported, "Variable-valued graphics must pass native preflight")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: publication)
+        let literal = chapter.element(withFragment: "literal")!
+        precondition(css.declarations(for: literal)["font-family"] == "'var(--preserve)', Menlo")
+        precondition(css.declarations(for: literal)["font-size"] == "22px")
+        precondition(!chapter.text.string.contains("AB"), "Variable-styled symbols are artwork")
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 510, height: 362), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let location = point(x, y)
+                let offset = Int(location.y) * bitmap.bytesPerRow + Int(location.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) < 11 },
+                             "CSS variable at \(x), \(y): \(actual), expected \(expected)")
+            }
+            check(44, 45, [20, 104, 178])
+            check(87, 45, [255, 255, 255])
+            check(126, 45, [33, 131, 84])
+            check(196, 45, [176, 47, 99])
+            check(254, 45, [219, 134, 40])
+            check(321, 45, [36, 134, 163])
+            check(385, 45, [36, 134, 163])
+            check(448, 45, [118, 84, 177])
+            check(512, 45, [191, 93, 27])
+            check(51, 123, [190, 104, 50])
+            check(160, 112, [172, 55, 111])
+            check(160, 150, [255, 255, 255])
+            check(315, 132, [150, 81, 40])
+            check(415, 132, [33, 81, 129])
+            check(500, 127, [38, 115, 79])
+            precondition(layout.graphicalLink(at: point(44, 45), onPage: 0)
+                         == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+            precondition(layout.graphicalLink(at: point(87, 45), onPage: 0) == nil)
+            precondition(!layout.selectionRects(for: literal.range, onPage: 0).isEmpty)
+        }
+        print("Native CSS variables preserved inheritance, cycles, shorthands, resource bases, SVG instance styles and hit geometry")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {
