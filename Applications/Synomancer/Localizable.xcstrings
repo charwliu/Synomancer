@@ -4294,6 +4294,22 @@
         }
       }
     },
+    "Opened near the saved reading position. Its original anchor was kept." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已打开上次阅读位置附近的内容，原锚点已保留。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已開啟上次閱讀位置附近的內容，原錨點已保留。"
+          }
+        }
+      }
+    },
     "OpenAI" : {
 
     },

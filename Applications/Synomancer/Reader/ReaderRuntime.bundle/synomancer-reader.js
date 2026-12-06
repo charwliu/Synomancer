@@ -459,6 +459,15 @@ function anchorSection(position) {
     return { index, structural: structural?.index === index ? structural : null }
 }
 
+function* approximateReadingTargets(position) {
+    const valid = fraction => Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
+    if (!reader.isFixedLayout && valid(position?.sectionProgression)) {
+        const section = anchorSection(position)
+        if (section) yield { index: section.index, sectionProgression: position.sectionProgression }
+    }
+    if (valid(position?.progression)) yield { fraction: position.progression }
+}
+
 function verifiedRange(doc, structural, position) {
     if (!structural?.anchor || !isSamePublication(position)) return null
     try {
@@ -1011,11 +1020,11 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
             restored = destination != null && lastLocation?.resource === String(book.sections[anchor.index].id)
         }
         if (!restored) {
-            const section = Number.isFinite(position?.sectionProgression) && !reader.isFixedLayout
-                ? anchorSection(position) : null
-            let approximate = section && await reader.goTo({ index: section.index, sectionProgression: position.sectionProgression })
-            if (!approximate && Number.isFinite(position?.progression))
-                approximate = await reader.goTo({ fraction: Math.max(0, Math.min(1, position.progression)) })
+            let approximate
+            for (const target of approximateReadingTargets(position)) {
+                approximate = await reader.goTo(target)
+                if (approximate) break
+            }
             if (!approximate) await reader.init({ showTextStart: true })
         }
         ready = true
@@ -1167,24 +1176,30 @@ window.reader = {
         textMarks = values.filter(item => item.location && Object.hasOwn(markColors, item.color))
         redrawMarks()
     },
-    async goToAnchor(position, reading) {
+    async goToAnchor(position, reading, allowsApproximation = false) {
         if (!ready) return null
         const ticket = ++anchorTicket
         const before = navigationVersion
         await appearanceQueue.catch(() => {})
-        const target = await resolveAnchor(position).catch(() => null)
+        const anchor = await resolveAnchor(position).catch(() => undefined)
         if (ticket !== anchorTicket || before !== navigationVersion) return false
-        if (!target) return null
+        if (anchor === undefined) return null
+        const targets = anchor ? [navigationTarget(anchor)]
+            : allowsApproximation && !position?.epubRangeEnd ? [...approximateReadingTargets(position)] : []
+        if (!targets.length) return null
         return queueNavigation(async () => {
             if (ticket !== anchorTicket || before !== navigationVersion) return false
             prepareJump()
             const navigating = navigationVersion
-            if (!reading) silentJumps.add(navigating)
+            if (!reading || !anchor) silentJumps.add(navigating)
             try {
-                const result = await reader.goTo(navigationTarget(target))
-                if (ticket !== anchorTicket || navigating !== navigationVersion) return false
-                if (!result || lastLocation?.resource !== String(book.sections[target.index].id)) return null
-                return lastLocation
+                for (const target of targets) {
+                    const result = await reader.goTo(target)
+                    if (ticket !== anchorTicket || navigating !== navigationVersion) return false
+                    if (result && lastLocation?.resource === String(book.sections[result.index].id))
+                        return anchor ? lastLocation : { approximate: true }
+                }
+                return null
             } finally {
                 silentJumps.delete(navigating)
             }

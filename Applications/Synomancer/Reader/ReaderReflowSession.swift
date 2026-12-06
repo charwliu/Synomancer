@@ -69,6 +69,8 @@ protocol ReaderReflowSession: AnyObject {
     func prepareEbookPreview(_ fraction: Double?)
     func navigate(_ direction: String, _ value: String)
     @discardableResult func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation?
+    // Return a location only after an exact restoration, so approximate display never adopts the saved branch.
+    func resumeReading(at location: ReaderLocation) async -> ReaderLocation?
     func applyAppearance(_ settings: ReaderWebAppearance)
     func resetMagnification()
     func readAloud(selection: String?)

@@ -363,7 +363,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         }
         .task(id: session.ready ? resumeRequest?.id : nil) {
             guard session.ready, let resumeRequest else { return }
-            let location = await session.goToAnchor(resumeRequest.location, recordsReading: false)
+            let location = await session.resumeReading(at: resumeRequest.location)
             guard !Task.isCancelled else { return }
             onResume?(resumeRequest.id, location, location?.reachedPublicationEnd == true)
         }
@@ -1017,16 +1017,31 @@ final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegat
 
     @discardableResult
     func goToAnchor(_ location: ReaderLocation, recordsReading: Bool = true) async -> ReaderLocation? {
+        await openSavedLocation(location, recordsReading: recordsReading, allowsApproximation: false)
+    }
+
+    func resumeReading(at location: ReaderLocation) async -> ReaderLocation? {
+        await openSavedLocation(location, recordsReading: false, allowsApproximation: true)
+    }
+
+    private func openSavedLocation(_ location: ReaderLocation, recordsReading: Bool,
+                                   allowsApproximation: Bool) async -> ReaderLocation? {
         guard ready, let browser else { return nil }
         #if os(iOS)
         cancelPageTurn()
         #endif
         do {
             let anchor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
-            let result = try await browser.callAsyncJavaScript("return await window.reader.goToAnchor(anchor, reading)",
-                arguments: ["anchor": anchor, "reading": recordsReading], in: nil, contentWorld: .page)
+            let result = try await browser.callAsyncJavaScript(
+                "return await window.reader.goToAnchor(anchor, reading, allowsApproximation)",
+                arguments: ["anchor": anchor, "reading": recordsReading, "allowsApproximation": allowsApproximation],
+                in: nil, contentWorld: .page)
             guard !Task.isCancelled, self.browser === browser else { return nil }
             if result is Bool { return nil }
+            if let response = result as? [String: Any], response["approximate"] as? Bool == true {
+                positionError = String(localized: "Opened near the saved reading position. Its original anchor was kept.")
+                return nil
+            }
             if let result, JSONSerialization.isValidJSONObject(result) {
                 let data = try JSONSerialization.data(withJSONObject: result)
                 return try JSONDecoder().decode(ReaderLocation.self, from: data)

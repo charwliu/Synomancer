@@ -314,7 +314,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 chapter = mappedChapter
                 opening = exact
             } else {
-                let source = approximateOpeningSource(position, in: mappedChapter, sectionCount: package.spine.count)
+                let source = approximateReadingSource(position, in: mappedChapter, sectionCount: package.spine.count)
+                    ?? .init(section: mappedChapter?.spineIndex ?? continuousSpine?.linear.first ?? 0, fractionInSection: 0)
                 if let mappedChapter, source.section == mappedChapter.spineIndex { chapter = mappedChapter }
                 else { chapter = try await loader.chapter(at: source.section) }
                 let offset = chapter.isFixedPage ? 0 : source.textOffset(in: chapter.text.string)
@@ -1145,7 +1146,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @discardableResult
     func goToAnchor(_ location: ReaderLocation, recordsReading: Bool) async -> ReaderLocation? {
-        guard ready, let index = section(for: location) else { showMissingPosition(); return nil }
+        await openSavedLocation(location, recordsReading: recordsReading, allowsApproximation: false)
+    }
+
+    func resumeReading(at location: ReaderLocation) async -> ReaderLocation? {
+        await openSavedLocation(location, recordsReading: false, allowsApproximation: true)
+    }
+
+    private func openSavedLocation(_ location: ReaderLocation, recordsReading: Bool,
+                                   allowsApproximation: Bool) async -> ReaderLocation? {
+        guard ready, let package else { showMissingPosition(); return nil }
+        let index = section(for: location)
+        guard index != nil || (allowsApproximation && location.epubRangeEnd == nil) else {
+            showMissingPosition()
+            return nil
+        }
         if selectionTurning { cancelSpineSelection() }
         cancelNavigation()
         let token = navigationID
@@ -1157,27 +1172,48 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let anchor: Address
             let selectedRange: Range<Int>?
             let loaded: ReaderEPUBChapter?
+            let approximate: Bool
             if location.epubRangeEnd != nil {
-                guard let span = try await resolveSpineSelection(location), token == navigationID else {
-                    if token == navigationID { showMissingPosition() }
-                    return nil
-                }
+                let span = try await resolveSpineSelection(location)
+                try Task.checkCancellation()
+                guard token == navigationID, restoreID == restorationID else { return nil }
+                guard let span else { showMissingPosition(); return nil }
                 anchor = Address(section: span.start.section, offset: span.start.offset)
                 selectedRange = nil
                 loaded = nil
+                approximate = false
             } else {
-                let chapter = try await chapter(for: index)
+                let mapped: ReaderEPUBChapter? = if let index { try await chapter(for: index) } else { nil }
                 try Task.checkCancellation()
-                guard token == navigationID else { return nil }
-                guard let resolved = resolved(location, in: chapter) else { showMissingPosition(); return nil }
-                anchor = resolved
-                selectedRange = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision)
-                loaded = chapter
+                guard token == navigationID, restoreID == restorationID else { return nil }
+                if let mapped, let resolved = resolved(location, in: mapped) {
+                    anchor = resolved
+                    selectedRange = ReaderEPUBAnchor.resolve(location, in: mapped, revision: revision)
+                    loaded = mapped
+                    approximate = false
+                } else if allowsApproximation,
+                          let source = approximateReadingSource(location, in: mapped, sectionCount: package.spine.count) {
+                    let chapter = if let mapped, mapped.spineIndex == source.section { mapped }
+                        else { try await chapter(for: source.section) }
+                    let offset = chapter.isFixedPage ? 0 : source.textOffset(in: chapter.text.string)
+                    anchor = Address(section: source.section, offset: offset)
+                    selectedRange = nil
+                    loaded = chapter
+                    approximate = true
+                } else {
+                    showMissingPosition()
+                    return nil
+                }
             }
             guard let confirmed = try await moveAndConfirm(to: anchor, chapter: loaded, token: token,
                                                            restoration: restoreID) else { return nil }
             if let selectedRange, !selectedRange.isEmpty { selection = selectedRange }
             recordJump(confirmed)
+            if approximate {
+                publish(reading: false)
+                positionError = String(localized: "Opened near the saved reading position. Its original anchor was kept.")
+                return nil
+            }
             return publish(reading: recordsReading, notifyingLocation: recordsReading)
         } catch is CancellationError { return nil }
         catch {
@@ -1262,14 +1298,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func approximateOpeningSource(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter?, sectionCount: Int)
-        -> ReaderEbookPosition.SourcePosition {
+    private func approximateReadingSource(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter?, sectionCount: Int)
+        -> ReaderEbookPosition.SourcePosition? {
         if let chapter, !chapter.isFixedPage, let fraction = position?.sectionProgression, (0...1).contains(fraction) {
             return .init(section: chapter.spineIndex, fractionInSection: fraction)
         }
-        if let fraction = position?.progression, (0...1).contains(fraction),
-           let source = progressSource(at: fraction, count: sectionCount) { return source }
-        return .init(section: chapter?.spineIndex ?? continuousSpine?.linear.first ?? 0, fractionInSection: 0)
+        guard let fraction = position?.progression, (0...1).contains(fraction) else { return nil }
+        return progressSource(at: fraction, count: sectionCount)
     }
 
     private func showMissingPosition() {

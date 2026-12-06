@@ -7927,9 +7927,62 @@ struct ReaderLibraryTests {
             session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
             precondition(confirmed == scenario.exact && readingWrites == 0, scenario.name)
         }
+        let beginning = ReaderEPUBAnchor.location(in: first, range: 0..<0, revision: imported.id,
+                                                  spineID: publication.spine[0].resource.id, sectionCount: 4)!
+        for scenario in scenarios {
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            var locations: [(position: ReaderLocation, writing: Bool)] = []
+            session.setViewport(.init(width: 520, height: 475))
+            await session.open(file: file, book: book, edition: nil, initialPosition: scenario.exact ? beginning : exact,
+                               appearance: .init(), location: { locations.append(($0, $2)) },
+                               restored: nil, external: { _ in })
+            let target = scenario.position ?? missing
+            let origin = session.presentation
+            if !scenario.exact {
+                let bookmark = await session.goToAnchor(target, recordsReading: true)
+                precondition(bookmark == nil && session.presentation == origin && !session.canGoBack)
+                session.clearPositionError()
+            }
+            if target == onlyOldChapterFraction {
+                let unavailable = await session.resumeReading(at: target)
+                precondition(unavailable == nil && session.presentation == origin && session.positionError != nil)
+                continue
+            }
+            locations.removeAll()
+            let resume = Task { await session.resumeReading(at: target) }
+            for _ in 0..<200 where session.presentation == origin { try await Task.sleep(for: .milliseconds(10)) }
+            guard let layout = session.layout, layout.chapter.spineIndex == scenario.section,
+                  session.readingOffset == scenario.offset, session.presentation != origin else {
+                resume.cancel()
+                throw ReaderFailure.storage("Incorrect active EPUB resume for \(scenario.name).")
+            }
+            precondition(locations.isEmpty && !session.canGoBack, scenario.name)
+            let visible = CGRect(origin: .zero, size: layout.pages[session.pageIndex].size)
+            session.showReadingViewport(visible, for: origin)
+            await Task.yield()
+            precondition(locations.isEmpty && !session.canGoBack, scenario.name)
+            session.showReadingViewport(visible, for: session.presentation)
+            let restored = await resume.value
+            precondition((restored != nil) == scenario.exact && session.canGoBack, scenario.name)
+            precondition((session.positionError == nil) == scenario.exact, scenario.name)
+            precondition(locations.count == (scenario.exact ? 0 : 1) && locations.allSatisfy { !$0.writing }, scenario.name)
+            if !scenario.exact {
+                precondition(locations.first?.position.resource == layout.chapter.reference.path, scenario.name)
+            }
+
+            let current = session.presentation
+            let section = layout.chapter.spineIndex
+            let canceled = Task { await session.resumeReading(at: scenario.exact ? missing : exact) }
+            for _ in 0..<200 where session.presentation == current { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.presentation != current)
+            canceled.cancel()
+            let unconfirmed = await canceled.value
+            precondition(unconfirmed == nil && session.layout?.chapter.spineIndex == section)
+        }
         let after = try await library.readingState(for: book.id)
         precondition(after?.book.primaryPosition == saved)
-        print("Native approximate EPUB resume separated chapter and publication fractions and preserved the stored candidate")
+        print("Native approximate EPUB opening and active resume shared progress recovery, preserved the candidate and canceled stale layouts")
     }
 
     @MainActor
@@ -11121,7 +11174,18 @@ struct ReaderLibraryTests {
             }
             let result = try await browser.callAsyncJavaScript("""
                 const view = document.querySelector('foliate-view');
-                if (await window.reader.goToAnchor(stale, false) != null) return 'unresolved bookmark accepted';
+                await view.goTo(1);
+                if (await window.reader.goToAnchor(stale, false) != null || view.lastLocation.section.current !== 1)
+                    return 'unresolved bookmark accepted';
+                if (!(await window.reader.goToAnchor(stale, false, true))?.approximate || view.lastLocation.section.current !== 0
+                    || Math.abs(view.lastLocation.sectionProgression - stale.sectionProgression) >= 0.05)
+                    return 'active chapter-relative resume failed';
+                const unknown = { ...stale, resource: 'missing.xhtml' };
+                if (!(await window.reader.goToAnchor(unknown, false, true))?.approximate || view.lastLocation.section.current !== 1)
+                    return 'active whole-book resume failed';
+                const unavailable = { ...unknown, progression: 2 };
+                if (await window.reader.goToAnchor(unavailable, false, true) != null || view.lastLocation.section.current !== 1)
+                    return 'invalid progress moved the viewport';
                 await view.goTo({index: 0, sectionProgression: 1});
                 if (view.lastLocation.reachedPublicationEnd || view.lastLocation.sectionProgression < .999)
                     return 'incorrect first chapter end';
