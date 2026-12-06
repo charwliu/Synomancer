@@ -1485,16 +1485,20 @@ struct ReaderEPUBFixedPage {
                 switch entry.plan {
                 case .svg(let definition):
                     plan = definition
-                case .image(let reference, let mode, let placement):
-                    let content = resources.imageSize(reference).flatMap {
-                        placement.tiles(natural: $0, geometry: geometry, transform: transform, visible: clip, em: em)
+                case .image(let reference, let mode, let placement, let svgIntrinsic):
+                    let intrinsic = svgIntrinsic ?? resources.imageSize(reference).flatMap { size in
+                        guard size.width > 0, size.height > 0 else { return nil }
+                        return ReaderEPUBImageIntrinsicSize(width: size.width, height: size.height, ratio: size.width / size.height)
+                    }
+                    let content = intrinsic.flatMap {
+                        placement.tiles(intrinsic: $0, geometry: geometry, transform: transform, visible: clip, em: em)
                     }.map { tiles in
                         ReaderEPUBSVGMask.Content(region: tiles.region, mode: mode, linearLuminance: false,
                                                   artwork: .image(tiles, reference))
                     }
                     return .init(content: content, composite: entry.composite)
                 case .gradient(let gradient, let mode, let placement, let color):
-                    let content = placement.tiles(natural: nil, geometry: geometry, transform: transform, visible: clip, em: em)
+                    let content = placement.tiles(intrinsic: nil, geometry: geometry, transform: transform, visible: clip, em: em)
                         .map { tiles in
                             ReaderEPUBSVGMask.Content(region: tiles.region, mode: mode, linearLuminance: false,
                                                       artwork: .gradient(tiles, gradient, color, em: em))

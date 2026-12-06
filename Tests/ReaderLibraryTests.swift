@@ -6584,6 +6584,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
+        try await checkNativeEPUBCSSSVGImageMasks(in: root)
         try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
@@ -11984,6 +11985,135 @@ struct ReaderLibraryTests {
             }
         }
         print("Fixed CSS gradient masks preserved premultiplied stops, hints, repetition, color spaces, clipping and SVG layers")
+    }
+
+    private static func checkNativeEPUBCSSSVGImageMasks(in root: URL) async throws {
+        let stamp = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="40" viewBox="0 0 80 40">
+          <style>.light { fill:white; }</style>
+          <defs><linearGradient id="soft"><stop stop-color="white" stop-opacity=".5"/>
+                <stop offset="1" stop-color="white" stop-opacity=".5"/></linearGradient></defs>
+          <rect class="light" width="40" height="20"/><rect x="40" width="40" height="20"/>
+          <rect y="20" width="40" height="20" fill="url(#soft)"/>
+          <text x="2" y="120" font-size="10">Isolated asset label</text>
+        </svg>
+        """
+        let ratio = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><rect width="20" height="10" fill="white"/></svg>
+        """
+        let partial = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10" width="20">
+          <style>svg { width:60px; }</style><rect width="20" height="10" fill="white"/>
+        </svg>
+        """
+        let responsive = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
+          <rect width="100%" height="100%" fill="white"/>
+        </svg>
+        """
+        let isolated = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 80">
+          <script>document.documentElement.setAttribute('style','display:none')</script>
+          <style>.exposed { fill:white; } @import 'outside.css';</style>
+          <rect class="exposed" width="50" height="80"/>
+          <image href="responsive.svg" x="50" width="50" height="80"/>
+        </svg>
+        """
+        let stylesheet = """
+        .match { mask: url('../../art/Stamps,%20Gray.vector') center no-repeat; }
+        .luma { mask-mode: luminance; }
+        .ratio { mask: url('../../art/ratio.svg#') center no-repeat; }
+        .partial { mask: url('../../art/partial.svg') center no-repeat; }
+        .responsive { mask: url('../../art/responsive.svg') no-repeat; }
+        .repeat { mask: url('../../art/Stamps,%20Gray.vector') 0 0 / 40px 20px repeat-x luminance; }
+        .cover { mask: url('../../art/ratio.svg') center/cover no-repeat; }
+        .explicit { mask: url('../../art/ratio.svg') center/100% 100% no-repeat; }
+        .mixed { mask: linear-gradient(to right, transparent, white) intersect,
+                   url('../../art/Stamps,%20Gray.vector') center/100% 100% no-repeat add, url(#right); }
+        .isolated { mask: url('../../art/isolated.svg') center/100% 100% no-repeat; }
+        .box { mask: url('../../art/ratio.svg') center no-repeat content-box; }
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="650" height="310">
+          <style>@import 'styles/deep/masks.css'; .light, .exposed { fill:black; }</style>
+          <defs><mask id="right" maskContentUnits="objectBoundingBox"><rect x=".75" width=".25" height="1" fill="white" opacity=".5"/></mask></defs>
+          <a href="#target"><rect class="match" x="20" y="20" width="100" height="90" fill="red"/></a>
+          <rect class="match luma" x="145" y="20" width="100" height="90" fill="red"/>
+          <rect class="ratio" x="270" y="20" width="100" height="90" fill="red"/>
+          <rect class="partial" x="395" y="20" width="100" height="90" fill="red"/>
+          <rect class="responsive" x="520" y="20" width="100" height="90" fill="red"/>
+          <rect class="repeat" x="20" y="140" width="100" height="90" fill="red"/>
+          <rect class="cover" x="145" y="140" width="100" height="90" fill="red"/>
+          <rect class="explicit" x="270" y="140" width="100" height="90" fill="red"/>
+          <rect class="mixed" x="395" y="140" width="100" height="90" fill="red"/>
+          <rect class="isolated" x="520" y="140" width="100" height="90" fill="red"/>
+          <rect x="145" y="247" width="100" height="55" fill="red" style="mask:url(art/missing.svg)"/>
+          <rect x="270" y="247" width="100" height="55" fill="red" style="mask:url(https://example.invalid/stamp.svg)"/>
+          <rect id="target" x="20" y="260" width="20" height="20" fill="blue"/>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>SVG image mask on XHTML</title>
+          <meta name="viewport" content="width=650,height=310"/><link rel="stylesheet" href="styles/deep/masks.css"/>
+        </head><body style="margin:0">
+          <div class="box" style="position:absolute;left:100px;top:100px;width:200px;height:100px;padding:10px;
+               box-sizing:border-box;background-color:red"/>
+        </body></html>
+        """
+        let assets = ["art/Stamps, Gray.vector": stamp, "art/ratio.svg": ratio, "art/partial.svg": partial,
+                      "art/responsive.svg": responsive, "art/isolated.svg": isolated]
+        typealias Sample = (x: Int, y: Int, green: Int)
+        let svgSamples: [Sample] = [(50, 53, 0), (91, 53, 0), (50, 77, 128), (91, 77, 255), (50, 35, 255),
+                                    (172, 53, 0), (215, 53, 255), (172, 77, 128),
+                                    (280, 45, 0), (355, 36, 255), (355, 87, 0),
+                                    (410, 65, 255), (420, 65, 0), (466, 65, 0), (466, 82, 255),
+                                    (609, 101, 0),
+                                    (26, 144, 0), (48, 144, 255), (66, 144, 0), (66, 155, 128), (66, 167, 255),
+                                    (161, 146, 0), (237, 219, 0),
+                                    (280, 145, 255), (280, 166, 0), (280, 215, 255),
+                                    (420, 175, 191), (420, 219, 255), (481, 219, 145),
+                                    (543, 176, 0), (591, 176, 255), (173, 269, 255), (290, 269, 255)]
+        let htmlSamples: [Sample] = [(115, 130, 255), (131, 130, 0), (276, 130, 0), (286, 130, 255), (150, 104, 255)]
+        for (markup, isSVG, samples) in [(svg, true, svgSamples), (html, false, htmlSamples)] {
+            let file = try makeEPUB(in: root, name: "Packaged SVG mask image \(isSVG)", chapterMarkup: markup,
+                                    stylesheet: stylesheet, stylesheetPath: "styles/deep/masks.css",
+                                    fixedLayout: true, svgChapter: isSVG, svgImages: assets)
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+            precondition(native, "Packaged SVG mask images should use the native engine")
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            precondition(!chapter.text.string.contains("Isolated asset label"))
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 500, height: 255), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 650
+                func point(_ x: Int, _ y: Int) -> CGPoint {
+                    CGPoint(x: page.minX + (CGFloat(x) + 0.5) * scale, y: page.minY + (CGFloat(y) + 0.5) * scale)
+                }
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                for sample in samples {
+                    let location = point(sample.x, sample.y)
+                    let offset = Int(location.y) * bitmap.bytesPerRow + Int(location.x) * 4
+                    let rgb = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(rgb, [255, sample.green, sample.green]).allSatisfy { abs($0 - $1) <= 9 },
+                                 "SVG mask image (\(sample.x), \(sample.y)) SVG \(isSVG) \(zoom): \(rgb), expected green \(sample.green)")
+                }
+                if isSVG {
+                    precondition(layout.graphicalLink(at: point(91, 77), onPage: 0)
+                                 == .book(.init(path: chapter.reference.path, fragment: "target")))
+                }
+            }
+        }
+        let unsupported = try makeEPUB(in: root, name: "Unsupported SVG mask image",
+            chapterMarkup: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"80\" height=\"80\" style=\"mask:url(asset.svg)\"/></svg>",
+            fixedLayout: true, svgChapter: true,
+            svgImages: ["asset.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"80\"><rect width=\"80\" height=\"80\" filter=\"url(#effect)\"/></svg>"])
+        let acceptsUnsupported = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
+        precondition(!acceptsUnsupported, "Mask images honor the SVG renderer's static capability check")
+        print("CSS SVG mask images preserved intrinsic dimensions, viewport scaling, layer composition, isolation and link geometry")
     }
 
     private static func checkNativeEPUBSVGExternalMasks(in root: URL) async throws {

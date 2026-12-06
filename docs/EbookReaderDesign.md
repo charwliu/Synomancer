@@ -276,9 +276,11 @@ Mac 阅读窗口与 iPad 模拟器从书库打开文字裁剪样书，核对了�
 
 CSS 可通过 `mask` 或 `mask-image` 为固定页图形或独立排版的 XHTML 元素指定多个书内蒙版，SVG `mask` 引用和位图可在同一个列表里使用。各层先按 `mask-mode` 转成覆盖率，再从最底层向上合成，支持 `add`、`subtract`、`intersect` 和 `exclude`。整组覆盖率一次性用于正文。列表中的 `none` 和失效引用视为透明层，单独的 `none` 关闭蒙版。逐层解析 CSS 相对地址，并限制引用展开量、离屏分辨率和像素处理量。 [CSS 蒙版图层合成规则](https://www.w3.org/TR/css-masking-1/#the-mask-composite)
 
-CSS 位图和渐变图像默认用透明度作为覆盖率，可指定亮度模式。两者支持 `mask-position`、`mask-size`、`mask-repeat`、`mask-origin` 和 `mask-clip`。SVG 的定位和裁切以填充、描边边界或 SVG 视口为基准，再随图形一起变换。固定 XHTML 使用实际排出的盒子和内边距。铺排支持单轴及双轴重复、等距间隔和整张平铺缩放。 [CSS 蒙版图像及定位规则](https://www.w3.org/TR/css-masking-1/#positioned-masks)
+CSS 位图、渐变图像和独立 SVG 图片默认用透明度作为覆盖率，可指定亮度模式。三者支持 `mask-position`、`mask-size`、`mask-repeat`、`mask-origin` 和 `mask-clip`。SVG 元素上的定位和裁切以填充、描边边界或 SVG 视口为基准，再随图形一起变换。固定 XHTML 使用实际排出的盒子和内边距。铺排支持单轴及双轴重复、等距间隔和整张平铺缩放。 [CSS 蒙版图像及定位规则](https://www.w3.org/TR/css-masking-1/#positioned-masks)
 
-CSS 渐变蒙版支持线性、径向、锥形及其重复形式，可与位图和 SVG `mask` 叠加。渐变使用实际蒙版图块的尺寸，支持隐式色标位置、同色双位置、过渡提示，以及预乘透明度的 sRGB 与线性 sRGB 插值。线性与径向通过 Core Graphics 着色，锥形在受蒙版像素预算约束的缓冲区内按角度采样。默认使用 sRGB。其他 CSS 插值空间及直接把独立 SVG 图片用作 CSS 蒙版仍待覆盖。 [CSS 渐变规则](https://www.w3.org/TR/css-images-3/#gradients) · [锥形渐变](https://www.w3.org/TR/css-images-4/#conic-gradients)
+引用整个 SVG 文件作蒙版时，阅读器在独立视口内按文件自身的样式和 `preserveAspectRatio` 绘制。尺寸使用固有宽高及比例，缺少固有宽高时由 `viewBox` 比例和定位框决定。读取沿用书包内的静态 SVG 图片规则，图片中的文字、链接和脚本留在资源内部，外部图像和样式表引用不会加载。指向 `mask` 元素的片段地址沿用 SVG 蒙版规则。 [SVG 固有尺寸](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing) · [SVG 静态资源模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes)
+
+CSS 渐变蒙版支持线性、径向、锥形及其重复形式，可与位图、独立 SVG 图片和 SVG `mask` 叠加。渐变使用实际蒙版图块的尺寸，支持隐式色标位置、同色双位置、过渡提示，以及预乘透明度的 sRGB 与线性 sRGB 插值。线性与径向通过 Core Graphics 着色，锥形在受蒙版像素预算约束的缓冲区内按角度采样。默认使用 sRGB。其他 CSS 插值空间仍待覆盖。 [CSS 渐变规则](https://www.w3.org/TR/css-images-3/#gradients) · [锥形渐变](https://www.w3.org/TR/css-images-4/#conic-gradients)
 
 跨文件蒙版回归核对适页和原尺寸的透明度、线性亮度、嵌套裁剪、字形镂空、链接与书签位置，并验证同名定义、无效及循环引用和静态资源的文件范围。Mac 绘图回归与双端 Release 构建通过。iPad 模拟器从书库打开样书并核对截图，点击蒙版覆盖的图形到达第 2 页。
 

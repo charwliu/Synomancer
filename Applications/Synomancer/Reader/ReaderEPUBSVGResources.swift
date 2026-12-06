@@ -1,14 +1,32 @@
 import Foundation
 
+struct ReaderEPUBImageIntrinsicSize {
+    let width: CGFloat?
+    let height: CGFloat?
+    let ratio: CGFloat?
+}
+
 /// Loads publication SVG in static mode, with a style scope separate from the referring page.
 final class ReaderEPUBSVGResources {
     struct Document {
         let chapter: ReaderEPUBChapter
         let stylesheet: ReaderEPUBCSS
         let children: [[Int]: [ReaderEPUBChapter.Element]]
-        let hasIntrinsicDimensions: Bool
+        let intrinsicSize: ReaderEPUBImageIntrinsicSize
+        let hasAspectRatio: Bool
 
         var scope: Scope { Scope(chapter: chapter, css: stylesheet, children: children) }
+    }
+
+    enum Image {
+        case missing
+        case unsupported
+        case document(Document, size: CGSize)
+
+        var supported: Bool {
+            if case .unsupported = self { return false }
+            return true
+        }
     }
 
     struct Scope {
@@ -28,12 +46,20 @@ final class ReaderEPUBSVGResources {
         init(_ result: Result<Document?, any Error>) { self.result = result }
     }
 
+    private final class ImageEntry {
+        let image: Image
+
+        init(_ image: Image) { self.image = image }
+    }
+
     private let publication: any ReaderReflowPublication
     private let documents = NSCache<NSString, Entry>()
+    private let images = NSCache<NSString, ImageEntry>()
 
     init(publication: any ReaderReflowPublication) {
         self.publication = publication
         documents.countLimit = 32
+        images.countLimit = 32
     }
 
     func maskImage(_ url: String, from source: String) -> (address: ReaderEPUBReference, isSVG: Bool)? {
@@ -49,6 +75,31 @@ final class ReaderEPUBSVGResources {
         let result = Result { try read(ReaderEPUBReference(path: reference.path)) }
         if !Task.isCancelled { documents.setObject(Entry(result), forKey: key) }
         return try result.get()
+    }
+
+    func image(for reference: ReaderEPUBReference) -> Image {
+        guard reference.fragment == nil else { return .unsupported }
+        let key = reference.path as NSString
+        if let entry = images.object(forKey: key) { return entry.image }
+        let image = validateImage(reference)
+        if !Task.isCancelled { images.setObject(ImageEntry(image), forKey: key) }
+        return image
+    }
+
+    private func validateImage(_ reference: ReaderEPUBReference) -> Image {
+        do {
+            guard let document = try document(for: reference) else { return .missing }
+            guard let fallback = document.chapter.fixedPageSize,
+                  let size = ReaderEPUBFixedPage.dimensions(document.chapter, viewport: fallback),
+                  ReaderEPUBFixedPage.supports(document.chapter, css: document.stylesheet) else { return .unsupported }
+            return .document(document, size: size)
+        } catch ReaderEPUBError.invalidPackage {
+            return .unsupported
+        } catch ReaderEPUBError.resourceLimit {
+            return .unsupported
+        } catch {
+            return .missing
+        }
     }
 
     private func read(_ reference: ReaderEPUBReference) throws -> Document? {
@@ -68,9 +119,28 @@ final class ReaderEPUBSVGResources {
         let fallback = CGSize(width: width ?? 300, height: height ?? 150)
         let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
                                      fixedMarkup: true, fixedPageSize: fallback)
-        guard chapter.elements.first != nil else { throw ReaderEPUBError.invalidPackage }
+        guard let element = chapter.elements.first else { throw ReaderEPUBError.invalidPackage }
+        let stylesheet = ReaderEPUBCSS(embeddedSVG: chapter)
+        let style = stylesheet.declarations(for: element)
+        func intrinsicLength(_ key: String) -> CGFloat? {
+            guard let value = style[key] ?? root.attributes[key],
+                  !value.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("%"),
+                  let length = ReaderEPUBFixedPage.length(value), length >= 0 else { return nil }
+            return length
+        }
+        let intrinsicWidth = intrinsicLength("width")
+        let intrinsicHeight = intrinsicLength("height")
+        let ratio: CGFloat?
+        if let intrinsicWidth, intrinsicWidth > 0, let intrinsicHeight, intrinsicHeight > 0 {
+            ratio = intrinsicWidth / intrinsicHeight
+        } else if let box = ReaderEPUBFixedPage.viewBox(element), !box.isEmpty {
+            ratio = box.width / box.height
+        } else { ratio = nil }
+        let intrinsicSize = ReaderEPUBImageIntrinsicSize(width: intrinsicWidth, height: intrinsicHeight,
+                                                        ratio: ratio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil })
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
-        return Document(chapter: chapter, stylesheet: ReaderEPUBCSS(embeddedSVG: chapter), children: children,
-                        hasIntrinsicDimensions: width != nil && height != nil)
+        let hasAspectRatio = ReaderEPUBFixedPage.viewBox(element).map { !$0.isEmpty } == true || (width != nil && height != nil)
+        return Document(chapter: chapter, stylesheet: stylesheet, children: children,
+                        intrinsicSize: intrinsicSize, hasAspectRatio: hasAspectRatio)
     }
 }

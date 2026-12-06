@@ -313,27 +313,40 @@ struct ReaderEPUBMaskImage {
             return .dimensions(width, height)
         }
 
-        func resolve(natural: CGSize?, in box: CGRect, em: CGFloat, repeatX: Repeat, repeatY: Repeat) -> CGSize {
+        private func fitting(ratio: CGFloat?, in box: CGSize, cover: Bool = false) -> CGSize {
+            guard let ratio else { return box }
+            let widthAtFullHeight = box.height * ratio
+            if cover ? widthAtFullHeight < box.width : widthAtFullHeight > box.width {
+                return CGSize(width: box.width, height: box.width / ratio)
+            }
+            return CGSize(width: widthAtFullHeight, height: box.height)
+        }
+
+        func resolve(intrinsic: ReaderEPUBImageIntrinsicSize?, in box: CGRect, em: CGFloat, repeatX: Repeat, repeatY: Repeat) -> CGSize {
             let size: CGSize
             var autoWidth = false
             var autoHeight = false
+            let ratio = intrinsic?.ratio
             switch self {
-            case .cover, .contain:
-                if let natural {
-                    let ratios = [box.width / natural.width, box.height / natural.height]
-                    let scale = if case .cover = self { ratios.max()! } else { ratios.min()! }
-                    size = CGSize(width: natural.width * scale, height: natural.height * scale)
-                } else { size = box.size }
+            case .cover: size = fitting(ratio: ratio, in: box.size, cover: true)
+            case .contain: size = fitting(ratio: ratio, in: box.size)
             case let .dimensions(x, y):
-                let width = ReaderEPUBFixedPage.length(x, relative: box.width, em: em)
-                let height = ReaderEPUBFixedPage.length(y, relative: box.height, em: em)
                 autoWidth = x == nil
                 autoHeight = y == nil
-                if let natural {
-                    size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
-                                  height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
-                } else {
-                    size = CGSize(width: width ?? box.width, height: height ?? box.height)
+                let authoredWidth = ReaderEPUBFixedPage.length(x, relative: box.width, em: em)
+                let authoredHeight = ReaderEPUBFixedPage.length(y, relative: box.height, em: em)
+                let hasSpecifiedSize = authoredWidth != nil || authoredHeight != nil
+                let width = authoredWidth ?? (hasSpecifiedSize ? nil : intrinsic?.width)
+                let height = authoredHeight ?? (hasSpecifiedSize ? nil : intrinsic?.height)
+                switch (width, height) {
+                case let (width?, height?):
+                    size = CGSize(width: width, height: height)
+                case let (width?, nil):
+                    size = CGSize(width: width, height: ratio.map { width / $0 } ?? intrinsic?.height ?? box.height)
+                case let (nil, height?):
+                    size = CGSize(width: ratio.map { height * $0 } ?? intrinsic?.width ?? box.width, height: height)
+                case (nil, nil):
+                    size = fitting(ratio: ratio, in: box.size)
                 }
             }
             guard size.width > 0, size.height > 0 else { return .zero }
@@ -341,7 +354,7 @@ struct ReaderEPUBMaskImage {
             var height = size.height
             if repeatX == .round { width = box.width / max(1, (box.width / width).rounded()) }
             if repeatY == .round { height = box.height / max(1, (box.height / height).rounded()) }
-            if natural != nil {
+            if ratio != nil {
                 if repeatX == .round, repeatY != .round, autoHeight { height *= width / size.width }
                 if repeatY == .round, repeatX != .round, autoWidth { width *= height / size.height }
             }
@@ -410,14 +423,14 @@ struct ReaderEPUBMaskImage {
         }
     }
 
-    func tiles(natural: CGSize?, geometry: Geometry, transform: CGAffineTransform, visible: CGRect, em: CGFloat) -> Tiles? {
+    func tiles(intrinsic: ReaderEPUBImageIntrinsicSize?, geometry: Geometry, transform: CGAffineTransform,
+               visible: CGRect, em: CGFloat) -> Tiles? {
         let positioning = geometry.rect(for: origin)
         let determinant = transform.a * transform.d - transform.b * transform.c
         guard !positioning.isEmpty, determinant.isFinite, determinant != 0 else { return nil }
-        if let natural, natural.width <= 0 || natural.height <= 0 { return nil }
         let local = visible.applying(transform.inverted())
         var painting = clip == .noClip ? local : geometry.rect(for: clip).intersection(local)
-        let tile = size.resolve(natural: natural, in: positioning, em: em, repeatX: horizontal, repeatY: vertical)
+        let tile = size.resolve(intrinsic: intrinsic, in: positioning, em: em, repeatX: horizontal, repeatY: vertical)
         guard tile.width > 0, tile.height > 0, tile.width.isFinite, tile.height.isFinite else { return nil }
 
         func axis(_ repeatMode: Repeat, _ anchor: Position.Anchor, start: CGFloat, extent: CGFloat, tile: CGFloat)
@@ -466,7 +479,7 @@ final class ReaderEPUBSVGMasks {
 
     enum Plan {
         case svg(DefinitionPlan)
-        case image(ReaderEPUBReference, Mode, ReaderEPUBMaskImage)
+        case image(ReaderEPUBReference, Mode, ReaderEPUBMaskImage, intrinsic: ReaderEPUBImageIntrinsicSize?)
         case gradient(ReaderEPUBCSSGradient, Mode, ReaderEPUBMaskImage, CGColor)
     }
 
@@ -506,6 +519,10 @@ final class ReaderEPUBSVGMasks {
         return true
     }
 
+    private static func targetsFragment(_ address: String) -> Bool {
+        address.firstIndex(of: "#").map { address.index(after: $0) < address.endIndex } ?? false
+    }
+
     func supports(_ properties: [String: String], viewport: CGSize) -> Bool {
         supports(properties, in: page, viewport: viewport, visited: [])
     }
@@ -517,7 +534,7 @@ final class ReaderEPUBSVGMasks {
             case .none: return false
             case .gradient: return true
             case .url(let address):
-                if !address.contains("#") { return true }
+                if !Self.targetsFragment(address) { return true }
                 guard let definition = definition(address, in: page) else { return false }
                 return usesObjectBounds(definition.element) || Self.usesObjectContent(definition.element)
             }
@@ -550,18 +567,26 @@ final class ReaderEPUBSVGMasks {
                     let color = ReaderEPUBCSSGradient.resolvedColor(properties["color"]) ?? CGColor(gray: 0, alpha: 1)
                     plan = .gradient(gradient, layer.mode ?? .alpha, layer.image, color)
                 case .url(let address):
-                    if !address.contains("#") {
-                        if let reference = resources?.maskImage(address, from: page.chapter.reference.path), !reference.isSVG {
-                            plan = .image(reference.address, layer.mode ?? .alpha, layer.image)
-                        } else { plan = nil }
-                    } else {
+                    if Self.targetsFragment(address) {
                         plan = self.plan(for: address, mode: layer.mode, objectBounds: objectBounds, viewport: viewport,
                                          transform: transform, visited: visited).map(Plan.svg)
+                    } else {
+                        plan = self.imagePlan(for: address, mode: layer.mode ?? .alpha, placement: layer.image)
                     }
                 }
                 return (plan, layer.composite)
             }
         }
+    }
+
+    private func imagePlan(for address: String, mode: Mode, placement: ReaderEPUBMaskImage) -> Plan? {
+        guard let resources, let reference = resources.maskImage(address, from: page.chapter.reference.path) else { return nil }
+        let intrinsic: ReaderEPUBImageIntrinsicSize?
+        if reference.isSVG {
+            guard case .document(let document, _) = resources.image(for: reference.address) else { return nil }
+            intrinsic = document.intrinsicSize
+        } else { intrinsic = nil }
+        return .image(reference.address, mode, placement, intrinsic: intrinsic)
     }
 
     private func plan(for address: String, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
@@ -600,8 +625,11 @@ final class ReaderEPUBSVGMasks {
         case .layers(let layers):
             return layers.allSatisfy {
                 guard case .url(let address) = $0.source else { return true }
-                if !address.contains("#") {
-                    return resources?.maskImage(address, from: origin.chapter.reference.path)?.isSVG != true
+                if !Self.targetsFragment(address) {
+                    guard origin.chapter.reference.path == page.chapter.reference.path,
+                          let resources, let reference = resources.maskImage(address, from: origin.chapter.reference.path),
+                          reference.isSVG else { return true }
+                    return resources.image(for: reference.address).supported
                 }
                 return supports(address, in: origin, viewport: viewport, visited: visited)
             }
