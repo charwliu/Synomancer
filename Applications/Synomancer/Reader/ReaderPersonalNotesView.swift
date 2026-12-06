@@ -903,9 +903,12 @@ struct ReaderPersonalNotesView: View {
 
     private func changeSelection(_ id: UUID?) {
         guard selection != id else { return }
+        if let selection {
+            drafts.rememberOpenNote(selection)
+            drafts.editors[selection]?.flush()
+        }
         searchFocus = nil
         returnedPosition = nil
-        if let selection { drafts.editors[selection]?.flush() }
         if let id, drafts.editors[id] == nil {
             guard let library, let note = notes.first(where: { $0.id == id }) else { return }
             drafts.editors[id] = ReaderNoteEditing(note.current, library: library)
@@ -958,19 +961,32 @@ struct ReaderPersonalNotesView: View {
 @Observable
 final class ReaderNoteDrafts {
     fileprivate var editors: [UUID: ReaderNoteEditing] = [:]
-    @ObservationIgnored private var viewportCapture: (owner: UUID, snapshot: () -> ReaderNoteReturnPosition)?
+    @ObservationIgnored private var viewportCapture:
+        (owner: UUID, noteID: UUID, snapshot: () -> ReaderNoteReturnPosition, savedBeforeLeaving: Bool)?
     @ObservationIgnored private var returnPosition: ReaderNoteReturnPosition?
 
-    fileprivate func registerViewportCapture(owner: UUID, snapshot: @escaping () -> ReaderNoteReturnPosition) {
-        viewportCapture = (owner, snapshot)
+    fileprivate func registerViewportCapture(owner: UUID, noteID: UUID, snapshot: @escaping () -> ReaderNoteReturnPosition) {
+        viewportCapture = (owner, noteID, snapshot, false)
     }
 
     fileprivate func unregisterViewportCapture(owner: UUID) {
-        if viewportCapture?.owner == owner { viewportCapture = nil }
+        guard let viewportCapture, viewportCapture.owner == owner else { return }
+        if !viewportCapture.savedBeforeLeaving { rememberOpenNote() }
+        self.viewportCapture = nil
+    }
+
+    @discardableResult
+    func rememberOpenNote(_ noteID: UUID? = nil) -> ReaderNoteReturnPosition? {
+        guard let viewportCapture, noteID == nil || viewportCapture.noteID == noteID else { return nil }
+        let editor = editors[viewportCapture.noteID]
+        let position = viewportCapture.snapshot().preservingAnchor(from: editor?.rememberedPosition)
+        editor?.rememberedPosition = position
+        if self.viewportCapture?.owner == viewportCapture.owner { self.viewportCapture?.savedBeforeLeaving = true }
+        return position
     }
 
     func captureOpenNote() {
-        returnPosition = viewportCapture?.snapshot()
+        returnPosition = rememberOpenNote()
     }
 
     fileprivate func takeReturnPosition() -> ReaderNoteReturnPosition? {
@@ -1001,7 +1017,9 @@ fileprivate final class ReaderNoteEditing {
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
+    var isPreview = false
     var sourceSelection: [NSRange]
+    @ObservationIgnored var rememberedPosition: ReaderNoteReturnPosition?
     var linkCompletionError: String?
     private(set) var restoringLinkUndo = false
     private(set) var failure: String?
@@ -1305,7 +1323,6 @@ private struct ReaderNoteEditor: View {
     }
 
     @Environment(\.scenePhase) private var scenePhase
-    @State private var preview = false
     @State private var editorFocused = false
     @State private var dismissedLinkCompletion: NSRange?
     @State private var completingLink = false
@@ -1357,6 +1374,7 @@ private struct ReaderNoteEditor: View {
         let target: ReaderAICitationTarget
     }
     let editing: ReaderNoteEditing
+    private var preview: Bool { editing.isPreview }
     let versions: [ReaderNoteRevision]
     let searchFocus: ReaderCitedNote?
     let drafts: ReaderNoteDrafts
@@ -1583,25 +1601,23 @@ private struct ReaderNoteEditor: View {
         .onChange(of: searchFocus?.id, initial: true) { _, id in
             if id != nil {
                 viewportRestoration = nil
-                preview = true
+                editing.isPreview = true
             }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { editing.flush() }
         }
         .onAppear {
+            if let position = takeReturnedPosition() ?? (searchFocus == nil ? editing.rememberedPosition : nil) {
+                restoreEditorPosition(position)
+            }
             if SpeechSynthesizer.shared.isReading(for: editing.narration.id) || editing.narration.error != nil {
-                preview = true
+                editing.isPreview = true
             }
             registerViewportCapture()
         }
-        .onChange(of: returnedPosition?.id, initial: true) { _, _ in
-            guard let position = returnedPosition, position.noteID == editing.base.noteID else { return }
-            let restored = position.restore(in: editing.markdown)
-            preview = position.preview
-            editing.sourceSelection = restored.selection
-            viewportRestoration = restored.viewport
-            returnedPosition = nil
+        .onChange(of: returnedPosition?.id) { _, _ in
+            if let position = takeReturnedPosition() { restoreEditorPosition(position) }
         }
         .onDisappear {
             drafts.unregisterViewportCapture(owner: viewportOwner)
@@ -1610,14 +1626,26 @@ private struct ReaderNoteEditor: View {
         }
     }
 
+    private func takeReturnedPosition() -> ReaderNoteReturnPosition? {
+        guard let position = returnedPosition, position.noteID == editing.base.noteID else { return nil }
+        returnedPosition = nil
+        return searchFocus == nil ? position : nil
+    }
+
+    private func restoreEditorPosition(_ position: ReaderNoteReturnPosition) {
+        let restored = position.restore(in: editing.markdown)
+        editing.isPreview = position.preview
+        editing.sourceSelection = restored.selection
+        viewportRestoration = restored.viewport
+    }
+
     private func registerViewportCapture() {
         let editing = editing
-        let mode = $preview
         let pending = $viewportRestoration
         let sourceView = sourceViewport
         let previewView = previewViewport
-        drafts.registerViewportCapture(owner: viewportOwner) {
-            let isPreview = mode.wrappedValue
+        drafts.registerViewportCapture(owner: viewportOwner, noteID: editing.base.noteID) {
+            let isPreview = editing.isPreview
             let viewport = isPreview ? previewView : sourceView
             viewport.commitMarkedText?()
             let markdown = editing.markdown
@@ -1966,7 +1994,7 @@ private struct ReaderNoteEditor: View {
         viewportRestoration = anchor.map {
             ReaderNoteViewport.Restoration(source: source, anchor: $0)
         }
-        preview = enabled
+        editing.isPreview = enabled
     }
 
     private var actions: some View {

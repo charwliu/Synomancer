@@ -327,7 +327,10 @@ struct ReaderLibraryView: View {
             ZStack {
                 if selection == .library {
                     if filter == .notes {
-                        ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote) { filter = .all }
+                        ReaderPersonalNotesView(drafts: noteDrafts, requestedNote: $requestedNote) {
+                            noteDrafts.rememberOpenNote()
+                            filter = .all
+                        }
                             .id(cloud.libraryRevision)
                     } else {
                         libraryPane

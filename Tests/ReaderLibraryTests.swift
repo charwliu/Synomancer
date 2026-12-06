@@ -6549,6 +6549,20 @@ struct ReaderLibraryTests {
 
         let replaced = note.restore(in: source.replacingOccurrences(of: citedLine, with: "删去了旧引文。\r\n"))
         precondition(replaced.selection.isEmpty && replaced.viewport == nil)
+
+        let closing = ReaderNoteReturnPosition(noteID: note.noteID, preview: true, source: changed,
+                                               selection: [movedRange], anchor: nil)
+        let retained = closing.preservingAnchor(from: note)
+        precondition(retained.source.utf8.elementsEqual(changed.utf8) && retained.selection == [movedRange])
+        precondition(retained.anchor?.offset == start.utf16.count + prefix.utf16.count)
+        precondition(retained.anchor?.lineFraction == 0.375)
+
+        let sourceMode = ReaderNoteReturnPosition(noteID: note.noteID, preview: false, source: changed,
+                                                  selection: [movedRange], anchor: nil)
+        let unrelated = ReaderNoteReturnPosition(noteID: UUID(), preview: true, source: changed,
+                                                 selection: [movedRange], anchor: nil)
+        precondition(sourceMode.preservingAnchor(from: note).anchor == nil)
+        precondition(unrelated.preservingAnchor(from: note).anchor == nil)
         print("Returning to a note retained the source caret and viewport and rejected a replaced line")
     }
 

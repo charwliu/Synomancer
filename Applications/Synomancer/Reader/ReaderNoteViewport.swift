@@ -15,6 +15,12 @@ struct ReaderNoteReturnPosition: Identifiable {
     let selection: [NSRange]
     let anchor: ReaderNoteViewport.Anchor?
 
+    func preservingAnchor(from previous: Self?) -> Self {
+        guard anchor == nil, let previous, previous.noteID == noteID, previous.preview == preview,
+              let anchor = previous.restore(in: source).viewport?.anchor else { return self }
+        return .init(noteID: noteID, preview: preview, source: source, selection: selection, anchor: anchor)
+    }
+
     func restore(in markdown: String) -> (selection: [NSRange], viewport: ReaderNoteViewport.Restoration?) {
         let current = Data(markdown.utf8)
         let previous = Data(source.utf8)
