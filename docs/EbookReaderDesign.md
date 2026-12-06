@@ -473,7 +473,7 @@ Mac 原生窗口用同一组章节标记核对了横排 EPUB 的分页与连续�
 
 现有工程已配置 macOS 和 iPad 的应用 target，阅读器同步需为两端的签名配置启用 iCloud／CloudKit 与推送能力，并在 iPadOS 配置远程通知后台模式。发布前确认两端签名均指向同一个 CloudKit 容器与环境，部署生产 schema 后用与发布一致的安装包复测。未签名构建可以验证本地逻辑，签名设备用于验证账户、推送和真实资产传输。 [配置 iCloud 服务](https://developer.apple.com/documentation/xcode/configuring-icloud-services/) · [CKSyncEngine 与推送](https://developer.apple.com/videos/play/wwdc2023/10188/) · [部署 CloudKit schema](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
 
-macOS 和 iPadOS 共用 CloudKit 容器 `iCloud.com.synomancer.notebook`。本地同步分区按容器、环境和用户标识区分，切换容器后会从新容器取回书库。旧容器的云端书目和文件需要单独迁移。本地开发签名使用 `READER_CLOUD_ENVIRONMENT=Development` 和 `READER_APS_ENVIRONMENT=development`，包括使用 Apple Development 签名的 Release 构建。使用分发配置归档时，将两项分别设为 `Production` 与 `production`，并在两端使用关联到该容器的配置文件。开发环境先通过同账户往返测试，再部署 `ReaderCatalogItemV1`、`ReaderCatalogGenerationV1`、`ReaderDerivedEPUBV1`、`ReaderAssetGateV1`、`ReaderAssetRegistrationV1`、`ReaderFileManifestV1` 与 `ReaderFileChunkV1` 到生产环境。关闭标记和重导后的新代次写入 `ReaderCatalogGenerationV1`，旧客户端只处理原有记录类型。 [CloudKit 容器配置](https://developer.apple.com/documentation/cloudkit/enabling-cloudkit-in-your-app) · [生产 schema 部署](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
+macOS 和 iPadOS 共用 CloudKit 容器 `iCloud.com.synomancer.notebook`。本地同步分区按容器、环境和用户标识区分，切换容器后会从新容器取回书库。旧容器的云端书目和文件需要单独迁移。本地开发签名使用 `READER_CLOUD_ENVIRONMENT=Development` 和 `READER_APS_ENVIRONMENT=development`，包括使用 Apple Development 签名的 Release 构建。使用分发配置归档时，将两项分别设为 `Production` 与 `production`，并在两端使用关联到该容器的配置文件。开发环境先通过同账户往返测试，再部署 `ReaderCatalogItemV1`、`ReaderCatalogGenerationV1`、`ReaderDerivedEPUBV1`、`ReaderAssetGateV1`、`ReaderAssetRegistrationV1`、`ReaderFileManifestV1` 、`ReaderFileChunkV1` 与 `ReaderNoteRevisionV1` 到生产环境。个人笔记修订使用独立记录类型，沿用书库记录的 `operationVersion`、`tombstone` 和 `body` 字段。关闭标记和重导后的新代次写入 `ReaderCatalogGenerationV1`，旧客户端只处理原有记录类型。 [CloudKit 容器配置](https://developer.apple.com/documentation/cloudkit/enabling-cloudkit-in-your-app) · [生产 schema 部署](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)
 
 笔记本与笔记归属使用 CloudKit 记录类型 `ReaderNoteOrganizationV1`。完成开发环境双端验证后，将该类型及 `operationVersion`、`tombstone` 和 `body` 字段一并部署到生产环境。升级后首次同步会重新读取目录，以接收旧客户端跳过的笔记本记录。
 
@@ -859,19 +859,24 @@ python3 Tests/make-reader-performance-fixtures.py .build/reader-performance/fixt
 | 整理与查找 | 每篇笔记属于一个笔记本，可加多个标签，支持移动、置顶、按修改时间或标题排序。搜索标题、正文、摘录和附件名，可按笔记本和标签组合筛选，命中后定位到段落。删除标签只解除关联。删除笔记本时先选择接收其中笔记的目标本，默认笔记本始终可用。 |
 | 图片与文件 | Mac 支持拖放和文件选择，iPad 支持照片与「文件」选择器。图片可在正文内预览，文件显示名称、大小和下载状态。下载附件期间可以继续写作。 |
 
-### Markdown 正文与数学公式
+### Markdown 双模式编辑
 
 笔记预览采用第 2 节的取词和拖选手势，提供复制、查词、翻译、「朗读选区」和「从这里朗读」。两种朗读入口均支持暂停、继续和停止。按第 7 节与电子书共用的样本验收中文词界、翻译换行及原生朗读。
 
-每篇个人笔记的正文以 **UTF-8 Markdown 源文**保存。Mac 与 iPad 都提供源码编辑和离线排版预览。格式工具直接修改所选源码，例如勾选待办只切换对应的 `[ ]` 与 `[x]`。切换预览、重开笔记或改变显示宽度时，保留用户写下的换行、缩进、反斜杠和代码围栏。
+每篇个人笔记的正文以 **UTF-8 Markdown 源文**保存。Mac 与 iPad 在同一编辑器中提供「实时预览」和「纯源码」两种模式。两种模式共用正文、撤销记录和自动保存。切换模式时按源码位置恢复光标、选区和可见段落，保留原有换行、缩进、反斜杠和代码围栏。外部编辑、GitHub 同步及导出沿用这份 Markdown 源文。
 
-**原生预览。** Mac 与 iPad 共用 Swift Markdown 解析层，解析出的段落、标题、列表、引用、代码块和表格保留对应的源码范围。预览复用第 3 节的原生排版层，由 Core Text 对段落和表格单元格中的文字分行、绘制。改变窗口宽度、旋转 iPad 或调整字号时，从同一正文修订重新排版。源码编辑器直接读写 Markdown，预览全程离线，无需 JavaScript 或 WKWebView。
+- **实时预览（Live Preview）**。直接在排版后的正文中输入和编辑。标题、强调、列表和链接随输入更新。光标进入当前编辑范围时显示需要修改的 Markdown 标记。点击公式、图表或代码块可直接编辑该块源码，离开后恢复排版。表格支持直接编辑单元格和调整行列，改动写回对应源码范围。勾选待办只切换对应的 `[ ]` 与 `[x]`。中文输入法组词完成后再更新受影响的排版范围。
+- **纯源码**。在等宽编辑器中显示完整 Markdown，提供语法着色和现有格式快捷输入。公式定界符、Mermaid 围栏、代码语言标记和表格分隔符均可直接编辑。
+
+**原生排版。** Mac 与 iPad 共用 Swift Markdown 解析层，解析出的段落、标题、列表、引用、代码块和表格保留对应的源码范围。正文预览复用第 3 节的原生排版层，由 Core Text 对段落和表格单元格中的文字分行、绘制。公式、图表和代码高亮均可离线生成。改变窗口宽度、旋转 iPad 或调整字号时，从当前 Markdown 重新排版。尚未闭合或解析失败的块显示可编辑源码，修正后恢复渲染，其余正文继续更新。
+
+**Mermaid、代码块与表格。** `mermaid` 围栏按 Mermaid 语法渲染流程图和时序图，覆盖带标签的连接与子图，以及参与者、消息、注释和分支。普通代码围栏按语言标记高亮，未知语言按等宽文本显示，复制保留原代码与缩进。Markdown 表格支持表头、列对齐、单元格内行内样式和转义竖线，窄窗口下可横向查看宽表。 [Mermaid 流程图](https://mermaid.js.org/syntax/flowchart.html) · [Mermaid 时序图](https://mermaid.js.org/syntax/sequenceDiagram.html) · [Markdown 代码块](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/creating-and-highlighting-code-blocks) · [Markdown 表格](https://docs.github.com/en/get-started/writing-on-github/working-with-advanced-formatting/organizing-information-with-tables)
 
 表格在个人笔记预览内显示为可横向滚动的网格。点按单元格可直接修改它的 Markdown。表格菜单从当前单元格插入或删除行列，并调整列对齐。保存时只修改表格的对应源码范围，共用笔记的自动保存和撤销记录。
 
 **共用公式排版层。** 笔记与 AI 回答预览使用同一 LaTeX 解析入口，电子书使用第 3 节的 MathML 解析入口。两个入口将支持的表达式转换为同一种数学结构，交给同一套 Swift 代码测量基线、分子分母、上下标和矩阵行列，再用 Core Text 绘制字形、Core Graphics 绘制分数线和根号线。预览按实测高度为行内公式留出上下空间，为独立公式预留整块区域。笔记公式节点关联到当前正文修订中含定界符的 UTF-8 源码范围。新建或追加时直接写入冻结的回答源码，同步传输笔记修订的源文。
 
-数学公式使用 LaTeX 数学语法。笔记源码和 AI 回答预览都支持两组定界符：行内用 `$...$` 或 `\(...\)`，独立公式用成行的 `$$` 或 `\[...\]`。保存、同步、另存和导出均保留作者使用的定界符。行内公式可以写成 `$E=mc^2$`，独立公式用各占一行的 `$$` 包围，例如：
+数学公式使用 LaTeX 数学语法。笔记和 AI 回答的预览支持 `$...$`、`\(...\)` 和 `$$...$$` 行内公式。`$$...$$` 独占一行时居中显示，也可以把开头和结尾的 `$$` 各放一行，或用单独成行的 `\[` 和 `\]` 包围。Mac 和 iPad 的笔记预览使用应用内置的 Computer Modern Unicode 字体，缺少的数学符号由内置的 Latin Modern Math 补齐。保存、同步、另存和导出均保留作者使用的定界符。行内公式可以写成 `$E=mc^2$`。
 
 ```markdown
 样本均值记作 $\bar{x}$。
@@ -920,6 +925,22 @@ PDF 出处以首个引文页中的第一行、首个 OCR 区域或保存的页�
 
 历史电子书在出处校验后于窗口顶部提供朗读菜单。取消选区后仍可暂停、继续或停止，关闭出处会停止本次朗读并取消待取文字。朗读按起读时的出处和修订读取后续正文，离屏取文无需翻页。选区朗读仍以选区末尾为终点，章节读取失败可以从原位置重试。
 
+### 双向链接与知识网络
+
+**笔记、标题与段落链接。** 在实时预览或纯源码编辑器输入 `[[` 时，按笔记标题、别名和路径补全。同名候选显示笔记本或相对路径。支持 `[[笔记]]`、`[[笔记#标题]]` 和 `[[笔记^块ID]]`，输入 `#` 或 `^` 后继续选择标题或正文块。导入时也识别 `[[笔记#^块ID]]`。点击链接打开目标笔记并滚到相应位置。目标重名时由用户选择，目标删除时保留可修复的链接。 [内部链接语法参考](https://obsidian.md/help/links)
+
+链接的可见语法保留在 Markdown 中。确认链接后，将目标笔记 UUID 和标题或正文的稳定块 ID 与来源修订绑定，并纳入笔记修订同步、备份和 GitHub 修订元数据。目标改名、移动笔记本或调整段落顺序后，已有链接沿用绑定。外部编辑后按新源码检查受影响的链接，无绑定的链接按标题、路径及锚点解析。SQLite 按正文修订增量更新可重建的链接索引，供侧栏和图谱共用。
+
+**出链、反向链接与潜在提及。** 笔记侧栏显示当前笔记链接到的目标，以及链接回当前笔记的来源段落。点击条目定位到对应出现位置。潜在提及从可见正文中匹配当前笔记的标题与别名，排除已链接的出现位置和代码、公式等字面内容。候选显示上下文，同名目标可消歧，确认后才将选中的文字转成链接。 [反向链接与未链接提及参考](https://obsidian.md/help/plugins/backlinks)
+
+**关系图谱。** 全局图谱显示当前笔记空间的笔记节点及已建立的引用边，包含孤立笔记。局部图谱以当前笔记为中心，按可调的关系层数展开出链和入链。两者使用可平移、缩放的力导向布局，选中节点高亮其相连关系，点击可打开笔记。支持按标签、笔记本、文件夹和 Markdown 相对路径筛选，并按这些条件分组着色。潜在提及留在侧栏，确认成链接后进入图谱。 [全局与局部图谱参考](https://obsidian.md/help/plugins/graph)
+
+**链接预览与嵌入。** Mac 按住 `⌘` 将指针悬停在链接上，可浮窗预览其目标笔记、标题或段落。iPad 长按链接，从菜单选择「预览」。实时预览中，`![[笔记名]]` 嵌入整篇笔记，也可用标题或块链接限定范围。`![[文件.pdf#page=3]]` 嵌入 PDF 的第 3 个物理页，保存关联时使用书目、修订和稳定页 ID 定位。嵌入内容在当前笔记中只读，打开来源后可编辑。笔记嵌入随目标已提交的修订刷新，PDF 沿用原件访问权限。缺失、受限或循环嵌入显示可定位的占位。纯源码保留嵌入语句。 [悬停预览参考](https://obsidian.md/help/plugins/page-preview) · [嵌入语法参考](https://obsidian.md/help/embeds)
+
+普通笔记空间的补全、提及、关系图谱和嵌入仅查询普通笔记及可访问的书籍。进入私密区后，可在区内建立链接并查看私密图谱。私密链接的修订绑定随私密笔记加密推送到 GitHub。
+
+**修复笔记链接。** 已绑定的目标不可用时，点击链接可从其可见名称和锚点匹配的目标中显式选择新目标。确认时重新核对原绑定仍失效，只修复这一处链接，原 Markdown 字节保持原样。修复可撤销和重做。没有匹配项时可在源码中修改名称或锚点。
+
 ### 存储、同步与恢复
 
 Markdown 可在开头的 YAML 元数据里声明相对路径，例如 `path: Research/Estuary/Notes.md`。图谱据此筛选并按文件夹分组，内部链接也识别该路径。外部 Markdown 和 Git 同步继续使用稳定 UUID 文件名。未声明路径的普通笔记归入图谱的根文件夹。
@@ -930,6 +951,26 @@ Markdown 可在开头的 YAML 元数据里声明相对路径，例如 `path: Res
 - **跨设备编辑。** 复用第 6 节的私有 CloudKit 容器、离线队列和收件检查点。本机修改与待传操作在同一事务提交。同步和完整备份均携带 Markdown 源文及该修订的块 ID 与来源映射。每个修订记录正文 UTF-8 字节数和 SHA-256，块映射绑定修订 ID 与正文摘要，范围用起点和终点（不含终点）的 UTF-8 字节偏移表示。接收端取得完整正文后核对修订 ID、长度、摘要及块范围的字符边界，再将正文与对应映射一起发布。缺件、截断或摘要不符时继续显示上个完整修订并重取，首次下载则显示待完成。传输层只解码一次，禁止对正文再次反转义、规范化 Unicode 或统一换行。两端从同一份源码生成预览。正文修订记录父版本。从共同基础修订到双方当前版本的所有操作若都是末尾追加 AI 回答，可按第 9 节合并多次追加的区块。其余并发正文编辑保留两份可读版本，提供比较、保留两份或合并入口。不同标签的增删独立合并。重试按修订 ID 去重。附件按指纹校验和按需下载，正文先到时显示附件占位，下载失败可单独重试。
 - **删除与恢复。** 笔记进入「最近删除」后可恢复到原笔记本，原本已删除时恢复到默认本。永久删除与另一端未同步的编辑冲突时，保留对方草稿为可恢复笔记。永久删除来源书时，独立笔记继续保留。清理附件前核对其他笔记、保留的冲突版本和最近删除中的引用。
 - **导出与升级。** 单篇导出 UTF-8 的 `.md` 文件，沿用保存的 Markdown，保留清单、LaTeX 定界符、公式正文、引文和来源说明。含附件时导出 Markdown 与相对路径附件组成的文件包。完整书库备份增加笔记本、标签、正文修订、来源锚点和附件清单，按第 4 节校验所有必需文件后发布。新版可读旧备份，并将缺少的个人笔记集合视为空。新增云端记录类型与旧书内批注分别存储，发布前验证旧客户端仍可读写原书库。
+
+### 外部 Markdown 目录与 Git
+
+在「书库 → 笔记 → Markdown 文件夹」选择一个可写目录。每篇笔记对应一份 `<笔记 UUID>.md`，改标题时文件名保持稳定。编辑器菜单可复制文件名。Mac 可从菜单在 Finder 中定位，iPad 可在「文件」中打开所选目录。笔记页面进入前台后自动检查外部修改，也可手动检查。脚本可通过原子替换写入 UTF-8 正文。应用将外部修改保存为基于文件上次对应修订的新修订。应用内与外部并发改写会保留两个版本，确认解决冲突后再更新该文件。移除工作目录里的文件不会删除书库笔记。
+
+Git 目录可由用户或脚本管理。提交笔记后运行以下命令，生成工作目录下的 `.synomancer-git.json`。
+
+```sh
+python3 Scripts/record-note-git-revisions.py "/path/to/markdown-notes"
+```
+
+脚本默认读取 Git 的 `HEAD`，也可传入另一提交或分支作为第二个参数。它从提交里的 Markdown blob 计算 SHA-256。应用读取清单时核对正文字节，只把匹配的完整 Git 提交号写进笔记修订并通过 CloudKit 同步。清单可以从 Git 重建，可加入本地排除规则。Mac 和 iPad 可以使用各自的目录，CloudKit 会同步完整笔记修订及记录的提交号。
+
+### Mac 与 iPad 直接同步 GitHub
+
+在笔记的 GitHub 设置中，两端分别填入同一个私有仓库、已初始化的分支和笔记目录，并为该仓库提供具备 Contents 读写权限的 GitHub token。凭据只保存在各自的钥匙串。可手动同步，也可开启笔记页在前台时的自动同步。应用先读取远端目录，再以读到的分支 HEAD 为提交条件。另一端更新 HEAD 时，重新同步后才继续写入。并发改写同一篇笔记会保留两个版本。远端文件删除后，本地版本保留。
+
+普通笔记在仓库中使用稳定 UUID 的 `.md` 文件和独立的修订元数据。读取 GitHub 或成功推送后，SQLite 与 CloudKit 保存与正文摘要对应的完整 Git 提交号，云端记录类型为 `ReaderNoteGitCommitV1`。生产环境需部署该记录类型。
+
+新建私密笔记时先进入「私密区」。Mac 与 iPad 各自在本机钥匙串保存同一把 X25519 私钥。可在一端生成 PKCS #8 私钥并手动导入另一端。GitHub 上的私密笔记仅保存 `.synonote` 密文，标题、正文和修订元数据统一使用 CryptoKit HPKE 加密。密钥套件为 X25519、HKDF-SHA256 与 ChaCha20-Poly1305，笔记 UUID 绑定到加密上下文。缺少密钥或解密失败时跳过相应记录。私密笔记不进入普通 Markdown 文件夹。此处的加密针对提交到 GitHub 的数据，本机 SQLite 和 CloudKit 继续沿用笔记的现有存储策略。
 
 ### 实施与验收
 
