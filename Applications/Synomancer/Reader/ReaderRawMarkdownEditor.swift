@@ -199,6 +199,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
         scroll.documentView = editor
         editor.autoresizingMask = [.width]
         editor.isVerticallyResizable = true
+        editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainerInset = NSSize(width: 0, height: 6)
         editor.sourceCoordinator = context.coordinator
         editor.noteUndo = undo
@@ -235,6 +236,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
                 if !parent.editable, editor.window?.firstResponder === editor { editor.window?.makeFirstResponder(nil) }
                 editor.isEditable = parent.editable
                 scroll.isHidden = !parent.visible
+                if parent.visible { parent.viewport?.layoutChanged() }
             }
         }
         guard !editor.hasMarkedText() else { return }
@@ -256,7 +258,7 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
                 if let editor, editor.hasMarkedText() { editor.unmarkText() }
             }
             viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
-                editor?.restoreNoteViewport(anchor) ?? false
+                editor?.revealNotePassage(at: anchor) ?? false
             }
         }
     }
@@ -382,6 +384,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
                 editor.accessibilityElementsHidden = !parent.visible
                 editor.accessibilityIdentifier = parent.visible ? parent.identifier : nil
                 editor.accessibilityLabel = parent.visible ? parent.accessibilityName : nil
+                if parent.visible { parent.viewport?.layoutChanged() }
             }
         }
         guard editor.markedTextRange == nil else { return }
@@ -403,7 +406,7 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
                 if let editor, editor.markedTextRange != nil { editor.unmarkText() }
             }
             viewport.restore(viewportRestoration, source: Data(text.utf8)) { [weak editor] anchor in
-                editor?.restoreNoteViewport(anchor) ?? false
+                editor?.revealNotePassage(at: anchor) ?? false
             }
         }
     }

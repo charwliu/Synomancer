@@ -1329,6 +1329,7 @@ private struct ReaderNoteEditor: View {
     @State private var sourceViewport = ReaderNoteViewport()
     @State private var previewViewport = ReaderNoteViewport()
     @State private var viewportRestoration: ReaderNoteViewport.Restoration?
+    @State private var revealedPassage: UUID?
     @State private var viewportOwner = UUID()
     @State private var blockEdit: BlockEdit?
     @State private var blockDraft = ""
@@ -2213,8 +2214,11 @@ private struct ReaderNoteEditor: View {
                 }
             })
         }
+        let passage = searchPassage
         return ReaderMarkdownPreview(markdown: editing.markdown, narration: editing.narration,
-                                     passage: searchPassage, noteImages: availableAttachments,
+                                     passage: passage, passageReady: { revealedPassage = passage?.id },
+                                     shouldRevealPassage: passage?.id != revealedPassage,
+                                     noteImages: availableAttachments,
                                      openNoteLink: openNoteLink, previewNoteLink: previewNoteLink, embeds: embeds,
                                      aiCitationRevision: editing.base, openAICitation: { link, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8),
@@ -2231,7 +2235,7 @@ private struct ReaderNoteEditor: View {
                                            selection: [NSRange(location: edit.caret, length: 0)])
         }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
                                   focusChanged: { if preview { editorFocusChanged($0) } })
-        .id(searchPassage?.id)
+        .id(passage?.id)
     }
 
     private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {

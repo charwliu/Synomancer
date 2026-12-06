@@ -230,7 +230,9 @@ extension ReaderNoteNativeTextView {
         guard window != nil else { return false }
         let atStart = anchor.offset == 0 && anchor.lineFraction == 0
         #if os(macOS)
-        guard let scroll = enclosingScrollView, let layoutManager, let textContainer else { return false }
+        guard !isHiddenOrHasHiddenAncestor, let scroll = enclosingScrollView, let layoutManager, let textContainer else {
+            return false
+        }
         let clip = scroll.contentView
         guard clip.bounds.width > 0, clip.bounds.height > 0 else { return false }
         scroll.layoutSubtreeIfNeeded()
@@ -245,7 +247,7 @@ extension ReaderNoteNativeTextView {
         clip.scroll(to: clip.constrainBoundsRect(desired).origin)
         scroll.reflectScrolledClipView(clip)
         #else
-        guard bounds.width > 0, bounds.height > 0 else { return false }
+        guard !isHidden, bounds.width > 0, bounds.height > 0 else { return false }
         // TextKit can finish laying out a long note before UITextView publishes its updated content size.
         layoutManager.ensureLayout(for: textContainer)
         layoutIfNeeded()

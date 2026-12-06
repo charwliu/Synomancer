@@ -46,6 +46,7 @@ struct ReaderMarkdownPreview: View {
     let narration: ReaderNoteNarration
     var passage: ReaderCitedNote? = nil
     var passageReady: (() -> Void)? = nil
+    var shouldRevealPassage = true
     var noteImages: [UUID: URL] = [:]
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
     var previewNoteLink: ((ReaderNoteWikiLink.Match, String) -> ReaderNoteLinkPreviewPresentation?)? = nil
@@ -107,7 +108,8 @@ struct ReaderMarkdownPreview: View {
                                        perform: { [displayedSource = document.source] command in
                     guard displayedSource.utf8.elementsEqual(document.source.utf8) else { return }
                     perform(command)
-                }, passageFocus: passageFocus, passageReady: passageReady, noteImages: noteImages,
+                }, passageFocus: passageFocus, passageReady: passageReady, shouldRevealPassage: shouldRevealPassage,
+                                       noteImages: noteImages,
                                        noteLinks: noteLinks, openNoteLink: openNoteLink, makeNoteLinkPreview: previewNoteLink,
                                        openAICitation: openAICitation,
                                        toggleTask: toggleTask, editBlockAt: editBlock == nil ? nil : { offset in
@@ -512,6 +514,7 @@ private struct ReaderMarkdownTextView {
     let perform: ((ReaderMarkdownCommand) -> Void)?
     var passageFocus: PassageFocus? = nil
     var passageReady: (() -> Void)? = nil
+    var shouldRevealPassage = true
     var noteImages: [UUID: URL] = [:]
     var noteLinks: [ReaderNoteWikiLink.Match] = []
     var openNoteLink: ((ReaderNoteWikiLink.Match, String) -> Void)? = nil
@@ -581,13 +584,13 @@ private struct ReaderMarkdownTextView {
     private func restoreViewport(in view: ReaderNoteNativeTextView, source: Data,
                                  passageViewport: ReaderNoteViewport) -> Bool {
         let restoringMode = noteViewport?.restore(viewportRestoration, source: source) { [weak view, document] anchor in
-            view?.restoreNoteViewport(anchor.at(document.displayViewportOffset(at: anchor.offset))) ?? false
+            view?.revealNotePassage(at: anchor.at(document.displayViewportOffset(at: anchor.offset))) ?? false
         } ?? false
         if restoringMode {
             passageViewport.cancelPending()
             return true
         }
-        let request = passageFocus.map {
+        let request = (shouldRevealPassage ? passageFocus : nil).map {
             ReaderNoteViewport.Restoration(id: $0.access, source: source,
                                            anchor: .init(offset: $0.range.location, lineFraction: 0))
         }
