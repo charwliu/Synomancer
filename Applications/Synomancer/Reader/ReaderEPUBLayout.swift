@@ -1465,13 +1465,19 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
+        drawFixedLayers(fixed.page.layers, textLayers: fixed.textLayers, pageHeight: fixed.page.size.height,
+                        scale: fixed.scale, in: context)
+    }
+
+    private func drawFixedLayers(_ layers: [ReaderEPUBFixedPage.Layer], textLayers: [Int: Column],
+                                 pageHeight: CGFloat, scale: CGFloat, in context: CGContext, maskPixels: Int? = nil) {
         func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int) {
             guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
             context.clip(to: layer.clip)
             switch layer.content {
             case .text:
-                if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
+                if let column = textLayers[index] { drawColumn(column, pageHeight: pageHeight, in: context) }
             case .positionedText(let positioned):
                 context.concatenate(positioned.transform)
                 context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
@@ -1493,7 +1499,7 @@ final class ReaderEPUBLayout {
                 let width = image.rect.width * hypot(image.transform.a, image.transform.b)
                 let height = image.rect.height * hypot(image.transform.c, image.transform.d)
                 drawImage(.init(reference: image.reference, rect: image.rect), in: context,
-                          decodeSize: max(width, height) * fixed.scale)
+                          decodeSize: max(width, height) * scale)
             case .imageAlternative(let alternative):
                 context.concatenate(alternative.transform)
                 context.clip(to: CGRect(origin: .zero, size: alternative.size))
@@ -1508,12 +1514,18 @@ final class ReaderEPUBLayout {
             }
             context.restoreGState()
         }
-        for (index, layer) in fixed.page.layers.enumerated() {
+        for (index, layer) in layers.enumerated() {
             for group in layer.groupsStarting {
                 context.saveGState()
                 if let clip = group.clip {
                     context.addPath(clip)
                     context.clip()
+                }
+                if let mask = group.mask {
+                    let applied = mask.apply(in: context, within: group.bounds, pixelLimit: maskPixels) { layers, bitmap, scale, limit in
+                        drawFixedLayers(layers, textLayers: [:], pageHeight: pageHeight, scale: scale, in: bitmap, maskPixels: limit)
+                    }
+                    if !applied { context.clip(to: .zero) }
                 }
                 context.setAlpha(group.opacity)
                 context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)

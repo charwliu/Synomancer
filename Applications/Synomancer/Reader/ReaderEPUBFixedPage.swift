@@ -111,6 +111,7 @@ struct ReaderEPUBFixedPage {
             let opacity: CGFloat
             let bounds: CGRect
             let clip: CGPath?
+            let mask: ReaderEPUBSVGMask?
         }
 
         let content: Content
@@ -127,9 +128,11 @@ struct ReaderEPUBFixedPage {
             clip.contains(point) && pathClip?.contains(point) != false && content.contains(point)
         }
 
-        fileprivate static func composite(_ opacity: CGFloat, clip: CGPath? = nil, layers: inout [Layer], in range: Range<Int>) {
-            guard !range.isEmpty, opacity < 1 || clip != nil else { return }
-            let bounds = opacity == 0 ? CGRect.null : layers[range].reduce(CGRect.null) { $0.union($1.paintBounds) }
+        fileprivate static func composite(_ opacity: CGFloat, clip: CGPath? = nil, mask: ReaderEPUBSVGMask? = nil,
+                                          layers: inout [Layer], in range: Range<Int>) {
+            guard !range.isEmpty, opacity < 1 || clip != nil || mask != nil else { return }
+            var bounds = opacity == 0 ? CGRect.null : layers[range].reduce(CGRect.null) { $0.union($1.paintBounds) }
+            if let mask { bounds = mask.layers.isEmpty ? .null : bounds.intersection(mask.bounds) }
             if bounds.isEmpty {
                 for index in range {
                     layers[index].skipsPainting = true
@@ -139,7 +142,7 @@ struct ReaderEPUBFixedPage {
                 return
             }
             // An enclosing SVG element starts before, and ends after, the groups already on these layers.
-            let group = TransparencyGroup(opacity: opacity, bounds: bounds, clip: clip)
+            let group = TransparencyGroup(opacity: opacity, bounds: bounds, clip: clip, mask: mask)
             layers[range.lowerBound].groupsStarting.insert(group, at: 0)
             layers[range.upperBound - 1].groupsEnding += 1
         }
@@ -198,8 +201,9 @@ struct ReaderEPUBFixedPage {
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children)
+        let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children)
         let composer = Composer(css: css, text: text, source: chapter.text.string as NSString,
-                                children: children, size: size, gradients: gradients, clips: clips)
+                                children: children, size: size, gradients: gradients, clips: clips, masks: masks)
         var anchors: [[Int]: CGRect] = [:]
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   elementForFragment: chapter.element(withFragment:),
@@ -284,14 +288,16 @@ struct ReaderEPUBFixedPage {
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS) -> Bool {
         guard let size = dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
         let svgElements = svgShapeNames.union(["svg", "g", "defs", "use", "a", "image", "title", "desc", "metadata",
-                                               "text", "tspan", "textpath", "stop", "clippath"]).union(ReaderEPUBSVGGradients.elementNames)
+                                               "text", "tspan", "textpath", "stop", "clippath", "mask"]).union(ReaderEPUBSVGGradients.elementNames)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children)
+        let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children)
         var svgStyles: [[Int]: [String: String]] = [:]
         var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
         var clipDefinitions = Set<[Int]>()
+        var maskDefinitions = Set<[Int]>()
         return chapter.elements.allSatisfy { element in
             let style = css.declarations(for: element)
             let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg"
@@ -302,6 +308,11 @@ struct ReaderEPUBFixedPage {
                 let parent = Array(element.path.dropLast())
                 let properties = svgProperties(element, css: style, inherited: svgStyles[parent] ?? [:])
                 guard clips.supports(properties["clip-path"]) else { return false }
+                if element.name == "mask" || maskDefinitions.contains(parent) {
+                    if ["text", "tspan", "textpath"].contains(element.name) { return false }
+                    maskDefinitions.insert(element.path)
+                }
+                guard masks.supports(properties) else { return false }
                 if element.name == "clippath" {
                     clipDefinitions.insert(element.path)
                     return true
@@ -340,6 +351,7 @@ struct ReaderEPUBFixedPage {
                 }
                 if element.name == "text" || svgTextPaths.contains(parent) {
                     if element.name != "text", let clip = properties["clip-path"], clip != "none" { return false }
+                    if element.name != "text", ReaderEPUBSVGMasks.usesMask(properties) { return false }
                     guard supportsSVGText(element, properties: properties) else { return false }
                     svgTextPaths.insert(element.path)
                 } else if element.name == "tspan" {
@@ -362,6 +374,7 @@ struct ReaderEPUBFixedPage {
             if !isSVG {
                 if let clip = style["clip-path"], clip != "none" { return false }
                 if let opacity = style["opacity"], opacity != "none", opacity != "1" { return false }
+                if ReaderEPUBSVGMasks.usesMask(style) { return false }
             }
             return ["transform", "float", "filter"].allSatisfy { style[$0] == nil || style[$0] == "none" }
         }
@@ -596,10 +609,11 @@ struct ReaderEPUBFixedPage {
         let size: CGSize
         let gradients: ReaderEPUBSVGGradients
         let clips: ReaderEPUBSVGClips
+        let masks: ReaderEPUBSVGMasks
         let setter: CTFramesetter
 
         init(css: ReaderEPUBCSS, text: NSAttributedString, source: NSString, children: [[Int]: [ReaderEPUBChapter.Element]],
-             size: CGSize, gradients: ReaderEPUBSVGGradients, clips: ReaderEPUBSVGClips) {
+             size: CGSize, gradients: ReaderEPUBSVGGradients, clips: ReaderEPUBSVGClips, masks: ReaderEPUBSVGMasks) {
             self.css = css
             self.text = text
             self.source = source
@@ -607,6 +621,7 @@ struct ReaderEPUBFixedPage {
             self.size = size
             self.gradients = gradients
             self.clips = clips
+            self.masks = masks
             setter = CTFramesetterCreateWithAttributedString(text)
         }
 
@@ -841,28 +856,32 @@ struct ReaderEPUBFixedPage {
         private func svgNode(_ element: ReaderEPUBChapter.Element, transform: CGAffineTransform, clip: CGRect,
                              inherited: [String: String], link inheritedLink: ReaderEPUBChapter.Link?,
                              viewport: CGSize, resources: Resources, needsGeometry: Bool = false,
-                             parentOpacity: CGFloat = 1) throws -> [Layer] {
+                             parentOpacity: CGFloat = 1, maskChain: Set<[Int]> = [], isMaskSource: Bool = false) throws -> [Layer] {
             try Task.checkCancellation()
             let style = svgProperties(element, css: css.declarations(for: element), inherited: inherited)
-            guard style["display"] != "none", style["visibility"] != "hidden",
+            guard isMaskSource || style["display"] != "none", style["visibility"] != "hidden",
+                  isMaskSource || element.name != "mask",
                   !["title", "desc", "metadata", "defs", "stop", "clippath"].contains(element.name),
                   !ReaderEPUBSVGGradients.elementNames.contains(element.name) else { return [] }
             let link = element.link ?? inheritedLink
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             var map = (element.attributes["transform"].flatMap(affine) ?? .identity).concatenating(transform)
-            let clipsToObject = clips.usesObjectBounds(style["clip-path"])
-            let retainGeometry = needsGeometry || clipsToObject
+            let usesObjectBounds = clips.usesObjectBounds(style["clip-path"]) || masks.needsObjectBounds(style)
+            let retainGeometry = needsGeometry || usesObjectBounds
             func finish(_ content: [Layer], in clipSpace: CGAffineTransform) throws -> [Layer] {
                 var layers = content
                 var groupClip: CGPath?
-                if let source = style["clip-path"] {
+                let objectBounds: CGRect
+                if usesObjectBounds {
                     let local = clipSpace.inverted()
-                    let bounds = if clipsToObject {
-                        layers.compactMap(\.objectGeometry).reduce(CGRect.null) { bounds, shape in
-                            bounds.union(ReaderEPUBSVGClips.map(shape.path, through: shape.transform.concatenating(local)).boundingBoxOfPath)
-                        }
-                    } else { CGRect.null }
-                    if let path = try clips.path(for: source, bounds: bounds, viewport: viewport, transform: clipSpace) {
+                    objectBounds = layers.compactMap(\.objectGeometry).reduce(CGRect.null) { bounds, shape in
+                        bounds.union(ReaderEPUBSVGClips.map(shape.path, through: shape.transform.concatenating(local)).boundingBoxOfPath)
+                    }
+                } else {
+                    objectBounds = .null
+                }
+                if let source = style["clip-path"] {
+                    if let path = try clips.path(for: source, bounds: objectBounds, viewport: viewport, transform: clipSpace) {
                         groupClip = path
                         for index in layers.indices {
                             layers[index].pathClip = layers[index].pathClip.map { $0.intersection(path) } ?? path
@@ -872,7 +891,9 @@ struct ReaderEPUBFixedPage {
                 if element.id != nil, ReaderEPUBFixedPage.isGraphicFragment(element) {
                     for index in layers.indices { layers[index].anchorPaths.append(element.path) }
                 }
-                Layer.composite(opacity, clip: groupClip, layers: &layers, in: layers.indices)
+                let groupMask = try svgMask(style, bounds: objectBounds, viewport: viewport, transform: clipSpace,
+                                            clip: clip, resources: resources, chain: maskChain)
+                Layer.composite(opacity, clip: groupClip, mask: groupMask, layers: &layers, in: layers.indices)
                 return layers
             }
             if element.name == "text" {
@@ -946,16 +967,37 @@ struct ReaderEPUBFixedPage {
                 }
                 layers.append(layer)
                 if element.name == "use" {
+                    let referenceMask = try svgMask(paintStyle, bounds: vector.boundingBoxOfPath, viewport: viewport,
+                                                    transform: map, clip: clip, resources: resources, chain: maskChain)
                     Layer.composite(svgOpacity(paintStyle["opacity"], inheriting: opacity) ?? 1, clip: layer.pathClip,
-                                    layers: &layers, in: layers.indices)
+                                    mask: referenceMask, layers: &layers, in: layers.indices)
                 }
             }
             let childPaint = style.filter { svgInheritedStyles.contains($0.key) }
             for child in children[element.path, default: []] {
                 layers += try svgNode(child, transform: map, clip: clip, inherited: childPaint, link: link, viewport: viewport,
-                                      resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity)
+                                      resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
+                                      maskChain: maskChain)
             }
             return try finish(layers, in: clipSpace)
+        }
+
+        private func svgMask(_ style: [String: String], bounds: CGRect, viewport: CGSize, transform: CGAffineTransform,
+                             clip: CGRect, resources: Resources, chain: Set<[Int]>) throws -> ReaderEPUBSVGMask? {
+            guard ReaderEPUBSVGMasks.usesMask(style) else { return nil }
+            guard let plan = masks.plan(for: style, objectBounds: bounds, viewport: viewport, transform: transform, visited: chain)
+            else { return .transparent }
+            let drawingClip = plan.region.boundingBoxOfPath.intersection(clip)
+            guard !drawingClip.isEmpty else { return .transparent }
+            var layers = try svgNode(plan.element, transform: plan.transform, clip: drawingClip,
+                                     inherited: masks.inheritedPaint(for: plan.element, keys: svgInheritedStyles),
+                                     link: nil, viewport: plan.viewport, resources: resources,
+                                     maskChain: chain.union([plan.element.path]), isMaskSource: true)
+            for index in layers.indices {
+                layers[index].objectGeometry = nil
+                layers[index].anchorPaths = []
+            }
+            return ReaderEPUBSVGMask(region: plan.region, mode: plan.mode, linearLuminance: plan.linearLuminance, layers: layers)
         }
 
         private func svgText(_ element: ReaderEPUBChapter.Element, style: [String: String],

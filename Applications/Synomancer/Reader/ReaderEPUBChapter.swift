@@ -392,7 +392,7 @@ struct ReaderEPUBChapterBuilder {
         var context = inherited
         context.inSVG = isSVG
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
-        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "clippath"
+        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "clippath" || name == "mask"
                                              || ReaderEPUBSVGGradients.elementNames.contains(name))
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction
