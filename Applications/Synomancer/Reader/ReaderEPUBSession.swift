@@ -112,7 +112,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private(set) var presentation = UUID()
     private(set) var pageTurnRight: Bool?
     let matches: [ReaderReflowSearchItem] = []
-    let searching = false
+    var searching: Bool { searchNavigation != nil }
 
     private let library: ReaderLibrary
     private let readingLease: ReaderReadingLease?
@@ -153,7 +153,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
-    @ObservationIgnored private var searchNavigation: UUID?
+    private var searchNavigation: UUID?
     @ObservationIgnored private var pendingJumpOrigin: Address?
     @ObservationIgnored private var restorationID = UUID()
     @ObservationIgnored private var pendingRestoration:
@@ -1741,11 +1741,29 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func stopReading() { SpeechSynthesizer.shared.stopReading(for: speechID) }
     func search(_ query: String) {
-        if searchNavigation != nil { cancelNavigation() }
+        cancelSearchNavigation()
         clearSelection()
         textIndex.search(query.trimmingCharacters(in: .whitespacesAndNewlines))
     }
-    func cancelSearch() { textIndex.cancel() }
+
+    func cancelSearch() {
+        textIndex.cancel()
+        cancelSearchNavigation()
+    }
+
+    private func cancelSearchNavigation() {
+        guard searchNavigation != nil else { return }
+        guard let origin = pendingJumpOrigin, origin != address else {
+            cancelNavigation()
+            pendingJumpOrigin = nil
+            return
+        }
+        enqueue { session, token, restoration in
+            if try await session.move(to: origin, token: token, reading: false, restoration: restoration) != nil {
+                session.pendingJumpOrigin = nil
+            }
+        }
+    }
 
     private func openIndex(_ package: any ReaderReflowPublication, book: ReaderBook, format: ReaderFormat) {
         let document = ReaderSearchDocument(bookID: book.id, fingerprint: revision, format: format,

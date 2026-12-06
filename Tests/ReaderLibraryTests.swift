@@ -156,6 +156,7 @@ struct ReaderLibraryTests {
         try await checkClosedBookGeneration(root: temporary.appending(path: "Generations"), first: first, second: second)
         try await checkLegacyCloudAssetQueue(root: temporary.appending(path: "Legacy Assets"), first: first, second: second)
         try await checkSearchIndex(root: temporary.appending(path: "Search"))
+        try await checkNativeSearchCancellation(in: temporary)
         try await checkPersonalNotes(in: temporary)
         try await checkStableNoteLinks(in: temporary)
         try await checkWikiLinkCompletion(in: temporary)
@@ -839,6 +840,64 @@ struct ReaderLibraryTests {
                 preconditionFailure("OCR allocated a bitmap outside the page")
             } catch ReaderFailure.unsupportedPDFEdit {}
         }
+    }
+
+    @MainActor
+    private static func checkNativeSearchCancellation(in root: URL) async throws {
+        func chapter(_ text: String) -> String { "<html><body><p>\(text)</p></body></html>" }
+        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+            for _ in 0..<200 where !ready() { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(ready(), description)
+        }
+
+        let file = try makeEPUB(in: root, name: "Cancel Search Jump", chapterMarkup: chapter("Original reading position."),
+                                additionalChapters: [chapter("First live search result."), chapter("Second live search result.")])
+        let library = ReaderLibrary(root: root.appending(path: "Cancel Search Library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        var locations: [(ReaderLocation, Bool)] = []
+        let size = CGSize(width: 420, height: 360)
+        session.setViewport(size)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .single), location: { locations.append(($0, $2)) },
+                           restored: nil, external: { _ in })
+        defer { session.stop() }
+        session.search("live search result")
+        try await waitFor("The search index did not return both chapters") { !session.textIndex.isWorking }
+        let hits = session.textIndex.matches
+        precondition(hits.map(\.unit) == [1, 2] && session.layout?.chapter.spineIndex == 0)
+        let originOffset = session.readingOffset
+        let locationCount = locations.count
+
+        session.openSearchHit(hits[0])
+        try await waitFor("The first search result was not mounted") { session.layout?.chapter.spineIndex == 1 }
+        precondition(session.searching && !session.textIndex.isWorking && !session.canGoBack)
+        let abandoned = session.presentation
+        session.cancelSearch()
+        session.showReadingViewport(CGRect(origin: .zero, size: size), for: abandoned)
+        try await waitFor("Cancel did not bring back the original chapter") { session.layout?.chapter.spineIndex == 0 }
+        precondition(!session.searching && !session.canGoBack && session.selection == nil)
+        precondition(session.readingOffset == originOffset && locations.count == locationCount)
+
+        session.openSearchHit(hits[0])
+        try await waitFor("The repeated result was not mounted") { session.layout?.chapter.spineIndex == 1 }
+        let replaced = session.presentation
+        session.openSearchHit(hits[1])
+        try await waitFor("The replacement result was not mounted") { session.layout?.chapter.spineIndex == 2 }
+        let viewport = CGRect(origin: .zero, size: size)
+        session.showReadingViewport(viewport, for: replaced)
+        precondition(session.searching && !session.canGoBack && locations.count == locationCount)
+        session.showReadingViewport(viewport, for: session.presentation)
+        try await waitFor("The replacement result did not finish") { !session.searching }
+        precondition(session.canGoBack && session.selection != nil && locations.count == locationCount + 1)
+        precondition(locations.last?.0.resource == "chapter-3.xhtml" && locations.last?.1 == true)
+
+        session.navigate("back")
+        try await waitFor("History did not restore the original chapter") { session.layout?.chapter.spineIndex == 0 }
+        session.showReadingViewport(viewport, for: session.presentation)
+        try await waitFor("The restored position did not enter the viewport") { locations.count > locationCount + 1 }
+        precondition(session.canGoForward && session.readingOffset == originOffset && locations.count == locationCount + 2)
+        print("Native ebook cancellation restored the search origin, ignored abandoned exposure, and recorded only the confirmed replacement")
     }
 
     @MainActor
