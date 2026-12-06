@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
+        try await checkNativeEPUBSVGTangentGradients(in: root)
         try await checkNativeEPUBSVGExternalGradients(in: root)
         try await checkNativeEPUBSVGPatterns(in: root)
         try await checkNativeEPUBSVGClips(in: root)
@@ -11479,6 +11480,74 @@ struct ReaderLibraryTests {
             precondition(layout.graphicalLink(at: point(275, 70), onPage: 0) == nil)
         }
         print("Native SVG gradients preserved local templates, color stops, coordinates, spread, paths and link geometry")
+    }
+
+    private static func checkNativeEPUBSVGTangentGradients(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="300">
+          <defs>
+            <radialGradient id="edge" gradientUnits="userSpaceOnUse" fx="150" fy="70"
+                            cx="110" cy="70" r="40" spreadMethod="repeat">
+              <stop offset=".2" stop-color="red"/>
+              <stop offset=".4" stop-color="blue"/>
+            </radialGradient>
+            <radialGradient id="turned" href="#edge" fx="0" fy="0" fr="20" cx="40" cy="0" r="60"
+                            spreadMethod="reflect" gradientTransform="translate(510 90) rotate(90)"/>
+            <radialGradient id="linear" fx="65%" fy="50%" cx="25%" cy="50%" r="40%"
+                            spreadMethod="repeat" color-interpolation="linearRGB">
+              <stop stop-color="red" stop-opacity=".25"/>
+              <stop stop-color="blue" stop-opacity=".75" offset="1"/>
+            </radialGradient>
+          </defs>
+          <a href="#caption"><rect x="20" y="22" width="170" height="110" fill="url(#edge) orange"/></a>
+          <path d="M510 33V240" stroke="url(#turned)" stroke-width="32"/>
+          <rect x="200" y="148" width="220" height="92" fill="url(#linear)" fill-opacity=".5"/>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="285" width="9" height="9" fill="#ff00ff"/>
+          <text x="24" y="275" id="caption">Tangent radial caption</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG tangent gradient", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 18) {
+                let p = point(x, y)
+                let index = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let color = (0..<3).map { Int(pixels[index + $0]) }
+                precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected tangent gradient at \(x), \(y): \(color), expected \(expected)")
+            }
+
+            // The first two samples resolve individual cycles, while the third has no finite circle.
+            check(50, 70, [191, 0, 64])
+            check(90, 70, [0, 0, 255])
+            check(175, 70, [77, 0, 178])
+            check(150, 105, [77, 0, 178])
+            // The rotated stroke crosses the tangent and reflects both negative and positive cycles.
+            check(510, 53, [77, 0, 178])
+            check(510, 90, [191, 0, 64])
+            check(510, 193, [0, 0, 255])
+            check(533, 193, [255, 255, 255])
+            // Average red and blue in linear RGB before compositing the combined alpha onto white.
+            check(382, 195, [238, 191, 238])
+            let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            precondition(layout.graphicalLink(at: point(175, 70), onPage: 0) == link)
+        }
+        print("Native SVG tangent gradients preserved repeated and reflected circles, weighted average, clipping and link geometry")
     }
 
     private static func checkNativeEPUBSVGPatterns(in root: URL) async throws {

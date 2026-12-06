@@ -41,6 +41,7 @@ struct ReaderEPUBFixedPage {
                 case color(CGColor)
                 case shading(CGShading, CGAffineTransform)
                 case pattern(ReaderEPUBSVGPatterns.Paint)
+                case tangentRadial(ReaderEPUBSVGGradients.TangentRadial)
             }
 
             let path: CGPath
@@ -66,6 +67,12 @@ struct ReaderEPUBFixedPage {
                     context.addPath(path)
                     context.clip(using: rule)
                     paint.draw(in: context, pixelLimit: pixelLimit, drawImage: drawImage)
+                    context.restoreGState()
+                case .tangentRadial(let paint):
+                    context.saveGState()
+                    context.addPath(path)
+                    context.clip(using: rule)
+                    paint.draw(in: context, pixelLimit: pixelLimit)
                     context.restoreGState()
                 }
             }
@@ -632,8 +639,8 @@ struct ReaderEPUBFixedPage {
                                                    inherited: svgStyles[element.path] ?? [:])
                 }
                 if svgShapeNames.contains(element.name) || element.name == "use" {
-                    guard gradients.supportsPaint(paintProperties["fill"], viewport: viewport),
-                          gradients.supportsPaint(paintProperties["stroke"], viewport: viewport),
+                    guard gradients.supportsPaint(paintProperties["fill"]),
+                          gradients.supportsPaint(paintProperties["stroke"]),
                           patterns.supportsPaint(paintProperties["fill"], viewport: viewport, inheritedKeys: svgInheritedStyles),
                           patterns.supportsPaint(paintProperties["stroke"], viewport: viewport, inheritedKeys: svgInheritedStyles) else { return false }
                 }

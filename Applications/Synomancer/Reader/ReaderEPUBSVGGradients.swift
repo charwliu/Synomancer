@@ -7,13 +7,13 @@ final class ReaderEPUBSVGGradients {
     typealias Paint = ReaderEPUBFixedPage.Vector.Paint.Source
     static let elementNames: Set<String> = ["lineargradient", "radialgradient"]
 
-    private enum Spread: String {
+    fileprivate enum Spread: String {
         case pad, repeatColors = "repeat", reflect
     }
 
-    private struct Stop {
+    fileprivate struct Stop {
         let position: CGFloat
-        let components: [CGFloat]
+        let components: SIMD4<Double>
     }
 
     private struct Definition {
@@ -42,7 +42,7 @@ final class ReaderEPUBSVGGradients {
         }
     }
 
-    private final class Ramp {
+    fileprivate final class Ramp {
         let stops: [Stop]
         let interval: ClosedRange<CGFloat>
         let spread: Spread
@@ -58,7 +58,10 @@ final class ReaderEPUBSVGGradients {
         func function() -> CGFunction? {
             let info = Unmanaged.passRetained(self).toOpaque()
             var callbacks = CGFunctionCallbacks(version: 0, evaluate: { info, input, output in
-                Unmanaged<Ramp>.fromOpaque(info!).takeUnretainedValue().evaluate(input[0], into: output)
+                let ramp = Unmanaged<Ramp>.fromOpaque(info!).takeUnretainedValue()
+                let position = ramp.interval.lowerBound + input[0] * (ramp.interval.upperBound - ramp.interval.lowerBound)
+                let sample = ramp.color(at: position)
+                for component in 0..<4 { output[component] = CGFloat(sample[component]) }
             }, releaseInfo: { info in
                 Unmanaged<Ramp>.fromOpaque(info!).release()
             })
@@ -70,8 +73,8 @@ final class ReaderEPUBSVGGradients {
             return function
         }
 
-        private func evaluate(_ parameter: CGFloat, into output: UnsafeMutablePointer<CGFloat>) {
-            var position = interval.lowerBound + parameter * (interval.upperBound - interval.lowerBound)
+        func color(at offset: CGFloat) -> SIMD4<Double> {
+            var position = offset
             switch spread {
             case .pad: position = min(1, max(0, position))
             case .repeatColors: position -= floor(position)
@@ -88,12 +91,87 @@ final class ReaderEPUBSVGGradients {
             }
             let left = stops[max(0, first - 1)]
             let right = stops[min(first, stops.count - 1)]
-            let fraction = left.position == right.position ? 0 : (position - left.position) / (right.position - left.position)
-            for component in 0..<4 {
-                output[component] = left.components[component]
-                    + fraction * (right.components[component] - left.components[component])
+            let fraction = left.position == right.position ? 0 : Double((position - left.position) / (right.position - left.position))
+            var color = left.components + fraction * (right.components - left.components)
+            color.w *= Double(opacity)
+            return color
+        }
+
+        var average: SIMD4<Double> {
+            var color = Double(stops[0].position) * stops[0].components
+            for (left, right) in zip(stops, stops.dropFirst()) {
+                let weight = Double(right.position - left.position) / 2
+                color += (left.components + right.components) * weight
             }
-            output[3] *= opacity
+            let last = stops[stops.count - 1]
+            color += Double(1 - last.position) * last.components
+            color.w *= Double(opacity)
+            return color
+        }
+    }
+
+    struct TangentRadial {
+        let apex: CGPoint
+        let axis: CGPoint
+        let expansion: CGFloat
+        let apexOffset: CGFloat
+        let transform: CGAffineTransform
+        let space: CGColorSpace
+        fileprivate let ramp: Ramp
+
+        func draw(in context: CGContext, pixelLimit: Int?) {
+            let bounds = context.boundingBoxOfClipPath
+            let device = context.userSpaceToDeviceSpaceTransform
+            let width = bounds.width * hypot(device.a, device.b)
+            let height = bounds.height * hypot(device.c, device.d)
+            let limit = CGFloat(max(1, min(pixelLimit ?? 1_048_576, 1_048_576)))
+            guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
+            let dimension = min(2048, limit)
+            let reduction = min(1, dimension / width, dimension / height, sqrt(limit / width / height))
+            let columns = max(1, Int((width * reduction).rounded(.down)))
+            let rows = max(1, Int((height * reduction).rounded(.down)))
+            guard let raster = CGContext(data: nil, width: columns, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue |
+                                            CGBitmapInfo.byteOrder32Big.rawValue),
+                  let bytes = raster.data?.assumingMemoryBound(to: UInt8.self) else { return }
+
+            let inverse = transform.inverted()
+            let dx = bounds.width / CGFloat(columns), dy = bounds.height / CGFloat(rows)
+            let stepX = CGPoint(x: inverse.a * dx, y: inverse.b * dx)
+            let stepY = CGPoint(x: inverse.c * dy, y: inverse.d * dy)
+            let average = ramp.average
+            let period: CGFloat = ramp.spread == .reflect ? 2 : 1
+            func byte(_ value: Double) -> UInt8 { UInt8((min(1, max(0, value)) * 255).rounded()) }
+
+            for row in 0..<rows {
+                let start = CGPoint(x: bounds.minX + dx / 2, y: bounds.minY + (CGFloat(row) + 0.5) * dy).applying(inverse)
+                for column in 0..<columns {
+                    let x = start.x - apex.x + CGFloat(column) * stepX.x
+                    let y = start.y - apex.y + CGFloat(column) * stepX.y
+                    let advance = x * axis.x + y * axis.y
+                    var color = average
+                    if advance > 0 {
+                        // The circles touch at a common apex and have radius equal to their distance from it.
+                        let radius = (x * x + y * y) / (2 * advance)
+                        let offset = apexOffset + radius / expansion
+                        let derivative = CGPoint(x: (x - radius * axis.x) / (expansion * advance),
+                                                 y: (y - radius * axis.y) / (expansion * advance))
+                        let pixelSpan = abs(derivative.x * stepX.x + derivative.y * stepX.y)
+                            + abs(derivative.x * stepY.x + derivative.y * stepY.y)
+                        // Close to the tangent, an unresolved cycle converges to the same average color.
+                        if offset.isFinite, pixelSpan < period { color = ramp.color(at: offset) }
+                    }
+                    let pixel = bytes + row * raster.bytesPerRow + column * 4
+                    pixel[0] = byte(color.x * color.w)
+                    pixel[1] = byte(color.y * color.w)
+                    pixel[2] = byte(color.z * color.w)
+                    pixel[3] = byte(color.w)
+                }
+            }
+            guard let image = raster.makeImage() else { return }
+            context.translateBy(x: bounds.minX, y: bounds.maxY)
+            context.scaleBy(x: 1, y: -1)
+            context.draw(image, in: CGRect(origin: .zero, size: bounds.size))
         }
     }
 
@@ -113,15 +191,9 @@ final class ReaderEPUBSVGGradients {
         self.resources = resources
     }
 
-    func supportsPaint(_ source: String?, viewport: CGSize) -> Bool {
+    func supportsPaint(_ source: String?) -> Bool {
         guard let source, let address = ReaderEPUBCSS.address(in: source[...]) else { return true }
-        guard let definition = definition(for: address.url) else { return true }
-        guard definition.supported else { return false }
-        guard definition.radial, definition.spread != .pad, definition.stops.count > 1 else { return true }
-        let (focus, focalRadius, center, radius) = definition.circles(
-            in: definition.userSpace ? viewport : CGSize(width: 1, height: 1))
-        let drift = hypot(center.x - focus.x, center.y - focus.y)
-        return radius == 0 || radius <= focalRadius || radius - focalRadius != drift
+        return definition(for: address.url)?.supported ?? true
     }
 
     func paint(for address: String, bounds: CGRect, paintBounds: CGRect, viewport: CGSize, opacity: CGFloat,
@@ -133,8 +205,9 @@ final class ReaderEPUBSVGGradients {
         guard let last = definition.stops.last else { return .empty }
         func lastColor() -> Paint {
             var components = last.components
-            components[3] *= opacity
-            return CGColor(colorSpace: definition.space, components: components).map(Paint.color) ?? .empty
+            components.w *= Double(opacity)
+            return CGColor(colorSpace: definition.space, components: components.indices.map { CGFloat(components[$0]) })
+                .map(Paint.color) ?? .empty
         }
         if definition.stops.count == 1 { return lastColor() }
         let coordinateSize = userSpace ? viewport : CGSize(width: 1, height: 1)
@@ -165,6 +238,13 @@ final class ReaderEPUBSVGGradients {
                 let expansion = radius - focalRadius
                 let drift = hypot(center.x - focus.x, center.y - focus.y)
                 if expansion <= -drift { return .empty }
+                if expansion > 0, drift > 0, abs(expansion - drift) <= max(expansion, drift).ulp * 8 {
+                    let axis = CGPoint(x: (center.x - focus.x) / drift, y: (center.y - focus.y) / drift)
+                    let apex = CGPoint(x: focus.x - focalRadius * axis.x, y: focus.y - focalRadius * axis.y)
+                    return .tangentRadial(.init(apex: apex, axis: axis, expansion: expansion, apexOffset: -focalRadius / expansion,
+                                                transform: localMap.concatenating(transform), space: definition.space,
+                                                ramp: Ramp(stops: definition.stops, interval: 0...1, spread: spread, opacity: opacity)))
+                }
                 let distance = corners.map { hypot($0.x - focus.x, $0.y - focus.y) }.max() ?? 0
                 if expansion > drift {
                     let lower = -focalRadius / expansion
@@ -270,7 +350,8 @@ final class ReaderEPUBSVGGradients {
             offset = max(offset, min(1, position))
             var components = rgb.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
             components[3] *= min(1, max(0, alpha))
-            return Stop(position: offset, components: components)
+            return Stop(position: offset, components: SIMD4(Double(components[0]), Double(components[1]),
+                                                              Double(components[2]), Double(components[3])))
         }
         let supported = attributes["gradientTransform"].map { $0 == "none" || ReaderEPUBFixedPage.affine($0) != nil } ?? true
         let definition = Definition(radial: root.name == "radialgradient", attributes: attributes, space: space, stops: colors,
