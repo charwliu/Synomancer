@@ -23,8 +23,18 @@ struct ReaderRawMarkdownEditor {
     var viewport: ReaderNoteViewport? = nil
     var viewportRestoration: ReaderNoteViewport.Restoration? = nil
     var focusChanged: ((Bool) -> Void)? = nil
+    var commitEdit: ((String, String, [NSRange]) -> Void)? = nil
 
     private var usesHighlighting: Bool { selection != nil || highlightsMarkdown }
+
+    private func publishEdit(_ value: String, replacing previous: String, selection ranges: [NSRange]) {
+        if let commitEdit {
+            commitEdit(value, previous, ranges)
+        } else {
+            text = value
+            selection?.wrappedValue = ranges
+        }
+    }
 
     private func validSelection(in text: String, fallback: [NSRange]) -> [NSRange] {
         let ranges = selection?.wrappedValue ?? fallback
@@ -135,14 +145,15 @@ extension ReaderRawMarkdownEditor: NSViewRepresentable {
                 applyingUpdate = false
                 return
             }
+            let previous = displayedSource
             displayedSource = editor.string
-            parent.text = displayedSource
+            parent.publishEdit(displayedSource, replacing: previous, selection: editor.selectedRanges.map(\.rangeValue))
             highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
-            if let selection = parent.selection { selection.wrappedValue = editor.selectedRanges.map(\.rangeValue) }
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
-            guard let editor = notification.object as? NSTextView, !applyingUpdate, !editor.hasMarkedText(),
+            guard let editor = notification.object as? NSTextView, parent.visible, !applyingUpdate, !editor.hasMarkedText(),
+                  displayedSource.utf8.elementsEqual(editor.string.utf8),
                   let selection = parent.selection else { return }
             let ranges = editor.selectedRanges.map(\.rangeValue)
             if selection.wrappedValue != ranges { selection.wrappedValue = ranges }
@@ -281,18 +292,19 @@ extension ReaderRawMarkdownEditor: UIViewRepresentable {
                 applyingUpdate = false
                 return
             }
+            let previous = displayedSource
             displayedSource = editor.text
-            parent.text = displayedSource
-            applyingUpdate = true
             let range = editor.selectedRange
+            parent.publishEdit(displayedSource, replacing: previous, selection: [range])
+            applyingUpdate = true
             highlighting.update(editor, text: displayedSource, enabled: parent.usesHighlighting)
             if editor.selectedRange != range { editor.selectedRange = range }
             applyingUpdate = false
-            textViewDidChangeSelection(editor)
         }
 
         func textViewDidChangeSelection(_ editor: UITextView) {
-            guard !applyingUpdate, editor.markedTextRange == nil, let selection = parent.selection else { return }
+            guard parent.visible, !applyingUpdate, editor.markedTextRange == nil,
+                  displayedSource.utf8.elementsEqual(editor.text.utf8), let selection = parent.selection else { return }
             let ranges = [editor.selectedRange]
             if selection.wrappedValue != ranges { selection.wrappedValue = ranges }
         }

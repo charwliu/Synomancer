@@ -266,8 +266,6 @@ struct ReaderMarkdownPreview: View {
 
     private func changeTable(_ table: ReaderMarkdownTable, _ mutation: ReaderMarkdownTable.Mutation, in source: String) -> Bool {
         guard let proseEditing, let markdown = table.changed(mutation, in: source) else { return false }
-        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: table.id)
-        guard proseEditing.commit(edit) else { return false }
         let updated = parseNote(markdown)
         var caret = table.id
         if case .cell(let row, let column, _) = mutation,
@@ -275,7 +273,8 @@ struct ReaderMarkdownPreview: View {
            updatedTable.rows.indices.contains(row), updatedTable.rows[row].contents.indices.contains(column) {
             caret = updatedTable.rows[row].contents[column].location
         }
-        proseEditing.selection.wrappedValue = [NSRange(location: caret, length: 0)]
+        let edit = ReaderMarkdownDocument.ProseEdit(original: source, markdown: markdown, caret: caret)
+        guard proseEditing.commit(edit) else { return false }
         document = updated
         return true
     }
@@ -284,7 +283,6 @@ struct ReaderMarkdownPreview: View {
         guard let proseEditing, proseEditing.commit(edit) else { return nil }
         proseProjectionTask?.cancel()
         let projection = parseNote(edit.markdown).revealingProse(at: edit.caret)
-        proseEditing.selection.wrappedValue = [NSRange(location: edit.caret, length: 0)]
         document = projection
         return projection
     }
