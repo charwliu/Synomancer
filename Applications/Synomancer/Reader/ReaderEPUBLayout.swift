@@ -65,9 +65,12 @@ final class ReaderEPUBLayout {
         fileprivate var transform: CGAffineTransform = .identity
         fileprivate var clipInPage: CGRect?
         fileprivate var clipPathInPage: CGPath?
+        fileprivate var warp: ReaderEPUBFixedPage.TextWarp?
+        fileprivate var warpedCell: CGPath?
 
         fileprivate func admits(_ pagePoint: CGPoint) -> Bool {
             clipInPage?.contains(pagePoint) != false && clipPathInPage?.contains(pagePoint) != false
+                && warpedCell?.contains(pagePoint) != false
         }
     }
 
@@ -713,7 +716,7 @@ final class ReaderEPUBLayout {
             }
             let clip = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
             return rectangles.map {
-                Self.clippedFixedBounds($0, transform: column.transform, clip: clip, pathClip: column.clipPathInPage)
+                Self.clippedFixedBounds($0, transform: column.transform, clip: clip, pathClip: column.clipPathInPage, warp: column.warp)
             }.filter { !$0.isEmpty }
         }
     }
@@ -727,6 +730,10 @@ final class ReaderEPUBLayout {
             let clip = column.clipInPage?.applying(fixed) ?? column.bounds.applying(transform)
             let visible = rect.intersection(clip)
             guard !visible.isEmpty else { continue }
+            if let cell = column.warpedCell {
+                guard cell.boundingBoxOfPath.applying(fixed).intersects(visible) else { continue }
+                return firstVisibleTextOffset(onPage: index, in: rect, tableOffset: nil)
+            }
             let localVisible = visible.applying(transform.inverted())
             for line in column.lines {
                 let exposure = line.bounds.intersection(localVisible)
@@ -767,7 +774,7 @@ final class ReaderEPUBLayout {
             let exposure = visible.intersection(clip)
             guard !exposure.isEmpty else { continue }
             let clipPath = column.clipPathInPage.map { ReaderEPUBSVGClips.map($0, through: fixedTransform) }
-            for line in column.lines where line.bounds.applying(transform).intersects(exposure) {
+            for line in column.lines where (column.warpedCell?.boundingBoxOfPath ?? line.bounds).applying(transform).intersects(exposure) {
                 let start = text.sourceOffset(forLayout: line.layoutRange.lowerBound)
                 let end = min(first ?? source.length, text.sourceOffset(forLayout: line.layoutRange.upperBound))
                 let singleLine = Column(bounds: column.bounds, lines: [line], frame: nil)
@@ -778,7 +785,7 @@ final class ReaderEPUBLayout {
                     guard !source.substring(with: cluster).allSatisfy(\.isWhitespace) else { continue }
                     let rectangles = selectionRects(for: cluster.location..<NSMaxRange(cluster), in: [singleLine])
                     if rectangles.contains(where: {
-                        !Self.clippedFixedBounds($0, transform: transform, clip: exposure, pathClip: clipPath).isEmpty
+                        !Self.clippedFixedBounds($0, transform: transform, clip: exposure, pathClip: clipPath, warp: column.warp).isEmpty
                     }) {
                         first = cluster.location
                         break
@@ -816,7 +823,7 @@ final class ReaderEPUBLayout {
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
         for column in columns {
             guard column.admits(point) else { continue }
-            let point = point.applying(column.transform.inverted())
+            let point = column.warp?.sourcePoint(at: point) ?? point.applying(column.transform.inverted())
             guard column.bounds.contains(point) else { continue }
             for line in column.lines where line.bounds.contains(point) {
                 if let formula = formulaPlacements(on: line).first(where: { $0.rect.contains(point) }) {
@@ -1053,24 +1060,31 @@ final class ReaderEPUBLayout {
         let page = pages[index]
         if let fixed = page.fixedDrawing {
             return fixedSelection(selection, columns: page.columns, drawing: fixed).map {
-                Self.clippedFixedBounds($0.rect, transform: $0.transform, clip: $0.clip, pathClip: $0.pathClip)
+                Self.clippedFixedBounds($0.rect, transform: $0.transform, clip: $0.clip, pathClip: $0.pathClip, warp: $0.warp)
             }.filter { !$0.isEmpty }
         }
         return selectionRects(for: selection, in: page.columns)
     }
 
     private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
-        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect, pathClip: CGPath?)] {
+        -> [(rect: CGRect, transform: CGAffineTransform, clip: CGRect, pathClip: CGPath?, warp: ReaderEPUBFixedPage.TextWarp?)] {
         columns.flatMap { column in
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
             let pathClip = column.clipPathInPage.map { ReaderEPUBSVGClips.map($0, through: drawing.transform) }
-            return selectionRects(for: selection, in: [column]).map { (rect: $0, transform: transform, clip: clip, pathClip: pathClip) }
+            return selectionRects(for: selection, in: [column]).map { ($0, transform, clip, pathClip, column.warp) }
         }
     }
 
     private static func clippedFixedBounds(_ rect: CGRect, transform: CGAffineTransform,
-                                           clip: CGRect, pathClip: CGPath?) -> CGRect {
+                                           clip: CGRect, pathClip: CGPath?, warp: ReaderEPUBFixedPage.TextWarp? = nil) -> CGRect {
+        if let warp {
+            let outline = ReaderEPUBSVGClips.map(warp.outline(CGPath(rect: rect, transform: nil)), through: transform)
+            let bounds = outline.boundingBoxOfPath
+            guard bounds.intersects(clip) else { return .null }
+            let visible = clip.contains(bounds) ? outline : outline.intersection(CGPath(rect: clip, transform: nil))
+            return (pathClip.map { visible.intersection($0) } ?? visible).boundingBoxOfPath
+        }
         let bounds = rect.applying(transform).intersection(clip)
         guard !bounds.isEmpty, let pathClip else { return bounds }
         let outline = ReaderEPUBSVGClips.map(CGPath(rect: rect, transform: nil), through: transform)
@@ -1102,7 +1116,7 @@ final class ReaderEPUBLayout {
         let pageTransform = page.fixedDrawing?.transform ?? .identity
         for column in columns {
             let transform = column.transform.concatenating(pageTransform)
-            guard transform.a > 0, transform.d > 0, abs(transform.a - transform.d) < 0.001,
+            guard column.warp == nil, transform.a > 0, transform.d > 0, abs(transform.a - transform.d) < 0.001,
                   abs(transform.b) < 0.001, abs(transform.c) < 0.001 else { continue }
             let local = point.applying(transform.inverted())
             guard column.bounds.contains(local),
@@ -1291,7 +1305,12 @@ final class ReaderEPUBLayout {
                         context.clip()
                     }
                     context.concatenate(selection.transform)
-                    context.fill(selection.rect)
+                    if let warp = selection.warp {
+                        context.addPath(warp.outline(CGPath(rect: selection.rect, transform: nil)))
+                        context.fillPath()
+                    } else {
+                        context.fill(selection.rect)
+                    }
                     context.restoreGState()
                 }
             } else {
@@ -2440,9 +2459,15 @@ final class ReaderEPUBLayout {
                 } else {
                     makeLine(text.line, baseline: text.baseline, mode: .horizontal)
                 }
-                guard !layer.visibleBounds(of: line.bounds, transform: text.transform).isEmpty else { continue }
+                let warpedCell = text.warp == nil ? nil : text.cellOutline.0
+                let bounds = if let warpedCell {
+                    layer.visibleBounds(of: warpedCell, transform: .identity)
+                } else {
+                    layer.visibleBounds(of: line.bounds, transform: text.transform)
+                }
+                guard !bounds.isEmpty else { continue }
                 let column = Column(bounds: line.bounds, lines: [line], frame: nil, transform: text.transform,
-                                    clipInPage: layer.clip, clipPathInPage: layer.pathClip)
+                                    clipInPage: layer.clip, clipPathInPage: layer.pathClip, warp: text.warp, warpedCell: warpedCell)
                 columns.append(column)
                 continue
             }

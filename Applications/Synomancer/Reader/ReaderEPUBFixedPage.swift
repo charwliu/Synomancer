@@ -87,6 +87,8 @@ struct ReaderEPUBFixedPage {
         var baseline: CGPoint
         let transform: CGAffineTransform
         var cluster: Cluster? = nil
+        var warp: TextWarp? = nil
+        var warpedGlyphs: [(path: CGPath, color: CGColor)] = []
 
         var cellBounds: CGRect {
             if let cluster { return cluster.bounds }
@@ -96,7 +98,21 @@ struct ReaderEPUBFixedPage {
             return CGRect(x: baseline.x, y: baseline.y - ascent, width: advance, height: ascent + descent)
         }
 
+        var cellOutline: (CGPath, CGAffineTransform) {
+            let cell = CGPath(rect: cellBounds, transform: nil)
+            if let warp { return (warp.outline(cell), .identity) }
+            return (cell, transform)
+        }
+
         func appendOutline(to outline: CGMutablePath) throws {
+            if warp != nil {
+                for glyph in warpedGlyphs { outline.addPath(glyph.path) }
+                return
+            }
+            try glyphOutlines { path, _ in outline.addPath(path) }
+        }
+
+        func glyphOutlines(_ append: (CGPath, NSDictionary) throws -> Void) throws {
             let slices = cluster?.runs ?? (CTLineGetGlyphRuns(line) as! [CTRun]).map {
                 RunSlice(run: $0, glyphs: 0..<CTRunGetGlyphCount($0))
             }
@@ -117,9 +133,9 @@ struct ReaderEPUBFixedPage {
                     if index.isMultiple(of: 256) { try Task.checkCancellation() }
                     if let glyph = CTFontCreatePathForGlyph(font, glyphs[index], nil) {
                         let origin = positions[index]
-                        let map = matrix.concatenating(.init(translationX: origin.x, y: origin.y))
+                        var map = matrix.concatenating(.init(translationX: origin.x, y: origin.y))
                             .concatenating(pageTransform)
-                        outline.addPath(glyph, transform: map)
+                        if let path = glyph.copy(using: &map) { try append(path, attributes) }
                     }
                 }
             }
@@ -197,6 +213,11 @@ struct ReaderEPUBFixedPage {
             guard !bounds.isEmpty, let pathClip else { return bounds }
             return Self.clippedBounds(of: CGPath(rect: rect, transform: nil), transform: transform,
                                       clip: clip, pathClip: pathClip)
+        }
+
+        func visibleBounds(of path: CGPath, transform: CGAffineTransform) -> CGRect {
+            if let pathClip { return Self.clippedBounds(of: path, transform: transform, clip: clip, pathClip: pathClip) }
+            return ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath.intersection(clip)
         }
 
         private static func clippedBounds(of path: CGPath, transform: CGAffineTransform = .identity,
@@ -277,6 +298,14 @@ struct ReaderEPUBFixedPage {
             case .text:
                 drawText?(index, context)
             case .positionedText(let positioned):
+                if positioned.warp != nil {
+                    for glyph in positioned.warpedGlyphs {
+                        context.setFillColor(glyph.color)
+                        context.addPath(glyph.path)
+                        context.fillPath()
+                    }
+                    break
+                }
                 context.concatenate(positioned.transform)
                 context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
                 context.scaleBy(x: 1, y: -1)
@@ -460,7 +489,7 @@ struct ReaderEPUBFixedPage {
                 var paintProperties = properties
                 if element.name == "textpath" {
                     guard svgTextPaths.contains(parent),
-                          properties["method"].map({ $0 == "align" }) != false,
+                          properties["method"].map({ $0 == "align" || $0 == "stretch" }) != false,
                           properties["side"].map({ $0 == "left" || $0 == "right" }) != false,
                           properties["startOffset"].map({ length($0, relative: 1) != nil }) != false else { return false }
                     if inlineTextPath(properties, em: 16) == nil,
@@ -740,15 +769,17 @@ struct ReaderEPUBFixedPage {
         }
     }
 
-    private struct TextPath {
+    fileprivate struct TextPath {
         private struct Segment {
             let origin: CGPoint
             let end: CGPoint
             let upperBound: CGFloat
             let length: CGFloat
+            let subpath: Int
         }
 
         private let segments: [Segment]
+        private let subpathSegments: [Int: Range<Int>]
         private let wraps: Bool
         private let reversed: Bool
         private let offset: CGFloat
@@ -764,7 +795,7 @@ struct ReaderEPUBFixedPage {
                 let length = hypot(point.x - current.x, point.y - current.y)
                 if length.isFinite, length > 0 {
                     total += length
-                    segments.append(.init(origin: current, end: point, upperBound: total, length: length))
+                    segments.append(.init(origin: current, end: point, upperBound: total, length: length, subpath: subpaths))
                 }
                 current = point
             }
@@ -792,6 +823,11 @@ struct ReaderEPUBFixedPage {
             }
             guard offset.isFinite else { return nil }
             self.segments = segments
+            var subpathSegments: [Int: Range<Int>] = [:]
+            for (index, segment) in segments.enumerated() {
+                subpathSegments[segment.subpath] = (subpathSegments[segment.subpath]?.lowerBound ?? index)..<(index + 1)
+            }
+            self.subpathSegments = subpathSegments
             self.wraps = subpaths == 1 && closed
             self.reversed = reversed
             self.offset = offset
@@ -804,6 +840,13 @@ struct ReaderEPUBFixedPage {
         var length: CGFloat { segments[segments.count - 1].upperBound }
 
         func position(at advance: CGFloat, anchor: CGFloat) -> (point: CGPoint, angle: CGFloat)? {
+            guard let distance = distance(at: advance, anchor: anchor) else { return nil }
+            let segment = segments[segmentIndex(at: distance, in: segments.indices)]
+            let unit = tangent(segment)
+            return (point(at: distance, on: segment, tangent: unit), reversed ? atan2(-unit.y, -unit.x) : atan2(unit.y, unit.x))
+        }
+
+        private func distance(at advance: CGFloat, anchor: CGFloat) -> CGFloat? {
             var distance = offset + advance
             guard distance.isFinite else { return nil }
             if wraps {
@@ -811,21 +854,145 @@ struct ReaderEPUBFixedPage {
                 distance = distance.truncatingRemainder(dividingBy: length)
                 if distance < 0 { distance += length }
             } else if distance < 0 || distance > length { return nil }
-            if reversed { distance = length - distance }
+            return reversed ? length - distance : distance
+        }
 
-            var low = 0
-            var high = segments.count - 1
+        private func segmentIndex(at distance: CGFloat, in range: Range<Int>) -> Int {
+            var low = range.lowerBound
+            var high = range.upperBound - 1
             while low < high {
                 let mid = (low + high) / 2
                 if distance >= segments[mid].upperBound { low = mid + 1 }
                 else { high = mid }
             }
-            let segment = segments[low]
-            let progress = 1 - (segment.upperBound - distance) / segment.length
-            let dx = segment.end.x - segment.origin.x
-            let dy = segment.end.y - segment.origin.y
-            return (CGPoint(x: segment.origin.x + progress * dx, y: segment.origin.y + progress * dy),
-                    reversed ? atan2(-dy, -dx) : atan2(dy, dx))
+            return low
+        }
+
+        private func tangent(_ segment: Segment) -> CGPoint {
+            .init(x: (segment.end.x - segment.origin.x) / segment.length,
+                  y: (segment.end.y - segment.origin.y) / segment.length)
+        }
+
+        private func point(at distance: CGFloat, on segment: Segment, tangent: CGPoint) -> CGPoint {
+            let along = distance - segment.upperBound + segment.length
+            return CGPoint(x: segment.origin.x + along * tangent.x, y: segment.origin.y + along * tangent.y)
+        }
+
+        func subpath(at advance: CGFloat, anchor: CGFloat) -> Range<Int>? {
+            guard let distance = distance(at: advance, anchor: anchor) else { return nil }
+            let index = segmentIndex(at: distance, in: segments.indices)
+            return subpathSegments[segments[index].subpath]
+        }
+
+        func frame(at advance: CGFloat, in subpath: Range<Int>) -> (point: CGPoint, normal: CGPoint) {
+            var distance = offset + advance
+            if wraps {
+                distance = distance.truncatingRemainder(dividingBy: length)
+                if distance < 0 { distance += length }
+            }
+            if reversed { distance = length - distance }
+            let index = segmentIndex(at: distance, in: subpath)
+            let segment = segments[index]
+            let unit = tangent(segment)
+            // Interpolating the normals at vertices gives both contours the same join.
+            func vertexTangent(nextTo neighbor: Int, wrapTo endpoint: Int) -> CGPoint {
+                let other: CGPoint
+                if subpath.contains(neighbor) { other = tangent(segments[neighbor]) }
+                else if wraps { other = tangent(segments[endpoint]) }
+                else { return unit }
+                let x = other.x + unit.x
+                let y = other.y + unit.y
+                let magnitude = hypot(x, y)
+                return magnitude > 1e-6 ? CGPoint(x: x / magnitude, y: y / magnitude) : unit
+            }
+            let from = vertexTangent(nextTo: index - 1, wrapTo: subpath.upperBound - 1)
+            let to = vertexTangent(nextTo: index + 1, wrapTo: subpath.lowerBound)
+            let progress = min(1, max(0, 1 - (segment.upperBound - distance) / segment.length))
+            let x = from.x + (to.x - from.x) * progress
+            let y = from.y + (to.y - from.y) * progress
+            let magnitude = hypot(x, y)
+            let direction: CGFloat = reversed ? -1 : 1
+            let normal = magnitude > 1e-6 ? CGPoint(x: -y * direction / magnitude, y: x * direction / magnitude)
+                : CGPoint(x: -unit.y * direction, y: unit.x * direction)
+            return (point(at: distance, on: segment, tangent: unit), normal)
+        }
+    }
+
+    struct TextWarp {
+        fileprivate let path: TextPath
+        fileprivate let subpath: Range<Int>
+        fileprivate let stripTransform: CGAffineTransform
+        fileprivate let pageTransform: CGAffineTransform
+        fileprivate let advanceBounds: ClosedRange<CGFloat>
+
+        private func project(_ point: CGPoint) -> CGPoint {
+            let sample = path.frame(at: point.x, in: subpath)
+            return CGPoint(x: sample.point.x + sample.normal.x * point.y,
+                           y: sample.point.y + sample.normal.y * point.y).applying(pageTransform)
+        }
+
+        func outline(_ source: CGPath) -> CGPath {
+            let result = CGMutablePath()
+            var previous = CGPoint.zero
+            var first = CGPoint.zero
+            // Flatten before warping and subdivide straight edges when the curve bends them.
+            func append(from start: CGPoint, _ mappedStart: CGPoint, to end: CGPoint, _ mappedEnd: CGPoint, depth: Int) {
+                let mid = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+                let projected = project(mid)
+                let error = hypot(projected.x - (mappedStart.x + mappedEnd.x) / 2, projected.y - (mappedStart.y + mappedEnd.y) / 2)
+                if depth < 8, (abs(end.x - start.x) > 6 || error > 0.08) {
+                    append(from: start, mappedStart, to: mid, projected, depth: depth + 1)
+                    append(from: mid, projected, to: end, mappedEnd, depth: depth + 1)
+                } else {
+                    result.addLine(to: mappedEnd)
+                }
+            }
+            source.flattened(threshold: 0.04).applyWithBlock { raw in
+                switch raw.pointee.type {
+                case .moveToPoint:
+                    first = raw.pointee.points[0].applying(stripTransform)
+                    previous = first
+                    result.move(to: project(first))
+                case .addLineToPoint:
+                    let end = raw.pointee.points[0].applying(stripTransform)
+                    append(from: previous, project(previous), to: end, project(end), depth: 0)
+                    previous = end
+                case .closeSubpath:
+                    append(from: previous, project(previous), to: first, project(first), depth: 0)
+                    result.closeSubpath()
+                    previous = first
+                default: break
+                }
+            }
+            return result
+        }
+
+        func sourcePoint(at pagePoint: CGPoint) -> CGPoint {
+            let point = pagePoint.applying(pageTransform.inverted())
+            let lower = advanceBounds.lowerBound
+            let upper = advanceBounds.upperBound
+            let steps = Int(min(64, max(1, ceil((upper - lower) / 2))))
+            let interval = (upper - lower) / CGFloat(steps)
+            var best = lower
+            var bestError = CGFloat.infinity
+            var from = path.frame(at: lower, in: subpath).point
+            for index in 0..<steps {
+                let start = lower + CGFloat(index) * interval
+                let to = path.frame(at: start + interval, in: subpath).point
+                let x = to.x - from.x
+                let y = to.y - from.y
+                let squared = x * x + y * y
+                let fraction = squared > 0 ? min(1, max(0, ((point.x - from.x) * x + (point.y - from.y) * y) / squared)) : 0
+                let error = hypot(point.x - from.x - fraction * x, point.y - from.y - fraction * y)
+                if error < bestError {
+                    best = start + fraction * interval
+                    bestError = error
+                }
+                from = to
+            }
+            let sample = path.frame(at: best, in: subpath)
+            let across = (point.x - sample.point.x) * sample.normal.x + (point.y - sample.point.y) * sample.normal.y
+            return CGPoint(x: best, y: across).applying(stripTransform.inverted())
         }
     }
 
@@ -1150,7 +1317,7 @@ struct ReaderEPUBFixedPage {
                 if retainGeometry {
                     for index in layers.indices {
                         guard case .positionedText(let positioned) = layers[index].content else { continue }
-                        layers[index].objectGeometry = (CGPath(rect: positioned.cellBounds, transform: nil), positioned.transform)
+                        layers[index].objectGeometry = positioned.cellOutline
                     }
                 }
                 return try finish(layers, in: map)
@@ -1238,7 +1405,8 @@ struct ReaderEPUBFixedPage {
                 for layer in layers {
                     guard case .positionedText(let text) = layer.content else { continue }
                     try text.appendOutline(to: outline)
-                    cells.addRect(text.cellBounds, transform: text.transform)
+                    let (path, transform) = text.cellOutline
+                    cells.addPath(path, transform: transform)
                 }
                 return (outline, cells)
             }
@@ -1443,7 +1611,7 @@ struct ReaderEPUBFixedPage {
                 }
                 return low
             }
-            var textPaths: [Int: TextPath] = [:]
+            var textPaths: [Int: (path: TextPath, stretches: Bool)] = [:]
             for (nodeIndex, (node, bounds, style)) in nodes.enumerated() {
                 try Task.checkCancellation()
                 let start = insertionIndex(for: bounds.lowerBound)
@@ -1454,7 +1622,9 @@ struct ReaderEPUBFixedPage {
                     let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
                                                effectiveRange: nil)
                     let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                    textPaths[nodeIndex] = textPath(style, viewport: viewport, em: em, resources: resources)
+                    if let path = textPath(style, viewport: viewport, em: em, resources: resources) {
+                        textPaths[nodeIndex] = (path, style["method"] == "stretch")
+                    }
                 }
                 for index in start..<end {
                     let ordinal = index - start
@@ -1493,15 +1663,36 @@ struct ReaderEPUBFixedPage {
             var anchorDirection = false
             var activePath: Int?
             var entryIndex = 0
-            func finishChunk() {
+            func finishChunk() throws {
                 guard !chunk.isEmpty else { return }
                 let shift = originX - (enclosing.minX + enclosing.width * anchor)
                 for (cluster, origin, pivot, angle) in chunk {
                     var map: CGAffineTransform
                     if let activePath {
                         let offset = cluster.bounds.midX - pivot
-                        guard let sample = textPaths[activePath]?.position(at: origin.x + shift + offset, anchor: anchor)
+                        let advance = origin.x + shift + offset
+                        guard let placement = textPaths[activePath], let sample = placement.path.position(at: advance, anchor: anchor)
                             else { continue }
+                        if placement.stretches, let subpath = placement.path.subpath(at: advance, anchor: anchor) {
+                            let strip = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
+                                .rotated(by: angle).translatedBy(x: -pivot, y: 0)
+                            let extent = cluster.bounds.applying(strip)
+                            let warp = TextWarp(path: placement.path, subpath: subpath, stripTransform: strip,
+                                                pageTransform: transform, advanceBounds: extent.minX...extent.maxX)
+                            var positioned = PositionedText(line: line, baseline: .zero, transform: .identity, cluster: cluster)
+                            var glyphs: [(CGPath, CGColor)] = []
+                            try positioned.glyphOutlines { outline, attributes in
+                                let value = attributes[kCTForegroundColorAttributeName] as AnyObject?
+                                let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
+                                glyphs.append((warp.outline(outline), color ?? CGColor(gray: 0, alpha: 1)))
+                            }
+                            if !glyphs.isEmpty {
+                                positioned.warp = warp
+                                positioned.warpedGlyphs = glyphs
+                                layers.append(.init(content: .positionedText(positioned), clip: clip, link: link))
+                                continue
+                            }
+                        }
                         map = CGAffineTransform(translationX: sample.point.x, y: sample.point.y)
                             .rotated(by: sample.angle).translatedBy(x: -offset, y: origin.y)
                     } else {
@@ -1528,9 +1719,9 @@ struct ReaderEPUBFixedPage {
                 if chunk.isEmpty || pathChanged || entry.x != nil || (entry.y != nil && entry.path == nil) {
                     let trailing = enclosing.isNull ? cursor.x
                         : (anchorDirection ? enclosing.minX : enclosing.maxX)
-                    finishChunk()
+                    try finishChunk()
                     if pathChanged {
-                        cursor = entry.path == nil ? activePath.flatMap { textPaths[$0]?.end } ?? .zero : .zero
+                        cursor = entry.path == nil ? activePath.flatMap { textPaths[$0]?.path.end } ?? .zero : .zero
                         activePath = entry.path
                     } else {
                         cursor.x = trailing
@@ -1549,7 +1740,7 @@ struct ReaderEPUBFixedPage {
                 chunk.append((cluster: cluster, origin: origin, pivot: pivot, angle: entry.angle))
                 entryIndex += 1
             }
-            finishChunk()
+            try finishChunk()
             return layers
         }
 

@@ -6583,6 +6583,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try await checkNativeEPUBSVGExternalTextPath(in: root)
+        try await checkNativeEPUBSVGStretchedTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try await checkNativeEPUBEmbeddedSVGImages(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
@@ -11809,6 +11810,97 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG textPath resolved packaged shapes, document CSS, relative viewports and escaped fragments")
+    }
+
+    private static func checkNativeEPUBSVGStretchedTextPath(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="620" height="470" font-family="Helvetica">
+          <defs>
+            <path id="arc" d="M105 225A55 55 0 0 1 215 225"/>
+            <clipPath id="warped-clip">
+              <text font-size="84" text-anchor="middle"><textPath method="stretch" startOffset="50%" path="M105 436A55 55 0 0 1 215 436">O</textPath></text>
+            </clipPath>
+          </defs>
+          <g fill="#00f" font-size="84" text-anchor="middle">
+            <text><textPath method="stretch" startOffset="50%" href="#arc"><a href="#destination"><tspan id="warped">T</tspan></a></textPath></text>
+            <text transform="translate(240 0)"><textPath startOffset="50%" href="#arc"><tspan id="aligned">T</tspan></textPath></text>
+            <text font-size="34"><textPath method="stretch" startOffset="30" path="M30 270H200"><tspan id="straight">H</tspan></textPath></text>
+            <text font-size="34" transform="translate(240 0)"><textPath startOffset="30" path="M30 270H200"><tspan id="straight-aligned">H</tspan></textPath></text>
+          </g>
+          <a href="#destination"><rect x="48" y="297" width="228" height="108" clip-path="url(#warped-clip)" fill="#008000"/></a>
+          <text x="300" y="410" font-size="20" id="destination">Arc destination</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG stretched text on path", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Stretch must use the standard native reading entry point")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(!chapter.text.string.contains("O"), "Clipping text must stay out of the reading order")
+        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 540, height: 480), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 620
+            func rect(_ id: String) -> CGRect { layout.selectionRects(for: range(id), onPage: 0).first! }
+            let straight = rect("straight").offsetBy(dx: 240 * scale, dy: 0)
+            let aligned = rect("straight-aligned")
+            precondition(abs(straight.minX - aligned.minX) < 0.5 && abs(straight.minY - aligned.minY) < 0.5
+                         && abs(straight.width - aligned.width) < 0.5 && abs(straight.height - aligned.height) < 0.5)
+
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            layout.draw(page: 0, in: selected, selection: range("warped"))
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let selection = selected.data!.assumingMemoryBound(to: UInt8.self)
+            func ink(in rect: CGRect, green: Bool = false) -> [CGPoint] {
+                let area = rect.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                return (Int(area.minY)..<Int(area.maxY)).flatMap { y in
+                    (Int(area.minX)..<Int(area.maxX)).compactMap { x in
+                        let p = y * bitmap.bytesPerRow + x * 4
+                        let colored = green ? pixels[p] < 55 && pixels[p + 1] > 90 && pixels[p + 2] < 55
+                            : pixels[p] < 55 && pixels[p + 1] < 55 && pixels[p + 2] > 175
+                        return colored ? CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5) : nil
+                    }
+                }
+            }
+            func bend(_ points: [CGPoint]) -> CGFloat {
+                let first = points.map(\.x).min()!
+                let last = points.map(\.x).max()!
+                let band = (last - first) * 0.12
+                let peak = points.map(\.y).min()!
+                let left = points.filter { $0.x < first + band }.map(\.y).min()!
+                let right = points.filter { $0.x > last - band }.map(\.y).min()!
+                return min(left, right) - peak
+            }
+            let warpedRect = rect("warped")
+            let warpedInk = ink(in: warpedRect)
+            precondition(warpedInk.count > 200 && bend(warpedInk) > 3 * scale, "The upper edge of T must bend with the path")
+            let alignedInk = ink(in: rect("aligned"))
+            precondition(alignedInk.count > 200 && bend(alignedInk) < 1.5 * scale, "The aligned glyph must keep its straight edge")
+            for point in warpedInk.enumerated().filter({ $0.offset.isMultiple(of: 30) }).map(\.element) {
+                let hit = layout.hit(at: point, onPage: 0)
+                precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link,
+                             "Painted glyph must link at \(point)")
+            }
+            let highlighted = (Int(warpedRect.minY)..<Int(warpedRect.maxY)).contains { y in
+                (Int(warpedRect.minX)..<Int(warpedRect.maxX)).contains { x in
+                    let p = y * bitmap.bytesPerRow + x * 4
+                    return pixels[p] == 255 && pixels[p + 1] == 255 && selection[p + 2] < 210
+                }
+            }
+            precondition(highlighted)
+            let clipArea = CGRect(x: page.minX + 50 * scale, y: page.minY + 297 * scale, width: 225 * scale, height: 108 * scale)
+            let clipped = ink(in: clipArea, green: true)
+            precondition(clipped.count > 100 && layout.graphicalLink(at: clipped[clipped.count / 2], onPage: 0) == link)
+            let hole = CGPoint(x: (clipped.map(\.x).min()! + clipped.map(\.x).max()!) / 2,
+                               y: (clipped.map(\.y).min()! + clipped.map(\.y).max()!) / 2)
+            precondition(layout.graphicalLink(at: hole, onPage: 0) == nil, "Clipped glyph counters must stay hollow")
+        }
+        print("Native SVG stretched path text warped glyph pixels, selection, links and vector clipping")
     }
 
     private static func checkNativeEPUBSVGRaster(in root: URL) throws {
