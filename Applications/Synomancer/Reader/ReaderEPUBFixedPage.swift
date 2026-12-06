@@ -3147,18 +3147,30 @@ struct ReaderEPUBFixedPage {
         let origin = CGPoint(x: x("x"), y: y("y"))
         let size = CGSize(width: max(0, x("width")), height: max(0, y("height")))
         let rect = CGRect(origin: origin, size: size)
+        func radii() -> (x: CGFloat, y: CGFloat) {
+            let rx = length(attributes["rx"], relative: viewport.width).flatMap { $0 >= 0 ? $0 : nil }
+            let ry = length(attributes["ry"], relative: viewport.height).flatMap { $0 >= 0 ? $0 : nil }
+            return (rx ?? ry ?? 0, ry ?? rx ?? 0)
+        }
         let vector: CGPath?
         switch element.name {
         case "rect":
-            let rx = min(rect.width / 2, max(0, x("rx") == 0 ? y("ry") : x("rx")))
-            let ry = min(rect.height / 2, max(0, y("ry") == 0 ? x("rx") : y("ry")))
+            guard !rect.isEmpty else { return CGMutablePath() }
+            let radius = radii()
+            let rx = min(rect.width / 2, radius.x)
+            let ry = min(rect.height / 2, radius.y)
             markers?.rectangle(rect, rx: rx, ry: ry)
-            vector = CGPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
+            if rx == 0 || ry == 0 {
+                vector = CGPath(rect: rect, transform: nil)
+            } else {
+                vector = CGPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
+            }
         case "circle", "ellipse":
             let radius = length(attributes["r"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 0
-            let rx = max(0, element.name == "circle" ? radius : x("rx"))
-            let ry = element.name == "circle" ? rx : max(0, y("ry"))
-            let ellipse = CGRect(x: x("cx") - rx, y: y("cy") - ry, width: 2 * rx, height: 2 * ry)
+            let resolvedRadii = element.name == "circle" ? (x: radius, y: radius) : radii()
+            guard resolvedRadii.x > 0, resolvedRadii.y > 0 else { return CGMutablePath() }
+            let ellipse = CGRect(x: x("cx") - resolvedRadii.x, y: y("cy") - resolvedRadii.y,
+                                 width: 2 * resolvedRadii.x, height: 2 * resolvedRadii.y)
             markers?.ellipse(ellipse)
             vector = CGPath(ellipseIn: ellipse, transform: nil)
         case "line", "polyline", "polygon":

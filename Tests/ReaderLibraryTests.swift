@@ -6583,6 +6583,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
+        try await checkNativeEPUBSVGShapeRadii(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
@@ -11965,6 +11966,61 @@ struct ReaderLibraryTests {
             precondition(abs(center.x - 0.2) < 0.001 && abs(center.y - 140.0 / 360) < 0.001)
         }
         print("Fixed SVG arcs preserved both sweeps, rotated ellipses, corrected radii, compact flags and the same geometry for drawing, links and bookmarks")
+    }
+
+    private static func checkNativeEPUBSVGShapeRadii(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <style>.square { ry: 0; }</style>
+          <defs>
+            <clipPath id="square-clip"><rect x="20" y="170" width="150" height="110" rx="0" ry="45"/></clipPath>
+            <clipPath id="empty-clip"><ellipse cx="300" cy="315" rx="20" ry="0"/></clipPath>
+          </defs>
+          <g fill="#0000ff" transform="translate(10 10)">
+            <a href="#rounded"><rect id="rounded" x="20" y="20" width="150" height="110" ry="10%"/></a>
+            <a href="#square"><rect id="square" class="square" x="220" y="20" width="150" height="110" rx="45" ry="45"/></a>
+            <a href="#ellipse"><ellipse id="ellipse" cx="480" cy="75" ry="10%" rx="auto"/></a>
+            <a href="#clipped"><rect id="clipped" x="10" y="160" width="170" height="130" clip-path="url(#square-clip)"/></a>
+            <a href="#disabled"><ellipse id="disabled" cx="295" cy="225" rx="0" ry="50" stroke="red" stroke-width="12"/></a>
+            <a href="#empty"><rect id="empty" x="480" y="180" width="0" height="90" stroke="red" stroke-width="12"/></a>
+            <a href="#masked"><rect id="masked" x="250" y="290" width="100" height="50" clip-path="url(#empty-clip)"/></a>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG shape radii", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, link id: String? = nil) {
+                let point = CGPoint(x: page.minX + (x + 10) * scale, y: page.minY + (y + 10) * scale)
+                let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let rgb = (0..<3).map { pixels[byte + $0] }
+                let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
+                precondition(rgb == expected, "Wrong shape pixel at \(x), \(y): \(rgb)")
+                let link: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong shape link at \(x), \(y)")
+            }
+            check(25, 25)
+            check(42, 27, link: "rounded")
+            check(225, 25, link: "square")
+            check(448, 75, link: "ellipse")
+            check(439, 75)
+            check(24, 174, link: "clipped")
+            check(16, 166)
+            check(295, 225)
+            check(480, 225)
+            check(300, 315)
+        }
+        print("Native SVG used the same shape radii for drawing, clipping and links at both fixed zoom levels")
     }
 
     private static func checkNativeEPUBSVGStrokes(in root: URL) async throws {
