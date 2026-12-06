@@ -239,6 +239,10 @@ Mac 阅读窗口与 iPad 模拟器从正常阅读入口打开固定版式样书�
 
 固定页中的 SVG 位图先在其自身坐标系内按 `preserveAspectRatio` 裁切、等比对齐或拉伸，再应用旋转、镜像和页面缩放。点击时将触点反向映射到实际画出的区域，链接热区与位图同幅变化。 [SVG 图片规范](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
 
+固定版式 SVG 的 `image` 和 XHTML 的 `img` 可以显示书包内独立的 SVG 图片。阅读器优先识别 EPUB 清单中的媒体类型，给图片分配独立视口，以原生路径绘制图形、文字、渐变和局部裁剪。SVG `image` 按父元素指定的对齐、裁切和变换放置，XHTML `img` 使用图片自身的视口比例设置。图片以静态资源绘制，内部文字、链接和外部资源不进入宿主书页的阅读顺序或点击流程。原有图片预览复用同一绘制过程。 [EPUB 媒体类型](https://www.w3.org/TR/epub-33/#sec-core-media-types) · [SVG 图片处理模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes-for-svg-sub-resource-documents)
+
+Mac 阅读窗口和 iPad 模拟器从书库打开同一本 SVG 样书，截图核对了透明区域、旋转裁切、蒙版中的 SVG 图片和百分比尺寸。两端均验证了点击外层图片链接可跳到目标页。iPad 模拟器还打开图片详情并核对预览内容。
+
 固定页的 SVG 矢量图形由 Core Graphics 绘制。`path` 的椭圆弧按端点、半径、旋转与弧长和扫向标记计算，支持相对坐标、紧凑标记及半径修正。矢量路径的填充、描边、书内链接热区和图形书签使用同一份变换后的几何。[SVG 路径规范](https://www.w3.org/TR/SVG2/paths.html#PathDataEllipticalArcCommands)
 
 描边先在图形自己的坐标系中应用线宽、端点、接角和虚线样式，再把描边轮廓变换到页面坐标系。绘制、书内链接命中和图形定位共用轮廓。回归覆盖非等比变换、虚线空隙、路径长度校准及填充和描边透明度。

@@ -131,6 +131,12 @@ struct ReaderEPUBCSS {
         self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), publication: publication)
     }
 
+    init(embeddedSVG chapter: ReaderEPUBChapter) {
+        var loader = Stylesheets(publication: nil)
+        let sheets = loader.read(chapter)
+        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path))
+    }
+
     init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = [], publication: (any ReaderReflowPublication)? = nil) {
         self.chapter = chapter
         self.publication = publication
@@ -169,7 +175,7 @@ struct ReaderEPUBCSS {
     }
 
     private struct Stylesheets {
-        let publication: any ReaderReflowPublication
+        let publication: (any ReaderReflowPublication)?
         private var sheets: [(css: String, path: String)] = []
         private var active: Set<String> = []
         private var remainingBytes = 2 * 1024 * 1024
@@ -177,7 +183,7 @@ struct ReaderEPUBCSS {
         private var available: Bool { remainingSheets > 0 && remainingBytes > 0 && !Task.isCancelled }
         private var sheetLimit: Int { min(remainingBytes, 512 * 1024) }
 
-        init(publication: any ReaderReflowPublication) { self.publication = publication }
+        init(publication: (any ReaderReflowPublication)?) { self.publication = publication }
 
         mutating func read(_ chapter: ReaderEPUBChapter) -> [(css: String, path: String)] {
             for sheet in chapter.stylesheets where available {
@@ -194,7 +200,7 @@ struct ReaderEPUBCSS {
         }
 
         private mutating func addResource(_ reference: ReaderEPUBReference, depth: Int) {
-            guard available, depth <= 16, active.insert(reference.path).inserted else { return }
+            guard let publication, available, depth <= 16, active.insert(reference.path).inserted else { return }
             defer { active.remove(reference.path) }
             remainingSheets -= 1
             guard let css = try? publication.stylesheet(for: reference, limit: sheetLimit) else { return }
@@ -207,7 +213,7 @@ struct ReaderEPUBCSS {
             remainingBytes -= size
             let leading = ReaderEPUBCSS.imports(in: ReaderEPUBCSS.withoutComments(css))
             for item in leading.references where available {
-                if let reference = publication.styleResource(item, from: path) { addResource(reference, depth: depth + 1) }
+                if let reference = publication?.styleResource(item, from: path) { addResource(reference, depth: depth + 1) }
             }
             sheets.append((leading.body, path))
         }

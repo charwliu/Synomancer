@@ -229,11 +229,14 @@ struct ReaderEPUBFixedPage {
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, definitionText: NSAttributedString,
          svgTextInstance: @escaping (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?,
-         viewport: CGSize,
+         viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
+         svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
          imageSize: @escaping (ReaderEPUBReference) -> CGSize?) throws {
-        guard let size = Self.dimensions(chapter, viewport: viewport) else { throw ReaderEPUBError.invalidPackage }
+        guard let size = embeddedImage?.viewport ?? Self.dimensions(chapter, viewport: viewport) else {
+            throw ReaderEPUBError.invalidPackage
+        }
         self.size = size
         let sheet = CGRect(origin: .zero, size: size)
         let root = chapter.elements.first
@@ -246,15 +249,86 @@ struct ReaderEPUBFixedPage {
                                 children: children, size: size, gradients: gradients, clips: clips, masks: masks)
         var anchors: [[Int]: CGRect] = [:]
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
+                                  svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   svgTextInstance: svgTextInstance,
                                   elementForFragment: chapter.element(withFragment:),
                                   recordGraphicAnchor: { path, bounds in anchors[path] = bounds })
         if let root, root.name == "svg" {
-            layers = try composer.svg(root, in: sheet, clip: sheet, link: nil, resources: resources)
+            layers = try composer.svg(root, in: sheet, clip: sheet, link: nil, resources: resources,
+                                      stretchesViewBox: embeddedImage?.stretchesViewBox == true)
         } else if let root {
             layers = try composer.box(root, flow: sheet, containing: sheet, clip: sheet, link: nil, resources: resources).layers
         } else { layers = [] }
         graphicAnchors = anchors
+    }
+
+    static func drawLayers(_ layers: [Layer], in context: CGContext, scale: CGFloat = 1, maskPixels: Int? = nil,
+                           drawText: ((Int, CGContext) -> Void)? = nil,
+                           drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)? = nil) {
+        func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int) {
+            guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
+            context.saveGState()
+            context.clip(to: layer.clip)
+            switch layer.content {
+            case .text:
+                drawText?(index, context)
+            case .positionedText(let positioned):
+                context.concatenate(positioned.transform)
+                context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
+                context.scaleBy(x: 1, y: -1)
+                context.textMatrix = .identity
+                if let cluster = positioned.cluster {
+                    for slice in cluster.runs {
+                        context.textPosition = .zero
+                        CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
+                    }
+                } else {
+                    context.textPosition = .zero
+                    CTLineDraw(positioned.line, context)
+                }
+            case let .image(reference, rect): drawImage?(reference, rect, context, nil, false)
+            case .positionedImage(let image):
+                context.concatenate(image.transform)
+                if let clip = image.clip { context.clip(to: clip) }
+                let width = image.rect.width * hypot(image.transform.a, image.transform.b)
+                let height = image.rect.height * hypot(image.transform.c, image.transform.d)
+                drawImage?(image.reference, image.rect, context, max(width, height) * scale, true)
+            case .imageAlternative(let alternative):
+                context.concatenate(alternative.transform)
+                context.clip(to: CGRect(origin: .zero, size: alternative.size))
+                context.translateBy(x: 0, y: alternative.size.height)
+                context.scaleBy(x: 1, y: -1)
+                context.textMatrix = .identity
+                CTFrameDraw(alternative.frame, context)
+            case let .fill(color, rect):
+                context.setFillColor(color)
+                context.fill(rect)
+            case .vector(let vector): vector.draw(in: context)
+            }
+            context.restoreGState()
+        }
+        for (index, layer) in layers.enumerated() {
+            for group in layer.groupsStarting {
+                context.saveGState()
+                if let clip = group.clip {
+                    context.addPath(clip)
+                    context.clip()
+                }
+                if let mask = group.mask {
+                    let applied = mask.apply(in: context, within: group.bounds, pixelLimit: maskPixels) { layers, bitmap, scale, limit in
+                        drawLayers(layers, in: bitmap, scale: scale, maskPixels: limit, drawImage: drawImage)
+                    }
+                    if !applied { context.clip(to: .zero) }
+                }
+                context.setAlpha(group.opacity)
+                context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
+            }
+            drawLayer(layer, at: index)
+            for _ in 0..<layer.groupsEnding {
+                context.endTransparencyLayer()
+                context.restoreGState()
+            }
+        }
     }
 
     static func isGraphicFragment(_ element: ReaderEPUBChapter.Element) -> Bool {
@@ -535,7 +609,7 @@ struct ReaderEPUBFixedPage {
         return CGFloat(degrees.truncatingRemainder(dividingBy: 360)) * .pi / 180
     }
 
-    private static func viewBox(_ element: ReaderEPUBChapter.Element) -> CGRect? {
+    static func viewBox(_ element: ReaderEPUBChapter.Element) -> CGRect? {
         let values = numbers(element.attributes["viewBox"] ?? element.attributes["viewbox"] ?? "")
         guard values.count == 4, values[2] > 0, values[3] > 0 else { return nil }
         return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
@@ -559,6 +633,7 @@ struct ReaderEPUBFixedPage {
         let layoutRange: (Range<Int>) -> Range<Int>
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
+        let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
         let svgTextInstance: (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?
         let elementForFragment: (String) -> ReaderEPUBChapter.Element?
         let recordGraphicAnchor: ([Int], CGRect) -> Void
@@ -893,10 +968,10 @@ struct ReaderEPUBFixedPage {
         }
 
         func svg(_ element: ReaderEPUBChapter.Element, in rect: CGRect, clip: CGRect,
-                 link: ReaderEPUBChapter.Link?, resources: Resources) throws -> [Layer] {
+                 link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false) throws -> [Layer] {
             let box = viewBox(element) ?? CGRect(origin: .zero, size: rect.size)
             guard box.width > 0, box.height > 0, rect.width > 0, rect.height > 0 else { return [] }
-            let fitted = fitSVG(box.size, into: rect, attributes: element.attributes)
+            let fitted = stretchesViewBox ? rect : fitSVG(box.size, into: rect, attributes: element.attributes)
             let scaleX = fitted.width / box.width
             let scaleY = fitted.height / box.height
             let map = CGAffineTransform(a: scaleX, b: 0, c: 0, d: scaleY,
@@ -996,7 +1071,8 @@ struct ReaderEPUBFixedPage {
                                   height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
                 guard size.width > 0, size.height > 0 else { return [] }
                 let viewport = CGRect(origin: origin, size: size)
-                let drawing = fitSVG(natural, into: viewport, attributes: element.attributes)
+                let drawing = resources.svgImageHasAspectRatio(ref)
+                    ? fitSVG(natural, into: viewport, attributes: element.attributes) : viewport
                 let localClip = style["overflow"] == "visible" ? nil : viewport
                 let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
                 var layer = Layer(content: .positionedImage(image), clip: clip, link: link)

@@ -53,6 +53,7 @@ protocol ReaderReflowPublication: Sendable {
     var supportsFixedSpreads: Bool { get }
 
     func contentResource(for item: ReaderEPUBPackage.SpineItem) -> ReaderEPUBPackage.Resource?
+    func isSVGImage(_ reference: ReaderEPUBReference) -> Bool
     func data(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
     func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data?
     func styleResource(_ href: String, from source: String) -> ReaderEPUBReference?
@@ -63,6 +64,9 @@ protocol ReaderReflowPublication: Sendable {
 }
 
 extension ReaderReflowPublication {
+    func isSVGImage(_ reference: ReaderEPUBReference) -> Bool {
+        reference.path.lowercased().hasSuffix(".svg")
+    }
     var supportsFixedSpreads: Bool { false }
 
     func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread] { [:] }
@@ -141,6 +145,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     let cover: ReaderEPUBReference?
 
     private let archive: ReaderEPUBArchive
+    private let svgImagePaths: Set<String>
     private let spineContent: [String: Resource]
     private let navigationPath: String?
     private let ncxPath: String?
@@ -246,10 +251,15 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         }
         guard !self.spine.isEmpty else { throw ReaderEPUBError.invalidPackage }
         self.spineContent = try Self.resolveSpineContent(self.spine, resources: resources, in: archive)
+        svgImagePaths = Set(resources.values.filter { $0.mediaType == "image/svg+xml" }.compactMap { $0.reference?.path })
     }
 
     func data(for reference: ReaderEPUBReference, limit: Int = ReaderEPUBArchive.resourceLimit) throws -> Data? {
         try archive.data(for: reference.path, limit: limit)
+    }
+
+    func isSVGImage(_ reference: ReaderEPUBReference) -> Bool {
+        svgImagePaths.contains(reference.path) || reference.path.lowercased().hasSuffix(".svg")
     }
 
     func fontData(for reference: ReaderEPUBReference, limit: Int) throws -> Data? {

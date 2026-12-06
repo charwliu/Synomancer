@@ -176,7 +176,10 @@ final class ReaderEPUBLayout {
         fileprivate let package: any ReaderReflowPublication
 
         @concurrent func load() async -> CGImage? {
-            ReaderEPUBLayout.decodedImage(reference, in: package, maxSize: 4096)
+            if package.isSVGImage(reference) {
+                return ReaderEPUBSVGImages(publication: package).preview(reference)
+            }
+            return ReaderEPUBLayout.decodedImage(reference, in: package, maxSize: 4096)
         }
     }
 
@@ -248,6 +251,7 @@ final class ReaderEPUBLayout {
     private let text: ReaderEPUBLayoutText
     private let package: any ReaderReflowPublication
     private let imageCache: NSCache<NSString, CGImage>
+    private let svgImages: ReaderEPUBSVGImages
 
     convenience init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
                      imageDimensions: [String: ImageDimensions] = [:]) throws {
@@ -264,6 +268,8 @@ final class ReaderEPUBLayout {
         self.chapter = chapter
         self.package = package
         self.configuration = configuration
+        let svgImages = previous?.svgImages ?? ReaderEPUBSVGImages(publication: package)
+        self.svgImages = svgImages
         var imageDimensions = imageDimensions
         if let reference = chapter.standaloneIllustration?.image, imageDimensions[reference.path] == .pending {
             imageDimensions[reference.path] = (try? Self.imageSize(reference, in: package)).map(ImageDimensions.measured) ?? .unavailable
@@ -292,7 +298,9 @@ final class ReaderEPUBLayout {
                                                      svgTextInstance: typography.svgTextInstance,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
-                                                     alternativeText: { typography.imageAlternative($0, at: $1) }) { reference in
+                                                     alternativeText: { typography.imageAlternative($0, at: $1) },
+                                                     svgImageHasAspectRatio: svgImages.hasAspectRatio) { reference in
+                if package.isSVGImage(reference) { return svgImages.size(of: reference) }
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
                 imageSizes[reference.path] = result ?? .zero
@@ -1467,76 +1475,11 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        drawFixedLayers(fixed.page.layers, textLayers: fixed.textLayers, pageHeight: fixed.page.size.height,
-                        scale: fixed.scale, in: context)
-    }
-
-    private func drawFixedLayers(_ layers: [ReaderEPUBFixedPage.Layer], textLayers: [Int: Column],
-                                 pageHeight: CGFloat, scale: CGFloat, in context: CGContext, maskPixels: Int? = nil) {
-        func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int) {
-            guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
-            context.saveGState()
-            context.clip(to: layer.clip)
-            switch layer.content {
-            case .text:
-                if let column = textLayers[index] { drawColumn(column, pageHeight: pageHeight, in: context) }
-            case .positionedText(let positioned):
-                context.concatenate(positioned.transform)
-                context.translateBy(x: positioned.baseline.x, y: positioned.baseline.y)
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity
-                if let cluster = positioned.cluster {
-                    for slice in cluster.runs {
-                        context.textPosition = .zero
-                        CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
-                    }
-                } else {
-                    context.textPosition = .zero
-                    CTLineDraw(positioned.line, context)
-                }
-            case let .image(reference, rect): drawImage(.init(reference: reference, rect: rect), in: context)
-            case .positionedImage(let image):
-                context.concatenate(image.transform)
-                if let clip = image.clip { context.clip(to: clip) }
-                let width = image.rect.width * hypot(image.transform.a, image.transform.b)
-                let height = image.rect.height * hypot(image.transform.c, image.transform.d)
-                drawImage(.init(reference: image.reference, rect: image.rect), in: context,
-                          decodeSize: max(width, height) * scale)
-            case .imageAlternative(let alternative):
-                context.concatenate(alternative.transform)
-                context.clip(to: CGRect(origin: .zero, size: alternative.size))
-                context.translateBy(x: 0, y: alternative.size.height)
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity
-                CTFrameDraw(alternative.frame, context)
-            case let .fill(color, rect):
-                context.setFillColor(color)
-                context.fill(rect)
-            case .vector(let vector): vector.draw(in: context)
-            }
-            context.restoreGState()
-        }
-        for (index, layer) in layers.enumerated() {
-            for group in layer.groupsStarting {
-                context.saveGState()
-                if let clip = group.clip {
-                    context.addPath(clip)
-                    context.clip()
-                }
-                if let mask = group.mask {
-                    let applied = mask.apply(in: context, within: group.bounds, pixelLimit: maskPixels) { layers, bitmap, scale, limit in
-                        drawFixedLayers(layers, textLayers: [:], pageHeight: pageHeight, scale: scale, in: bitmap, maskPixels: limit)
-                    }
-                    if !applied { context.clip(to: .zero) }
-                }
-                context.setAlpha(group.opacity)
-                context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
-            }
-            drawLayer(layer, at: index)
-            for _ in 0..<layer.groupsEnding {
-                context.endTransparencyLayer()
-                context.restoreGState()
-            }
+        ReaderEPUBFixedPage.drawLayers(fixed.page.layers, in: context, scale: fixed.scale) { index, context in
+            if let column = fixed.textLayers[index] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
+        } drawImage: { reference, rect, context, decodeSize, svgImageElement in
+            self.drawImage(.init(reference: reference, rect: rect), in: context,
+                           decodeSize: decodeSize, svgImageElement: svgImageElement)
         }
     }
 
@@ -1698,8 +1641,12 @@ final class ReaderEPUBLayout {
     }
 
     private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
-                           followsTheme: Bool = true) {
+                           followsTheme: Bool = true, svgImageElement: Bool = false) {
         guard imageDimensions[placement.reference.path] != .pending else { return }
+        if package.isSVGImage(placement.reference) {
+            svgImages.draw(placement.reference, in: placement.rect, context: context, svgImageElement: svgImageElement)
+            return
+        }
         let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
         let maxSize = Int(min(4096, max(1, (length * 3).rounded(.up))))
         let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
@@ -2534,6 +2481,7 @@ final class ReaderEPUBLayout {
     }
 
     fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
+        if package.isSVGImage(reference) { return ReaderEPUBSVGImages(publication: package).size(of: reference) }
         guard let source = try imageSource(reference, in: package),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -2565,7 +2513,11 @@ final class ReaderEPUBLayout {
 
     static func supportsFixedMarkup(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> Bool {
         let css = ReaderEPUBCSS(chapter: chapter, publication: package)
-        return ReaderEPUBFixedPage.supports(chapter, css: css)
+        guard ReaderEPUBFixedPage.supports(chapter, css: css) else { return false }
+        let svgImages = ReaderEPUBSVGImages(publication: package)
+        return chapter.elements.allSatisfy { element in
+            (element.image.map(svgImages.supports) ?? true) && (css.background(for: element).map(svgImages.supports) ?? true)
+        }
     }
 
     fileprivate static func lowerBound(_ count: Int, predicate: (Int) -> Bool) -> Int {

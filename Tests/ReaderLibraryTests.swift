@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
+        try await checkNativeEPUBEmbeddedSVGImages(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -14996,18 +14997,134 @@ struct ReaderLibraryTests {
                      && updated.language == book.language && updated.coverPreview == book.coverPreview && reopened.localBooks.isEmpty)
     }
 
+    private static func checkNativeEPUBEmbeddedSVGImages(in root: URL) async throws {
+        let graphic = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50" viewBox="10 20 40 40">
+          <style>@import url("foreign.css"); .accent { fill: blue; }</style>
+          <defs>
+            <clipPath id="window"><rect x="10" y="20" width="40" height="40"/></clipPath>
+            <linearGradient id="warm"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
+          </defs>
+          <g clip-path="url(#window)">
+            <rect x="8" y="18" width="22" height="18" fill="url(#warm)"/>
+            <a href="#asset-label"><rect class="accent" x="34" y="44" width="16" height="12"/></a>
+            <image href="../cover.png" x="14" y="47" width="8" height="8"/>
+            <text id="asset-label" x="11" y="40" font-size="3">Inside the SVG</text>
+          </g>
+        </svg>
+        """
+        let responsive = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="100%">
+          <rect x="20" y="10" width="50%" height="20" fill="red"/>
+        </svg>
+        """
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="460" height="320">
+          <defs><mask id="art" mask-type="alpha" maskUnits="userSpaceOnUse" x="270" y="145" width="160" height="90">
+            <image href="art/diagram.pic" x="270" y="145" width="160" height="90" preserveAspectRatio="none"/>
+          </mask></defs>
+          <rect width="460" height="320" fill="#fff4c0"/>
+          <a href="#caption"><image id="wide" href="art/diagram.pic" x="20" y="10" width="160" height="90" preserveAspectRatio="none"/></a>
+          <image href="art/diagram.pic" x="210" y="10" width="160" height="120" preserveAspectRatio="xMaxYMax meet"/>
+          <g transform="translate(220 150) rotate(90)">
+            <image href="art/diagram.pic" width="100" height="80" preserveAspectRatio="xMidYMid slice"/>
+          </g>
+          <rect x="270" y="145" width="160" height="90" fill="#00ff00" mask="url(#art)"/>
+          <image href="art/responsive.svg" x="20" y="260" width="140" height="40"/>
+          <text id="caption" x="198" y="287" font-size="24">Packaged vector image</text>
+        </svg>
+        """
+        let imagePath = "art/diagram.pic"
+        let svg = try makeEPUB(in: root, name: "Embedded SVG image", chapterMarkup: markup,
+            stylesheet: ".accent { fill: yellow !important; }", stylesheetPath: "art/foreign.css",
+            fixedLayout: true, svgChapter: true, svgImages: [imagePath: graphic, "art/responsive.svg": responsive])
+        let native = await ReaderEPUBSession.canOpenNative(file: svg, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: svg)
+        let chapter = try book.chapter(at: 0)
+        let expectedLink = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+        precondition(chapter.searchPassages() == ["Packaged vector image"])
+        let paper = [255, 244, 192]
+        let red = [255, 0, 0]
+        let blue = [0, 0, 255]
+        func render(_ chapter: ReaderEPUBChapter, in book: ReaderEPUBPackage, size: CGSize,
+                    zoom: ReaderWebAppearance.FixedZoom) throws -> (ReaderEPUBLayout, CGContext) {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: size, appearance: .init(fixedZoom: zoom)))
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            return (layout, bitmap)
+        }
+        func check(_ bitmap: CGContext, _ point: CGPoint, _ expected: [Int]) {
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+            let rgb = (0..<3).map { Int(bytes[offset + $0]) }
+            precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) <= 12 }, "Embedded SVG paint at \(point): \(rgb), expected \(expected)")
+        }
+        for mode in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let (layout, bitmap) = try render(chapter, in: book, size: CGSize(width: 360, height: 260), zoom: mode)
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 460
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
+            for (x, y, color) in [(30,20,red), (150,76,blue), (140,20,paper), (50,79,paper), (220,60,red), (220,28,paper),
+                                   (208,170,red), (208,140,paper), (160,230,blue), (285,158,[0,255,0]), (390,160,paper),
+                                   (45,285,red), (115,285,paper)] {
+                check(bitmap, point(CGFloat(x), CGFloat(y)), color)
+            }
+            precondition(layout.graphicalLink(at: point(30,20), onPage: 0) == expectedLink)
+            precondition(layout.graphicalLink(at: point(150,76), onPage: 0) == expectedLink)
+            precondition(layout.imagePreview(at: point(220,28), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(208,140), onPage: 0) == nil)
+            let image = layout.imagePreview(at: point(150,76), onPage: 0)
+            precondition(image?.reference.path == imagePath)
+            if mode == .actualSize {
+                let preview = await image?.load()
+                precondition(preview?.width == 2048 && preview?.height == 1024)
+            }
+            precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "wide")!) != nil)
+            precondition(layout.sourceCharacter(at: point(40,52), onPage: 0) == nil)
+        }
+
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>SVG image</title><meta name="viewport" content="width=460,height=320"/></head>
+        <body style="background-color:#fff4c0"><img src="art/diagram.pic" alt="Vector alternative" style="position:absolute;left:20px;top:10px;width:160px;height:80px"/>
+        <img src="art/missing.svg" alt="Missing vector alternative" style="position:absolute;left:20px;top:115px;width:220px;height:70px"/></body></html>
+        """
+        let html = try makeEPUB(in: root, name: "XHTML embedded SVG image", chapterMarkup: xhtml,
+                               fixedLayout: true, svgImages: [imagePath: graphic])
+        let htmlBook = try ReaderEPUBPackage(file: html)
+        let htmlChapter = try htmlBook.chapter(at: 0)
+        let (layout, bitmap) = try render(htmlChapter, in: htmlBook, size: .init(width: 460, height: 320), zoom: .actualSize)
+        check(bitmap, .init(x: 25, y: 20), paper)
+        check(bitmap, .init(x: 65, y: 20), red)
+        check(bitmap, .init(x: 127, y: 63), blue)
+        precondition(layout.imagePreview(at: .init(x: 65, y: 20), onPage: 0)?.description == "Vector alternative")
+        precondition(layout.accessibilityText(onPage: 0).contains("Missing vector alternative"))
+
+        let unsupported = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="50" height="50"><defs><filter id="f"><feGaussianBlur stdDeviation="3"/></filter></defs>
+        <rect width="50" height="50" filter="url(#f)"/></svg>
+        """
+        let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
+                                         fixedLayout: true, svgImages: [imagePath: unsupported])
+        let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
+        precondition(!usesNative)
+        print("Embedded native SVG preserved viewport fitting, transparent paint, masks, image previews, host links and static resource isolation")
+    }
+
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
                                  notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
                                  fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false,
-                                 coverImage: URL? = nil) throws -> URL {
+                                 coverImage: URL? = nil, svgImages: [String: String] = [:]) throws -> URL {
         let source = root.appending(path: name)
         let target = root.appending(path: "\(name).epub")
         let chapterPath = svgChapter ? "chapter.svg" : "chapter.xhtml"
         let chapterType = svgChapter ? "image/svg+xml" : "application/xhtml+xml"
         let additionalFiles = additionalChapters.indices.map { "chapter-\($0 + 2).xhtml" }
+        let svgFiles = svgImages.keys.sorted()
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
         try Data("application/epub+zip".utf8).write(to: source.appending(path: "mimetype"))
         try Data("""
@@ -15031,6 +15148,7 @@ struct ReaderLibraryTests {
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
                 \(additionalFiles.enumerated().map { #"<item id="extra\#($0.offset)" href="\#($0.element)" media-type="application/xhtml+xml"/>"# }.joined())
+                \(svgFiles.enumerated().map { #"<item id="vector\#($0.offset)" href="\#($0.element)" media-type="image/svg+xml"/>"# }.joined())
                 \(stylesheet == nil ? "" : #"<item id="css" href="\#(stylesheetPath)" media-type="text/css"/>"#)
               </manifest>
               <spine\(pageDirection.map { #" page-progression-direction="\#($0)""# } ?? "")>
@@ -15057,6 +15175,12 @@ struct ReaderLibraryTests {
             try makePublicationCover(cover)
         }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
+        for path in svgFiles {
+            let location = source.appending(path: path)
+            try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(svgImages[path]!.utf8).write(to: location)
+            entries.append(path)
+        }
         if let stylesheet {
             let location = source.appending(path: stylesheetPath)
             try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
