@@ -27,11 +27,13 @@ final class ReaderEPUBSVGImages {
     }
 
     private let publication: any ReaderReflowPublication
+    let resources: ReaderEPUBSVGResources
     private let assets = NSCache<NSString, Asset>()
     private let layouts = NSCache<NSString, Layout>()
 
     init(publication: any ReaderReflowPublication) {
         self.publication = publication
+        resources = ReaderEPUBSVGResources(publication: publication)
         assets.countLimit = 32
         layouts.countLimit = 16
     }
@@ -86,27 +88,13 @@ final class ReaderEPUBSVGImages {
 
     private func read(_ reference: ReaderEPUBReference) -> Asset {
         do {
-            guard let data = try publication.data(for: reference, limit: 4 * 1024 * 1024) else { return Asset() }
-            let root = try ReaderEPUBMarkup.read(data)
-            guard root.name == "svg", root.namespace == nil || root.namespace == ReaderEPUBMarkup.svgNamespace else {
-                return Asset(supported: false)
-            }
-            var builder = ReaderEPUBChapterBuilder(reference: reference)
-            try builder.read(root, publicationLanguage: publication.language)
-            func length(_ key: String) -> CGFloat? {
-                guard let value = ReaderEPUBFixedPage.length(root.attributes[key]), value > 0 else { return nil }
-                return value
-            }
-            let width = length("width")
-            let height = length("height")
-            let fallback = CGSize(width: width ?? 300, height: height ?? 150)
-            let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
-                                         fixedMarkup: true, fixedPageSize: fallback)
-            guard let element = chapter.elements.first else { return Asset(supported: false) }
-            let stylesheet = ReaderEPUBCSS(embeddedSVG: chapter)
+            guard let resource = try resources.document(for: reference) else { return Asset() }
+            let chapter = resource.chapter
+            let stylesheet = resource.stylesheet
+            guard let element = chapter.elements.first, let fallback = chapter.fixedPageSize else { return Asset(supported: false) }
             guard ReaderEPUBFixedPage.supports(chapter, css: stylesheet),
                   let size = ReaderEPUBFixedPage.dimensions(chapter, viewport: fallback) else { return Asset(supported: false) }
-            let hasRatio = ReaderEPUBFixedPage.viewBox(element).map { !$0.isEmpty } == true || (width != nil && height != nil)
+            let hasRatio = ReaderEPUBFixedPage.viewBox(element).map { !$0.isEmpty } == true || resource.hasIntrinsicDimensions
             return Asset(document: .init(chapter: chapter, stylesheet: stylesheet, size: size, hasAspectRatio: hasRatio))
         } catch ReaderEPUBError.invalidPackage {
             return Asset(supported: false)

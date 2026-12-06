@@ -297,6 +297,7 @@ final class ReaderEPUBLayout {
                                                      definitionText: typography.svgDefinitionText,
                                                      svgTextInstance: typography.svgTextInstance,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
+                                                     svgResources: svgImages.resources,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
                                                      svgImageHasAspectRatio: svgImages.hasAspectRatio) { reference in
@@ -2513,8 +2514,8 @@ final class ReaderEPUBLayout {
 
     static func supportsFixedMarkup(_ chapter: ReaderEPUBChapter, in package: any ReaderReflowPublication) -> Bool {
         let css = ReaderEPUBCSS(chapter: chapter, publication: package)
-        guard ReaderEPUBFixedPage.supports(chapter, css: css) else { return false }
         let svgImages = ReaderEPUBSVGImages(publication: package)
+        guard ReaderEPUBFixedPage.supports(chapter, css: css, svgResources: svgImages.resources) else { return false }
         return chapter.elements.allSatisfy { element in
             (element.image.map(svgImages.supports) ?? true) && (css.background(for: element).map(svgImages.supports) ?? true)
         }

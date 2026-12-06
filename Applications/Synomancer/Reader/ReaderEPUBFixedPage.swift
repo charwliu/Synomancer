@@ -230,6 +230,7 @@ struct ReaderEPUBFixedPage {
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, definitionText: NSAttributedString,
          svgTextInstance: @escaping (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?,
          viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
+         svgResources: ReaderEPUBSVGResources? = nil,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
@@ -252,6 +253,9 @@ struct ReaderEPUBFixedPage {
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   svgTextInstance: svgTextInstance,
                                   elementForFragment: chapter.element(withFragment:),
+                                  referenceForTextPath: { href in
+                                      Self.textPathSource(href, in: chapter, css: css, resources: svgResources)
+                                  },
                                   recordGraphicAnchor: { path, bounds in anchors[path] = bounds })
         if let root, root.name == "svg" {
             layers = try composer.svg(root, in: sheet, clip: sheet, link: nil, resources: resources,
@@ -400,7 +404,7 @@ struct ReaderEPUBFixedPage {
         return CGSize(width: width, height: height)
     }
 
-    static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS) -> Bool {
+    static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil) -> Bool {
         guard let size = dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
         let svgElements = svgShapeNames.union(["svg", "g", "defs", "use", "a", "image", "title", "desc", "metadata",
                                                "text", "tspan", "textpath", "stop", "clippath", "mask"]).union(ReaderEPUBSVGGradients.elementNames)
@@ -454,21 +458,21 @@ struct ReaderEPUBFixedPage {
                 }
                 svgViewports[element.path] = viewport
                 var paintProperties = properties
-                if element.name == "textpath" || element.name == "use" {
-                    let reference = svgFragment(element).flatMap(chapter.element(withFragment:))
-                    let usesBasicShape = reference.map { $0.namespace == ReaderEPUBMarkup.svgNamespace
-                        && svgShapeNames.contains($0.name) } == true
-                    if element.name == "textpath" {
-                        guard svgTextPaths.contains(parent),
-                              properties["method"].map({ $0 == "align" }) != false,
-                              properties["side"].map({ $0 == "left" || $0 == "right" }) != false,
-                              properties["startOffset"].map({ length($0, relative: 1) != nil }) != false,
-                              properties["path"].flatMap(path) != nil || usesBasicShape else { return false }
-                    } else {
-                        guard usesBasicShape, let reference else { return false }
-                        paintProperties = svgProperties(reference, css: css.declarations(for: reference),
-                                                       inherited: svgStyles[element.path] ?? [:])
+                if element.name == "textpath" {
+                    guard svgTextPaths.contains(parent),
+                          properties["method"].map({ $0 == "align" }) != false,
+                          properties["side"].map({ $0 == "left" || $0 == "right" }) != false,
+                          properties["startOffset"].map({ length($0, relative: 1) != nil }) != false else { return false }
+                    if inlineTextPath(properties, em: 16) == nil,
+                       let source = textPathSource(properties["href"], in: chapter, css: css, resources: svgResources),
+                       source.transform == nil { return false }
+                } else if element.name == "use" {
+                    guard let reference = svgFragment(element).flatMap(chapter.element(withFragment:)),
+                          reference.namespace == ReaderEPUBMarkup.svgNamespace, svgShapeNames.contains(reference.name) else {
+                        return false
                     }
+                    paintProperties = svgProperties(reference, css: css.declarations(for: reference),
+                                                   inherited: svgStyles[element.path] ?? [:])
                 }
                 if svgShapeNames.contains(element.name) || element.name == "use" {
                     guard gradients.supportsPaint(paintProperties["fill"], viewport: viewport),
@@ -561,6 +565,47 @@ struct ReaderEPUBFixedPage {
     private static func svgFragment(_ element: ReaderEPUBChapter.Element) -> String? {
         guard let href = element.attributes["href"], href.hasPrefix("#"), href.count > 1 else { return nil }
         return href.dropFirst().removingPercentEncoding
+    }
+
+    private struct TextPathSource {
+        let element: ReaderEPUBChapter.Element
+        let properties: [String: String]
+
+        var transform: CGAffineTransform? {
+            guard let value = properties["transform"], value != "none" else { return .identity }
+            return affine(value)
+        }
+
+        var authorLength: CGFloat? {
+            guard let value = properties["pathLength"] ?? properties["pathlength"],
+                  let number = Double(value), number.isFinite, number > 0 else { return nil }
+            return CGFloat(number)
+        }
+    }
+
+    private static func textPathSource(_ href: String?, in chapter: ReaderEPUBChapter, css: ReaderEPUBCSS,
+                                       resources: ReaderEPUBSVGResources?) -> TextPathSource? {
+        guard let href, let reference = ReaderEPUBReference(href: href, from: chapter.reference.path),
+              let fragment = reference.fragment else { return nil }
+        let source: ReaderEPUBChapter
+        let stylesheet: ReaderEPUBCSS
+        if reference.path == chapter.reference.path {
+            source = chapter
+            stylesheet = css
+        } else {
+            guard let document = try? resources?.document(for: reference) else { return nil }
+            source = document.chapter
+            stylesheet = document.stylesheet
+        }
+        guard let element = source.element(withFragment: fragment), element.namespace == ReaderEPUBMarkup.svgNamespace,
+              svgShapeNames.contains(element.name) else { return nil }
+        return TextPathSource(element: element, properties: svgProperties(element, css: stylesheet.declarations(for: element), inherited: [:]))
+    }
+
+    private static func inlineTextPath(_ style: [String: String], em: CGFloat) -> TextPath? {
+        guard let outline = style["path"].flatMap(path) else { return nil }
+        return TextPath(path: outline, startOffset: style["startOffset"], authorLength: nil,
+                        em: em, reversed: style["side"] == "right")
     }
 
     static func color(_ value: String?) -> CGColor? {
@@ -684,6 +729,7 @@ struct ReaderEPUBFixedPage {
         let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
         let svgTextInstance: (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?
         let elementForFragment: (String) -> ReaderEPUBChapter.Element?
+        let referenceForTextPath: (String?) -> TextPathSource?
         let recordGraphicAnchor: ([Int], CGRect) -> Void
 
         func recordGraphicAnchor(for element: ReaderEPUBChapter.Element, layers: [Layer]) {
@@ -1356,22 +1402,13 @@ struct ReaderEPUBFixedPage {
             var path: Int?
         }
 
-        private func textPath(_ node: ReaderEPUBChapter.Element, style: [String: String],
-                              viewport: CGSize, em: CGFloat, resources: Resources) -> TextPath? {
-            var geometry = style["path"].flatMap(path)
-            var authorLength: CGFloat?
-            if geometry == nil, let reference = svgFragment(node).flatMap(resources.elementForFragment),
-               let shape = svgShape(reference, viewport: viewport) {
-                // A reference carries its own transform into the text element's user space.
-                var local = reference.attributes["transform"].flatMap(affine) ?? .identity
-                geometry = shape.copy(using: &local)
-                if let value = reference.attributes["pathLength"] ?? reference.attributes["pathlength"],
-                   let number = Double(value), number.isFinite, number > 0 {
-                    authorLength = CGFloat(number)
-                }
-            }
-            guard let geometry else { return nil }
-            return TextPath(path: geometry, startOffset: style["startOffset"], authorLength: authorLength,
+        private func textPath(_ style: [String: String], viewport: CGSize, em: CGFloat, resources: Resources) -> TextPath? {
+            if let inline = inlineTextPath(style, em: em) { return inline }
+            guard let source = resources.referenceForTextPath(style["href"]), let transform = source.transform,
+                  let shape = svgShape(source.element, viewport: viewport, attributes: source.properties) else { return nil }
+            // The curve uses the text viewport and carries only the referenced element's own transform.
+            let geometry = ReaderEPUBSVGClips.map(shape, through: transform)
+            return TextPath(path: geometry, startOffset: style["startOffset"], authorLength: source.authorLength,
                             em: em, reversed: style["side"] == "right")
         }
 
@@ -1417,7 +1454,7 @@ struct ReaderEPUBFixedPage {
                     let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
                                                effectiveRange: nil)
                     let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                    textPaths[nodeIndex] = textPath(node, style: style, viewport: viewport, em: em, resources: resources)
+                    textPaths[nodeIndex] = textPath(style, viewport: viewport, em: em, resources: resources)
                 }
                 for index in start..<end {
                     let ordinal = index - start
@@ -1642,7 +1679,8 @@ struct ReaderEPUBFixedPage {
             let ry = min(rect.height / 2, max(0, y("ry") == 0 ? x("rx") : y("ry")))
             vector = CGPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
         case "circle", "ellipse":
-            let rx = max(0, x(element.name == "circle" ? "r" : "rx"))
+            let radius = length(attributes["r"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 0
+            let rx = max(0, element.name == "circle" ? radius : x("rx"))
             let ry = element.name == "circle" ? rx : max(0, y("ry"))
             vector = CGPath(ellipseIn: CGRect(x: x("cx") - rx, y: y("cy") - ry, width: 2 * rx, height: 2 * ry), transform: nil)
         case "line", "polyline", "polygon":

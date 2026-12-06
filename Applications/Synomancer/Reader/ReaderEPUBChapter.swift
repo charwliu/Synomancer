@@ -422,7 +422,8 @@ struct ReaderEPUBChapterBuilder {
             return !local.hasPrefix("on") && !Self.urlAttributes.contains(local)
         }
         if isSVG, let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"] {
-            if ReaderEPUBSVGGradients.elementNames.contains(name) || ((name == "textpath" || name == "use") && href.hasPrefix("#")) {
+            let bookPath = name == "textpath" && ReaderEPUBReference(href: href, from: reference.path)?.fragment != nil
+            if bookPath || ReaderEPUBSVGGradients.elementNames.contains(name) || (name == "use" && href.hasPrefix("#")) {
                 attributes["href"] = href
             }
         }

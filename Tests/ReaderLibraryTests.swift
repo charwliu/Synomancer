@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGNestedViewports(in: root)
         try await checkNativeEPUBSVGTextMasks(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
+        try await checkNativeEPUBSVGExternalTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try await checkNativeEPUBEmbeddedSVGImages(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
@@ -11728,6 +11729,86 @@ struct ReaderLibraryTests {
             precondition(counts(in: rects("calibrated")[0]).changed == 0)
         }
         print("Native SVG textPath preserved transformed references, curved and reversed baselines, clipping, source hits, links and highlights")
+    }
+
+    private static func checkNativeEPUBSVGExternalTextPath(in root: URL) async throws {
+        let source = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="1100" height="950" viewBox="0 0 1100 950">
+          <style>.shift { transform: translate(24px, 0px); }</style>
+          <defs><g transform="translate(500 200)">
+            <path id="track" class="shift" d="M20 109H300" pathLength="140"/>
+            <path id="curve读" d="M30 200Q150 170 280 270" transform="translate(12 8)"/>
+            <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
+            <text id="wrong">External definition prose</text>
+          </g></defs>
+          <filter id="decoration"><feGaussianBlur stdDeviation="2"/></filter>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="610" height="440"
+             font-family="Helvetica" font-size="28">
+          <defs><path id="track" d="M400 80H600"/></defs>
+          <text><textPath href="art/Curves%20and%20Lines.shape#track" startOffset="20"><tspan id="calibrated">M</tspan></textPath></text>
+          <text fill="#00f"><textPath xlink:href="art/Curves%20and%20Lines.shape#curve%E8%AF%BB" startOffset="50%">
+            <a href="#destination"><tspan id="slope">Copper</tspan></a>
+          </textPath></text>
+          <text><textPath path="M200 330H300" href="art/Curves%20and%20Lines.shape#track"><tspan id="inline">M</tspan></textPath></text>
+          <text transform="translate(0 240)"><textPath path="M1 1" href="art/Curves%20and%20Lines.shape#track" startOffset="20"><tspan id="fallback">M</tspan></textPath></text>
+          <svg x="360" y="260" width="180" height="100" viewBox="0 0 90 50" font-size="12">
+            <text><textPath href="art/Curves%20and%20Lines.shape#scale"><tspan id="relative">M</tspan></textPath></text>
+          </svg>
+          <text><textPath href="chapter.svg#track"><tspan id="self">M</tspan></textPath></text>
+          <text><textPath href="https://example.invalid/path.svg#track"><tspan id="remote">Remote</tspan></textPath></text>
+          <text><textPath href="../outside.svg#track"><tspan id="outside">Outside</tspan></textPath></text>
+          <text><textPath href="art/Curves%20and%20Lines.shape#missing"><tspan id="missing">Missing</tspan></textPath></text>
+          <text><textPath href="art/Curves%20and%20Lines.shape#wrong"><tspan id="wrong">Wrong</tspan></textPath></text>
+          <text x="22" y="405" id="destination">External path verification</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG external text path", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true, svgImages: ["art/Curves and Lines.shape": source])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "A path reference needs only the source shape, even if the source contains unsupported artwork")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(!chapter.text.string.contains("External definition prose"))
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 610, height: 440), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 610
+            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0) }
+            func checkX(_ id: String, _ expected: CGFloat) {
+                let x = (rects(id).first!.minX - page.minX) / scale
+                precondition(abs(x - expected) < 1, "\(id): \(x), expected \(expected)")
+            }
+            checkX("calibrated", 84)
+            checkX("inline", 200)
+            checkX("fallback", 84)
+            checkX("relative", 378)
+            checkX("self", 400)
+            precondition(["remote", "outside", "missing", "wrong"].allSatisfy { rects($0).isEmpty })
+            precondition(!rects("destination").isEmpty)
+            let glyphs = rects("slope")
+            precondition(glyphs.count == 6 && glyphs.last!.midY > glyphs.first!.midY + 20 * scale)
+            let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            for glyph in glyphs {
+                let hit = layout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)
+                precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == link)
+                let area = glyph.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                precondition(!area.isEmpty && (Int(area.minY)..<Int(area.maxY)).contains { y in
+                    (Int(area.minX)..<Int(area.maxX)).contains { x in
+                        let pixel = y * bitmap.bytesPerRow + x * 4
+                        return pixels[pixel] < 70 && pixels[pixel + 1] < 70 && pixels[pixel + 2] > 155
+                    }
+                }, "The linked glyph must draw blue ink inside its hit geometry")
+            }
+        }
+        print("Native SVG textPath resolved packaged shapes, document CSS, relative viewports and escaped fragments")
     }
 
     private static func checkNativeEPUBSVGRaster(in root: URL) throws {
