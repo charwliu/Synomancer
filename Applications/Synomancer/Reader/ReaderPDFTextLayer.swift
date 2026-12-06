@@ -16,8 +16,16 @@ struct ReaderPDFInsertedPages {
         let view: String
     }
 
+    fileprivate struct OutlineLink {
+        let target: Int
+        let view: String
+    }
+
     private var fields: [Int: [Name]] = [:]
     fileprivate private(set) var links: [Int: [Link]] = [:]
+    fileprivate private(set) var outlineLinks: [IndexPath: OutlineLink] = [:]
+
+    fileprivate var hasFittedDestinations: Bool { !links.isEmpty || !outlineLinks.isEmpty }
 
     init() {}
 
@@ -26,6 +34,7 @@ struct ReaderPDFInsertedPages {
     }
 
     mutating func append(document: PDFDocument, startingAt start: Int) {
+        let authored = ReaderPDFFittedDestinations(document)
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
             let annotations = page.annotations
@@ -34,9 +43,14 @@ struct ReaderPDFInsertedPages {
                 return Name(field: field, index: ordinal, bounds: widget.bounds)
             }
             if !names.isEmpty { fields[start + index] = names }
-            let destinations = Self.fitLinks(on: page, annotations: annotations, in: document, start: start)
+            let destinations = Self.fitLinks(on: page, annotations: annotations, in: document,
+                                             authored: authored, start: start)
             if !destinations.isEmpty { links[start + index] = destinations }
         }
+    }
+
+    mutating func recordOutline(at path: IndexPath, target: Int, view: String) {
+        outlineLinks[path] = OutlineLink(target: target, view: view)
     }
 
     func name(on page: Int, at index: Int, bounds: CGRect) -> String? {
@@ -46,44 +60,143 @@ struct ReaderPDFInsertedPages {
     }
 
     private static func fitLinks(on page: PDFPage, annotations: [PDFAnnotation], in document: PDFDocument,
-                                 start: Int) -> [Link] {
+                                 authored: ReaderPDFFittedDestinations, start: Int) -> [Link] {
         guard let source = page.pageRef, let dictionary = source.dictionary else { return [] }
         return withExtendedLifetime(source) {
             var originals: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(dictionary, "Annots", &originals), let originals else { return [] }
-            let authored = (0..<CGPDFArrayGetCount(originals)).compactMap { index -> (Int, CGRect, String?)? in
+            let destinations = (0..<CGPDFArrayGetCount(originals)).compactMap {
+                index -> (index: Int, bounds: CGRect, fit: ReaderPDFFittedDestinations.View?)? in
                 var item: CGPDFDictionaryRef?
                 var subtype: UnsafePointer<CChar>?
                 guard CGPDFArrayGetDictionary(originals, index, &item), let item,
                       CGPDFDictionaryGetName(item, "Subtype", &subtype), let subtype,
                       String(cString: subtype) == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
-                return (index, bounds, fitDestination(item))
+                return (index, bounds, authored.view(of: item))
             }
-            guard authored.contains(where: { $0.2 != nil }) else { return [] }
+            guard destinations.contains(where: { $0.fit != nil }) else { return [] }
             return annotations.enumerated().compactMap { index, link in
                 guard link.type == "Link", let target = link.destination?.page, target.document === document else { return nil }
                 let targetIndex = document.index(for: target)
                 guard (0..<document.pageCount).contains(targetIndex) else { return nil }
-                let matching = authored.filter { $0.1.matches(link.bounds) }
-                guard let fit = matching.first(where: { $0.0 == index }) ?? (matching.count == 1 ? matching[0] : nil),
-                      let view = fit.2
+                let matching = destinations.filter { $0.bounds.matches(link.bounds) }
+                guard let match = matching.first(where: { $0.index == index }) ?? (matching.count == 1 ? matching[0] : nil),
+                      let fit = match.fit, fit.target == target.pageRef?.dictionary
                 else { return nil }
-                return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view)
+                return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: fit.parameters)
             }
         }
     }
+}
 
-    private static func fitDestination(_ link: CGPDFDictionaryRef) -> String? {
-        var destination: CGPDFArrayRef?
-        if !CGPDFDictionaryGetArray(link, "Dest", &destination) {
-            var action: CGPDFDictionaryRef?
+struct ReaderPDFFittedDestinations {
+    struct View {
+        let target: CGPDFDictionaryRef
+        let parameters: String
+    }
+
+    private let source: CGPDFDocument?
+    private let legacy: CGPDFDictionaryRef?
+    private let names: [Data: CGPDFArrayRef]
+
+    init(_ document: PDFDocument) {
+        let source = document.documentRef
+        self.source = source
+        legacy = Self.dictionary(in: source?.catalog, key: "Dests")
+        let catalogNames = Self.dictionary(in: source?.catalog, key: "Names")
+        names = Self.readNameTree(Self.dictionary(in: catalogNames, key: "Dests"))
+    }
+
+    var outlineRoot: CGPDFDictionaryRef? { Self.dictionary(in: source?.catalog, key: "Outlines") }
+
+    private static func dictionary(in parent: CGPDFDictionaryRef?, key: String) -> CGPDFDictionaryRef? {
+        var value: CGPDFDictionaryRef?
+        guard let parent, CGPDFDictionaryGetDictionary(parent, key, &value) else { return nil }
+        return value
+    }
+
+    func view(of item: CGPDFDictionaryRef) -> View? {
+        var entry: CGPDFObjectRef?
+        if !CGPDFDictionaryGetObject(item, "Dest", &entry) {
             var type: UnsafePointer<CChar>?
-            guard CGPDFDictionaryGetDictionary(link, "A", &action), let action,
+            guard let action = Self.dictionary(in: item, key: "A"),
                   CGPDFDictionaryGetName(action, "S", &type), let type, String(cString: type) == "GoTo",
-                  CGPDFDictionaryGetArray(action, "D", &destination) else { return nil }
+                  CGPDFDictionaryGetObject(action, "D", &entry) else { return nil }
         }
+        guard let entry else { return nil }
+        return withExtendedLifetime(source) {
+            guard let destination = resolve(entry) else { return nil }
+            return Self.fitView(destination)
+        }
+    }
+
+    private func resolve(_ entry: CGPDFObjectRef) -> CGPDFArrayRef? {
+        switch CGPDFObjectGetType(entry) {
+        case .name:
+            var name: UnsafePointer<CChar>?
+            var value: CGPDFObjectRef?
+            guard let legacy, CGPDFObjectGetValue(entry, .name, &name), let name,
+                  CGPDFDictionaryGetObject(legacy, name, &value), let value else { return nil }
+            return Self.array(from: value)
+        case .string:
+            var name: CGPDFStringRef?
+            guard CGPDFObjectGetValue(entry, .string, &name), let name, let key = Self.key(name) else { return nil }
+            return names[key]
+        default: return Self.array(from: entry)
+        }
+    }
+
+    private static func array(from entry: CGPDFObjectRef) -> CGPDFArrayRef? {
+        var array: CGPDFArrayRef?
+        if CGPDFObjectGetValue(entry, .array, &array) { return array }
+        var wrapper: CGPDFDictionaryRef?
+        guard CGPDFObjectGetValue(entry, .dictionary, &wrapper), let wrapper,
+              CGPDFDictionaryGetArray(wrapper, "D", &array) else { return nil }
+        return array
+    }
+
+    private static func key(_ name: CGPDFStringRef) -> Data? {
+        CGPDFStringGetBytePtr(name).map { Data(bytes: $0, count: CGPDFStringGetLength(name)) }
+    }
+
+    private static func readNameTree(_ root: CGPDFDictionaryRef?) -> [Data: CGPDFArrayRef] {
+        guard let root else { return [:] }
+        var result: [Data: CGPDFArrayRef] = [:]
+        var visited: Set<CGPDFDictionaryRef> = [root]
+        var ambiguous = Set<Data>()
+        var work = [root]
+        while let node = work.popLast(), !Task.isCancelled {
+            var children: CGPDFArrayRef?
+            if CGPDFDictionaryGetArray(node, "Kids", &children), let children {
+                for index in 0..<CGPDFArrayGetCount(children) {
+                    var child: CGPDFDictionaryRef?
+                    if CGPDFArrayGetDictionary(children, index, &child), let child, visited.insert(child).inserted {
+                        work.append(child)
+                    }
+                }
+            }
+            var entries: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(node, "Names", &entries), let entries else { continue }
+            for index in stride(from: 0, to: CGPDFArrayGetCount(entries) - 1, by: 2) {
+                var name: CGPDFStringRef?
+                var value: CGPDFObjectRef?
+                guard CGPDFArrayGetString(entries, index, &name), let name, let key = key(name),
+                      CGPDFArrayGetObject(entries, index + 1, &value), let value, let destination = array(from: value),
+                      !ambiguous.contains(key) else { continue }
+                if result.updateValue(destination, forKey: key) != nil {
+                    result.removeValue(forKey: key)
+                    ambiguous.insert(key)
+                }
+            }
+        }
+        return result
+    }
+
+    private static func fitView(_ destination: CGPDFArrayRef) -> View? {
+        var target: CGPDFDictionaryRef?
         var name: UnsafePointer<CChar>?
-        guard let destination, CGPDFArrayGetName(destination, 1, &name), let name else { return nil }
+        guard CGPDFArrayGetDictionary(destination, 0, &target), let target,
+              CGPDFArrayGetName(destination, 1, &name), let name else { return nil }
         let mode = String(cString: name)
         let count: Int
         switch mode {
@@ -105,7 +218,7 @@ struct ReaderPDFInsertedPages {
                 result += " null"
             }
         }
-        return result
+        return View(target: target, parameters: result)
     }
 }
 
@@ -140,7 +253,7 @@ enum ReaderPDFExportData {
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         let forms = try captureButtons(in: document, source: formSource)
         let labels = try ReaderPDFPageLabels.ranges(in: document)
-        if !forms.hasWidgets && labels.isEmpty && insertedPages?.links.isEmpty != false {
+        if !forms.hasWidgets && labels.isEmpty && insertedPages?.hasFittedDestinations != true {
             guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: insertedPages)
@@ -172,7 +285,7 @@ enum ReaderPDFExportData {
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages? = nil) throws -> Data {
         guard var bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
-        guard forms.hasWidgets || !labels.isEmpty || insertedPages?.links.isEmpty == false else { return bytes }
+        guard forms.hasWidgets || !labels.isEmpty || insertedPages?.hasFittedDestinations == true else { return bytes }
         var output = try IncrementalPDF(source: bytes)
         if forms.hasWidgets {
             var links = try output.connectFormWidgets(insertedPages: insertedPages)
@@ -187,6 +300,7 @@ enum ReaderPDFExportData {
             if output.hasChanges { output.normalizePDFKitAnnotations() }
         }
         if let links = insertedPages?.links, !links.isEmpty { try output.restoreInsertedLinks(links) }
+        if let links = insertedPages?.outlineLinks, !links.isEmpty { try output.restoreMergedOutlineLinks(links) }
         try output.restorePageLabels(labels)
         return output.hasChanges ? try output.finish() : bytes
     }
@@ -1368,6 +1482,38 @@ private struct IncrementalPDF {
                 appended[pages[index].reference] = serialize(fields)
             }
         }
+    }
+
+    fileprivate mutating func restoreMergedOutlineLinks(_ links: [IndexPath: ReaderPDFInsertedPages.OutlineLink]) throws {
+        guard let root = trailer["Root"], let outline = try dictionary(root)["Outlines"],
+              let first = try dictionary(outline)["First"] else { throw ReaderFailure.unsupportedPDFEdit }
+        let pages = try pages()
+        var remaining = links
+        var visited = Set<PDFObjectReference>()
+        var work = [(first: first, parent: IndexPath())]
+        while let level = work.popLast() {
+            try Task.checkCancellation()
+            var current: PDFValue? = level.first
+            var index = 0
+            while let entry = current {
+                guard case .reference(let reference) = entry.kind, visited.insert(reference).inserted
+                else { throw ReaderFailure.unsupportedPDFEdit }
+                let path = level.parent.appending(index)
+                let fields = try dictionary(entry)
+                if let nextLevel = fields["First"] { work.append((nextLevel, path)) }
+                current = fields["Next"]
+                index += 1
+                guard let link = remaining.removeValue(forKey: path) else { continue }
+                guard pages.indices.contains(link.target), let destination = fields["Dest"],
+                      case .array(let coordinates) = try resolved(destination).kind,
+                      let first = coordinates.first, case .reference(let target) = first.kind,
+                      target == pages[link.target].reference else { throw ReaderFailure.unsupportedPDFEdit }
+                var updated = fields.mapValues(raw)
+                updated["Dest"] = Data("[\(target.token) \(link.view)]".utf8)
+                appended[reference] = serialize(updated)
+            }
+        }
+        guard remaining.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
     }
 
     private func appearanceString(_ name: String) -> Data? {

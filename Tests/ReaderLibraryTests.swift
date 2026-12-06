@@ -256,6 +256,7 @@ struct ReaderLibraryTests {
         try await checkPDFRevisions(reopened, book: one, original: first, inserting: second, in: temporary)
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
         try await checkInsertedPDFFitDestinations(in: temporary.appending(path: "PDF Fit Navigation"), host: first)
+        try await checkPDFNamedDestinations(in: temporary.appending(path: "PDF Named Navigation"), host: first)
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -13822,6 +13823,134 @@ struct ReaderLibraryTests {
         let original = try Data(contentsOf: inserted)
         precondition(original == sourceBytes)
         print("Inserted and merged PDF pages kept all seven authored fit destinations and their original coordinates")
+    }
+
+    @MainActor
+    private static func checkPDFNamedDestinations(in root: URL, host: URL) async throws {
+        func fixture(legacy: Bool, top: Int) -> Data {
+            let north = legacy ? "/north#20point" : "(north point)"
+            let south = legacy ? "/south" : "(south)"
+            let entries = "\(north) [4 0 R /FitH \(top)] \(south) << /D [5 0 R /FitV 80] >>"
+            let catalog = legacy ? "/Dests << \(entries) >>" : "/Names << /Dests << /Kids [13 0 R] >> >>"
+            return makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R /Outlines 10 0 R \(catalog) >>",
+                "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Annots [6 0 R 7 0 R 8 0 R] /Contents 9 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 9 0 R >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 600] /Contents 9 0 R >>",
+                "<< /Type /Annot /Subtype /Link /Rect [20 50 100 100] /Dest \(north) >>",
+                "<< /Type /Annot /Subtype /Link /Rect [20 130 100 160] /A << /S /GoTo /D \(south) >> >>",
+                "<< /Type /Annot /Subtype /Link /Rect [20 180 100 200] /A << /S /URI /URI (https://example.com/) >> >>",
+                "<< /Length 0 >>\nstream\nendstream",
+                "<< /Type /Outlines /First 11 0 R /Last 11 0 R /Count 2 >>",
+                "<< /Title (Harbour) /Parent 10 0 R /First 12 0 R /Last 12 0 R /Count 1 /Dest \(north) >>",
+                "<< /Title (Harbour) /Parent 11 0 R /A << /S /GoTo /D \(south) >> >>",
+                legacy ? "null" : "<< /Limits [(north point) (south)] /Names [\(entries)] >>"
+            ])
+        }
+
+        func dictionary(_ parent: CGPDFDictionaryRef, _ key: String) -> CGPDFDictionaryRef {
+            var value: CGPDFDictionaryRef?
+            precondition(CGPDFDictionaryGetDictionary(parent, key, &value))
+            return value!
+        }
+
+        func verifyFit(_ item: CGPDFDictionaryRef, _ mode: String, _ coordinate: CGFloat) throws {
+            var action: CGPDFDictionaryRef?
+            var shape: CGPDFArrayRef?
+            var name: UnsafePointer<CChar>?
+            var position: CGFloat = 0
+            if !CGPDFDictionaryGetArray(item, "Dest", &shape), CGPDFDictionaryGetDictionary(item, "A", &action),
+               let action {
+                CGPDFDictionaryGetArray(action, "D", &shape)
+            }
+            guard let shape, CGPDFArrayGetName(shape, 1, &name), let name, String(cString: name) == mode,
+                  CGPDFArrayGetNumber(shape, 2, &position), position == coordinate else {
+                throw ReaderFailure.storage("A copied named PDF destination lost /\(mode) \(coordinate).")
+            }
+        }
+
+        func verifyLinks(_ document: PDFDocument, source: Int, north: Int?, south: Int, top: CGFloat) throws {
+            let page = document.page(at: source)!
+            let original = page.pageRef!
+            try withExtendedLifetime(original) {
+                let values = page.annotations
+                var items: CGPDFArrayRef?
+                precondition(CGPDFDictionaryGetArray(original.dictionary!, "Annots", &items))
+                let links: [(Int, String, CGFloat)] = (north.map { [($0, "FitH", top)] } ?? []) + [(south, "FitV", 80)]
+                precondition(values.count == links.count + 1)
+                for (index, link) in links.enumerated() {
+                    var item: CGPDFDictionaryRef?
+                    precondition(CGPDFArrayGetDictionary(items!, index, &item))
+                    precondition(values[index].destination?.page === document.page(at: link.0))
+                    try verifyFit(item!, link.1, link.2)
+                }
+                precondition((values.last?.action as? PDFActionURL)?.url?.absoluteString == "https://example.com/")
+            }
+        }
+
+        func verifyOutline(_ document: PDFDocument, group: Int? = nil, north: Int?, south: Int, top: CGFloat) throws {
+            let original = document.documentRef!
+            try withExtendedLifetime(original) {
+                var raw = dictionary(dictionary(original.catalog!, "Outlines"), "First")
+                var outline = document.outlineRoot!.child(at: 0)!
+                if let group {
+                    if group == 1 { raw = dictionary(raw, "Next") }
+                    raw = dictionary(raw, "First")
+                    outline = document.outlineRoot!.child(at: group)!.child(at: 0)!
+                }
+                if let north {
+                    precondition(outline.destination?.page === document.page(at: north))
+                    try verifyFit(raw, "FitH", top)
+                } else {
+                    precondition(outline.destination == nil)
+                }
+                precondition(outline.label == "Harbour" && outline.child(at: 0)?.label == "Harbour")
+                precondition(outline.child(at: 0)?.destination?.page === document.page(at: south))
+                try verifyFit(dictionary(raw, "First"), "FitV", 80)
+            }
+        }
+
+        let modern = fixture(legacy: false, top: 410)
+        let legacy = fixture(legacy: true, top: 390)
+        let ids = ReaderPDFAnchor.originalPages(count: 3)
+        let hostPages = ReaderPDFAnchor.originalPages(count: 2)
+        for (source, top) in [(modern, CGFloat(410)), (legacy, CGFloat(390))] {
+            let library = ReaderLibrary(root: root.appending(path: "Library \(Int(top))"))
+            let book = try await library.importBook(from: host)
+            let file = root.appending(path: "Named \(Int(top)).pdf")
+            try source.write(to: file)
+            let prepared = PDFDocument(url: file)!
+            let reordered = try ReaderPDFEditing.apply(.reorder([ids[2], ids[0], ids[1]]), document: prepared, pageIDs: ids)
+            let saved = try ReaderPDFExportData.representation(of: prepared)
+            let view = PDFDocument(data: saved)!
+            try verifyLinks(view, source: 1, north: 2, south: 0, top: top)
+            try verifyOutline(view, north: 2, south: 0, top: top)
+            guard case .extracted(let bytes) = try await ReaderPDFEditing.exportPages(
+                .extract([ids[0], ids[2]]), source: saved, pageIDs: reordered
+            ) else { preconditionFailure("Expected extract with the surviving named destination") }
+            let extract = PDFDocument(data: bytes)!
+            try verifyLinks(extract, source: 1, north: nil, south: 0, top: top)
+            try verifyOutline(extract, north: nil, south: 0, top: top)
+
+            let edit = try await library.queuePDFEdit(.insert(after: hostPages[0]), input: host, inserted: file,
+                                                      scope: book.generation, expectedParent: nil, pages: hostPages)
+            let revision = try await library.commitPDFEdit(edit)
+            let output = try await library.file(for: revision.revision)
+            try verifyLinks(PDFDocument(url: output)!, source: 1, north: 2, south: 3, top: top)
+            let original = try Data(contentsOf: file)
+            precondition(original == source)
+        }
+
+        let combined = try ReaderPDFEditing.mergePreparedCopies([
+            ("Name tree", PDFDocument(data: modern)!), ("Catalog names", PDFDocument(data: legacy)!)
+        ])
+        let merged = PDFDocument(data: combined)!
+        try verifyLinks(merged, source: 0, north: 1, south: 2, top: 410)
+        try verifyOutline(merged, group: 0, north: 1, south: 2, top: 410)
+        try verifyLinks(merged, source: 3, north: 4, south: 5, top: 390)
+        try verifyOutline(merged, group: 1, north: 4, south: 5, top: 390)
+        print("PDF name trees and legacy names kept fitted links and nested outlines across insert, merge, reorder and extract")
     }
 
     private static func makeLinkedPDF() -> Data {

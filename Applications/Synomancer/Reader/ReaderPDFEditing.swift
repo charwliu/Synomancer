@@ -259,9 +259,10 @@ enum ReaderPDFEditing {
 
         let output = first.document
         let root = PDFOutline()
-        try appendOutline(of: output, title: first.title, to: root, in: output, startingAt: 0)
-        var usedFields = ReaderPDFExportData.formRoots(in: output)
         var insertedPages = ReaderPDFInsertedPages()
+        try appendOutline(of: output, title: first.title, to: root, in: output, startingAt: 0,
+                          fittedDestinations: &insertedPages)
+        var usedFields = ReaderPDFExportData.formRoots(in: output)
         var retained: [PDFDocument] = []
         for source in sources.dropFirst() {
             try Task.checkCancellation()
@@ -271,7 +272,8 @@ enum ReaderPDFEditing {
             insertedPages.append(document: incoming, startingAt: start)
             retained.append(incoming)
             try insertPageCopies(from: incoming, into: output, at: start)
-            try appendOutline(of: source.document, title: source.title, to: root, in: output, startingAt: start)
+            try appendOutline(of: source.document, title: source.title, to: root, in: output, startingAt: start,
+                              fittedDestinations: &insertedPages)
         }
         output.outlineRoot = root
         try Task.checkCancellation()
@@ -286,35 +288,52 @@ enum ReaderPDFEditing {
     }
 
     private static func appendOutline(of source: PDFDocument, title: String, to root: PDFOutline,
-                                      in output: PDFDocument, startingAt start: Int) throws {
+                                      in output: PDFDocument, startingAt start: Int,
+                                      fittedDestinations: inout ReaderPDFInsertedPages) throws {
         guard let first = output.page(at: start) else { throw ReaderFailure.unsupportedPDFEdit }
         let group = PDFOutline()
         group.label = title
         let unspecified = kPDFDestinationUnspecifiedValue
         group.destination = PDFDestination(page: first, at: CGPoint(x: unspecified, y: unspecified))
-        root.insertChild(group, at: root.numberOfChildren)
+        let groupIndex = root.numberOfChildren
+        root.insertChild(group, at: groupIndex)
         guard let outline = source.outlineRoot else { return }
 
-        var work = [(source: outline, copy: group)]
+        let authored = ReaderPDFFittedDestinations(source)
+        var work = [(source: outline, copy: group, raw: authored.outlineRoot, path: IndexPath(index: groupIndex))]
         var visited: Set<PDFOutline> = [outline]
+        var visitedRaw = Set<CGPDFDictionaryRef>()
         while let parent = work.popLast() {
             try Task.checkCancellation()
+            var nextRaw = parent.raw.flatMap { dictionary($0, "First") }
             for index in 0..<parent.source.numberOfChildren {
                 guard let item = parent.source.child(at: index), visited.insert(item).inserted else {
                     throw ReaderFailure.unsupportedPDFEdit
                 }
                 let copy = PDFOutline()
                 copy.label = item.label
+                let path = parent.path.appending(index)
+                let raw = nextRaw.flatMap { entry -> CGPDFDictionaryRef? in
+                    var label: CGPDFStringRef?
+                    guard visitedRaw.insert(entry).inserted, CGPDFDictionaryGetString(entry, "Title", &label),
+                          let label, let decoded = CGPDFStringCopyTextString(label), decoded as String == item.label
+                    else { return nil }
+                    return entry
+                }
+                nextRaw = raw.flatMap { dictionary($0, "Next") }
                 if let destination = item.destination, let page = destination.page, page.document === source {
                     let originalIndex = source.index(for: page)
                     if (0..<source.pageCount).contains(originalIndex), let target = output.page(at: start + originalIndex) {
                         let mapped = PDFDestination(page: target, at: destination.point)
                         mapped.zoom = destination.zoom
                         copy.destination = mapped
+                        if let raw, let fit = authored.view(of: raw), fit.target == page.pageRef?.dictionary {
+                            fittedDestinations.recordOutline(at: path, target: start + originalIndex, view: fit.parameters)
+                        }
                     }
                 }
                 parent.copy.insertChild(copy, at: parent.copy.numberOfChildren)
-                work.append((item, copy))
+                work.append((item, copy, raw, path))
             }
         }
     }
