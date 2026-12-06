@@ -658,11 +658,13 @@ struct ReaderEPUBFixedPage {
             if isSVG {
                 guard svgElements.contains(element.name) else { return false }
                 if element.name == "path", let data = element.attributes["d"], path(data) == nil { return false }
-                if let transform = element.attributes["transform"], transform != "none", affine(transform) == nil { return false }
                 let inherited = svgStyles[parent] ?? (maskContent == nil ? [:]
                     : ReaderEPUBSVGMasks.inheritedPaint(for: element, in: scope, keys: svgInheritedStyles))
                 let properties = svgProperties(element, css: style, inherited: inherited)
                 guard clips.supports(properties["clip-path"]) else { return false }
+                if !ReaderEPUBSVGGradients.elementNames.contains(element.name), element.name != "pattern",
+                   !supportsSVGTransform(element, style: properties,
+                                         outerViewport: element.name == "svg" && svgViewports[parent] == nil) { return false }
                 if element.name == "mask" || maskDefinitions.contains(parent) {
                     maskDefinitions.insert(element.path)
                 }
@@ -761,10 +763,7 @@ struct ReaderEPUBFixedPage {
                     guard ownsFixedBox(element, style: style), masks.supports(style, viewport: size) else { return false }
                 }
             }
-            if let transform = style["transform"], transform != "none" {
-                let nestedSVG = element.name == "svg" && svgViewports[parent] != nil
-                guard (nestedSVG || (clipText && element.name == "text")), affine(transform) != nil else { return false }
-            }
+            if !isSVG, let transform = style["transform"], transform != "none" { return false }
             return style["float"] == nil || style["float"] == "none"
         }
     }
@@ -816,8 +815,9 @@ struct ReaderEPUBFixedPage {
 
     static func supportsSVGText(_ element: ReaderEPUBChapter.Element, properties: [String: String], geometryOnly: Bool) -> Bool {
         guard ["text", "tspan", "textpath", "a"].contains(element.name),
-              element.name == "text" || (element.attributes["transform"] == nil && properties["display"] != "none"
-                                       && properties["visibility"] != "hidden" && properties["visibility"] != "collapse"),
+              element.name == "text" || ((properties["transform"] == nil || properties["transform"] == "none")
+                                       && properties["display"] != "none" && properties["visibility"] != "hidden"
+                                       && properties["visibility"] != "collapse"),
               ["inline-size", "shape-inside", "shape-subtract", "white-space"].allSatisfy({ properties[$0] == nil }),
               svgCoordinates.allSatisfy({ key in
                   properties[key].map { value in
@@ -850,7 +850,7 @@ struct ReaderEPUBFixedPage {
               properties["startOffset"].map({ length($0, relative: 1) != nil }) != false else { return false }
         guard inlineTextPath(properties, em: 16) == nil,
               let source = textPathSource(properties["href"], in: chapter, css: css, resources: resources) else { return true }
-        return source.transform != nil
+        return supportsSVGTransform(source.element, style: source.properties)
     }
 
     private static func svgFragment(_ element: ReaderEPUBChapter.Element) -> String? {
@@ -887,10 +887,7 @@ struct ReaderEPUBFixedPage {
         let element: ReaderEPUBChapter.Element
         let properties: [String: String]
 
-        var transform: CGAffineTransform? {
-            guard let value = properties["transform"], value != "none" else { return .identity }
-            return affine(value)
-        }
+        let authoredTransform: Bool
 
         var authorLength: CGFloat? {
             guard let value = properties["pathLength"] ?? properties["pathlength"],
@@ -915,7 +912,9 @@ struct ReaderEPUBFixedPage {
         }
         guard let element = source.element(withFragment: fragment), element.namespace == ReaderEPUBMarkup.svgNamespace,
               svgShapeNames.contains(element.name) else { return nil }
-        return TextPathSource(element: element, properties: svgProperties(element, css: stylesheet.declarations(for: element), inherited: [:]))
+        let declarations = stylesheet.svgDeclarations(for: element)
+        return TextPathSource(element: element, properties: svgProperties(element, css: declarations, inherited: [:]),
+                              authoredTransform: declarations["transform"] != nil)
     }
 
     private static func inlineTextPath(_ style: [String: String], em: CGFloat) -> TextPath? {
@@ -1592,7 +1591,7 @@ struct ReaderEPUBFixedPage {
                  link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false,
                  parentOpacity: CGFloat = 1) throws -> [Layer] {
             let direction = clips.rightToLeft(element, style: css.svgDeclarations(for: element)) ? "rtl" : "ltr"
-            return try svgNode(element, transform: .identity, clip: clip.intersection(rect),
+            return try svgNode(element, transform: .identity, clip: clip,
                            inherited: ["fill": "black", "stroke": "none", "direction": direction], link: link,
                            viewport: rect.size, resources: resources, parentOpacity: parentOpacity,
                            rootViewport: (rect, stretchesViewBox))
@@ -1621,13 +1620,18 @@ struct ReaderEPUBFixedPage {
                   !ReaderEPUBSVGGradients.elementNames.contains(element.name) else { return [] }
             let link = (staticResource ? nil : element.link) ?? inheritedLink
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
-            var map = (style["transform"].flatMap(affine) ?? .identity).concatenating(transform)
             var viewBox = parentViewBox ?? CGRect(origin: .zero, size: parentViewport)
+            let em = style["transform"] == nil ? 16 : filterStyle(for: element).em
+            guard let local = svgTransform(element, style: style, view: viewBox, em: em,
+                                           cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
+                                           pageViewport: resources.pageViewport) else { return [] }
+            var map = local.concatenating(transform)
+            let determinant = map.a * map.d - map.b * map.c
+            guard determinant.isFinite, determinant != 0 else { return [] }
             var viewportClip = markerClip
+            var clip = clip
             if element.name == "svg" || isSymbol {
-                let determinant = map.a * map.d - map.b * map.c
-                guard determinant.isFinite, determinant != 0,
-                      let frame = rootViewport?.frame ?? (instanceRoot ? instance?.frame : nil) ?? nestedViewport(style, in: parentViewport),
+                guard let frame = rootViewport?.frame ?? (instanceRoot ? instance?.frame : nil) ?? nestedViewport(style, in: parentViewport),
                       let local = SVGViewport(element, frame: frame, stretchesViewBox: rootViewport?.stretchesViewBox == true) else { return [] }
                 if isSymbol {
                     func offset(_ value: String?, origin: CGFloat, extent: CGFloat, start: String, end: String,
@@ -1650,7 +1654,9 @@ struct ReaderEPUBFixedPage {
                                    translation: local.transform.ty, frameOrigin: frame.minY)
                     map = CGAffineTransform(translationX: -x, y: -y).concatenating(map)
                 }
-                if rootViewport == nil, !["visible", "auto", "initial", "unset"].contains(style["overflow"] ?? "hidden") {
+                if rootViewport != nil, map.isIdentity {
+                    clip = clip.intersection(frame)
+                } else if rootViewport != nil || !["visible", "auto", "initial", "unset"].contains(style["overflow"] ?? "hidden") {
                     // The viewport clip is in the parent space, before the viewBox fits the artwork.
                     var frameTransform = map
                     viewportClip = CGPath(rect: frame, transform: &frameTransform)
@@ -1762,7 +1768,7 @@ struct ReaderEPUBFixedPage {
                     try textLayout.svgTextInstance(.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables), element)
                 }
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
-                                                  viewport: viewport, opacity: opacity, instance: typography,
+                                                  viewport: viewport, viewBox: viewBox, opacity: opacity, instance: typography,
                                                   instanceRoot: instance?.root,
                                                   instanceVariables: instance?.variables ?? [:]) { value, color, bounds, ink, opacity in
                     try resolveSVGPaint(value, color: color, bounds: bounds, ink: ink, opacity: opacity, viewport: viewBox,
@@ -2053,7 +2059,8 @@ struct ReaderEPUBFixedPage {
         }
 
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
-                    clip: CGRect, link: ReaderEPUBChapter.Link?, viewport: CGSize, opacity: CGFloat, asClip: Bool = false,
+                    clip: CGRect, link: ReaderEPUBChapter.Link?, viewport: CGSize, viewBox: CGRect? = nil,
+                    opacity: CGFloat, asClip: Bool = false,
                     instance: NSAttributedString? = nil, instanceRoot: [Int]? = nil,
                     instanceVariables: ReaderEPUBCSS.Variables = [:], resolvePaint: PaintResolver? = nil) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
@@ -2118,7 +2125,7 @@ struct ReaderEPUBFixedPage {
                 let (positioned, chunks) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
                                                                    source: source, text: text, layoutRange: layoutRange,
                                                                    transform: transform, clip: clip, link: link,
-                                                                   viewport: viewport)
+                                                                   viewBox: viewBox ?? CGRect(origin: .zero, size: viewport))
                 var layers = positioned
                 var opacityRanges: [(Range<Int>, CGFloat)] = []
                 if !opacitySpans.isEmpty {
@@ -2322,10 +2329,12 @@ struct ReaderEPUBFixedPage {
             style["textLength"] ?? style["textlength"]
         }
 
-        private func textPath(_ style: [String: String], viewport: CGSize, em: CGFloat) -> TextPath? {
+        private func textPath(_ style: [String: String], viewBox: CGRect, em: CGFloat) -> TextPath? {
             if let inline = inlineTextPath(style, em: em) { return inline }
-            guard let source = textPathSource(style["href"], in: chapter, css: css, resources: svgResources), let transform = source.transform,
-                  let shape = svgShape(source.element, viewport: viewport, attributes: source.properties) else { return nil }
+            guard let source = textPathSource(style["href"], in: chapter, css: css, resources: svgResources),
+                  let shape = svgShape(source.element, viewport: viewBox.size, attributes: source.properties),
+                  let transform = svgTransform(source.element, style: source.properties, view: viewBox,
+                                               em: em, cssTransform: source.authoredTransform, shape: shape, pageViewport: chapter.fixedPageSize) else { return nil }
             // The curve uses the text viewport and carries only the referenced element's own transform.
             let geometry = ReaderEPUBSVGClips.map(shape, through: transform)
             return TextPath(path: geometry, startOffset: style["startOffset"], authorLength: source.authorLength,
@@ -2336,7 +2345,8 @@ struct ReaderEPUBFixedPage {
                                            nodes: [(ReaderEPUBChapter.Element, Range<Int>, [String: String])],
                                            typesetter: CTTypesetter, source: NSString, text: NSAttributedString,
                                            layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
-                                           link: ReaderEPUBChapter.Link?, viewport: CGSize) throws -> ([Layer], [Range<Int>]) {
+                                           link: ReaderEPUBChapter.Link?, viewBox: CGRect) throws -> ([Layer], [Range<Int>]) {
+            let viewport = viewBox.size
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], []) }
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
@@ -2374,7 +2384,7 @@ struct ReaderEPUBFixedPage {
                     let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
                                                effectiveRange: nil)
                     let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                    if node.name == "textpath", let path = textPath(style, viewport: viewport, em: em) {
+                    if node.name == "textpath", let path = textPath(style, viewBox: viewBox, em: em) {
                         textPaths[nodeIndex] = (path, style["method"] == "stretch")
                     }
                     if let advance = length(textLength(style), relative: viewport.width, em: em), advance >= 0,
@@ -2805,34 +2815,141 @@ struct ReaderEPUBFixedPage {
         return vector
     }
 
-    static func affine(_ source: String) -> CGAffineTransform? {
-        var result = CGAffineTransform.identity
-        var remainder = source[...]
-        while !remainder.isEmpty {
-            remainder = remainder.drop(while: { $0.isWhitespace || $0 == "," })
-            if remainder.isEmpty { break }
-            guard let start = remainder.firstIndex(of: "("), let end = remainder[start...].firstIndex(of: ")") else { return nil }
-            let name = remainder[..<start].trimmingCharacters(in: .whitespacesAndNewlines)
-            let arguments = remainder[remainder.index(after: start)..<end].split(whereSeparator: { $0.isWhitespace || $0 == "," })
-            let values = arguments.enumerated().compactMap { index, value in
-                index == 0 && ["rotate", "skewX", "skewY"].contains(name) ? transformAngle(value) : length(String(value))
+    private enum SVGTransformBox {
+        case viewport, fill, stroke
+
+        init?(_ value: String?, hasLayoutBox: Bool) {
+            switch value?.lowercased() {
+            case nil, "view-box", "initial", "unset", "revert", "revert-layer": self = .viewport
+            case "content-box" where hasLayoutBox, "border-box" where hasLayoutBox: self = .viewport
+            case "fill-box", "content-box": self = .fill
+            case "stroke-box", "border-box": self = .stroke
+            default: return nil
             }
-            guard values.count == arguments.count else { return nil }
+        }
+    }
+
+    static func supportsSVGTransform(_ element: ReaderEPUBChapter.Element, style: [String: String],
+                                     outerViewport: Bool = false) -> Bool {
+        let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let frame = outerViewport ? viewport : nil
+        return svgTransform(element, style: style, view: viewport, em: 16,
+                            cssTransform: false, outerFrame: frame, pageViewport: viewport.size, checking: true) != nil
+    }
+
+    static func svgTransform(_ element: ReaderEPUBChapter.Element, style: [String: String], view: CGRect,
+                             em: CGFloat, cssTransform: Bool, outerFrame: CGRect? = nil, shape: CGPath? = nil,
+                             pageViewport: CGSize? = nil, checking: Bool = false) -> CGAffineTransform? {
+        guard let value = style["transform"], !["none", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
+        else { return .identity }
+        guard let box = SVGTransformBox(style["transform-box"], hasLayoutBox: outerFrame != nil) else { return nil }
+        let reference: CGRect
+        switch box {
+        case .viewport:
+            reference = outerFrame ?? view
+        case .fill, .stroke:
+            guard svgShapeNames.contains(element.name) || shape != nil else { return nil }
+            if checking {
+                reference = view
+            } else {
+                guard let outline = shape ?? svgShape(element, viewport: view.size, attributes: style) else { return nil }
+                let fill = outline.boundingBoxOfPath
+                if box == .stroke, let stroke = strokeOutline(outline, style: style, transform: .identity, viewport: view.size) {
+                    reference = fill.union(stroke.path.boundingBoxOfPath)
+                } else { reference = fill.isNull ? .zero : fill }
+            }
+        }
+        guard let matrix = affine(value, reference: reference.size, em: em, pageViewport: pageViewport) else { return nil }
+        let pivot: CGPoint
+        if let origin = style["transform-origin"], !["initial", "unset", "revert", "revert-layer"].contains(origin.lowercased()) {
+            var positions = ReaderEPUBCSS.words(in: origin[...])
+            if positions.count == 3 {
+                let depth = positions.removeLast()
+                guard !depth.contains("%"), let z = ReaderEPUBCSSMeasurement(String(depth)),
+                      z.resolve(relative: 0, em: em) == 0
+                else { return nil }
+            }
+            guard (1...2).contains(positions.count),
+                  let position = ReaderEPUBMaskImage.Position.parse(positions.joined(separator: " "), forBasicShape: true)
+            else { return nil }
+            let viewport = pageViewport ?? view.size
+            pivot = CGPoint(x: reference.minX + position.x.offset(freeSpace: reference.width, em: em, viewport: viewport),
+                            y: reference.minY + position.y.offset(freeSpace: reference.height, em: em, viewport: viewport))
+        } else if cssTransform, outerFrame != nil {
+            pivot = CGPoint(x: reference.midX, y: reference.midY)
+        } else if cssTransform || style["transform-box"] != nil {
+            pivot = reference.origin
+        } else {
+            pivot = .zero
+        }
+        return CGAffineTransform(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
+            .concatenating(.init(translationX: pivot.x, y: pivot.y))
+    }
+
+    static func affine(_ source: String) -> CGAffineTransform? {
+        affine(source, reference: .zero, em: 16, pageViewport: nil)
+    }
+
+    private static func affine(_ source: String, reference: CGSize, em: CGFloat, pageViewport: CGSize?) -> CGAffineTransform? {
+        guard source.utf8.count <= 16_384 else { return nil }
+        var result = CGAffineTransform.identity
+        var rest = source.drop(while: { $0.isWhitespace || $0 == "," })
+        func angle(_ value: Substring) -> CGFloat? {
+            transformAngle(value) ?? ReaderEPUBCSSMeasurement(String(value), dimension: .angle)?.resolve(relative: 0, em: em)
+        }
+        func distance(_ value: Substring, relative: CGFloat) -> CGFloat? {
+            length(String(value), relative: relative, em: em)
+                ?? ReaderEPUBCSSMeasurement(String(value), allowsViewportUnits: pageViewport != nil)?
+                    .resolve(relative: relative, em: em, viewport: pageViewport)
+        }
+        func number(_ value: Substring) -> CGFloat? {
+            ReaderEPUBCSSMeasurement.numberOrPercentage(String(value))
+        }
+        while !rest.isEmpty {
+            guard let function = ReaderEPUBCSS.filterFunction(in: rest) else { return nil }
+            let name = function.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = ReaderEPUBCSS.components(function.arguments, separatedBy: ",")
+            let split = parts.map(ReaderEPUBCSS.words)
+            guard split.allSatisfy({ !$0.isEmpty }) else { return nil }
+            let arguments = split.flatMap { $0 }
             let step: CGAffineTransform
-            switch (name, values.count) {
-            case ("matrix", 6): step = .init(a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
-            case ("translate", 1...2): step = .init(translationX: values[0], y: values.count == 2 ? values[1] : 0)
-            case ("scale", 1...2): step = .init(scaleX: values[0], y: values.last!)
-            case ("rotate", 1): step = .init(rotationAngle: values[0])
+            switch (name, arguments.count) {
+            case ("matrix", 6):
+                let values = arguments.compactMap(number)
+                guard values.count == 6 else { return nil }
+                step = .init(a: values[0], b: values[1], c: values[2], d: values[3], tx: values[4], ty: values[5])
+            case ("translate", 1...2), ("translatex", 1):
+                guard let x = distance(arguments[0], relative: reference.width),
+                      let y = arguments.count == 1 ? 0 : distance(arguments[1], relative: reference.height) else { return nil }
+                step = .init(translationX: x, y: y)
+            case ("translatey", 1):
+                guard let y = distance(arguments[0], relative: reference.height) else { return nil }
+                step = .init(translationX: 0, y: y)
+            case ("scale", 1...2):
+                guard let x = number(arguments[0]), let y = number(arguments[arguments.count - 1]) else { return nil }
+                step = .init(scaleX: x, y: y)
+            case ("scalex", 1), ("scaley", 1):
+                guard let scale = number(arguments[0]) else { return nil }
+                step = name == "scalex" ? .init(scaleX: scale, y: 1) : .init(scaleX: 1, y: scale)
+            case ("rotate", 1), ("rotatez", 1):
+                guard let value = angle(arguments[0]) else { return nil }
+                step = .init(rotationAngle: value)
             case ("rotate", 3):
-                step = CGAffineTransform(translationX: values[1], y: values[2]).rotated(by: values[0])
-                    .translatedBy(x: -values[1], y: -values[2])
-            case ("skewX", 1): step = .init(a: 1, b: 0, c: tan(values[0]), d: 1, tx: 0, ty: 0)
-            case ("skewY", 1): step = .init(a: 1, b: tan(values[0]), c: 0, d: 1, tx: 0, ty: 0)
+                guard let value = angle(arguments[0]), let x = distance(arguments[1], relative: reference.width),
+                      let y = distance(arguments[2], relative: reference.height) else { return nil }
+                step = CGAffineTransform(translationX: x, y: y).rotated(by: value).translatedBy(x: -x, y: -y)
+            case ("skew", 1...2), ("skewx", 1):
+                guard let x = angle(arguments[0]),
+                      let y = arguments.count == 1 ? 0 : angle(arguments[1]) else { return nil }
+                step = .init(a: 1, b: tan(y), c: tan(x), d: 1, tx: 0, ty: 0)
+            case ("skewy", 1):
+                guard let y = angle(arguments[0]) else { return nil }
+                step = .init(a: 1, b: tan(y), c: 0, d: 1, tx: 0, ty: 0)
             default: return nil
             }
             result = step.concatenating(result)
-            remainder = remainder[remainder.index(after: end)...]
+            guard [result.a, result.b, result.c, result.d, result.tx, result.ty].allSatisfy(\.isFinite) else { return nil }
+            rest = function.rest.drop(while: { $0.isWhitespace || $0 == "," })
         }
         return result
     }

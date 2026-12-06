@@ -43,17 +43,19 @@ final class ReaderEPUBSVGClips {
         let next = visited.union([reference])
         let style = scope.properties(of: element)
         let supported = ["userSpaceOnUse", "objectBoundingBox"].contains(units(for: element))
-            && hasSupportedTransform(style)
+            && ReaderEPUBFixedPage.supportsSVGTransform(element, style: style)
             && supports(style["clip-path"], in: scope, visited: next)
             && scope.children[element.path, default: []].allSatisfy { child in
                 if Self.descriptive(child) { return true }
                 let style = scope.properties(of: child)
-                guard hasSupportedTransform(style), supports(style["clip-path"], in: scope, visited: next) else { return false }
+                guard ReaderEPUBFixedPage.supportsSVGTransform(child, style: style),
+                      supports(style["clip-path"], in: scope, visited: next) else { return false }
                 if child.name == "use" {
                     guard let target = geometryReference(child, in: scope) else { return false }
                     let variables = scope.css.computedVariables(for: child)
                     let targetStyle = scope.properties(of: target, instanceRoot: target.path, instanceVariables: variables)
-                    return hasSupportedTransform(targetStyle) && supports(targetStyle["clip-path"], in: scope, visited: next)
+                    return ReaderEPUBFixedPage.supportsSVGTransform(target, style: targetStyle)
+                        && supports(targetStyle["clip-path"], in: scope, visited: next)
                         && supportsGeometry(target, style: targetStyle, in: scope, instanceRoot: target.path, instanceVariables: variables)
                 }
                 return supportsGeometry(child, style: style, in: scope)
@@ -92,15 +94,16 @@ final class ReaderEPUBSVGClips {
         if let basic = value.flatMap(ReaderEPUBBasicClip.init), let geometry {
             return Self.map(basic.path(in: geometry, margin: margin, coordinates: coordinates), through: transform)
         }
-        return try path(for: value, in: page, bounds: bounds, viewport: viewport, transform: transform, visited: [],
+        let view = geometry?.rect(for: .view) ?? CGRect(origin: .zero, size: viewport)
+        return try path(for: value, in: page, bounds: bounds, view: view, transform: transform, visited: [],
                         coordinates: coordinates, textGeometry: textGeometry)
     }
 
-    private func path(for value: String?, in scope: Scope, bounds: CGRect, viewport: CGSize,
+    private func path(for value: String?, in scope: Scope, bounds: CGRect, view: CGRect,
                       transform: CGAffineTransform, visited: Set<ReaderEPUBReference>,
                       coordinates: ReaderEPUBClipCoordinates, textGeometry: TextGeometry) throws -> CGPath? {
         if let basic = value.flatMap(ReaderEPUBBasicClip.init) {
-            return Self.map(basic.path(in: .svg(fill: bounds, stroke: bounds, viewport: CGRect(origin: .zero, size: viewport)),
+            return Self.map(basic.path(in: .svg(fill: bounds, stroke: bounds, viewport: view),
                                        margin: nil, coordinates: coordinates), through: transform)
         }
         guard let (reference, scope, element) = definition(value, in: scope), visited.count < 64,
@@ -108,31 +111,32 @@ final class ReaderEPUBSVGClips {
         try Task.checkCancellation()
         let objectBounds = units(for: element) == "objectBoundingBox"
         if objectBounds && bounds.isEmpty { return CGMutablePath() }
-        let coordinateSize = objectBounds ? CGSize(width: 1, height: 1) : viewport
+        let localView = objectBounds ? CGRect(x: 0, y: 0, width: 1, height: 1) : view
         let unitsTransform = objectBounds
             ? CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height, tx: bounds.minX, ty: bounds.minY)
             : .identity
         let style = scope.properties(of: element)
-        let map = affine(style).concatenating(unitsTransform).concatenating(transform)
+        guard let local = affine(element, style: style, view: localView, in: scope, pageViewport: coordinates.pageViewport) else { return CGMutablePath() }
+        let map = local.concatenating(unitsTransform).concatenating(transform)
         let next = visited.union([reference])
         let inherited = inheritedProperties(at: element.path, in: scope)
         var outline: CGPath = CGMutablePath()
         var rawBounds: CGRect = .null
         for child in scope.children[element.path, default: []] where !Self.descriptive(child) {
             try Task.checkCancellation()
-            if let shape = try silhouette(of: child, in: scope, viewport: coordinateSize, inherited: inherited, visited: next,
+            if let shape = try silhouette(of: child, in: scope, view: localView, inherited: inherited, visited: next,
                                           pageViewport: coordinates.pageViewport, textGeometry: textGeometry) {
                 rawBounds = rawBounds.union(shape.bounds)
                 outline = outline.isEmpty ? shape.path : outline.union(shape.path)
             }
         }
-        try clip(&outline, to: style["clip-path"], in: scope, bounds: rawBounds, viewport: coordinateSize, visited: next,
+        try clip(&outline, to: style["clip-path"], in: scope, bounds: rawBounds, view: localView, visited: next,
                  pageViewport: coordinates.pageViewport, rightToLeft: Self.rightToLeft(element, style: style, in: scope),
                  textGeometry: textGeometry)
         return Self.map(outline, through: map)
     }
 
-    private func silhouette(of element: Element, in scope: Scope, viewport: CGSize, inherited: [String: String],
+    private func silhouette(of element: Element, in scope: Scope, view: CGRect, inherited: [String: String],
                             visited: Set<ReaderEPUBReference>, pageViewport: CGSize,
                             textGeometry: TextGeometry) throws
         -> (path: CGPath, bounds: CGRect)? {
@@ -152,11 +156,11 @@ final class ReaderEPUBSVGClips {
             for key in Self.inheritedKeys {
                 values[key] = Self.cascaded(key, in: [shapeStyle, style, inherited])
             }
-            let text = try textGeometry(scope, geometry, reference == nil ? nil : element, values, viewport)
+            let text = try textGeometry(scope, geometry, reference == nil ? nil : element, values, view.size)
             outline = text.outline
             raw = text.cells
         } else {
-            guard let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: viewport, attributes: shapeStyle) else { return nil }
+            guard let shape = ReaderEPUBFixedPage.svgShape(geometry, viewport: view.size, attributes: shapeStyle) else { return nil }
             outline = shape
             raw = shape
         }
@@ -164,27 +168,29 @@ final class ReaderEPUBSVGClips {
         var result = outline.normalized(using: rule)
         let hostDirection = Self.rightToLeft(element, style: style, in: scope)
         let direction = Self.direction(shapeStyle["direction"] ?? shapeStyle["dir"]) ?? hostDirection
-        try clip(&result, to: shapeStyle["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
+        try clip(&result, to: shapeStyle["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                  pageViewport: pageViewport, rightToLeft: direction, textGeometry: textGeometry)
-        var map = affine(style)
+        guard var map = affine(element, style: style, view: view, in: scope, pageViewport: pageViewport,
+                                   shape: reference == nil ? raw : nil) else { return nil }
         if reference != nil {
-            let referenceTransform = affine(shapeStyle)
+            guard let referenceTransform = affine(geometry, style: shapeStyle, view: view, in: scope,
+                                                  pageViewport: pageViewport, shape: raw) else { return nil }
             result = Self.map(result, through: referenceTransform)
             raw = Self.map(raw, through: referenceTransform)
-            try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, viewport: viewport, visited: visited,
+            try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                      pageViewport: pageViewport, rightToLeft: hostDirection, textGeometry: textGeometry)
             let translation = CGAffineTransform(
-                translationX: ReaderEPUBFixedPage.length(style["x"], relative: viewport.width) ?? 0,
-                y: ReaderEPUBFixedPage.length(style["y"], relative: viewport.height) ?? 0)
+                translationX: ReaderEPUBFixedPage.length(style["x"], relative: view.width) ?? 0,
+                y: ReaderEPUBFixedPage.length(style["y"], relative: view.height) ?? 0)
             map = translation.concatenating(map)
         }
         return (Self.map(result, through: map), Self.map(raw, through: map).boundingBoxOfPath)
     }
 
-    private func clip(_ outline: inout CGPath, to value: String?, in scope: Scope, bounds: CGRect, viewport: CGSize,
+    private func clip(_ outline: inout CGPath, to value: String?, in scope: Scope, bounds: CGRect, view: CGRect,
                       visited: Set<ReaderEPUBReference>, pageViewport: CGSize, rightToLeft: Bool, textGeometry: TextGeometry) throws {
         let coordinates = ReaderEPUBClipCoordinates(pageViewport: pageViewport, em: 16, rightToLeft: rightToLeft)
-        if let clip = try path(for: value, in: scope, bounds: bounds, viewport: viewport, transform: .identity, visited: visited,
+        if let clip = try path(for: value, in: scope, bounds: bounds, view: view, transform: .identity, visited: visited,
                                coordinates: coordinates, textGeometry: textGeometry) {
             outline = outline.intersection(clip)
         }
@@ -264,13 +270,12 @@ final class ReaderEPUBSVGClips {
         element.attributes["clipPathUnits"] ?? element.attributes["clippathunits"] ?? "userSpaceOnUse"
     }
 
-    private func affine(_ style: [String: String]) -> CGAffineTransform {
-        style["transform"].flatMap(ReaderEPUBFixedPage.affine) ?? .identity
-    }
-
-    private func hasSupportedTransform(_ style: [String: String]) -> Bool {
-        guard let value = style["transform"], value != "none" else { return true }
-        return ReaderEPUBFixedPage.affine(value) != nil
+    private func affine(_ element: Element, style: [String: String], view: CGRect, in scope: Scope,
+                        pageViewport: CGSize, shape: CGPath? = nil) -> CGAffineTransform? {
+        let declarations = style["transform"] == nil ? [:] : scope.css.declarations(for: element)
+        let em = ReaderEPUBFixedPage.length(style["font-size"], relative: 16) ?? 16
+        return ReaderEPUBFixedPage.svgTransform(element, style: style, view: view, em: em,
+                                                cssTransform: declarations["transform"] != nil, shape: shape, pageViewport: pageViewport)
     }
 
     private static func cascaded(_ property: String, in values: [[String: String]]) -> String? {
