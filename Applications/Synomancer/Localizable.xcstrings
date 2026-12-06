@@ -5464,8 +5464,40 @@
     "Show Highlights and Notes" : {
 
     },
+    "Show Next Reader Tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示后一组阅读工具"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示後一組閱讀工具"
+          }
+        }
+      }
+    },
     "Show or Hide Reading Controls" : {
 
+    },
+    "Show Previous Reader Tools" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示前一组阅读工具"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "顯示前一組閱讀工具"
+          }
+        }
+      }
     },
     "Show Reader Sidebar" : {
 
