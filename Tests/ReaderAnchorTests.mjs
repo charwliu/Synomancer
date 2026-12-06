@@ -57,3 +57,12 @@ const mapped = chapterMappings({
 assert.equal(mapped.bySection.get(1), '["Part One","First chapter"]')
 assert.equal(mapped.byPath.get('["Part One","Repeated"]'), null)
 assert.equal(mapped.bySection.get(2), undefined)
+
+const repeatedResource = chapterMappings({
+    sections: [{ id: 'shared.xhtml' }, { id: 'shared.xhtml' }, { id: 'unique.xhtml' }],
+    splitTOCHref: href => [href],
+    toc: [{ label: 'Shared', href: 'shared.xhtml' }, { label: 'Unique', href: 'unique.xhtml' }],
+})
+assert.equal(repeatedResource.byPath.has('["Shared"]'), false)
+assert.equal(repeatedResource.bySection.has(1), false)
+assert.equal(repeatedResource.byPath.get('["Unique"]'), 2)

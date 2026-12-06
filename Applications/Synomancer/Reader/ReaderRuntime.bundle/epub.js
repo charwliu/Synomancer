@@ -637,6 +637,7 @@ class Encryption {
 }
 
 class Resources {
+    #sectionByItemref = new Map()
     constructor({ opf, resolveHref }) {
         this.opf = opf
         const { $, $$, $$$ } = childGetter(opf, NS.OPF)
@@ -656,6 +657,10 @@ class Resources {
         this.spine = $$itemref
             .map(getAttributes('idref', 'id', 'linear', 'properties'))
             .map(item => (item.properties = item.properties?.split(/\s/), item))
+        $$itemref.forEach((element, index) => {
+            if (this.manifestById.has(this.spine[index].idref))
+                this.#sectionByItemref.set(element, this.#sectionByItemref.size)
+        })
         this.pageProgressionDirection = $spine
             .getAttribute('page-progression-direction')
 
@@ -694,18 +699,15 @@ class Resources {
     resolveCFI(cfi) {
         const parts = CFI.parse(cfi)
         const top = (parts.parent ?? parts).shift()
-        let $itemref = CFI.toElement(this.opf, top)
-        // make sure it's an idref; if not, try again without the ID assertion
-        // mainly because Epub.js used to generate wrong ID assertions
+        let index = this.#sectionByItemref.get(CFI.toElement(this.opf, top))
+        // Some older EPUB.js locations put an ID assertion on the wrong element.
         // https://github.com/futurepress/epub.js/issues/1236
-        if ($itemref && $itemref.nodeName !== 'idref') {
+        if (index == null && top.at(-1)?.id != null) {
             top.at(-1).id = null
-            $itemref = CFI.toElement(this.opf, top)
+            index = this.#sectionByItemref.get(CFI.toElement(this.opf, top))
         }
-        const idref = $itemref?.getAttribute('idref')
-        const index = this.spine.findIndex(item => item.idref === idref)
         const anchor = doc => CFI.toRange(doc, parts)
-        return { index, anchor }
+        return { index: index ?? -1, anchor }
     }
 }
 

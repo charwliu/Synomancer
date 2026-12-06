@@ -5,7 +5,7 @@ import { Overlayer } from './overlayer.js'
 import { unzlibSync } from './vendor/fflate.js'
 import { configure, ZipReader } from './vendor/zip.js'
 import { chapterPassages, indexedPassageRange, rangeText, searchPassages } from './reader-search-text.js'
-import { chapterMappings, excerptSlice, normalizedQuote, selectionExcerpt, findQuoteRange, validPagePoint } from './reader-anchors.js'
+import { chapterMappings, excerptSlice, normalizedQuote, selectionExcerpt, findQuoteRange, indexSections, validPagePoint } from './reader-anchors.js'
 
 const RESOURCE_LIMIT = 48 * 1024 * 1024
 const BOOK_EXPANSION_LIMIT = 1536 * 1024 * 1024
@@ -430,36 +430,31 @@ async function speechChapter(selector, selectionOnly, chapterIndex, revision) {
     return { index, next, passages: segments }
 }
 
-function indexSections(keyFor) {
-    const indexed = new Map()
-    book.sections.forEach((section, index) => {
-        const key = keyFor(section)
-        if (key != null) indexed.set(key, indexed.has(key) ? null : index)
-    })
-    return indexed
-}
-
 function isSamePublication(position) {
     return !position.publicationRevision || position.publicationRevision === publicationRevision
 }
 
 function anchorSection(position) {
-    const structural = isSamePublication(position) && typeof position.selector === 'string' && (position.selectorVersion ?? 1) === 1
+    // This renderer resolves selections within one spine item at a time.
+    if (position.epubRangeEnd) return null
+    const samePublication = isSamePublication(position)
+    const structural = samePublication && typeof position.selector === 'string' && (position.selectorVersion ?? 1) === 1
         ? reader.resolveNavigation(position.selector) : null
     const section = book.sections[structural?.index]
-    if (section && isSamePublication(position) && (position.resource == null || position.resource === String(section.id))
+    if (section && (position.resource == null || position.resource === String(section.id))
         && (position.spineID == null || position.spineID === section.spineID)) {
         return { index: structural.index, structural }
     }
     const mapped = chapters.byPath.get(position.chapterPath)
-    const resource = sectionsByResource.get(position.resource) ?? sectionsBySpine.get(position.spineID)
-    // A different edition can reuse an old filename for a different chapter.
-    const index = isSamePublication(position) ? resource ?? mapped : mapped ?? resource
+    const resource = sectionsByResource.get(position.resource)
+    // Conversions can preserve a chapter path while renaming its resource. Spine IDs are edition-local.
+    const index = samePublication ? resource ?? sectionsBySpine.get(position.spineID) ?? mapped : mapped ?? resource
     if (!Number.isInteger(index) || !book.sections[index]) return null
     return { index, structural: structural?.index === index ? structural : null }
 }
 
 function* approximateReadingTargets(position) {
+    if (position?.epubRangeEnd) return
     const valid = fraction => Number.isFinite(fraction) && fraction >= 0 && fraction <= 1
     if (!reader.isFixedLayout && valid(position?.sectionProgression)) {
         const section = anchorSection(position)
@@ -551,7 +546,7 @@ async function resolveAnchor(position) {
     const section = anchorSection(position)
     if (!section) return null
     const { index, structural } = section
-    if (reader.isFixedLayout && !position.quote && (position.resource != null || structural)) {
+    if (reader.isFixedLayout && isSamePublication(position) && !position.quote && (position.resource != null || structural)) {
         return { index, selector: reader.getCFI(index), pagePoint: validPagePoint(position.pagePoint) ? position.pagePoint : undefined }
     }
     const doc = await sectionDocument(index)
@@ -955,8 +950,8 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
         nativePageCurl = pageCurl === true
         publicationRevision = revision
         book = await loadPublication(format, size)
-        sectionsByResource = indexSections(section => String(section.id))
-        sectionsBySpine = indexSections(section => section.spineID)
+        sectionsByResource = indexSections(book.sections, section => section.id == null ? undefined : String(section.id))
+        sectionsBySpine = indexSections(book.sections, section => section.spineID)
         chapters = chapterMappings(book)
         isolatePublication(book)
         reader = document.createElement('foliate-view')
@@ -1017,7 +1012,7 @@ async function openBook({ format, size, position, appearance, pageCurl, revision
         let restored = false
         if (anchor) {
             const destination = await reader.goTo(navigationTarget(anchor))
-            restored = destination != null && lastLocation?.resource === String(book.sections[anchor.index].id)
+            restored = destination?.index === anchor.index && progress?.sectionIndex === anchor.index
         }
         if (!restored) {
             let approximate
@@ -1185,19 +1180,22 @@ window.reader = {
         if (ticket !== anchorTicket || before !== navigationVersion) return false
         if (anchor === undefined) return null
         const targets = anchor ? [navigationTarget(anchor)]
-            : allowsApproximation && !position?.epubRangeEnd ? [...approximateReadingTargets(position)] : []
+            : allowsApproximation ? [...approximateReadingTargets(position)] : []
         if (!targets.length) return null
         return queueNavigation(async () => {
             if (ticket !== anchorTicket || before !== navigationVersion) return false
             prepareJump()
             const navigating = navigationVersion
-            if (!reading || !anchor) silentJumps.add(navigating)
+            silentJumps.add(navigating)
             try {
                 for (const target of targets) {
                     const result = await reader.goTo(target)
                     if (ticket !== anchorTicket || navigating !== navigationVersion) return false
-                    if (result && lastLocation?.resource === String(book.sections[result.index].id))
+                    if (result && lastLocation && progress?.sectionIndex === result.index
+                        && (!anchor || result.index === anchor.index)) {
+                        if (anchor && reading) announceLocation(true)
                         return anchor ? lastLocation : { approximate: true }
+                    }
                 }
                 return null
             } finally {

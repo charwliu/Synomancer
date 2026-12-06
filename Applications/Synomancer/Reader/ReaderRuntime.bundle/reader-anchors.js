@@ -124,9 +124,18 @@ export function findQuoteRange(doc, position, passages = chapterPassages(doc)) {
     return null
 }
 
+export function indexSections(sections, keyFor) {
+    const indexed = new Map()
+    sections.forEach((section, index) => {
+        const key = keyFor(section)
+        if (key != null) indexed.set(key, indexed.has(key) ? null : index)
+    })
+    return indexed
+}
+
 // A converter may rename every spine resource while retaining the table of contents.
 export function chapterMappings(publication) {
-    const resources = new Map(publication.sections.map((section, index) => [section.id, index]))
+    const resources = indexSections(publication.sections, section => section.id)
     const byPath = new Map()
     const paths = new Map()
     function visit(items, parent) {

@@ -8505,7 +8505,8 @@ struct ReaderLibraryTests {
         let repeated = "The lantern flickers."
         let context = String(repeating: "The tide was low after midnight. ", count: 4)
         func chapter(_ title: String) -> String {
-            "<html><body><h1>\(title)</h1><p>\(context)\(quote) \(context)</p><p>\(repeated) \(repeated)</p></body></html>"
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>Chapter</title></head>"
+                + "<body><h1>\(title)</h1><p>\(context)\(quote) \(context)</p><p>\(repeated) \(repeated)</p></body></html>"
         }
         let original = try makeEPUB(in: root, name: "Original edition scope", chapterMarkup: chapter("North Pier"),
                                     additionalChapters: [chapter("South Pier")])
@@ -8581,6 +8582,122 @@ struct ReaderLibraryTests {
         let marks = try await library.textMarks(for: book.generation)
         precondition(stored?.bookmarks == [bookmark] && marks == [mark])
         print("Native EPUB edition scope retained the resource despite reused IDs and kept unresolved anchors")
+        try await checkWebEPUBEditionScope(current, revision: book.id, highlight: highlight, repeated: repeated)
+        try await checkWebEPUBRepeatedResource(in: root)
+        try await checkWebFixedPointEdition(in: root)
+    }
+
+    @MainActor
+    private static func checkWebEPUBEditionScope(_ file: URL, revision: String, highlight: ReaderLocation, repeated: String) async throws {
+        let browser = try await openPublicationFixture(file, revision: revision)
+        let anchor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(highlight))
+        let outcome = try await browser.callAsyncJavaScript("""
+            const api = window.reader;
+            const view = document.querySelector('foliate-view');
+            const wrongResource = { ...anchor, resource: 'missing.xhtml' };
+            const repeatedQuote = { ...anchor, quote: repeated, prefix: null, suffix: null };
+            const mapped = { ...wrongResource, chapterPath: '["Chapter"]' };
+            const spanning = { ...anchor, epubRangeEnd: { resource: 'chapter-2.xhtml' }, progression: 1 };
+            if (view.lastLocation.section.current !== 0 || view.book.sections[0].spineID !== anchor.spineID)
+                return 'fixture did not start on the chapter that reused the original ID';
+            const initial = view.lastLocation.cfi;
+            api.setMarks([anchor, wrongResource, repeatedQuote, spanning].map((location, index) =>
+                ({ id: String(index), color: 'yellow', location })));
+            if (view.renderer.getContents()[0].overlayer.element.querySelectorAll('rect').length)
+                return 'an unresolved highlight was drawn in the first chapter';
+            const excerpts = await api.exportQuotes([anchor, wrongResource, repeatedQuote, spanning, mapped], revision);
+            if (excerpts[0] !== anchor.quote || excerpts[4] !== anchor.quote || excerpts.slice(1, 4).some(value => value != null))
+                return 'export did not use the same locator scope';
+            for (const position of [wrongResource, repeatedQuote, spanning]) {
+                if (await api.goToAnchor(position, true, position === spanning) != null || view.lastLocation.cfi !== initial
+                    || view.history.canGoBack) return 'an unresolved bookmark changed the view or history';
+            }
+            const moved = await api.goToAnchor(mapped, true);
+            if (moved?.resource !== anchor.resource || view.lastLocation.section.current !== 1)
+                return 'the unique directory path did not recover the resource';
+            const overlay = view.renderer.getContents().find(page => page.index === 1)?.overlayer;
+            if (overlay?.element.children.length !== 1 || !overlay.element.querySelector('rect'))
+                return 'the confirmed resource did not draw exactly one highlight';
+            await api.navigate('back');
+            if (view.lastLocation.section.current !== 0) return 'history did not return to the original chapter';
+            const estimate = await api.goToAnchor({ ...wrongResource, sectionProgression: 0, progression: 1 }, false, true);
+            if (!estimate?.approximate || view.lastLocation.section.current !== 1)
+                return 'resume did not use the whole-book estimate once the chapter was unknown';
+            return 'ok';
+            """, arguments: ["anchor": anchor, "repeated": repeated, "revision": revision], in: nil, contentWorld: .page)
+        guard outcome as? String == "ok" else {
+            throw ReaderFailure.storage("WebKit edition scope: \(String(describing: outcome))")
+        }
+    }
+
+    @MainActor
+    private static func checkWebEPUBRepeatedResource(in root: URL) async throws {
+        let name = "WebKit repeated spine resource"
+        let file = try makeEPUB(in: root, name: name, additionalChapters: ["<html><body>Unused</body></html>"])
+        let folder = root.appending(path: name)
+        let manifest = folder.appending(path: "book.opf")
+        let opf = try String(contentsOf: manifest, encoding: .utf8)
+            .replacingOccurrences(of: #"idref="extra0""#, with: #"idref="chapter""#)
+        try opf.write(to: manifest, atomically: true, encoding: .utf8)
+        try FileManager.default.removeItem(at: file)
+        try zipEPUB(file, source: folder,
+                    entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "chapter.xhtml", "chapter-2.xhtml"])
+        let browser = try await openPublicationFixture(file, revision: "current")
+        let outcome = try await browser.callAsyncJavaScript("""
+            const api = window.reader;
+            const view = document.querySelector('foliate-view');
+            const quote = 'Sample text';
+            const resource = 'chapter.xhtml';
+            if (view.book.sections.length !== 2 || view.book.sections.some(section => section.id !== resource))
+                return 'fixture did not contain two occurrences of the resource';
+            const initial = view.lastLocation.cfi;
+            const ambiguous = { resource, spineID: 'chapter', chapterPath: '["Chapter"]', quote, publicationRevision: 'previous' };
+            if (await api.goToAnchor(ambiguous, true) != null || view.lastLocation.cfi !== initial)
+                return 'directory fallback silently picked one occurrence of the resource';
+            await view.goTo(1);
+            const doc = view.renderer.getContents().find(page => page.index === 1).doc;
+            const range = doc.createRange();
+            range.selectNodeContents(doc.querySelector('p'));
+            const exact = { ...ambiguous, publicationRevision: 'current', selector: view.getCFI(1, range) };
+            await view.goTo(0);
+            if (!(await api.goToAnchor(exact, true)) || view.lastLocation.section.current !== 1)
+                return 'the original CFI did not preserve the second occurrence';
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        guard outcome as? String == "ok" else {
+            throw ReaderFailure.storage("WebKit repeated resource: \(String(describing: outcome))")
+        }
+    }
+
+    @MainActor
+    private static func checkWebFixedPointEdition(in root: URL) async throws {
+        let image = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=800"/></head>
+            <body><img src="cover.png"/></body></html>
+            """
+        let file = try makeEPUB(in: root, name: "WebKit fixed position edition", chapterMarkup: image,
+                                additionalChapters: [image], fixedLayout: true)
+        let capture = OpenCapture()
+        let browser = try await openPublicationFixture(file, revision: "current", handler: capture)
+        let outcome = try await browser.callAsyncJavaScript("""
+            const api = window.reader;
+            const view = document.querySelector('foliate-view');
+            const position = { resource: 'chapter-2.xhtml', spineID: 'extra0', pagePoint: {x: 0.25, y: 0.6} };
+            if (!view.isFixedLayout || view.lastLocation.section.current !== 0) return 'invalid starting page';
+            if (await api.goToAnchor({ ...position, publicationRevision: 'previous' }, true) != null
+                || view.lastLocation.section.current !== 0) return 'an image coordinate crossed editions';
+            if (!(await api.goToAnchor({ ...position, publicationRevision: 'current' }, true))
+                || view.lastLocation.section.current !== 1) return 'a same-edition image coordinate did not restore';
+            return 'ok';
+            """, arguments: [:], in: nil, contentWorld: .page)
+        guard outcome as? String == "ok" else {
+            throw ReaderFailure.storage("WebKit fixed point edition: \(String(describing: outcome))")
+        }
+        for _ in 0..<30 where capture.readingLocations.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        guard capture.readingLocations.map(\.resource) == ["chapter-2.xhtml"] else {
+            throw ReaderFailure.storage("Only the successfully confirmed fixed-page bookmark should publish a reading position.")
+        }
+        print("WebKit edition scope verified renamed chapters, ambiguous resources, annotations, export and fixed-page bookmarks")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {
@@ -11835,11 +11952,13 @@ struct ReaderLibraryTests {
         var location: ReaderLocation?
         var restored: Bool?
         var selection: ReaderLocation?
+        var readingLocations: [ReaderLocation] = []
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? String,
                   let event = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any],
-                  let name = event["event"] as? String, name == "opened" || name == "selection" else { return }
+                  let name = event["event"] as? String,
+                  name == "opened" || name == "selection" || (name == "location" && event["reading"] as? Bool == true) else { return }
             let anchor = event["location"].flatMap { value -> ReaderLocation? in
                 guard JSONSerialization.isValidJSONObject(value) else { return nil }
                 return try? JSONDecoder().decode(ReaderLocation.self, from: JSONSerialization.data(withJSONObject: value))
@@ -11847,8 +11966,10 @@ struct ReaderLibraryTests {
             if name == "opened" {
                 location = anchor
                 restored = event["restored"] as? Bool
-            } else {
+            } else if name == "selection" {
                 selection = anchor
+            } else if let anchor {
+                readingLocations.append(anchor)
             }
         }
     }
