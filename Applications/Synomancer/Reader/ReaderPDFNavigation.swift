@@ -928,6 +928,21 @@ final class ReaderPDFNavigationView: PDFView {
         update()
     }
 
+    func changeReadingLayout(to mode: PDFDisplayMode, finished: @escaping () -> Void) {
+        let page = readingFocusPage
+        let anchor = page.flatMap { readingPagePoint(on: $0) }
+        prepareNavigation { applyReaderPageLayout(mode) }
+        refreshFit()
+        // Keep an in-flight bookmark, resume or previous layout change anchored through this layout.
+        guard pendingRestore == nil, let page, let anchor,
+              let region = readingRegion(for: anchor, on: page),
+              !isReadingPageVisible(page, region: region) else {
+            finished()
+            return
+        }
+        restoreReadingPage(page, region: region) { _ in finished() }
+    }
+
     func setReadingViewportActive(_ active: Bool) {
         readingViewportIsActive = active
         if active { scheduleRestoreIfLaidOut() }

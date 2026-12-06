@@ -1733,9 +1733,7 @@ struct ReaderPDFView: View {
         restoring = true
         defer { restoring = false }
         navigationInput.reset()
-        pdfView.prepareNavigation { pdfView.applyReaderPageLayout(layout) }
-        pdfView.refreshFit()
-        storeCurrentPage()
+        pdfView.changeReadingLayout(to: layout, finished: storeCurrentPage)
     }
 
     private func changeZoom(_ action: () -> Void) {

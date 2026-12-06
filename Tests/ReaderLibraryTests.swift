@@ -2408,6 +2408,57 @@ struct ReaderLibraryTests {
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
         try await checkPDFReadingEnd(source: url)
+        try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
+    }
+
+    @MainActor
+    private static func checkPDFLayoutPreservesReadingPoint(source: URL, upper: CGRect, lower: CGRect) async throws {
+        let frame = CGRect(x: 30, y: 30, width: 500, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let document = PDFDocument(url: source)!
+        let page = document.page(at: 0)!
+        view.prepareNavigation {
+            view.document = document
+            view.applyReaderPageLayout(.singlePageContinuous)
+            view.displaysAsBook = false
+            view.autoScales = false
+            view.scaleFactor = 1.5
+        }
+
+        var restored: ReaderPDFNavigationView.ReadingRestoreResult?
+        view.restoreReadingPage(page, region: lower) { restored = $0 }
+        for _ in 0..<100 where restored == nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(restored == .visible)
+
+        for mode: PDFDisplayMode in [.singlePage, .twoUp, .singlePageContinuous] {
+            guard let anchor = view.readingPagePoint(on: page), let region = view.readingRegion(for: anchor, on: page) else {
+                preconditionFailure("The zoomed fixture lost its visible reading point")
+            }
+            var changed = false
+            view.changeReadingLayout(to: mode) { changed = true }
+            for _ in 0..<100 where !changed { try await Task.sleep(for: .milliseconds(20)) }
+            precondition(changed && view.displayMode == mode && view.isReadingPageVisible(page, region: region))
+            precondition(!view.isReadingPageVisible(page, region: upper) && abs(view.scaleFactor - 1.5) < 0.01)
+        }
+
+        let anchor = view.readingPagePoint(on: page)!
+        view.changeReadingLayout(to: .singlePage) {}
+        view.changeReadingLayout(to: .twoUp) {}
+        for _ in 0..<100 where view.isRestoringReadingPage { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(view.displayMode == .twoUp && view.isReadingPageVisible(page, region: view.readingRegion(for: anchor, on: page)!))
+
+        var jump: [ReaderPDFNavigationView.ReadingRestoreResult] = []
+        view.restoreReadingPage(page, region: upper) { jump.append($0) }
+        view.changeReadingLayout(to: .singlePageContinuous) {}
+        for _ in 0..<100 where jump.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(jump == [.visible] && view.isReadingPageVisible(page, region: upper))
+        print("PDF layout changes preserved the zoomed reading point and existing navigation requests")
     }
 
     @MainActor
