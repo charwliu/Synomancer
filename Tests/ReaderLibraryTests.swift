@@ -6572,6 +6572,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedTable(in: root)
         try await checkNativeEPUBFixedTableBorders(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
+        try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
@@ -10702,6 +10703,95 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG conditional artwork preserved language and extension alternatives, original CFI paths, drawing, links, selection and search")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedXHTMLBoxDecoration(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/>
+          <style>
+            body { margin:0; color:#962243; }
+            #panel { position:absolute; left:40px; top:40px; width:110px; height:65px; padding:12px;
+                     border:8px solid currentcolor; border-width:8px 12px 10px 6px;
+                     border-right-color:#2244cc; border-bottom-style:double; --print-radius:30px 12px / 25px 10px;
+                     border-radius:var(--print-radius); background:#ffdeac; background-clip:padding-box; }
+            #picture { display:block; position:absolute; left:270px; top:40px; width:170px; height:108px; box-sizing:border-box;
+                       border:10px solid #731535; border-radius:50%; overflow:hidden; }
+            #crop { position:absolute; left:40px; top:205px; width:110px; height:65px;
+                    border:10px solid red; border-radius:36px; clip-path:padding-box; background:#08784b; }
+            #dash { position:absolute; left:270px; top:205px; width:150px; height:80px;
+                    border:7px dashed #623494; border-radius:24px; }
+          </style></head><body>
+          <div id="panel"><span id="label">Inset label</span></div>
+          <a id="picture" href="chapter-2.xhtml#destination">
+            <img id="image" src="cover.png" alt="Clipped cover"
+                 style="position:absolute;left:0;top:0;width:230px;height:156px"/>
+          </a>
+          <div id="crop"></div><div id="dash"></div>
+        </body></html>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/></head>
+          <body><p id="destination">Border destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed XHTML box decoration", chapterMarkup: markup,
+                                additionalChapters: [next], fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let label = chapter.element(withFragment: "label")!
+        let image = chapter.element(withFragment: "image")!
+        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 490, height: 324), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 540
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let p = point(x, y)
+                let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let actual = pixel(x, y)
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 9 },
+                             "Unexpected box pixel at \(x), \(y) with \(zoom): \(actual), expected \(rgb)")
+            }
+            let white = [255, 255, 255], crimson = [150, 34, 67]
+            check(42, 42, white)
+            check(52, 51, crimson)
+            check(120, 43, crimson)
+            check(185, 90, [34, 68, 204])
+            check(160, 85, [255, 222, 172])
+            check(125, 138.5, crimson)
+            check(125, 142, white)
+            check(125, 145.5, crimson)
+            check(271, 41, white)
+            check(355, 45, [115, 21, 53])
+            check(46, 242, white)
+            check(52, 217, white)
+            check(105, 235, [8, 120, 75])
+            let dashColors = (300..<394).map { pixel(CGFloat($0), 208) }
+            precondition(dashColors.filter { $0 == white }.count > 10 && dashColors.filter { $0 == [98, 52, 148] }.count > 10)
+            let selection = layout.selectionRects(for: label.range, onPage: 0).first!
+            precondition(abs(selection.minX - point(58, 60).x) < 1.5 && selection.minY >= point(58, 60).y - 1.5)
+            precondition(layout.graphicalLink(at: point(355, 94), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(283, 52), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(435, 94), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(355, 94), onPage: 0) != nil)
+            precondition(layout.imagePreview(at: point(283, 52), onPage: 0) == nil)
+            let anchor = layout.fixedGraphicPoint(for: image)!
+            precondition(abs(anchor.x - 355.0 / 540) < 0.002 && abs(anchor.y - 94.0 / 360) < 0.002)
+        }
+        print("Fixed XHTML box decoration preserved CSS insets, curved edges, side styles, text selection and clipped artwork links")
     }
 
     @MainActor

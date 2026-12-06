@@ -119,6 +119,7 @@ struct ReaderEPUBCSS {
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
+        "background-origin", "background-clip",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect",
@@ -129,7 +130,8 @@ struct ReaderEPUBCSS {
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
         "border-collapse", "border-spacing"])
-        .union(ReaderEPUBTableBorders.properties)
+        .union(ReaderEPUBBoxBorder.properties)
+        .union(ReaderEPUBBoxCorners.properties)
 
     private let chapter: ReaderEPUBChapter
     private let publication: (any ReaderReflowPublication)?
@@ -670,8 +672,10 @@ struct ReaderEPUBCSS {
                     "mask-size": "auto", "mask-repeat": "repeat", "mask-origin": "border-box", "mask-clip": "border-box"]
         case "marker":
             return Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
+        case "border-radius":
+            return ReaderEPUBBoxCorners.declarations(value)
         default:
-            return ReaderEPUBTableBorders.expand(property, value: value) ?? [property: value]
+            return ReaderEPUBBoxBorder.expand(property, value: value) ?? [property: value]
         }
     }
 
@@ -695,7 +699,7 @@ struct ReaderEPUBCSS {
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker"
-                || ReaderEPUBTableBorders.isShorthand(property))
+                || property == "border-radius" || ReaderEPUBBoxBorder.isShorthand(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
                                               shorthand: pending ? property : nil)

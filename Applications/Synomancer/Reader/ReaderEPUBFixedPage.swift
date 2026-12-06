@@ -383,6 +383,11 @@ struct ReaderEPUBFixedPage {
             pathClip = pathClip.map { $0.intersection(path) } ?? path
         }
 
+        fileprivate static func clip(_ layers: inout [Layer], to path: CGPath) {
+            for index in layers.indices { layers[index].intersectClip(path) }
+            composite(1, clip: path, layers: &layers, in: layers.indices)
+        }
+
         fileprivate static func composite(_ opacity: CGFloat, clip: CGPath? = nil, mask: ReaderEPUBSVGMask? = nil,
                                           filter: ReaderEPUBSVGFilters.Plan? = nil,
                                           layers: inout [Layer], in range: Range<Int>) {
@@ -1572,7 +1577,10 @@ struct ReaderEPUBFixedPage {
                     spacing: CGSize(width: spacing.first ?? 0, height: spacing.dropFirst().first ?? spacing.first ?? 0),
                     typography: filterStyle(for:))
             }
-            let insets = tableBorders?.tableInsets ?? cellInsets
+            let borders: [ReaderEPUBBoxBorder.Side: ReaderEPUBBoxBorder] = if table == nil && cellHeight == nil {
+                ReaderEPUBBoxBorder.resolve(style) { filterStyle(for: element) }
+            } else { [:] }
+            let insets = tableBorders?.tableInsets ?? (cellHeight == nil ? ReaderEPUBBoxBorder.insets(for: borders) : cellInsets)
             let padding = edges("padding", style: tableBorders?.collapses == true ? [:] : style, width: base.width, em: em)
             let contentInsets = ReaderEPUBTableBorders.Insets(top: padding.top + insets.top, right: padding.right + insets.right,
                                                              bottom: padding.bottom + insets.bottom, left: padding.left + insets.left)
@@ -1605,11 +1613,13 @@ struct ReaderEPUBFixedPage {
                     return padding.left + padding.right + borders.left + borders.right
                 }
             }
-            let measuredWidth = width ?? intrinsic.map { natural in height.map { $0 * natural.width / natural.height } ?? natural.width }
-                ?? maxWidth
             let outerWidth = if cellHeight != nil { flow.width }
                 else if let tableWidth = columns?.last { tableWidth + horizontalSpacing + insetWidth }
-                else { max(0, measuredWidth + (width != nil && !borderBox ? insetWidth : 0)) }
+                else if let width { max(insetWidth, width + (borderBox ? 0 : insetWidth)) }
+                else if let intrinsic {
+                    height.map { max(0, $0 - (borderBox ? insetHeight : 0)) * intrinsic.width / intrinsic.height }
+                        .map { $0 + insetWidth } ?? intrinsic.width + insetWidth
+                } else { max(insetWidth, maxWidth) }
             let widthForText = max(0, outerWidth - insetWidth)
             let inferredHeight = intrinsic.map { widthForText * $0.height / $0.width }
             let alternativeHeight = alternative.map { value in
@@ -1618,7 +1628,7 @@ struct ReaderEPUBFixedPage {
                     CGSize(width: widthForText, height: CGFloat.greatestFiniteMagnitude), nil)
                 return ceil(measured.height) + insetHeight
             }
-            let requiredHeight = height.map { max(0, $0 + (borderBox ? 0 : insetHeight)) }
+            let requiredHeight = height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
                 ?? inferredHeight.map { $0 + insetHeight }
                 ?? (absolute && top != nil && bottom != nil
                     ? max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom) : nil)
@@ -1664,10 +1674,12 @@ struct ReaderEPUBFixedPage {
                 transform = nil
                 clip = inheritedClip
             }
-            let drawingClip = style["overflow"] == "hidden" ? clip.intersection(transformedBox ?? frame) : clip
-            let measureOnly = measureOnly || drawingClip.isEmpty
+            let clipsOverflow = style["overflow"] == "hidden" || style["overflow"] == "clip"
+            let paddingFrame = insets.inset(transformedBox ?? frame)
+            let drawingClip = clipsOverflow ? clip.intersection(paddingFrame) : clip
+            let measureOnly = measureOnly || clip.isEmpty
             let establishesContainingBlock = absolute || relative || transformValue != nil || (appliesCSSFilter && element.name != "html")
-            let nextContaining = establishesContainingBlock ? transformedBox ?? frame : containing
+            let nextContaining = establishesContainingBlock ? paddingFrame : containing
             var contents: [Layer] = []
             var flowHeight: CGFloat = 0
             if let reference = element.image, let intrinsic {
@@ -1734,18 +1746,40 @@ struct ReaderEPUBFixedPage {
             let flowExtent = absolute ? 0 : margin.top + boxHeight + margin.bottom
             if measureOnly { return BoxLayout(height: flowExtent, layers: [], boxHeight: boxHeight) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
+            let paddingBox = insets.inset(rect)
+            let contentBox = contentInsets.inset(rect)
+            let cornerStyle = table == nil && cellHeight == nil ? style : [:]
+            let corners = ReaderEPUBBoxCorners(style: cornerStyle, size: rect.size,
+                coordinates: .init(pageViewport: size, em: em, rightToLeft: false))
+            func geometry(dx: CGFloat = 0, dy: CGFloat = 0) -> ReaderEPUBMaskImage.Geometry {
+                .html(border: rect.offsetBy(dx: dx, dy: dy), padding: paddingBox.offsetBy(dx: dx, dy: dy),
+                      content: contentBox.offsetBy(dx: dx, dy: dy), corners: corners)
+            }
+            let box = geometry()
+            let backgroundClip = style["background-clip"].flatMap(ReaderEPUBMaskImage.Box.init(rawValue:)) ?? .border
+            let backgroundFrame = box.rect(for: backgroundClip)
             var decoration: [Layer] = []
             if let color = color(style["background-color"] ?? style["background"]) {
-                decoration.append(Layer(content: .fill(color, rect), clip: clip, link: nil))
+                decoration.append(Layer(content: .fill(color, backgroundFrame), clip: clip, link: nil))
             }
             if let reference = css.background(for: element), let natural = resources.imageSize(reference) {
-                decoration.append(Layer(content: .image(reference, background(natural, in: rect, style: style)),
-                                        clip: clip.intersection(rect), link: link))
+                let origin = style["background-origin"].flatMap(ReaderEPUBMaskImage.Box.init(rawValue:)) ?? .padding
+                decoration.append(Layer(content: .image(reference, background(natural, in: box.rect(for: origin), style: style)),
+                                        clip: clip.intersection(backgroundFrame), link: link))
+            }
+            if corners.isRounded { Layer.clip(&decoration, to: box.path(for: backgroundClip)) }
+            if corners.isRounded, ["img", "svg"].contains(element.name) {
+                Layer.clip(&contents, to: box.path(for: .content))
+            } else if clipsOverflow, corners.isRounded || paddingBox != paddingFrame {
+                Layer.clip(&contents, to: box.path(for: .padding))
+            }
+            for (path, color) in ReaderEPUBBoxBorder.paints(for: borders, in: rect, corners: corners) where !path.isEmpty {
+                let fill = Vector.Paint(path: path, source: .color(color))
+                decoration.append(Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
+                                        clip: clip, link: nil))
             }
             var layers = decoration + contents
             if element.name != "svg" {
-                let content = CGRect(x: x + contentInsets.left, y: y + contentInsets.top, width: widthForText,
-                                     height: max(0, boxHeight - insetHeight))
                 var maskStyle = style
                 if style["mask-image"]?.localizedCaseInsensitiveContains("currentcolor") == true,
                    ReaderEPUBCSSGradient.resolvedColor(style["color"]) == nil {
@@ -1757,7 +1791,7 @@ struct ReaderEPUBFixedPage {
                         break
                     }
                 }
-                let mask = try svgMask(maskStyle, bounds: rect, geometry: .html(border: rect, content: content),
+                let mask = try svgMask(maskStyle, bounds: rect, geometry: box,
                                        viewport: size, transform: .identity, clip: drawingClip, em: em,
                                        resources: resources, chain: [])
                 let filter: ReaderEPUBSVGFilters.Plan?
@@ -1773,13 +1807,12 @@ struct ReaderEPUBFixedPage {
                 let pathClip: CGPath?
                 if let source = style["clip-path"], source != "none" {
                     let border = CGRect(origin: .zero, size: rect.size)
-                    let geometry = ReaderEPUBMaskImage.Geometry.html(border: border,
-                        content: content.offsetBy(dx: -rect.minX, dy: -rect.minY))
+                    let localBox = geometry(dx: -rect.minX, dy: -rect.minY)
                     let marginBox = CGRect(x: -margin.left, y: -margin.top, width: max(0, rect.width + margin.left + margin.right),
                                            height: max(0, rect.height + margin.top + margin.bottom))
                     pathClip = try clipPath(for: source, bounds: border, viewport: rect.size,
                                            transform: CGAffineTransform(translationX: rect.minX, y: rect.minY),
-                                           geometry: geometry, margin: marginBox, em: filterStyle(for: element).em,
+                                           geometry: localBox, margin: marginBox, em: filterStyle(for: element).em,
                                            rightToLeft: clips.rightToLeft(element, style: style), resources: resources)
                     if let pathClip {
                         for index in layers.indices { layers[index].intersectClip(pathClip) }

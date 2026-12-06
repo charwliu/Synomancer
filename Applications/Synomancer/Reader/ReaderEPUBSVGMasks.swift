@@ -193,7 +193,7 @@ struct ReaderEPUBMaskImage {
 
     enum Geometry {
         case svg(fill: CGRect, stroke: CGRect, viewport: CGRect)
-        case html(border: CGRect, content: CGRect)
+        case html(border: CGRect, padding: CGRect, content: CGRect, corners: ReaderEPUBBoxCorners)
 
         func rect(for box: Box) -> CGRect {
             switch self {
@@ -203,10 +203,23 @@ struct ReaderEPUBMaskImage {
                 case .view: return viewport
                 default: return fill
                 }
-            case let .html(border, content):
-                // Native fixed XHTML currently lays out padding but has no CSS border decoration.
-                return box == .content || box == .fill ? content : border
+            case let .html(border, padding, content, _):
+                switch box {
+                case .content, .fill: return content
+                case .padding: return padding
+                default: return border
+                }
             }
+        }
+
+        func path(for box: Box) -> CGPath {
+            let rect = rect(for: box)
+            guard !rect.isEmpty else { return CGMutablePath() }
+            guard case let .html(border, _, _, corners) = self else { return CGPath(rect: rect, transform: nil) }
+            if rect == border { return corners.path(in: border) }
+            let insets = ReaderEPUBBoxInsets(top: rect.minY - border.minY, right: border.maxX - rect.maxX,
+                                             bottom: border.maxY - rect.maxY, left: rect.minX - border.minX)
+            return corners.inset(insets, in: border)
         }
     }
 

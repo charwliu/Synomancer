@@ -345,46 +345,17 @@ private struct ReaderEPUBBasicClip {
                 let tokens = ReaderEPUBCSS.words(in: side)
                 let lengths = tokens.compactMap { Length(String($0), nonnegative: true, allowsViewportUnits: true) }
                 guard (1...4).contains(lengths.count), lengths.count == tokens.count else { return nil }
-                return Self.expand(lengths)
+                return ReaderEPUBBoxCorners.expand(lengths)
             }
             guard let horizontal = radii(sides[0]), let vertical = radii(sides.last!) else { return nil }
             self.horizontal = horizontal
             self.vertical = vertical
         }
 
-        static func expand<T>(_ values: [T]) -> [T] {
-            let second = values.count > 1 ? values[1] : values[0]
-            return [values[0], second, values.count > 2 ? values[2] : values[0], values.count > 3 ? values[3] : second]
-        }
-
         func path(in rect: CGRect, coordinates: ReaderEPUBClipCoordinates) -> CGPath {
-            var x = horizontal.map { coordinates.length($0, relative: rect.width) }
-            var y = vertical.map { coordinates.length($0, relative: rect.height) }
-            let sides = [(rect.width, x[0] + x[1]), (rect.width, x[3] + x[2]),
-                         (rect.height, y[0] + y[3]), (rect.height, y[1] + y[2])]
-            let factor = sides.reduce(CGFloat(1)) { $1.1 > 0 ? min($0, $1.0 / $1.1) : $0 }
-            let points = [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
-                          CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]
-            let path = CGMutablePath()
-            for index in points.indices {
-                x[index] *= factor
-                y[index] *= factor
-            }
-            path.move(to: CGPoint(x: rect.minX + x[0], y: rect.minY))
-            for (order, index) in [1, 2, 3, 0].enumerated() {
-                let point = points[index]
-                guard x[index] > 0, y[index] > 0 else {
-                    path.addLine(to: point)
-                    continue
-                }
-                let center = CGPoint(x: point.x + (index == 0 || index == 3 ? x[index] : -x[index]),
-                                     y: point.y + (index < 2 ? y[index] : -y[index]))
-                let transform = CGAffineTransform(a: x[index], b: 0, c: 0, d: y[index], tx: center.x, ty: center.y)
-                path.addRelativeArc(center: .zero, radius: 1, startAngle: CGFloat(order - 1) * .pi / 2,
-                                    delta: .pi / 2, transform: transform)
-            }
-            path.closeSubpath()
-            return path
+            let x = horizontal.map { coordinates.length($0, relative: rect.width) }
+            let y = vertical.map { coordinates.length($0, relative: rect.height) }
+            return ReaderEPUBBoxCorners(horizontal: x, vertical: y, size: rect.size).path(in: rect)
         }
     }
 
@@ -443,7 +414,7 @@ private struct ReaderEPUBBasicClip {
             }
             if name == "rect" { return .rect(lengths, corners) }
             let coordinates = lengths.compactMap { $0 }
-            return name == "inset" ? .inset(Corners.expand(coordinates), corners) : .xywh(coordinates, corners)
+            return name == "inset" ? .inset(ReaderEPUBBoxCorners.expand(coordinates), corners) : .xywh(coordinates, corners)
         case "shape":
             return ReaderEPUBCSSShape(args).map(Shape.shape)
         case "polygon", "path":
@@ -485,7 +456,7 @@ private struct ReaderEPUBBasicClip {
         }
         switch shape {
         case .box:
-            return rectangle(0, 0, frame.width, frame.height, nil)
+            return usesMargin ? rectangle(0, 0, frame.width, frame.height, nil) : geometry.path(for: box)
         case let .inset(values, corners):
             let left = length(values[3], frame.width)
             let top = length(values[0], frame.height)

@@ -119,27 +119,9 @@ struct ReaderEPUBTable {
 
 /// An edge belongs to a complete span of tracks until another edge ends or begins along that span.
 struct ReaderEPUBTableBorders {
-    enum Side: String, CaseIterable { case top, right, bottom, left }
-
-    struct Insets {
-        var top: CGFloat = 0
-        var right: CGFloat = 0
-        var bottom: CGFloat = 0
-        var left: CGFloat = 0
-    }
-
-    private enum Style: String, CaseIterable {
-        case none, inset, groove, outset, ridge, dotted, dashed, solid, double, hidden
-        var priority: Int { Self.allCases.firstIndex(of: self)! }
-    }
-
-    private struct Border: Equatable {
-        let width: CGFloat
-        let style: Style
-        let color: CGColor
-
-        var visibleWidth: CGFloat { style == .hidden ? 0 : width }
-    }
+    private typealias Side = ReaderEPUBBoxBorder.Side
+    private typealias Border = ReaderEPUBBoxBorder
+    typealias Insets = ReaderEPUBBoxInsets
 
     private struct Candidate {
         var span: Range<Int>
@@ -150,71 +132,6 @@ struct ReaderEPUBTableBorders {
 
         var priority: (Int, CGFloat, Int, Int, Int, Int) {
             (border.style == .hidden ? 1 : 0, border.width, border.style.priority, origin, -row, -column)
-        }
-    }
-
-    private enum Component: String, CaseIterable { case width, style, color }
-
-    private static let shorthandKeys: [String: [String]] = {
-        var values: [String: [String]] = [:]
-        for component in Component.allCases {
-            values["border-\(component.rawValue)"] = Side.allCases.map { key($0, component) }
-        }
-        for side in Side.allCases {
-            values["border-\(side.rawValue)"] = Component.allCases.map { key(side, $0) }
-        }
-        values["border"] = Side.allCases.flatMap { side in Component.allCases.map { key(side, $0) } }
-        return values
-    }()
-
-    static let properties = Set(shorthandKeys.keys).union(shorthandKeys.values.joined())
-
-    private static func key(_ side: Side, _ component: Component) -> String {
-        "border-\(side.rawValue)-\(component.rawValue)"
-    }
-
-    static func isShorthand(_ property: String) -> Bool { shorthandKeys[property] != nil }
-
-    static func expand(_ property: String, value: String) -> [String: String]? {
-        guard let keys = shorthandKeys[property] else { return nil }
-        if value.lowercased().contains("var(") || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()) {
-            return Dictionary(uniqueKeysWithValues: keys.map { ($0, value) })
-        }
-        let tokens = ReaderEPUBCSS.words(in: value[...]).map { $0.lowercased() }
-        func valid(_ token: String, as component: Component) -> Bool {
-            switch component {
-            case .width: return !token.hasSuffix("%") && width(token, em: 16) != nil
-            case .style: return Style(rawValue: token) != nil
-            case .color: return token == "currentcolor" || ReaderEPUBCSSGradient.resolvedColor(token) != nil
-            }
-        }
-        if let component = Component(rawValue: String(property.dropFirst("border-".count))) {
-            guard (1...4).contains(tokens.count), tokens.allSatisfy({ valid($0, as: component) }) else { return [:] }
-            let values = [tokens[0], tokens.count > 1 ? tokens[1] : tokens[0],
-                          tokens.count > 2 ? tokens[2] : tokens[0], tokens.count > 3 ? tokens[3] : tokens[tokens.count > 1 ? 1 : 0]]
-            return Dictionary(uniqueKeysWithValues: zip(keys, values))
-        }
-        var values: [Component: String] = [:]
-        for token in tokens {
-            guard let component = Component.allCases.first(where: { valid(token, as: $0) }),
-                  values[component] == nil else { return [:] }
-            values[component] = token
-        }
-        let sides = keys.count == 3 ? [String(property.dropFirst("border-".count))] : Side.allCases.map(\.rawValue)
-        return Dictionary(uniqueKeysWithValues: sides.flatMap { side in
-            [("border-\(side)-width", values[.width] ?? "medium"),
-             ("border-\(side)-style", values[.style] ?? "none"),
-             ("border-\(side)-color", values[.color] ?? "currentcolor")]
-        })
-    }
-
-    private static func width(_ token: String, em: CGFloat) -> CGFloat? {
-        switch token.lowercased() {
-        case "thin": return 1
-        case "medium": return 3
-        case "thick": return 5
-        default:
-            return ReaderEPUBFixedPage.length(token, em: em).flatMap { $0 >= 0 && !token.hasSuffix("%") ? $0 : nil }
         }
     }
 
@@ -235,26 +152,10 @@ struct ReaderEPUBTableBorders {
         self.rightToLeft = rightToLeft
         self.spacing = collapses ? .zero : spacing
         let legacy = table.element.attributes["border"].flatMap { value in
-            value.isEmpty ? 1 : Self.width(value, em: 16)
+            value.isEmpty ? 1 : Border.width(value, em: 16)
         } ?? 0
         func borders(_ element: ReaderEPUBChapter.Element, fallback: CGFloat = 0) -> [Side: Border] {
-            let style = css.declarations(for: element)
-            guard style["display"] != "none", style["visibility"] != "hidden" else { return [:] }
-            var metrics: (em: CGFloat, color: CGColor?)?
-            var result: [Side: Border] = [:]
-            for side in Side.allCases {
-                let authored = style[Self.key(side, .style)].flatMap { Style(rawValue: $0.lowercased()) }
-                let lineStyle = authored ?? (fallback > 0 ? .solid : .none)
-                guard lineStyle != .none else { continue }
-                if metrics == nil { metrics = typography(element) }
-                let width = style[Self.key(side, .width)].flatMap { Self.width($0, em: metrics?.em ?? 16) }
-                    ?? (authored == nil && fallback > 0 ? fallback : 3)
-                guard width > 0 || lineStyle == .hidden else { continue }
-                let color = ReaderEPUBCSSGradient.resolvedColor(style[Self.key(side, .color)])
-                    ?? metrics?.color ?? CGColor(gray: 0, alpha: 1)
-                result[side] = Border(width: width, style: lineStyle, color: color)
-            }
-            return result
+            Border.resolve(css.declarations(for: element), fallback: fallback) { typography(element) }
         }
         outer = borders(table.element, fallback: legacy)
         cellBorders = Dictionary(uniqueKeysWithValues: table.cells.map {
@@ -373,8 +274,7 @@ struct ReaderEPUBTableBorders {
                           bottom: half(horizontal[rows.upperBound], across: columns),
                           left: half(vertical[rightToLeft ? columns.upperBound : columns.lowerBound], across: rows))
         }
-        return Insets(top: own[.top]?.visibleWidth ?? 0, right: own[.right]?.visibleWidth ?? 0,
-                      bottom: own[.bottom]?.visibleWidth ?? 0, left: own[.left]?.visibleWidth ?? 0)
+        return Border.insets(for: own)
     }
 
     typealias Paint = (path: CGPath, color: CGColor)
@@ -450,14 +350,8 @@ struct ReaderEPUBTableBorders {
             return [(-width / 3), width / 3].map { (stroke(width / 3, offset: $0), border.color) }
         case .inset, .outset, .groove, .ridge:
             let light = border.style == .ridge || border.style == .outset
-            func shade(_ fraction: CGFloat) -> CGColor {
-                guard let values = border.color.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                                           intent: .defaultIntent, options: nil)?.components else { return border.color }
-                func mix(_ value: CGFloat) -> CGFloat { fraction > 0 ? value + (1 - value) * fraction : value * (1 + fraction) }
-                return CGColor(srgbRed: mix(values[0]), green: mix(values[1]), blue: mix(values[2]), alpha: border.color.alpha)
-            }
-            let first = shade(light ? 0.28 : -0.28)
-            let last = shade(light ? -0.28 : 0.28)
+            let first = border.shade(light ? 0.28 : -0.28)
+            let last = border.shade(light ? -0.28 : 0.28)
             return [(stroke(width / 2, offset: -width / 4), first),
                     (stroke(width / 2, offset: width / 4), last)]
         }
