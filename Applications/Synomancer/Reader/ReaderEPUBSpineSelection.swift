@@ -103,37 +103,68 @@ struct ReaderEPUBSpineSelection {
         return (location, content)
     }
 
-    static func resolve(_ location: ReaderLocation, in publication: any ReaderReflowPublication, revision: String) throws -> Resolved? {
+    static func resolve(_ location: ReaderLocation, in publication: any ReaderReflowPublication, revision: String,
+                        requiringExactAnchor: Bool = false) throws -> Resolved? {
         guard location.publicationRevision == revision, location.selectorVersion == 1, let end = location.epubRangeEnd,
-              let selector = location.selector, let startIndex = section(for: selector, in: publication),
-              let endIndex = section(for: end.selector, in: publication), startIndex < endIndex,
-              publication.spine[startIndex].resource.id == location.spineID,
-              publication.spine[endIndex].resource.id == end.spineID else { return nil }
+              let startID = location.spineID else { return nil }
+        let selectedStart = location.selector.flatMap { section(for: $0, spineID: startID, in: publication) }
+        let selectedEnd = section(for: end.selector, spineID: end.spineID, in: publication)
+        if requiringExactAnchor, selectedStart == nil || selectedEnd == nil { return nil }
+        guard let startIndex = selectedStart ?? uniqueSection(spineID: startID, in: publication),
+              let endIndex = selectedEnd ?? uniqueSection(spineID: end.spineID, in: publication), startIndex < endIndex else { return nil }
         let first = try publication.chapter(at: startIndex)
         let last = try publication.chapter(at: endIndex)
-        guard first.reference.path == location.resource, last.reference.path == end.resource,
-              let lower = first.logicalPoint(for: selector, affinity: .after),
-              let upper = last.logicalPoint(for: end.selector, affinity: .before),
-              lower < first.text.length, upper > 0 else { return nil }
-        if let source = location.kf8Source {
-            guard source.version == 1, source.end == nil,
-                  first.logicalPoint(for: source.start, affinity: .after, spineID: location.spineID) == lower else { return nil }
+        guard first.reference.path == location.resource, last.reference.path == end.resource else { return nil }
+        func matchesByteAnchors(_ lower: Int, _ upper: Int) -> Bool {
+            if let source = location.kf8Source {
+                guard source.version == 1, source.end == nil,
+                      first.logicalPoint(for: source.start, affinity: .after, spineID: startID) == lower else { return false }
+            }
+            if let source = end.kf8Source {
+                guard last.logicalPoint(for: source, affinity: .before, spineID: end.spineID) == upper else { return false }
+            }
+            return true
         }
-        if let source = end.kf8Source {
-            guard last.logicalPoint(for: source, affinity: .before, spineID: end.spineID) == upper else { return nil }
+        if selectedStart != nil, selectedEnd != nil, let selector = location.selector,
+           let lower = first.logicalPoint(for: selector, affinity: .after),
+           let upper = last.logicalPoint(for: end.selector, affinity: .before),
+           lower < first.text.length, upper > 0, matchesByteAnchors(lower, upper) {
+            let result = try collect(from: .init(section: startIndex, offset: lower), to: .init(section: endIndex, offset: upper),
+                                     first: first, last: last, in: publication)
+            if digest(result.text) == end.textDigest { return result }
         }
-        let result = try collect(from: .init(section: startIndex, offset: lower), to: .init(section: endIndex, offset: upper),
+
+        let quote = ReaderEPUBAnchor.normalize(location.quote ?? "")
+        guard !requiringExactAnchor, !quote.isEmpty else { return nil }
+        let scope = try collect(from: .init(section: startIndex, offset: 0), to: .init(section: endIndex, offset: last.text.length),
+                                first: first, last: last, in: publication)
+        guard scope.fragments.first?.section == startIndex, scope.fragments.last?.section == endIndex else { return nil }
+        let text = scope.text
+        let source = text as NSString
+        let lastStart = source.length - last.text.length
+        guard let range = ReaderEPUBAnchor.uniqueMatch(quote, in: text, anchor: location, accepting: { range in
+            range.lowerBound < first.text.length && range.upperBound > lastStart
+                && matchesByteAnchors(range.lowerBound, range.upperBound - lastStart)
+                && digest(source.substring(with: NSRange(range))) == end.textDigest
+        }) else { return nil }
+        let result = try collect(from: .init(section: startIndex, offset: range.lowerBound),
+                                 to: .init(section: endIndex, offset: range.upperBound - lastStart),
                                  first: first, last: last, in: publication)
         return digest(result.text) == end.textDigest ? result : nil
     }
 
-    private static func section(for selector: String, in publication: any ReaderReflowPublication) -> Int? {
+    private static func section(for selector: String, spineID: String, in publication: any ReaderReflowPublication) -> Int? {
         guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil else { return nil }
         return publication.spine.firstIndex { item in
-            item.cfiSteps.count == cfi.package.count && zip(cfi.package, item.cfiSteps).allSatisfy {
+            item.resource.id == spineID && item.cfiSteps.count == cfi.package.count && zip(cfi.package, item.cfiSteps).allSatisfy {
                 $0.index == $1.index && ($0.id == nil || $0.id == $1.id)
             }
         }
+    }
+
+    private static func uniqueSection(spineID: String, in publication: any ReaderReflowPublication) -> Int? {
+        let indices = publication.spine.indices.filter { publication.spine[$0].resource.id == spineID }
+        return indices.count == 1 ? indices.first : nil
     }
 
     private static func collect(from start: Point, to end: Point, first: ReaderEPUBChapter,

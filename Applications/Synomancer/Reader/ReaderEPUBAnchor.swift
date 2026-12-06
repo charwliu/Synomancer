@@ -96,7 +96,8 @@ enum ReaderEPUBAnchor {
         return true
     }
 
-    private static func uniqueMatch(_ quote: String, in text: String, anchor: ReaderLocation) -> Range<Int>? {
+    static func uniqueMatch(_ quote: String, in text: String, anchor: ReaderLocation,
+                            accepting: (Range<Int>) -> Bool = { _ in true }) -> Range<Int>? {
         let canonical = MappedQuote(text)
         let searchable = canonical.string as NSString
         let length = anchor.quoteExtent?.length ?? quote.utf16.count
@@ -135,8 +136,9 @@ enum ReaderEPUBAnchor {
                 rolling = (start, sum)
                 if sum != extent.checksum { continue }
             }
+            guard let range = canonical.originalRange(start..<end), accepting(range) else { continue }
             guard result == nil else { return nil }
-            result = canonical.originalRange(start..<end)
+            result = range
         }
         return result
     }

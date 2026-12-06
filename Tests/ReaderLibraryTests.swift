@@ -7552,11 +7552,29 @@ struct ReaderLibraryTests {
         let decoded = try JSONDecoder().decode(ReaderLocation.self, from: JSONEncoder().encode(picked.location))
         let roundTrip = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "same-edition")
         precondition(roundTrip?.text == original)
+        var displaced = decoded
+        displaced.selector = first.pointSelector(at: 0, affinity: .after)
+        let savedEnd = decoded.epubRangeEnd!
+        displaced.epubRangeEnd = ReaderEPUBRangeEnd(selector: last.pointSelector(at: last.text.length, affinity: .before)!,
+                                                    resource: savedEnd.resource, spineID: savedEnd.spineID, textDigest: savedEnd.textDigest)
+        let recovered = try ReaderEPUBSpineSelection.resolve(displaced, in: book, revision: "same-edition")
+        precondition(recovered?.bounds == picked.content.bounds && recovered?.text == original,
+                     "Displaced selectors must recover both endpoints from the complete, unique quote")
+        let exactOnly = try ReaderEPUBSpineSelection.resolve(displaced, in: book, revision: "same-edition", requiringExactAnchor: true)
+        precondition(exactOnly == nil)
+        var missingSelectors = displaced
+        missingSelectors.selector = nil
+        missingSelectors.epubRangeEnd = ReaderEPUBRangeEnd(selector: "unavailable-selector",
+                                                           resource: savedEnd.resource, spineID: savedEnd.spineID, textDigest: savedEnd.textDigest)
+        let recoveredFromResources = try ReaderEPUBSpineSelection.resolve(missingSelectors, in: book, revision: "same-edition")
+        precondition(recoveredFromResources?.bounds == picked.content.bounds)
         let wrongRevision = try ReaderEPUBSpineSelection.resolve(decoded, in: book, revision: "other-edition")
         precondition(wrongRevision == nil)
         let modified = try ReaderEPUBPackage(file: makeSpineSelectionEPUB(in: root, changed: true))
         let stale = try ReaderEPUBSpineSelection.resolve(decoded, in: modified, revision: "same-edition")
         precondition(stale == nil, "Matching endpoints cannot validate different text in the middle")
+        let staleFallback = try ReaderEPUBSpineSelection.resolve(displaced, in: modified, revision: "same-edition")
+        precondition(staleFallback == nil, "A matching quote prefix and tail cannot validate a replaced middle")
         var wrongEndpoint = decoded
         let endPoint = decoded.epubRangeEnd!
         wrongEndpoint.epubRangeEnd = ReaderEPUBRangeEnd(selector: endPoint.selector, resource: "start.xhtml",
@@ -7576,6 +7594,8 @@ struct ReaderLibraryTests {
         anchor.publicationRevision = imported.id
         try await checkNativeEPUBCitation(in: file, library: publisher, book: imported, anchor: anchor, text: original)
         try await checkReadOnlyEPUB(in: file)
+        anchor = displaced
+        anchor.publicationRevision = imported.id
         let mark = ReaderTextMark(bookID: imported.id, location: anchor, color: .yellow, note: "Original")
         try await publisher.saveTextMark(mark)
         let create = try await publisher.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
@@ -7585,6 +7605,10 @@ struct ReaderLibraryTests {
         _ = try await receiver.applyCloudCatalogPage([.init(change: create, systemFields: Data([1]))], account: "spine", checkpoint: Data([1]))
         let received = try await receiver.textMarks(for: imported.id)
         precondition(received == [mark])
+        let lastPosition = ReaderEPUBAnchor.location(in: last, range: 0..<0, revision: imported.id,
+                                                     spineID: book.spine[end.section].resource.id, sectionCount: book.spine.count)!
+        try await checkRecoveredSpineMark(in: file, library: receiver, book: imported, mark: mark, content: picked.content,
+                                          lastPosition: lastPosition)
         try await receiver.updateTextMark(mark.id, in: imported.generation, note: "Edited on the receiving device", color: .blue)
         let edit = try await receiver.pendingCloudChanges().first { $0.id == mark.id && $0.kind == .textMark }!
         _ = try await receiver.prepareCloudUpload(for: edit)
@@ -7599,6 +7623,33 @@ struct ReaderLibraryTests {
         let remaining = try await receiver.textMarks(for: imported.id)
         precondition(remaining.isEmpty)
         print("Native EPUB cross-spine anchors, full excerpt validation, single-record edits and deletion passed")
+    }
+
+    @MainActor
+    private static func checkRecoveredSpineMark(in file: URL, library: ReaderLibrary, book: ReaderBook, mark: ReaderTextMark,
+                                                content: ReaderEPUBSpineSelection.Resolved, lastPosition: ReaderLocation) async throws {
+        for position in [nil, lastPosition] {
+            let session = ReaderEPUBSession(library: library, readingLease: nil)
+            defer { session.stop() }
+            var readingWrites = 0
+            session.setViewport(.init(width: 680, height: 650))
+            await session.open(file: file, book: book, edition: nil, initialPosition: position, appearance: .init(),
+                               location: { _, _, reading in if reading { readingWrites += 1 } }, restored: nil, external: { _ in })
+            await session.reloadMarks()
+            for viewport in [CGSize(width: 680, height: 650), CGSize(width: 300, height: 235)] {
+                session.setViewport(viewport)
+                guard let layout = session.layout, let range = content.range(in: layout.chapter.spineIndex) else {
+                    preconditionFailure("The recovered annotation endpoint did not open")
+                }
+                let highlights = session.displayedHighlights(in: layout)
+                precondition(highlights.count == 1 && highlights[0].markID == mark.id && highlights[0].range == range)
+                precondition(!layout.selectionRects(for: range, onPage: session.pageIndex).isEmpty)
+            }
+            let export = try await session.exportNotes(title: book.title)
+            let markdown = String(decoding: export.data, as: UTF8.self)
+            precondition(markdown.contains("Middle panel 90") && markdown.contains("Finish selected text by the harbor\\."))
+            precondition(readingWrites == 0 && session.marks == [mark])
+        }
     }
 
     @MainActor

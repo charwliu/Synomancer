@@ -2058,7 +2058,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let ranges: [Int: Range<Int>]
             let loaded: ReaderEPUBChapter?
             if location.epubRangeEnd != nil {
-                guard let span = try await resolveSpineSelection(location), target.matches(span.text),
+                guard let span = try await resolveSpineSelection(location, requiringExactAnchor: true), target.matches(span.text),
                       let first = span.range(in: span.start.section) else { return false }
                 destination = Address(section: span.start.section, offset: span.start.offset)
                 range = first
@@ -2125,9 +2125,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func clearMarkError() { markError = nil }
     func clearSearchNavigationError() { searchNavigationError = nil }
 
-    private func resolveSpineSelection(_ location: ReaderLocation) async throws -> ReaderEPUBSpineSelection.Resolved? {
+    private func resolveSpineSelection(_ location: ReaderLocation, requiringExactAnchor: Bool = false) async throws
+        -> ReaderEPUBSpineSelection.Resolved? {
         guard let package else { return nil }
-        return try await Self.readSpineSelection(location, in: package, revision: revision, lease: readingLease)
+        return try await Self.readSpineSelection(location, in: package, revision: revision, lease: readingLease,
+                                                requiringExactAnchor: requiringExactAnchor)
     }
 
     @concurrent
@@ -2139,8 +2141,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @concurrent
     private static func readSpineSelection(_ location: ReaderLocation, in package: any ReaderReflowPublication, revision: String,
-                                           lease: ReaderReadingLease?) async throws -> ReaderEPUBSpineSelection.Resolved? {
-        try withExtendedLifetime(lease) { try ReaderEPUBSpineSelection.resolve(location, in: package, revision: revision) }
+                                           lease: ReaderReadingLease?, requiringExactAnchor: Bool) async throws
+        -> ReaderEPUBSpineSelection.Resolved? {
+        try withExtendedLifetime(lease) {
+            try ReaderEPUBSpineSelection.resolve(location, in: package, revision: revision, requiringExactAnchor: requiringExactAnchor)
+        }
     }
 
     @concurrent
