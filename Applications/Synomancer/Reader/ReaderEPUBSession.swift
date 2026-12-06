@@ -347,6 +347,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func setViewport(_ size: CGSize) {
         let rounded = CGSize(width: size.width.rounded(.down), height: size.height.rounded(.down))
         guard rounded.width >= 1, rounded.height >= 1, viewport != rounded else { return }
+        retainVisibleFixedPanFocus()
         viewport = rounded
         zoomFocus = nil
         rebuild()
@@ -1515,9 +1516,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func visiblePanBookmarkLocation() -> ReaderLocation? {
-        guard ready, fixed, let package, let viewport = fixedPanViewport, viewport.presentation == presentation,
-              let (page, point) = visiblePage(in: viewport.visible) else { return nil }
+        guard let package, let (page, point) = visibleFixedPanFocus() else { return nil }
         return fixedPointLocation(on: page.chapter, point: point, in: package, atEnd: false)
+    }
+
+    private func visibleFixedPanFocus() -> (ReaderEPUBLayout, ReaderPagePoint)? {
+        guard ready, fixed, let viewport = fixedPanViewport, viewport.presentation == presentation else { return nil }
+        return visiblePage(in: viewport.visible)
+    }
+
+    private func retainVisibleFixedPanFocus() {
+        // A resize can invalidate the pan before its scroll phase ends. Carry the measured focus
+        // into the new layout, using the old page geometry while it is still valid.
+        guard pendingRestoration == nil, pendingJumpOrigin == nil,
+              let (page, point) = visibleFixedPanFocus(), activate(page) else { return }
+        updateFixedPagePoint(point)
     }
 
     func showReadingViewport(_ visible: CGRect, tableOffset: CGFloat? = nil, for presentation: UUID) {
@@ -1864,6 +1877,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book, appearance != settings else { return }
+        if fixed, settings.columns != appearance.columns || settings.fixedZoom != appearance.fixedZoom {
+            retainVisibleFixedPanFocus()
+        }
         if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
         zoomFocus = nil
         appearance = settings
@@ -1874,6 +1890,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func resetMagnification() {
         guard fixed else { return }
+        retainVisibleFixedPanFocus()
         fixedMagnification = 1
         zoomFocus = nil
         rebuild()

@@ -9861,8 +9861,37 @@ struct ReaderLibraryTests {
         precondition(abs(point.y * last.height + last.minY - finalViewport.midY) <= 0.5)
         precondition(updates.count == readingWrites)
 
+        func checkFocus(on section: Int, point: ReaderPagePoint, viewport: CGSize, operation: String) throws {
+            guard let layout = session.layout, layout.chapter.spineIndex == section,
+                  let focus = session.fixedPagePoint, abs(focus.x - point.x) < 0.0001, abs(focus.y - point.y) < 0.0001,
+                  let pan = session.fixedPanOffset() else {
+                throw ReaderFailure.storage("Fixed EPUB lost the live pan focus after \(operation).")
+            }
+            let origin = session.fixedSpread?.geometry.rect(for: section)?.origin ?? .zero
+            let visible = CGRect(origin: pan, size: viewport).offsetBy(dx: -origin.x, dy: -origin.y)
+            precondition(layout.showsFixedPoint(point, onPage: 0, in: visible) && updates.count == readingWrites)
+        }
+
+        let spreadPresentation = session.presentation
+        let portrait = CGSize(width: viewport.height, height: viewport.width)
+        session.setViewport(portrait)
+        try checkFocus(on: 2, point: point, viewport: portrait, operation: "a portrait resize")
+        session.setViewport(viewport)
+        session.showFixedPanViewport(finalViewport, for: spreadPresentation)
+        precondition(session.visiblePanBookmarkLocation() == nil, "A pan measured against the old spread must be ignored")
+
         let firstViewport = size.offsetBy(dx: first.minX, dy: 50)
         precondition(firstViewport.intersection(last).isEmpty)
+        session.showFixedPanViewport(firstViewport, for: session.presentation)
+        guard let firstPoint = session.visiblePanBookmarkLocation()?.pagePoint else {
+            throw ReaderFailure.storage("The other spread page did not report a live pan.")
+        }
+        session.applyAppearance(.init(columns: .single, fixedZoom: .actualSize))
+        try checkFocus(on: 1, point: firstPoint, viewport: viewport, operation: "switching to single page")
+        precondition(session.fixedSpread == nil)
+        session.applyAppearance(.init(columns: .double, fixedZoom: .actualSize))
+        try checkFocus(on: 1, point: firstPoint, viewport: viewport, operation: "switching back to two pages")
+
         session.imagePanned(in: firstViewport)
         precondition(updates.last?.location.resource == "left.xhtml" && updates.last?.finished == false)
 
@@ -9880,7 +9909,6 @@ struct ReaderLibraryTests {
         precondition(reading?.status == .reading && reading?.location == previous.location)
         let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
-        let portrait = CGSize(width: viewport.height, height: viewport.width)
         reopened.setViewport(portrait)
         await reopened.open(file: file, book: book, edition: nil, initialPosition: reading?.location,
                             appearance: .init(columns: .single, fixedZoom: .actualSize),
