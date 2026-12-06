@@ -2,7 +2,7 @@
 
 2026-12-04 · 设计稿
 
-在 Synomancer 中增加书库（Library）和阅读器。首发同时覆盖 Apple Silicon 上的 macOS 27 与 iPadOS 27。两端均可管理和阅读 PDF、EPUB 2/3、无 DRM 的重排型 AZW3（KF8）及 MOBI。书库参照 Apple Books，提供继续阅读、格式分类、自建收藏和离线下载。在两端使用同一个 Apple 账户并启用 iCloud 后，书库条目、收藏、手动排列和阅读状态双向同步。在一端导入的书可从另一端下载并续读，书签、笔记和 PDF 批注也随书同步。已下载的书支持离线阅读，改动在恢复联网后同步。EPUB、MOBI 和 AZW3 由两端共享的 Swift 解析层直读原件，以 Core Text 排版。 [PDF Expert 功能指南](https://pdfexpert.com/getting-started) · [Apple Books 跨设备续读](https://support.apple.com/en-ie/guide/books/ibks86dab303/mac)
+在 Synomancer 中增加书库（Library）和阅读器。首发同时覆盖 Apple Silicon 上的 macOS 27 与 iPadOS 27。两端均可管理和阅读 PDF、EPUB 2/3、无 DRM 的重排型 AZW3（KF8）及 MOBI。书库参照 Apple Books，提供继续阅读、格式分类、自建收藏和离线下载。在两端使用同一个 Apple 账户并启用 iCloud 后，书库条目、收藏、手动排列和阅读状态双向同步。在一端导入的书可从另一端下载并续读，书签、笔记和 PDF 批注也随书同步。已下载的书支持离线阅读，改动在恢复联网后同步。EPUB、MOBI 和 AZW3 由两端共享的 Swift 解析层直读原件。文字由 Core Text 排版，固定版式中的 SVG 由原生 SVG 层解析并通过 Core Graphics 绘制。 [PDF Expert 功能指南](https://pdfexpert.com/getting-started) · [Apple Books 跨设备续读](https://support.apple.com/en-ie/guide/books/ibks86dab303/mac)
 
 ## 1. 功能范围
 
@@ -186,8 +186,13 @@ flowchart LR
     Reader --> PDF["PDFKit 固定页面"]
     Library --> Parse["共享 Swift 解析器：EPUB / MOBI6 / KF8"]
     Parse --> Source["章节、样式、资源与原文位置"]
-    Source --> Layout["Core Text 排版"]
+    Source --> Layout["文字排版（Core Text）"]
+    Source --> Fixed["固定页合成（Core Graphics）"]
+    Source --> SVG["原生 SVG 几何与样式（Swift）"]
+    SVG --> Fixed
+    Layout --> Fixed
     Reader <--> Layout
+    Reader <--> Fixed
     PDF --> OCR["Vision OCR"]
     PDF --> Store["阅读位置与笔记"]
     Source <--> Store
@@ -201,7 +206,7 @@ flowchart LR
 - **阅读会话**负责打开、目录、定位、选区、进度事件与能力声明。PDF 编辑、表单和导出由 PDF 会话额外提供。为每书分配稳定 ID，窗口状态按会话隔离。PDFKit 和原生阅读视图留在 UI 所属 actor，后台任务自建文档读取器，只向界面发送值类型的数据、进度和错误。
 - **PDF**用 `PDFView` 显示与选择，`PDFDocument` 读取目录、权限与页面，`PDFAnnotation` 读写批注和表单。页面 ID 和坐标转换统一放在 PDF 适配器内。iPad 在手写模式为可见页启用 PencilKit 画布。完成的笔迹按页面裁剪框转换为 PDF 页坐标，保存为标准墨迹批注，供 Mac 显示、编辑和导出。PDFKit 写入结果通过独立阅读器验收。 [PDFView](https://developer.apple.com/documentation/pdfkit/pdfview?changes=_10_5) · [PDFAnnotation](https://developer.apple.com/documentation/pdfkit/pdfannotation) · [PDFKit 页面覆盖层](https://developer.apple.com/videos/play/wwdc2022/10089/?time=622) · [PDFKit 权限](https://developer.apple.com/documentation/pdfkit/permission-properties?changes=l_4&language=objc)
 
-### 共享 Swift 解析与 Core Text 排版
+### 共享 Swift 解析、文字排版与原生绘制
 
 Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原文定位、搜索与排版。交付版本由原生阅读器统一完成 EPUB、AZW3 与 MOBI 的打开、校验、索引、翻页、选区和恢复。普通阅读和笔记出处共用原生路径，WebKit 后备阅读器须一并移除。当前迁移状态见第 7 节。原件仍无法解析时，界面显示具体原因。渲染直接消费原件中的章节和资源，运行时不生成中间电子书文件。
 
