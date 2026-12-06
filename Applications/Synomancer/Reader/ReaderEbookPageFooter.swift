@@ -24,15 +24,29 @@ struct ReaderEbookPageFooter: View {
     var paperInk: Color? = nil
     var showsDetails = true
 
+    #if os(macOS)
+    private enum HistoryFocus: Hashable { case back, forward }
+    @Environment(\.appearsActive) private var windowAppearsActive
+    @FocusState private var focusedHistory: HistoryFocus?
+    #endif
+
+    private var displaysDetails: Bool {
+        #if os(macOS)
+        windowAppearsActive && (showsDetails || focusedHistory != nil)
+        #else
+        showsDetails
+        #endif
+    }
+
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 640
             if let position, let count = position.count, !position.pages.isEmpty {
                 ForEach(position.pages) { page in
-                    let label = showsDetails ? Text("\(page.number) / \(count)") : Text(page.number, format: .number)
+                    let label = displaysDetails ? Text("\(page.number) / \(count)") : Text(page.number, format: .number)
                     label.monospacedDigit()
                         .position(x: geometry.size.width * page.center, y: geometry.size.height / 2)
-                        .accessibilityLabel(showsDetails ? Text("Page \(page.number) of \(count)") : Text("Page \(page.number)"))
+                        .accessibilityLabel(displaysDetails ? Text("Page \(page.number) of \(count)") : Text("Page \(page.number)"))
                 }
             } else if let placeholder = position?.placeholder {
                 Text(placeholder)
@@ -40,24 +54,22 @@ struct ReaderEbookPageFooter: View {
                     .frame(maxWidth: compact ? 160 : 290)
                     .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
             }
-            if showsDetails {
-                HStack {
-                    if canGoBack {
-                        historyButton(position?.previousPage, advances: false)
-                    }
-                    Spacer(minLength: 0)
-                    if canGoForward {
-                        historyButton(position?.nextPage, advances: true)
-                    } else if let remaining = position?.pagesRemaining {
-                        let detail = remaining == 1 ? Text("1 page left in chapter") : Text("\(remaining) pages left in chapter")
-                        let label = compact ? Text("\(remaining) left") : detail
-                        label.monospacedDigit()
-                            .accessibilityLabel(detail)
-                    }
+            HStack {
+                if canGoBack {
+                    historyButton(position?.previousPage, advances: false)
                 }
-                .padding(.horizontal, 12)
-                .frame(height: geometry.size.height)
+                Spacer(minLength: 0)
+                if canGoForward {
+                    historyButton(position?.nextPage, advances: true)
+                } else if displaysDetails, let remaining = position?.pagesRemaining {
+                    let detail = remaining == 1 ? Text("1 page left in chapter") : Text("\(remaining) pages left in chapter")
+                    let label = compact ? Text("\(remaining) left") : detail
+                    label.monospacedDigit()
+                        .accessibilityLabel(detail)
+                }
             }
+            .padding(.horizontal, 12)
+            .frame(height: geometry.size.height)
         }
         .font(.caption)
         .foregroundStyle(paperInk?.opacity(0.67) ?? Color.secondary)
@@ -72,17 +84,38 @@ struct ReaderEbookPageFooter: View {
         let hint = advances ? Text("Go Forward") : Text("Go Back")
         let label = page.map { advances ? Text("Go forward to page \($0)") : Text("Go back to page \($0)") } ?? hint
         let icon = Image(systemName: advances ? "arrow.uturn.forward" : "arrow.uturn.backward")
-        return Button(action: advances ? goForward : goBack) {
+        let move = advances ? goForward : goBack
+        #if os(macOS)
+        let direction: HistoryFocus = advances ? .forward : .back
+        #endif
+        return Button(action: move) {
             HStack(spacing: 5) {
                 if !advances { icon }
                 if let page { Text("\(page)").monospacedDigit() }
                 if advances { icon }
             }
             .frame(minWidth: 32, minHeight: 34)
+            #if os(macOS)
+            .background((paperInk ?? .primary).opacity(focusedHistory == direction ? 0.12 : 0), in: .capsule)
+            #endif
             .contentShape(Rectangle())
+            .opacity(displaysDetails ? 1 : 0)
         }
         .buttonStyle(.plain)
+        #if os(macOS)
+        .focusable(windowAppearsActive)
+        .focused($focusedHistory, equals: direction)
+        .focusEffectDisabled()
+        .onKeyPress(keys: [.space, .return], phases: [.down]) { press in
+            guard focusedHistory == direction, windowAppearsActive,
+                  press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
+            move()
+            return .handled
+        }
+        #endif
+        .allowsHitTesting(displaysDetails)
         .accessibilityLabel(label)
+        .accessibilityIdentifier(advances ? "ReaderEbookHistoryForward" : "ReaderEbookHistoryBack")
         .help(label)
     }
 }

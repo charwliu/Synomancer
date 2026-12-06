@@ -242,7 +242,9 @@ struct ReaderPageArrowKeys: ViewModifier {
             .focused($focused)
             .focusEffectDisabled()
             .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { press in
-                guard enabled, press.modifiers.isEmpty else { return .ignored }
+                guard enabled, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
+                    return .ignored
+                }
                 if press.phase == .down { turn(press.key == .rightArrow) }
                 return .handled
             }

@@ -43,6 +43,9 @@ struct ReaderEbookProgressBar: View {
 
     #if os(macOS)
     private let inset: CGFloat = 12
+    private var interacting: Bool {
+        acceptsInput && (focused || draft != nil || keyboardActivity != nil)
+    }
     #else
     private let inset: CGFloat = 10
     #endif
@@ -52,7 +55,7 @@ struct ReaderEbookProgressBar: View {
     }
     private var expanded: Bool {
         #if os(macOS)
-        acceptsInput && (visible || draft != nil || keyboardActivity != nil)
+        acceptsInput && (visible || interacting)
         #else
         visible || draft != nil
         #endif
@@ -84,7 +87,9 @@ struct ReaderEbookProgressBar: View {
             .focused($focused)
             .focusEffectDisabled()
             .onKeyPress(keys: [.leftArrow, .rightArrow, .home, .end, .escape], phases: [.down]) { press in
-                guard canFocus, press.modifiers.isEmpty else { return .ignored }
+                guard canFocus, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
+                    return .ignored
+                }
                 switch press.key {
                 case .escape:
                     guard draft != nil else { return .ignored }
@@ -117,13 +122,10 @@ struct ReaderEbookProgressBar: View {
                 if phase != .active { cancel() }
             }
             #if os(macOS)
-            .onChange(of: focused) { _, focused in
-                if focused { keyboardActivity = .now }
-            }
             .onChange(of: acceptsInput) { _, active in
                 if !active { cancel(); keyboardActivity = nil }
             }
-            .onChange(of: draft != nil || keyboardActivity != nil, initial: true) { _, active in
+            .onChange(of: interacting, initial: true) { _, active in
                 onInteractionChange(active)
             }
             .onDisappear { onInteractionChange(false) }
