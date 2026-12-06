@@ -236,6 +236,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 Core Text 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
 
+`textLength` 按作者指定的长度调整固定页文字。默认的 `spacing` 调节字形间距，`spacingAndGlyphs` 同时沿行进方向缩放字形。嵌套片段先计算自己的长度，再作为整体参与外层调整。排版使用字形簇的前进距离，重音和连字保留原有塑形。调整后的几何用于文字对齐、路径排字、字形裁剪、选区和链接命中。Mac 适页与原尺寸回归核对了两种调整方式、嵌套片段、从右到左的文字、组合重音及 CFI。iPad 模拟器从书库打开样书，按截图核对字形和裁剪，并长按调整后的文字打开选区菜单。 [SVG 文字长度与定位](https://www.w3.org/TR/SVG2/text.html#TextElement)
+
 SVG 文字的填色和描边支持实色、渐变及重复图案，各自应用透明度。Core Text 提供塑形后的字形及原文范围，SVG 层沿用图形的渐变、图案和描边规则绘制定位后的字形轮廓。`objectBoundingBox` 使用整个 `text` 元素的字形盒，单独定位的 `tspan` 和 `textPath` 也共用这个坐标系。渐变和图案可引用当前文档或 EPUB 书包内的定义，来自样式表的相对引用按样式表位置解析。失效引用沿用作者指定的后备颜色，无后备时保留文字几何。`paint-order` 决定描边位于填色上方或下方，线宽、接角、虚线和 `non-scaling-stroke` 沿用图形的描边计算。选区、链接及 CFI 继续采用字形对应的原文范围。 [SVG 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextRenderingOrder) · [字形包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
 
 Mac 适页和原尺寸回归核对了描边顺序、局部样式、透明度、曲线字形和原文定位。iPad 模拟器从书库打开同一份样书，核对页面色值，并长按描边标题打开选区菜单。

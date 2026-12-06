@@ -6574,6 +6574,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
+        try await checkNativeEPUBSVGTextLength(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -11003,6 +11004,103 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG glyph paints preserve whole-text gradients, reference-based strokes, curved patterns and anchors")
+    }
+
+    private static func checkNativeEPUBSVGTextLength(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="340" font-size="32" font-family="Menlo">
+          <defs>
+            <path id="line" d="M20 267H490"/>
+            <clipPath id="wide-letter"><text x="421" y="267" textLength="94" lengthAdjust="spacingAndGlyphs">H</text></clipPath>
+          </defs>
+          <text id="ordinary" x="26" y="62">HHH</text>
+          <text id="spaced" x="152" y="62" textLength="135" fill="#b60038">HHH</text>
+          <a href="#nested"><text id="scaled" x="345" y="62" textLength="145" lengthAdjust="spacingAndGlyphs" fill="#034baa">HHH</text></a>
+          <text id="nested" x="32" y="130" textLength="200" lengthAdjust="spacingAndGlyphs">A<tspan id="inner" textLength="72"
+                lengthAdjust="spacingAndGlyphs" fill="#078c57">BB</tspan><tspan id="tail">C</tspan></text>
+          <text x="292" y="130"><tspan id="standalone-span" textLength="78">HH</tspan><tspan id="next">X</tspan></text>
+          <text id="rtl" x="244" y="199" direction="rtl" textLength="132">אבג</text>
+          <text id="centered" x="378" y="199" text-anchor="middle" textLength="25%"
+                lengthAdjust="spacingAndGlyphs">H&#x301;H</text>
+          <text fill="#4b779b"><textPath id="on-path" href="#line" startOffset="10" method="stretch"
+                textLength="104" lengthAdjust="spacingAndGlyphs">HHH</textPath></text>
+          <rect x="405" y="230" width="133" height="48" fill="#e1911d" clip-path="url(#wide-letter)"/>
+          <text id="ignored-length" x="26" y="317" textLength="-4">HHH</text>
+          <text id="zero" x="260" y="317" textLength="0" lengthAdjust="spacingAndGlyphs">HHH</text>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="325" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG calibrated text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 500, height: 350), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            func rects(_ fragment: String) -> [CGRect] {
+                let range = chapter.element(withFragment: fragment)!.range
+                return layout.selectionRects(for: range, onPage: 0).map {
+                    CGRect(x: ($0.minX - page.minX) / scale, y: ($0.minY - page.minY) / scale,
+                           width: $0.width / scale, height: $0.height / scale)
+                }.sorted { $0.minX < $1.minX }
+            }
+            func bounds(_ fragment: String) -> CGRect {
+                rects(fragment).reduce(CGRect.null) { $0.union($1) }
+            }
+            func near(_ actual: CGFloat, _ expected: CGFloat, _ detail: String) {
+                precondition(abs(actual - expected) < 0.3, "\(detail): \(actual) ≠ \(expected)")
+            }
+            near(bounds("spaced").minX, 152, "Spacing start")
+            near(bounds("spaced").width, 135, "Spacing width")
+            near(rects("spaced").first!.width, bounds("ordinary").width / 3, "Spacing keeps glyph widths")
+            near(bounds("scaled").width, 145, "Scaled width")
+            near(rects("scaled").first!.width, 145.0 / 3, "Scaled glyph width")
+            near(bounds("nested").width, 200, "Parent length")
+            near(bounds("inner").width, 72, "Nested length")
+            near(bounds("tail").minX, bounds("inner").maxX, "Text after nested span")
+            near(bounds("next").minX, bounds("standalone-span").maxX, "Text after a spaced span")
+            near(bounds("rtl").maxX, 244, "Right-to-left start")
+            near(bounds("rtl").width, 132, "Right-to-left length")
+            near(bounds("centered").midX, 378, "Centered anchor")
+            near(bounds("centered").width, 140, "Percentage length")
+            precondition(rects("centered").count == 2, "Combining character must stay in its glyph cluster")
+            near(bounds("on-path").minX, 30, "Offset on path")
+            near(bounds("on-path").width, 104, "Length on path")
+            near(bounds("ignored-length").width, bounds("ordinary").width, "Invalid negative length")
+            precondition(rects("zero").isEmpty)
+            for fragment in ["scaled", "inner", "on-path"] {
+                let range = chapter.element(withFragment: fragment)!.range
+                let selection = layout.selectionRects(for: range, onPage: 0)
+                precondition(selection.contains { rect in
+                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                          range.contains(hit.logicalOffset) else { return false }
+                    return fragment != "scaled" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
+                        == .book(.init(path: chapter.reference.path, fragment: "nested"))
+                })
+                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                                                        spineID: publication.spine[0].resource.id, sectionCount: 1)!
+                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func ink(_ x: Int, _ y: Int, _ color: [Int]) -> Bool {
+                let row = Int(page.minY + CGFloat(y) * scale)
+                let column = Int(page.minX + CGFloat(x) * scale)
+                let index = row * bitmap.bytesPerRow + column * 4
+                return (0..<3).allSatisfy { abs(Int(pixels[index + $0]) - color[$0]) < 12 }
+            }
+            precondition((247..<265).contains { ink(470, $0, [225, 145, 29]) },
+                         "Scaled letter outline must reach the middle of the clip")
+            precondition(!(239..<270).contains { ink(531, $0, [225, 145, 29]) },
+                         "Clip must end at the outline of the letter")
+            precondition(ink(381, 50, [3, 75, 170]), "Visible glyph must be stretched along with its selection geometry")
+        }
+        print("Native SVG text length calibrated glyphs, spacing, nested spans, RTL, paths and clipping with stable source anchors")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

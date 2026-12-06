@@ -795,8 +795,7 @@ struct ReaderEPUBFixedPage {
         guard ["text", "tspan", "textpath", "a"].contains(element.name),
               element.name == "text" || (element.attributes["transform"] == nil && properties["display"] != "none"
                                        && properties["visibility"] != "hidden" && properties["visibility"] != "collapse"),
-              ["textLength", "textlength", "lengthAdjust", "lengthadjust", "inline-size", "shape-inside",
-               "shape-subtract", "white-space"].allSatisfy({ properties[$0] == nil }),
+              ["inline-size", "shape-inside", "shape-subtract", "white-space"].allSatisfy({ properties[$0] == nil }),
               svgCoordinates.allSatisfy({ key in
                   properties[key].map { value in
                       let list = textList(value)
@@ -1976,7 +1975,7 @@ struct ReaderEPUBFixedPage {
                 isSVGPaintReference($0.2["fill"]) || $0.2["stroke"].map { $0 != "none" } == true
             } ? nil : resolvePaint
             if !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
-                node.name == "textpath" || values["rotate"] != nil
+                node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
                 let (positioned, chunks) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
@@ -2157,6 +2156,34 @@ struct ReaderEPUBFixedPage {
             var path: Int?
         }
 
+        private struct TextCluster {
+            let glyphs: PositionedText.Cluster
+            let position: TextPosition
+            let carry: CGPoint
+            let relativeX: CGFloat
+            var shift: CGFloat = 0
+            var scale: CGFloat = 1
+
+            var pivot: CGFloat { position.rightToLeft ? glyphs.bounds.maxX : glyphs.bounds.minX }
+            var x: CGFloat { pivot + relativeX + shift }
+            var cell: CGRect {
+                let bounds = glyphs.bounds
+                return CGRect(x: x + (bounds.minX - pivot) * scale, y: bounds.minY,
+                              width: bounds.width * scale, height: bounds.height)
+            }
+        }
+
+        private struct TextLength {
+            let range: Range<Int>
+            let advance: CGFloat
+            let scaleGlyphs: Bool
+            let rightToLeft: Bool
+        }
+
+        private func textLength(_ style: [String: String]) -> String? {
+            style["textLength"] ?? style["textlength"]
+        }
+
         private func textPath(_ style: [String: String], viewport: CGSize, em: CGFloat) -> TextPath? {
             if let inline = inlineTextPath(style, em: em) { return inline }
             guard let source = textPathSource(style["href"], in: chapter, css: css, resources: svgResources), let transform = source.transform,
@@ -2175,7 +2202,6 @@ struct ReaderEPUBFixedPage {
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], []) }
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
-            let clusters = try Self.shapedClusters(on: line, in: range, string: text.string as NSString)
             var entries: [TextPosition] = []
             var offset = sourceRange.lowerBound
             for scalar in source.substring(with: NSRange(sourceRange)).unicodeScalars {
@@ -2199,18 +2225,26 @@ struct ReaderEPUBFixedPage {
                 return low
             }
             var textPaths: [Int: (path: TextPath, stretches: Bool)] = [:]
+            var lengths: [TextLength] = []
             for (nodeIndex, (node, bounds, style)) in nodes.enumerated() {
                 try Task.checkCancellation()
                 let start = insertionIndex(for: bounds.lowerBound)
                 let end = insertionIndex(for: bounds.upperBound)
                 let lists = svgCoordinates.map { textList(style[$0]) }
                 let rotations = textList(style["rotate"]).compactMap(textAngle)
-                if node.name == "textpath", start < end, range.contains(entries[start].layoutOffset) {
+                if start < end, range.contains(entries[start].layoutOffset) {
                     let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
                                                effectiveRange: nil)
                     let em = value.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                    if let path = textPath(style, viewport: viewport, em: em) {
+                    if node.name == "textpath", let path = textPath(style, viewport: viewport, em: em) {
                         textPaths[nodeIndex] = (path, style["method"] == "stretch")
+                    }
+                    if let advance = length(textLength(style), relative: viewport.width, em: em), advance >= 0,
+                       source.rangeOfCharacter(from: .newlines, range: NSRange(bounds)).location == NSNotFound {
+                        let adjust = style["lengthAdjust"] ?? style["lengthadjust"]
+                        lengths.append(TextLength(range: layoutRange(bounds), advance: advance,
+                                                  scaleGlyphs: adjust?.lowercased() == "spacingandglyphs",
+                                                  rightToLeft: style["direction"] == "rtl"))
                     }
                 }
                 for index in start..<end {
@@ -2240,31 +2274,55 @@ struct ReaderEPUBFixedPage {
 
             // Pair shaping clusters with logical characters. Relative adjustments on a
             // combining mark or the trailing part of a ligature carry to the next cluster.
-            var chunk: [(cluster: PositionedText.Cluster, origin: CGPoint, pivot: CGFloat, angle: CGFloat)] = []
+            let clusters = try Self.shapedClusters(on: line, in: range, string: text.string as NSString,
+                                                  measureAdvance: !lengths.isEmpty)
+            var resolved: [TextCluster] = []
+            var entryIndex = 0
+            var relativeX: CGFloat = 0
+            for cluster in clusters {
+                try Task.checkCancellation()
+                guard entryIndex < entries.count else { break }
+                var carry = CGPoint.zero
+                while entryIndex + 1 < entries.count, entries[entryIndex].layoutOffset < cluster.range.lowerBound {
+                    carry.x += entries[entryIndex].delta.x
+                    carry.y += entries[entryIndex].delta.y
+                    entryIndex += 1
+                }
+                let entry = entries[entryIndex]
+                relativeX += carry.x + entry.delta.x
+                resolved.append(TextCluster(glyphs: cluster, position: entry, carry: carry, relativeX: relativeX))
+                entryIndex += 1
+            }
+            if !lengths.isEmpty { try adjustTextLengths(lengths, clusters: &resolved) }
+
+            var chunk: [(text: TextCluster, origin: CGPoint)] = []
             var layers: [Layer] = []
             var chunks: [Range<Int>] = []
             var enclosing = CGRect.null
             var cursor = CGPoint.zero
             var originX: CGFloat = 0
             var lineStart: CGFloat = 0
+            var lengthShift: CGFloat = 0
             var anchor: CGFloat = 0
             var anchorDirection = false
             var activePath: Int?
-            var entryIndex = 0
             func finishChunk() throws {
                 guard !chunk.isEmpty else { return }
                 let start = layers.count
                 let shift = originX - (enclosing.minX + enclosing.width * anchor)
-                for (cluster, origin, pivot, angle) in chunk {
+                for (text, origin) in chunk where text.scale > 0 {
+                    let cluster = text.glyphs
+                    let pivot = text.pivot
+                    let angle = text.position.angle
                     var map: CGAffineTransform
                     if let activePath {
-                        let offset = cluster.bounds.midX - pivot
+                        let offset = (cluster.bounds.midX - pivot) * text.scale
                         let advance = origin.x + shift + offset
                         guard let placement = textPaths[activePath], let sample = placement.path.position(at: advance, anchor: anchor)
                             else { continue }
                         if placement.stretches, let subpath = placement.path.subpath(at: advance, anchor: anchor) {
                             let strip = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
-                                .rotated(by: angle).translatedBy(x: -pivot, y: 0)
+                                .rotated(by: angle).scaledBy(x: text.scale, y: 1).translatedBy(x: -pivot, y: 0)
                             let extent = cluster.bounds.applying(strip)
                             let warp = TextWarp(path: placement.path, subpath: subpath, stripTransform: strip,
                                                 pageTransform: transform, advanceBounds: extent.minX...extent.maxX)
@@ -2287,7 +2345,8 @@ struct ReaderEPUBFixedPage {
                     } else {
                         map = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
                     }
-                    map = map.rotated(by: angle).translatedBy(x: -pivot, y: 0).concatenating(transform)
+                    map = map.rotated(by: angle).scaledBy(x: text.scale, y: 1)
+                        .translatedBy(x: -pivot, y: 0).concatenating(transform)
                     layers.append(.init(content: .positionedText(.init(line: line, baseline: .zero, transform: map,
                                                                          cluster: cluster)), clip: clip, link: link))
                 }
@@ -2295,16 +2354,11 @@ struct ReaderEPUBFixedPage {
                 chunk.removeAll(keepingCapacity: true)
                 enclosing = .null
             }
-            for cluster in clusters {
+            for text in resolved {
                 try Task.checkCancellation()
-                guard entryIndex < entries.count else { break }
-                while entryIndex + 1 < entries.count, entries[entryIndex].layoutOffset < cluster.range.lowerBound {
-                    cursor.x += entries[entryIndex].delta.x
-                    cursor.y += entries[entryIndex].delta.y
-                    entryIndex += 1
-                }
-                let entry = entries[entryIndex]
-                let pivot = entry.rightToLeft ? cluster.bounds.maxX : cluster.bounds.minX
+                cursor.x += text.carry.x
+                cursor.y += text.carry.y
+                let entry = text.position
                 let pathChanged = activePath != entry.path
                 if chunk.isEmpty || pathChanged || entry.x != nil || (entry.y != nil && entry.path == nil) {
                     let trailing = enclosing.isNull ? cursor.x
@@ -2318,23 +2372,116 @@ struct ReaderEPUBFixedPage {
                     }
                     anchorDirection = entry.rightToLeft
                     anchor = entry.rightToLeft ? 1 - entry.anchor : entry.anchor
-                    lineStart = pivot
+                    lineStart = text.pivot
+                    lengthShift = text.shift
                     cursor.x = entry.x ?? cursor.x
                     if activePath == nil { cursor.y = entry.y ?? cursor.y }
                     originX = cursor.x + entry.delta.x
                 }
                 cursor.x += entry.delta.x
                 cursor.y += entry.delta.y
-                let origin = CGPoint(x: cursor.x + pivot - lineStart, y: cursor.y)
-                enclosing = enclosing.union(cluster.bounds.offsetBy(dx: origin.x - pivot, dy: origin.y))
-                chunk.append((cluster: cluster, origin: origin, pivot: pivot, angle: entry.angle))
-                entryIndex += 1
+                let origin = CGPoint(x: cursor.x + text.pivot - lineStart + text.shift - lengthShift, y: cursor.y)
+                enclosing = enclosing.union(text.cell.offsetBy(dx: origin.x - text.x, dy: origin.y))
+                chunk.append((text: text, origin: origin))
             }
             try finishChunk()
             return (layers, chunks)
         }
 
-        private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString) throws
+        private func adjustTextLengths(_ lengths: [TextLength], clusters: inout [TextCluster]) throws {
+            struct Unit {
+                var range: Range<Int>
+                var bounds: CGRect
+                let owner: Int?
+            }
+
+            func clusterIndex(_ offset: Int) -> Int {
+                var lower = 0
+                var upper = clusters.count
+                while lower < upper {
+                    let middle = (lower + upper) / 2
+                    if clusters[middle].glyphs.range.lowerBound < offset { lower = middle + 1 }
+                    else { upper = middle }
+                }
+                return lower
+            }
+
+            var owners = [Int?](repeating: nil, count: clusters.count)
+            var advanceChanges = [CGFloat](repeating: 0, count: clusters.count + 1)
+            for index in lengths.indices.reversed() {
+                try Task.checkCancellation()
+                let length = lengths[index]
+                let range = clusterIndex(length.range.lowerBound)..<clusterIndex(length.range.upperBound)
+                guard !range.isEmpty else { continue }
+
+                var units: [Unit] = []
+                var descendantChange: CGFloat = 0
+                for i in range {
+                    if i > range.lowerBound {
+                        descendantChange += advanceChanges[i]
+                        advanceChanges[i] = 0
+                    }
+                    clusters[i].shift += descendantChange
+                    let cell = clusters[i].cell
+                    if let owner = owners[i], units.last?.owner == owner {
+                        let last = units.count - 1
+                        units[last].bounds = units[last].bounds.union(cell)
+                        units[last].range = units[last].range.lowerBound..<(i + 1)
+                    } else {
+                        units.append(Unit(range: i..<(i + 1), bounds: cell, owner: owners[i]))
+                    }
+                    owners[i] = index
+                }
+
+                // Descendants with their own length travel as units and keep their own typography.
+                units.sort {
+                    if $0.bounds.minX == $1.bounds.minX { return $0.range.lowerBound < $1.range.lowerBound }
+                    return $0.bounds.minX < $1.bounds.minX
+                }
+                let bounds = units.reduce(CGRect.null) { $0.union($1.bounds) }
+                var change: CGFloat = 0
+                if length.scaleGlyphs {
+                    let fixedWidth = units.reduce(CGFloat.zero) { $0 + ($1.owner == nil ? 0 : $1.bounds.width) }
+                    let adjustable = bounds.width - fixedWidth
+                    if adjustable > 0 {
+                        let target = max(length.advance, fixedWidth)
+                        let scale = (target - fixedWidth) / adjustable
+                        if scale.isFinite {
+                            var fixedPrefix: CGFloat = 0
+                            for unit in units {
+                                let left = unit.bounds.minX
+                                let targetLeft = bounds.minX + (left - bounds.minX - fixedPrefix) * scale + fixedPrefix
+                                let glyphScale = unit.owner == nil ? scale : 1
+                                for i in unit.range {
+                                    let x = clusters[i].x
+                                    clusters[i].shift += targetLeft + (x - left) * glyphScale - x
+                                    clusters[i].scale *= glyphScale
+                                }
+                                if unit.owner != nil { fixedPrefix += unit.bounds.width }
+                            }
+                            change = target - bounds.width
+                        }
+                    }
+                } else if units.count > 1 {
+                    change = length.advance - bounds.width
+                    let leading = length.rightToLeft ? units.count - 1 : 0
+                    let step = change / CGFloat(units.count - 1)
+                    for (ordinal, unit) in units.enumerated() {
+                        for i in unit.range { clusters[i].shift += CGFloat(ordinal - leading) * step }
+                    }
+                }
+                advanceChanges[range.upperBound] += descendantChange + (length.rightToLeft ? -change : change)
+            }
+
+            var trailingShift: CGFloat = 0
+            for index in clusters.indices {
+                trailingShift += advanceChanges[index]
+                clusters[index].shift += trailingShift
+            }
+        }
+
+        private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString,
+                                           measureAdvance: Bool) throws
             -> [PositionedText.Cluster] {
             struct Shape {
                 var bounds = CGRect.null
@@ -2377,7 +2524,24 @@ struct ReaderEPUBFixedPage {
             return starts.enumerated().map { index, start in
                 let end = index + 1 < starts.count ? starts[index + 1] : range.upperBound
                 let shape = shapes[start]!
-                return .init(range: start..<end, bounds: shape.bounds, runs: shape.runs)
+                var bounds = shape.bounds
+                if measureAdvance {
+                    // A mark can sit outside the character's advance even though it uses the same cell.
+                    func caret(_ offset: Int) -> CGFloat {
+                        var secondary: CGFloat = 0
+                        let primary = CTLineGetOffsetForStringIndex(line, offset, &secondary)
+                        let a = min(max(primary, bounds.minX), bounds.maxX)
+                        let b = min(max(secondary, bounds.minX), bounds.maxX)
+                        return abs(primary - a) <= abs(secondary - b) ? a : b
+                    }
+                    let a = caret(start)
+                    let b = caret(end)
+                    if a != b {
+                        bounds.origin.x = min(a, b)
+                        bounds.size.width = abs(b - a)
+                    }
+                }
+                return .init(range: start..<end, bounds: bounds, runs: shape.runs)
             }
         }
     }
