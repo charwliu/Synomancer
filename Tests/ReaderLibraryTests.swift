@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
+        try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
@@ -11011,6 +11012,104 @@ struct ReaderLibraryTests {
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
         precondition(!accepted)
         print("Native SVG filters blurred and composited fixed pages while retaining link and text geometry")
+    }
+
+    private static func checkNativeEPUBSVGColorFilters(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="460" height="300" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="matrix"><feColorMatrix values="0 0 0 0 0, 0 0 0 0 0, 1 0 0 0 0, 0 0 0 .5 0"/></filter>
+            <filter id="saturate"><feColorMatrix type="saturate" values="0"/></filter>
+            <filter id="hue"><feColorMatrix type="hueRotate" values="120"/></filter>
+            <filter id="luma"><feColorMatrix type="luminanceToAlpha"/></filter>
+            <filter id="transfer"><feComponentTransfer>
+              <feFuncR type="linear" slope="0"/>
+              <feFuncR type="table" tableValues="1 0"/>
+              <feFuncG type="discrete" tableValues="0 .5"/>
+              <feFuncB type="gamma" exponent="2"/>
+              <feFuncA type="linear" slope=".5"/>
+            </feComponentTransfer></filter>
+            <filter id="multiply">
+              <feFlood flood-color="#4080c0" result="layer"/>
+              <feBlend in="SourceGraphic" in2="layer" mode="multiply"/>
+            </filter>
+            <filter id="screen">
+              <feFlood flood-color="#4080c0" result="layer"/>
+              <feBlend in="SourceGraphic" in2="layer" mode="screen"/>
+            </filter>
+            <filter id="partial-blend">
+              <feFlood flood-color="blue" flood-opacity=".5" result="layer"/>
+              <feBlend in="SourceGraphic" in2="layer" mode="multiply"/>
+            </filter>
+            <filter id="mix">
+              <feFlood flood-color="blue" flood-opacity=".5" result="layer"/>
+              <feComposite in="SourceGraphic" in2="layer" operator="arithmetic" k2=".5" k3=".5"/>
+            </filter>
+            <filter id="clamp">
+              <feFlood flood-color="blue" flood-opacity=".5" result="layer"/>
+              <feComposite in="SourceGraphic" in2="layer" operator="arithmetic" k2="1" k3="-1"/>
+            </filter>
+            <filter id="linear">
+              <feOffset result="srgb"/>
+              <feColorMatrix in="srgb" type="saturate" values="0" color-interpolation-filters="linearRGB" result="gray"/>
+              <feComponentTransfer in="gray"><feFuncB type="linear" slope=".5"/></feComponentTransfer>
+            </filter>
+            <filter id="bias" x="-50%" y="-20%" width="200%" height="140%" primitiveUnits="objectBoundingBox">
+              <feColorMatrix x="-.5" width=".5" values="0 0 0 0 .25, 0 0 0 0 0, 0 0 0 0 0, 0 0 0 0 .5"
+                             color-interpolation-filters="sRGB"/>
+            </filter>
+            <filter id="passthrough"><feColorMatrix values="1 0 0"/></filter>
+          </defs>
+          <rect x="20" y="20" width="60" height="55" fill="red" fill-opacity=".5" filter="url(#matrix)"/>
+          <rect x="110" y="20" width="60" height="55" fill="red" filter="url(#saturate)"/>
+          <rect x="200" y="20" width="60" height="55" fill="red" filter="url(#hue)"/>
+          <rect x="290" y="20" width="60" height="55" fill="red" filter="url(#luma)"/>
+          <rect x="380" y="20" width="60" height="55" fill="#40a0c0" fill-opacity=".5" filter="url(#transfer)"/>
+          <rect x="20" y="115" width="60" height="55" fill="#804020" filter="url(#multiply)"/>
+          <rect x="110" y="115" width="60" height="55" fill="#804020" filter="url(#screen)"/>
+          <rect x="200" y="115" width="60" height="55" fill="red" fill-opacity=".5" filter="url(#partial-blend)"/>
+          <rect x="290" y="115" width="60" height="55" fill="red" fill-opacity=".5" filter="url(#mix)"/>
+          <rect x="380" y="115" width="60" height="55" fill="red" fill-opacity=".5" filter="url(#clamp)"/>
+          <rect x="20" y="210" width="60" height="55" fill="red" filter="url(#linear)"/>
+          <rect x="150" y="210" width="60" height="55" fill="red" filter="url(#bias)"/>
+          <rect x="260" y="210" width="60" height="55" fill="#1842ad" filter="url(#passthrough)"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG color filters", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 390, height: 310), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 460
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 5) {
+                let offset = Int(page.minY + y * scale) * bitmap.bytesPerRow + Int(page.minX + x * scale) * 4
+                let rgb = (0..<3).map { Int(pixels[offset + $0]) }
+                precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected SVG color at \(x), \(y): \(rgb), expected \(expected)")
+            }
+            check(50, 48, [191, 191, 255])
+            check(140, 48, [54, 54, 54])
+            check(230, 48, [0, 113, 0])
+            check(320, 48, [201, 201, 201])
+            check(410, 48, [239, 223, 227])
+            check(50, 145, [32, 32, 24])
+            check(140, 145, [160, 160, 200])
+            check(230, 145, [128, 64, 128])
+            check(320, 145, [191, 127, 191])
+            check(410, 145, [255, 255, 255])
+            check(50, 238, [127, 127, 64])
+            check(135, 238, [159, 127, 127])
+            check(175, 238, [255, 255, 255])
+            check(290, 238, [24, 66, 173])
+        }
+        print("Native SVG matrices, channel transfers, blend modes and arithmetic preserved color spaces, alpha and crop regions")
     }
 
     private static func checkNativeEPUBSVGGradients(in root: URL) async throws {

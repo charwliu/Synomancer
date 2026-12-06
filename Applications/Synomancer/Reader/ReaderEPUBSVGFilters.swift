@@ -1,6 +1,7 @@
 import Accelerate
 import CoreGraphics
 import Foundation
+import simd
 
 /// SVG filter primitives are evaluated in the element's own coordinates, before its clip, mask and opacity.
 final class ReaderEPUBSVGFilters {
@@ -19,8 +20,38 @@ final class ReaderEPUBSVGFilters {
         case offset(CGSize)
         case flood(CGColor)
         case composite(CGBlendMode)
+        case arithmetic(SIMD4<Float>)
+        case colorMatrix(simd_float4x4, bias: SIMD4<Float>)
+        case transfer([Transfer])
         case merge
         case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
+    }
+
+    fileprivate enum Transfer {
+        case identity
+        case table([Float])
+        case discrete([Float])
+        case linear(slope: Float, intercept: Float)
+        case gamma(amplitude: Float, exponent: Float, offset: Float)
+
+        func apply(_ value: Float) -> Float {
+            switch self {
+            case .identity:
+                return value
+            case .table(let values):
+                let position = min(1, value) * Float(values.count - 1)
+                let index = Int(position)
+                let lower = values[index]
+                let upper = values[min(index + 1, values.count - 1)]
+                return lower + (position - Float(index)) * (upper - lower)
+            case .discrete(let values):
+                return values[min(Int(value * Float(values.count)), values.count - 1)]
+            case let .linear(slope, intercept):
+                return slope * value + intercept
+            case let .gamma(amplitude, exponent, offset):
+                return amplitude == 0 ? offset : amplitude * pow(value, exponent) + offset
+            }
+        }
     }
 
     private struct Region {
@@ -63,6 +94,7 @@ final class ReaderEPUBSVGFilters {
         let operation: Operation
         let inputs: [Input]
         let region: Region
+        let linearRGB: Bool
     }
 
     private struct Definition {
@@ -77,6 +109,7 @@ final class ReaderEPUBSVGFilters {
         fileprivate struct Step {
             let operation: Operation
             let inputs: [Input]
+            let linearRGB: Bool
             let region: (CGRect) -> CGRect
         }
 
@@ -121,7 +154,8 @@ final class ReaderEPUBSVGFilters {
                 }
                 let defaultRegion = inputs.reduce(CGRect.null) { $0.union($1.region) }
                 let output = step.region(defaultRegion.isNull ? region : defaultRegion).intersection(region)
-                let image = raster.evaluate(step.operation, inputs: inputs, output: output)
+                let grid = RasterGrid(region: region, width: raster.width, height: raster.height, linearRGB: step.linearRGB)
+                let image = grid.evaluate(step.operation, inputs: inputs, output: output)
                 results.append(Raster(image: image, region: output))
             }
             guard let image = (results.last ?? sourceGraphic).image else { return }
@@ -205,6 +239,20 @@ final class ReaderEPUBSVGFilters {
                     $0.setBlendMode(mode)
                     draw(source, in: $0)
                 }
+            case .arithmetic(let k):
+                return mapPixels(inputs[0].image, second: inputs[1].image, output: output) { a, b in
+                    let rgba = a * b * k.x + a * k.y + b * k.z + SIMD4(repeating: k.w)
+                    let alpha = Self.unit(rgba.w)
+                    return SIMD4(min(alpha, Self.unit(rgba.x)), min(alpha, Self.unit(rgba.y)),
+                                 min(alpha, Self.unit(rgba.z)), alpha)
+                }
+            case let .colorMatrix(matrix, bias):
+                return adjustColor(inputs[0], output: output) { matrix * $0 + bias }
+            case .transfer(let channels):
+                return adjustColor(inputs[0], output: output) {
+                    SIMD4(channels[0].apply($0.x), channels[1].apply($0.y),
+                          channels[2].apply($0.z), channels[3].apply($0.w))
+                }
             case .merge:
                 return render(in: output) { context in
                     for input in inputs { draw(input.image, in: context) }
@@ -216,6 +264,57 @@ final class ReaderEPUBSVGFilters {
                     draw(inputs[0].image, in: $0)
                 }
             }
+        }
+
+        private static func unit(_ value: Float) -> Float {
+            value.isNaN ? 0 : min(1, max(0, value))
+        }
+
+        private func adjustColor(_ input: Raster, output: CGRect, _ adjust: (SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
+            mapPixels(input.image, output: output) { premultiplied, _ in
+                // SVG color transforms take straight channel values. Transparent samples have no color.
+                let alpha = premultiplied.w
+                var straight = alpha > 0 ? premultiplied / alpha : .zero
+                straight.w = alpha
+                let channels = adjust(straight)
+                let newAlpha = Self.unit(channels.w)
+                return SIMD4(Self.unit(channels.x) * newAlpha, Self.unit(channels.y) * newAlpha,
+                             Self.unit(channels.z) * newAlpha, newAlpha)
+            }
+        }
+
+        private func mapPixels(_ first: CGImage?, second: CGImage? = nil, output: CGRect,
+                               _ transform: (SIMD4<Float>, SIMD4<Float>) -> SIMD4<Float>) -> CGImage? {
+            guard !output.isEmpty, let target = bitmap(), let data = target.data else { return nil }
+            if let first { target.draw(first, in: pixels) }
+            let other = second.flatMap { _ in bitmap() }
+            if let second {
+                guard let other else { return nil }
+                other.draw(second, in: pixels)
+            }
+            let buffer = data.assumingMemoryBound(to: UInt8.self)
+            let otherBuffer = other?.data?.assumingMemoryBound(to: UInt8.self)
+            func read(_ bytes: UnsafePointer<UInt8>) -> SIMD4<Float> {
+                SIMD4(Float(bytes[0]), Float(bytes[1]), Float(bytes[2]), Float(bytes[3])) * (1.0 / 255)
+            }
+            for row in 0..<height {
+                let targetRow = buffer.advanced(by: row * target.bytesPerRow)
+                let otherRow = otherBuffer?.advanced(by: row * (other?.bytesPerRow ?? 0))
+                for column in 0..<width {
+                    let offset = column * 4
+                    let pixel = targetRow.advanced(by: offset)
+                    let a = read(UnsafePointer(pixel))
+                    let b = otherRow.map { read(UnsafePointer($0.advanced(by: offset))) } ?? .zero
+                    let adjusted = transform(a, b) * Float(255)
+                    pixel[0] = UInt8(adjusted.x.rounded())
+                    pixel[1] = UInt8(adjusted.y.rounded())
+                    pixel[2] = UInt8(adjusted.z.rounded())
+                    pixel[3] = UInt8(adjusted.w.rounded())
+                }
+            }
+            guard let image = target.makeImage() else { return nil }
+            if output == region { return image }
+            return render(in: output) { draw(image, in: $0) }
         }
 
         private func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
@@ -291,7 +390,7 @@ final class ReaderEPUBSVGFilters {
                 operation = .shadow(offset: dimensions(offset), deviation: dimensions(deviation), color: color)
             default: operation = item.operation
             }
-            return Plan.Step(operation: operation, inputs: item.inputs) {
+            return Plan.Step(operation: operation, inputs: item.inputs, linearRGB: item.linearRGB) {
                 item.region.resolve(in: primitiveBasis.isNull ? .zero : primitiveBasis,
                                     units: filter.primitiveUnits, defaults: $0)
             }
@@ -342,8 +441,9 @@ final class ReaderEPUBSVGFilters {
         for child in scope.children[element.path, default: []] where !Self.descriptive(child) {
             guard primitives.count < 24, child.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }
             let values = scope.properties(of: child)
+            let stepColorSpace = values["color-interpolation-filters"] ?? "inherit"
             guard let region = Region(values, units: primitiveUnits),
-                  values["color-interpolation-filters"].map({ $0 == colorSpace || $0 == "inherit" }) ?? true else { return nil }
+                  ["inherit", "linearRGB", "sRGB", "auto"].contains(stepColorSpace) else { return nil }
             let operation: Operation
             var inputs: [Input]
             let descendants = scope.children[child.path, default: []].filter { !Self.descriptive($0) }
@@ -371,10 +471,28 @@ final class ReaderEPUBSVGFilters {
                     operation = .offset(offset)
                 case "fecomposite":
                     let modes: [String: CGBlendMode] = ["over": .normal, "in": .sourceIn, "out": .sourceOut,
-                                                        "atop": .sourceAtop, "xor": .xor]
-                    guard let other = input(values["in2"]), let mode = modes[values["operator"] ?? "over"] else { return nil }
+                                                        "atop": .sourceAtop, "xor": .xor, "lighter": .plusLighter]
+                    guard let other = input(values["in2"]) else { return nil }
+                    inputs.append(other)
+                    let method = values["operator"] ?? "over"
+                    if method == "arithmetic" {
+                        guard let k = Self.arithmetic(values) else { return nil }
+                        operation = .arithmetic(k)
+                    } else {
+                        guard let mode = modes[method] else { return nil }
+                        operation = .composite(mode)
+                    }
+                case "feblend":
+                    guard let other = input(values["in2"]),
+                          let mode = Self.blendModes[values["mode"] ?? "normal"] else { return nil }
                     inputs.append(other)
                     operation = .composite(mode)
+                case "fecolormatrix":
+                    guard let transform = Self.colorMatrix(values) else { return nil }
+                    operation = transform
+                case "fecomponenttransfer":
+                    guard let transfers = componentTransfer(descendants) else { return nil }
+                    operation = .transfer(transfers)
                 case "fedropshadow":
                     guard let offset = Self.offset(values, defaultValue: 2),
                           let deviation = Self.deviation(values["stdDeviation"] ?? values["stddeviation"], defaultValue: 2),
@@ -383,12 +501,113 @@ final class ReaderEPUBSVGFilters {
                 default: return nil
                 }
             }
-            guard child.name == "femerge" || descendants.isEmpty else { return nil }
+            guard ["femerge", "fecomponenttransfer"].contains(child.name) || descendants.isEmpty else { return nil }
             if let result = values["result"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !result.isEmpty, result != "SourceGraphic", result != "SourceAlpha" { names[result] = primitives.count }
-            primitives.append(Primitive(operation: operation, inputs: inputs, region: region))
+            let effectiveColorSpace = stepColorSpace == "inherit" ? colorSpace : stepColorSpace
+            primitives.append(Primitive(operation: operation, inputs: inputs, region: region,
+                                        linearRGB: effectiveColorSpace != "sRGB"))
         }
         return Definition(units: units, primitiveUnits: primitiveUnits, region: region, primitives: primitives, linearRGB: colorSpace != "sRGB")
+    }
+
+    private static let blendModes: [String: CGBlendMode] = [
+        "normal": .normal, "multiply": .multiply, "screen": .screen, "overlay": .overlay,
+        "darken": .darken, "lighten": .lighten, "color-dodge": .colorDodge, "color-burn": .colorBurn,
+        "hard-light": .hardLight, "soft-light": .softLight, "difference": .difference, "exclusion": .exclusion,
+        "hue": .hue, "saturation": .saturation, "color": .color, "luminosity": .luminosity
+    ]
+
+    private static func arithmetic(_ values: [String: String]) -> SIMD4<Float>? {
+        let terms = ["k1", "k2", "k3", "k4"].compactMap { number(values[$0] ?? "0").map(Float.init) }
+        guard terms.count == 4 else { return nil }
+        return SIMD4(terms[0], terms[1], terms[2], terms[3])
+    }
+
+    private static func colorMatrix(_ properties: [String: String]) -> Operation? {
+        let type = properties["type"] ?? "matrix"
+        if type == "luminanceToAlpha" {
+            let weights: SIMD4<Float> = SIMD4(0.2126, 0.7152, 0.0722, 0)
+            return .colorMatrix(simd_float4x4(rows: [.zero, .zero, .zero, weights]), bias: .zero)
+        }
+        guard let values = numbers(properties["values"], limit: 256) else { return nil }
+        let identity: Operation = .colorMatrix(matrix_identity_float4x4, bias: .zero)
+        if type == "matrix" {
+            guard values.count == 20 else { return identity }
+            func row(at index: Int) -> SIMD4<Float> {
+                SIMD4(values[index], values[index + 1], values[index + 2], values[index + 3])
+            }
+            let matrix = simd_float4x4(rows: [row(at: 0), row(at: 5), row(at: 10), row(at: 15)])
+            return .colorMatrix(matrix, bias: SIMD4(values[4], values[9], values[14], values[19]))
+        }
+        let red: SIMD4<Float> = SIMD4(1, 0, 0, 0)
+        let green: SIMD4<Float> = SIMD4(0, 1, 0, 0)
+        let blue: SIMD4<Float> = SIMD4(0, 0, 1, 0)
+        let alpha: SIMD4<Float> = SIMD4(0, 0, 0, 1)
+        let luminance: SIMD4<Float> = SIMD4(0.213, 0.715, 0.072, 0)
+        switch type {
+        case "saturate":
+            guard values.count == 1 else { return identity }
+            let amount = values[0]
+            let constant = luminance * (1 - amount)
+            return .colorMatrix(simd_float4x4(rows: [constant + red * amount, constant + green * amount,
+                                                    constant + blue * amount, alpha]), bias: .zero)
+        case "hueRotate", "huerotate":
+            guard values.count == 1 else { return identity }
+            let angle = values[0].truncatingRemainder(dividingBy: 360) * .pi / 180
+            let cosine = cos(angle)
+            let sine = sin(angle)
+            let constant = luminance * (1 - cosine)
+            // The sine terms rotate on the luminance plane in the SVG hue matrix.
+            let r = constant + red * cosine + SIMD4(-0.213, -0.715, 0.928, 0) * sine
+            let g = constant + green * cosine + SIMD4(0.143, 0.140, -0.283, 0) * sine
+            let b = constant + blue * cosine + SIMD4(-0.787, 0.715, 0.072, 0) * sine
+            return .colorMatrix(simd_float4x4(rows: [r, g, b, alpha]), bias: .zero)
+        default:
+            return nil
+        }
+    }
+
+    private func componentTransfer(_ children: [Element]) -> [Transfer]? {
+        let channelForName = ["fefuncr": 0, "fefuncg": 1, "fefuncb": 2, "fefunca": 3]
+        var functions = Array(repeating: Transfer.identity, count: 4)
+        guard children.count <= 32 else { return nil }
+        for child in children {
+            guard child.namespace == ReaderEPUBMarkup.svgNamespace, let channel = channelForName[child.name],
+                  scope.children[child.path, default: []].allSatisfy(Self.descriptive),
+                  let function = Self.transfer(scope.properties(of: child)) else { return nil }
+            functions[channel] = function
+        }
+        return functions
+    }
+
+    private static func transfer(_ values: [String: String]) -> Transfer? {
+        switch values["type"] ?? "identity" {
+        case "identity":
+            return .identity
+        case "table", "discrete":
+            guard let entries = numbers(values["tableValues"] ?? values["tablevalues"], limit: 256) else { return nil }
+            guard !entries.isEmpty else { return .identity }
+            return values["type"] == "table" ? .table(entries) : .discrete(entries)
+        case "linear":
+            guard let slope = number(values["slope"] ?? "1"), let intercept = number(values["intercept"] ?? "0") else { return nil }
+            return .linear(slope: Float(slope), intercept: Float(intercept))
+        case "gamma":
+            guard let amplitude = number(values["amplitude"] ?? "1"), let exponent = number(values["exponent"] ?? "1"),
+                  let offset = number(values["offset"] ?? "0") else { return nil }
+            return .gamma(amplitude: Float(amplitude), exponent: Float(exponent), offset: Float(offset))
+        default:
+            return nil
+        }
+    }
+
+    private static func numbers(_ value: String?, limit: Int) -> [Float]? {
+        guard let value else { return [] }
+        guard value.utf8.count <= 16_384 else { return nil }
+        let tokens = value.split(whereSeparator: { $0.isWhitespace || $0 == "," })
+        guard tokens.count <= limit else { return nil }
+        let values = tokens.compactMap { number(String($0)).map(Float.init) }
+        return values.count == tokens.count ? values : nil
     }
 
     private static func descriptive(_ child: Element) -> Bool {
