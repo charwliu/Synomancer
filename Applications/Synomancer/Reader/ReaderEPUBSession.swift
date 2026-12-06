@@ -16,6 +16,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let destination: Address
     }
 
+    private struct JumpOrigin {
+        let address: Address
+        let layout: ReaderEPUBLayout
+        let spread: ReaderEPUBFixedSpread?
+        let configuration: ReaderEPUBLayout.Configuration
+        let pageIndex: Int
+        let zoomFocus: CGPoint?
+        let continuousAtEnd: Bool
+    }
+
     private enum TextDestination {
         case search(ReaderEPUBChapter.SearchTarget)
         case citation(Range<Int>)
@@ -156,7 +166,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var openExternal: ((URL) -> Void)?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     private var searchNavigation: UUID?
-    @ObservationIgnored private var pendingJumpOrigin: Address?
+    @ObservationIgnored private var pendingJumpOrigin: JumpOrigin?
     @ObservationIgnored private var restorationID = UUID()
     @ObservationIgnored private var pendingRestoration:
         (address: Address, opening: Bool, text: TextDestination?, finish: (Bool) -> Void)?
@@ -369,6 +379,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         pageExposure = nil
         narrationViewport = nil
         cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
+        restorePendingJumpOrigin()
         citedRanges.removeAll()
         clearSelection()
     }
@@ -435,10 +446,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return spreadPlansCache?.plans[section]
     }
 
+    private var layoutConfiguration: ReaderEPUBLayout.Configuration {
+        .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification)
+    }
+
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
                         plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil)
         throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
-        let settings = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification)
+        let settings = layoutConfiguration
         if let plan {
             let chapters = plan.sections.compactMap { section in
                 if section == chapter.spineIndex { return chapter }
@@ -739,6 +754,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let restoration = restorationID
         navigationTask = Task { [weak self] in
             guard let self else { return }
+            defer {
+                if id == navigationID, restoration == restorationID { restorePendingJumpOrigin() }
+            }
             do { try await operation(self, id, restoration) }
             catch is CancellationError {}
             catch {
@@ -797,7 +815,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 guard canLocate else { showMissingPosition(); return nil }
             }
         }
-        if restoration == nil { pendingJumpOrigin = nil }
+        if restoration == nil {
+            pendingJumpOrigin = nil
+        } else if pendingJumpOrigin == nil, let address, let layout {
+            pendingJumpOrigin = JumpOrigin(address: address, layout: layout, spread: fixedSpread,
+                                           configuration: layoutConfiguration, pageIndex: pageIndex,
+                                           zoomFocus: zoomFocus, continuousAtEnd: continuousAtEnd)
+        }
         if !preservingSelection { clearSelection() }
         companionTask?.cancel()
         zoomFocus = nil
@@ -811,14 +835,36 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func moveAndConfirm(to target: Address, chapter: ReaderEPUBChapter? = nil, token: UUID, restoration: UUID,
                                 text: TextDestination? = nil) async throws -> ConfirmedJump? {
         guard navigationID == token, restorationID == restoration else { return nil }
-        let origin = pendingJumpOrigin ?? address
         guard let destination = try await move(to: target, chapter: chapter, token: token, reading: false,
                                                restoration: restoration, text: text) else { return nil }
-        pendingJumpOrigin = origin
         guard await awaitPositionRestoration(at: destination, id: restoration, text: text),
               !Task.isCancelled, navigationID == token, restorationID == restoration, address == destination else { return nil }
+        let origin = pendingJumpOrigin?.address
         pendingJumpOrigin = nil
         return ConfirmedJump(origin: origin, destination: destination)
+    }
+
+    @discardableResult
+    private func restorePendingJumpOrigin() -> Bool {
+        guard let origin = pendingJumpOrigin, let package else { return false }
+        pendingJumpOrigin = nil
+        companionTask?.cancel()
+        let chapter = origin.layout.chapter
+        let companion = origin.spread?.layouts.first { $0.key != origin.address.section }?.value.chapter
+        let plan = spreadPlan(for: chapter)
+        let sameLayout = origin.configuration == layoutConfiguration
+        let restored = sameLayout ? nil : try? layout(for: chapter, package: package, plan: plan, companion: companion)
+        let (layout, spread) = restored ?? (origin.layout, origin.spread)
+        companionChapter = companion
+        zoomFocus = sameLayout ? origin.zoomFocus : nil
+        install(layout, spread: spread, at: origin.address)
+        if restored == nil {
+            pageIndex = origin.pageIndex
+            continuousAtEnd = origin.continuousAtEnd
+        }
+        publish(reading: false, notifyingLocation: false)
+        if spread == nil { loadCompanionIfNeeded(plan, for: origin.address.section) }
+        return true
     }
 
     private func recordJump(_ confirmed: ConfirmedJump) {
@@ -1043,7 +1089,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             history.finishRequest(from: previous)
             if previous != nil { publish(reading: true) }
         }
-        if navigationID == token { navigationTask = nil }
+        if navigationID == token {
+            if restorationID == restoration { restorePendingJumpOrigin() }
+            navigationTask = nil
+        }
     }
 
     private func open(_ target: ReaderEPUBReference) {
@@ -1070,6 +1119,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelNavigation()
         let token = navigationID
         let restoreID = restorationID
+        defer {
+            if navigationID == token, restorationID == restoreID { restorePendingJumpOrigin() }
+        }
         do {
             let anchor: Address
             let selectedRange: Range<Int>?
@@ -1440,6 +1492,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             Task { @MainActor [weak self] in
                 guard let self, restorationID == id else { return }
                 cancelPositionRestoration()
+                restorePendingJumpOrigin()
             }
         }
     }
@@ -1716,9 +1769,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
         zoomFocus = nil
         appearance = settings
-        cancelNavigation(preservingRestoration: true)
+        cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
         if !readOnly { appearanceStore.save(settings, for: book.generation) }
-        rebuild()
+        if !restorePendingJumpOrigin() { rebuild() }
     }
 
     func resetMagnification() {
@@ -1796,16 +1849,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func cancelSearchNavigation() {
         guard searchNavigation != nil else { return }
-        guard let origin = pendingJumpOrigin, origin != address else {
-            cancelNavigation()
-            pendingJumpOrigin = nil
-            return
-        }
-        enqueue { session, token, restoration in
-            if try await session.move(to: origin, token: token, reading: false, restoration: restoration) != nil {
-                session.pendingJumpOrigin = nil
-            }
-        }
+        cancelNavigation()
+        restorePendingJumpOrigin()
     }
 
     private func openIndex(_ package: any ReaderReflowPublication, book: ReaderBook, format: ReaderFormat) {
@@ -2095,6 +2140,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelNavigation()
         let token = navigationID
         let restoration = restorationID
+        defer {
+            if navigationID == token, restorationID == restoration { restorePendingJumpOrigin() }
+        }
         do {
             let destination: Address
             let range: Range<Int>

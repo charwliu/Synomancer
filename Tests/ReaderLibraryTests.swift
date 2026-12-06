@@ -870,6 +870,30 @@ struct ReaderLibraryTests {
         let locationCount = locations.count
 
         session.openSearchHit(hits[0])
+        try await waitFor("A search destination must mount before switching tabs") { session.layout?.chapter.spineIndex == 1 }
+        let inactive = session.presentation
+        session.deactivate()
+        session.showReadingViewport(CGRect(origin: .zero, size: size), for: inactive)
+        guard session.layout?.chapter.spineIndex == 0 && session.readingOffset == originOffset else {
+            throw ReaderFailure.storage("Switching tabs kept an unconfirmed search result in the original tab.")
+        }
+        precondition(!session.searching && !session.canGoBack && locations.count == locationCount)
+
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapterTwo = try publication.chapter(at: 2)
+        let bookmark = ReaderEPUBAnchor.location(in: chapterTwo, range: 0..<0, revision: book.id,
+                                                 spineID: publication.spine[2].resource.id, sectionCount: 3)!
+        let jump = Task { await session.goToAnchor(bookmark, recordsReading: true) }
+        try await waitFor("The bookmark destination was not mounted") { session.layout?.chapter.spineIndex == 2 }
+        let beforeAppearance = session.presentation
+        session.applyAppearance(.init(textSize: 145, columns: .single))
+        session.showReadingViewport(CGRect(origin: .zero, size: size), for: beforeAppearance)
+        let opened = await jump.value
+        precondition(opened == nil && session.layout?.chapter.spineIndex == 0 && session.readingOffset == originOffset)
+        precondition(session.layout?.configuration.appearance.textSize == 145)
+        precondition(!session.canGoBack && locations.count == locationCount)
+
+        session.openSearchHit(hits[0])
         try await waitFor("The first search result was not mounted") { session.layout?.chapter.spineIndex == 1 }
         precondition(session.searching && !session.textIndex.isWorking && !session.canGoBack)
         let abandoned = session.presentation
