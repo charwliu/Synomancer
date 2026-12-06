@@ -173,6 +173,17 @@ struct ReaderEPUBFixedSpread {
 }
 
 extension ReaderReflowPublication {
+    func kindleFixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread] {
+        guard supportsFixedSpreads,
+              columns == .double || (columns == .automatic && viewport.width >= 680 && viewport.width > viewport.height)
+        else { return [:] }
+        let linear = spine.indices.filter { spine[$0].isLinear }
+        return ReaderEPUBSpread.plan(linear.map { index in
+            let side = ReaderEPUBSpread.side(for: spine[index].properties)
+            return .init(section: index, side: side, cover: index == linear.first && side == nil)
+        }, rightToLeft: readingDirection == "rtl")
+    }
+
     func fixedSection(for location: ReaderLocation, revision: String) -> Int? {
         guard let point = location.pagePoint, (0...1).contains(point.x), (0...1).contains(point.y),
               let spineID = location.spineID, location.publicationRevision == nil || location.publicationRevision == revision else { return nil }

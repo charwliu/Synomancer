@@ -252,6 +252,7 @@ struct ReaderEPUBFixedPage {
          svgTextInstance: @escaping (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?,
          viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
          svgResources: ReaderEPUBSVGResources? = nil,
+         legacyPageImage: [Int]? = nil,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
@@ -289,6 +290,7 @@ struct ReaderEPUBFixedPage {
         var remainingMaskNodes = ReaderEPUBSVGMasks.maximumExpandedNodes
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
+                                  legacyPageImage: legacyPageImage,
                                   clipTextLayout: resourceTextLayout(for:),
                                   consumeMaskNode: {
                                       guard remainingMaskNodes > 0 else { throw ReaderEPUBError.resourceLimit }
@@ -817,6 +819,7 @@ struct ReaderEPUBFixedPage {
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
         let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
+        let legacyPageImage: [Int]?
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
         let consumeMaskNode: () throws -> Void
         let maskComposer: (ReaderEPUBSVGResources.Scope) throws -> Composer
@@ -1135,9 +1138,11 @@ struct ReaderEPUBFixedPage {
             guard !drawingClip.isEmpty else { return (0, []) }
             var contents: [Layer] = []
             var flowHeight: CGFloat = 0
-            if let reference = element.image, intrinsic != nil {
-                contents.append(Layer(content: .image(reference, contentFrame), clip: drawingClip, link: link))
-                flowHeight = contentFrame.height
+            if let reference = element.image, let intrinsic {
+                let frame = resources.legacyPageImage == element.path
+                    ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
+                contents.append(Layer(content: .image(reference, frame), clip: drawingClip, link: link))
+                flowHeight = frame.height
             } else if let alternative {
                 if let layer = Self.alternativeLayer(alternative, element: element, rect: contentFrame, clip: drawingClip, link: link) {
                     contents.append(layer)

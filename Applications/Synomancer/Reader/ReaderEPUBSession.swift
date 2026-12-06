@@ -210,9 +210,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         case .mobi, .azw3:
             guard let original = try? ReaderKindleFile(file: file) else { return false }
             if !original.isFixedLayout { return true }
-            guard original.usesKF8, let book = try? ReaderKF8ReflowPublication(file: original) else { return false }
+            guard let book = try? ReaderEPUBPackage.openKindle(original) else { return false }
             return book.spine.indices.allSatisfy { index in
                 guard !Task.isCancelled, let chapter = try? book.chapter(at: index) else { return false }
+                if !original.usesKF8, !book.spine[index].isLinear, chapter.fixedPageSize == nil, chapter.viewport == nil,
+                   chapter.text.length == 0, !chapter.elements.contains(where: { $0.image != nil || $0.name == "svg" }) {
+                    // Preserve delimiter-only sections for filepos without requiring their own artwork dimensions.
+                    return true
+                }
                 return ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book)
             }
         case .pdf:
@@ -1028,15 +1033,20 @@ final class ReaderEPUBSession: ReaderReflowSession {
     var ebookFooter: ReaderEbookFooterPosition? {
         guard ready, let position = ebookPosition, let address, let layout, let package else { return nil }
         if case .pages(let range, let count) = position.label {
-            let slots = fixedSpread?.geometry.slots.map {
-                ReaderEbookFooterPosition.Page(number: $0.section + 1, center: $0.rect.midX / (fixedSpread?.geometry.canvas.width ?? 1))
-            } ?? [.init(number: address.section + 1, center: 0.5)]
-            let chapterStarts = sectionTitleEntries.keys.sorted()
+            let slots: [ReaderEbookFooterPosition.Page]
+            if let geometry = fixedSpread?.geometry {
+                slots = geometry.slots.compactMap { slot in
+                    fixedPageNumber(for: slot.section).map { .init(number: $0, center: slot.rect.midX / geometry.canvas.width) }
+                }
+            } else if let number = fixedPageNumber(for: address.section) {
+                slots = [.init(number: number, center: 0.5)]
+            } else { return nil }
+            let chapterStarts = sectionTitleEntries.keys.compactMap { fixedPageNumber(for: $0) }.sorted()
             let end = range.upperBound
-            return .init(pages: slots, count: count, previousPage: history.back.last.map { $0.section + 1 },
-                         nextPage: history.forward.last.map { $0.section + 1 },
+            return .init(pages: slots, count: count, previousPage: history.back.last.flatMap { fixedPageNumber(for: $0.section) },
+                         nextPage: history.forward.last.flatMap { fixedPageNumber(for: $0.section) },
                          pagesRemaining: ReaderEbookPosition.remainingPages(after: end + 1, count: count,
-                                                              starts: chapterStarts.map { $0 + 1 }))
+                                                              starts: chapterStarts))
         }
         var footer = ReaderEbookFooterPosition(placeholder: position.description,
                                               previousPage: history.back.last.flatMap(ebookPage),
@@ -1058,11 +1068,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return chapter.chapter.leafIndex(at: address.offset).map { chapter.firstPage + $0 }
     }
 
+    private var fixedPageSections: Range<Int>? {
+        guard let package else { return nil }
+        return (package as? ReaderMOBI6Publication)?.fixedPageSections ?? package.spine.indices
+    }
+
+    private func fixedPageNumber(for section: Int) -> Int? {
+        guard let sections = fixedPageSections, sections.contains(section) else { return nil }
+        return section - sections.lowerBound + 1
+    }
+
     func pageNumber(for entry: ReaderReflowOutlineItem) -> Int? {
         guard let href = entry.href, let destination = destinations[href], let section = section(forPath: destination.path) else {
             return nil
         }
-        if fixed { return section + 1 }
+        if fixed { return fixedPageNumber(for: section) }
         guard let offset = indexedPages[section]?.chapter.titles.first(where: { $0.navigationID == entry.id })?.offset else {
             return nil
         }
@@ -1071,7 +1091,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func pageNumber(for location: ReaderLocation) -> Int? {
         guard let section = section(for: location) else { return nil }
-        if fixed { return section + 1 }
+        if fixed { return fixedPageNumber(for: section) }
         return indexedAddress(of: location, section: section).flatMap(ebookPage)
     }
 
@@ -1119,7 +1139,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             return nil
         }
         if fixed {
-            return fixedEbookPosition(at: index, count: count, spread: fixedSpread?.plan)
+            return fixedEbookPosition(at: index, spread: fixedSpread?.plan)
         }
         guard let fraction = progress.fraction, fraction.isFinite else { return nil }
         return .init(fraction: fraction, label: .section(title: progress.chapter ?? sectionTitleEntries[index]?.first?.title,
@@ -1152,8 +1172,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
         guard ready, let count = package?.spine.count, count > 0 else { return nil }
-        if fixed, let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) {
-            return fixedEbookPosition(at: index, count: count, spread: spreadPlan(at: index))
+        if fixed {
+            guard let sections = fixedPageSections,
+                  let page = ReaderEbookPosition.fixedPage(at: fraction, count: sections.count) else { return nil }
+            let index = sections.lowerBound + page
+            return fixedEbookPosition(at: index, spread: spreadPlan(at: index))
         }
         guard let target = progressSource(at: fraction, count: count) else { return nil }
         let indexed = indexedPages[target.section]
@@ -1170,11 +1193,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
                      countsPages: countingPages || preparingPreviewPages?.section == target.section)
     }
 
-    private func fixedEbookPosition(at index: Int, count: Int, spread: ReaderEPUBSpread?) -> ReaderEbookPosition {
-        let pages = spread?.sections ?? [index]
-        var position = ReaderEbookPosition.fixedPosition((pages.first ?? index)...(pages.last ?? index), count: count)
+    private func fixedEbookPosition(at index: Int, spread: ReaderEPUBSpread?) -> ReaderEbookPosition? {
+        guard let sections = fixedPageSections, let number = fixedPageNumber(for: index) else { return nil }
+        let count = sections.count
+        let numbers = spread?.sections.compactMap { fixedPageNumber(for: $0) } ?? [number]
+        let first = (numbers.first ?? number) - 1
+        let last = (numbers.last ?? number) - 1
+        var position = ReaderEbookPosition.fixedPosition(first...last, count: count)
         position.chapterTitle = sectionTitleEntries[index]?.first?.title ?? precedingSectionTitles[index]
-            ?? String(localized: "Section \(index + 1) of \(count)")
+            ?? String(localized: "Section \(number) of \(count)")
         return position
     }
 
@@ -1187,7 +1214,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard ready, let count = package?.spine.count else { return }
         let target: ReaderEbookPosition.SourcePosition
         if fixed {
-            guard let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) else { return }
+            guard let sections = fixedPageSections,
+                  let page = ReaderEbookPosition.fixedPage(at: fraction, count: sections.count) else { return }
+            let index = sections.lowerBound + page
             let group = spreadPlan(at: index)?.sections ?? [index]
             guard let first = group.first, let section = address?.section, !group.contains(section) else { return }
             target = .init(section: first, fractionInSection: 0)
@@ -1479,6 +1508,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             location?.pagePoint = point
         }
         location?.chapterPath = chapterPathBySection[address.section]
+        if fixed, package is ReaderMOBI6Publication, let number = fixedPageNumber(for: address.section),
+           let sections = fixedPageSections {
+            location?.progression = atEnd ? 1 : Double(number - 1) / Double(sections.count)
+        }
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")

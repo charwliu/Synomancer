@@ -85,13 +85,7 @@ struct ReaderKF8ReflowPublication: ReaderReflowPublication {
     }
 
     func fixedSpreads(viewport: CGSize, columns: ReaderWebAppearance.Columns) -> [Int: ReaderEPUBSpread] {
-        guard fixedLayout, columns == .double || (columns == .automatic && viewport.width >= 680 && viewport.width > viewport.height)
-            else { return [:] }
-        let linear = spine.indices.filter { spine[$0].isLinear }
-        return ReaderEPUBSpread.plan(linear.map { index in
-            let side = ReaderEPUBSpread.side(for: spine[index].properties)
-            return .init(section: index, side: side, cover: index == linear.first && side == nil)
-        }, rightToLeft: readingDirection == "rtl")
+        kindleFixedSpreads(viewport: viewport, columns: columns)
     }
 
     private static func spreadProperties(from file: ReaderKindleFile, sectionCount: Int) -> [Int: Set<String>] {

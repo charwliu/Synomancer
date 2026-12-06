@@ -17,7 +17,7 @@ enum ReaderMOBI6Markup {
         var contents: String?
     }
 
-    static func index(_ data: Data, encoding: ReaderKindleFile.Encoding) throws -> Index {
+    static func index(_ data: Data, encoding: ReaderKindleFile.Encoding, fixed: Bool = false) throws -> Index {
         try data.withUnsafeBytes { raw in
             let bytes = raw.bindMemory(to: UInt8.self)
             var scanner = ReaderMarkupScanner(bytes: bytes, links: true)
@@ -40,7 +40,9 @@ enum ReaderMOBI6Markup {
                     index.readableSections.append(hasVisibleContent)
                     hasVisibleContent = false
                 }
-                if !insideHead, tag.name == "img" || tag.name == "image" { hasVisibleContent = true }
+                if !insideHead, tag.name == "img" || tag.name == "image" || (fixed && tag.name == "svg") {
+                    hasVisibleContent = true
+                }
                 guard let filepos = filepos(tag.attributes), let byte = decimal(filepos), byte < bytes.count else { continue }
                 if tag.name == "reference", index.contents == nil,
                    tag.attributes["type"]?.lowercased().split(whereSeparator: \.isWhitespace).contains("toc") == true {

@@ -6596,6 +6596,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
+        try await checkNativeLegacyFixedMOBI(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBEditionScope(in: root)
@@ -13037,6 +13038,207 @@ struct ReaderLibraryTests {
             try await checkNativeEPUBFixedSpreadCompletion(file, in: root, viewport: landscape, rightToLeft: direction == "rtl")
         }
         print("Fixed EPUB completion uses the visible final page in both reading directions")
+    }
+
+    private static func makeLegacyFixedMOBI(in root: URL, name: String, markup: String,
+                                            resolution: String? = "640x480") throws -> URL {
+        func write(_ value: Int, at offset: Int, width: Int = 4, in bytes: inout Data) {
+            for index in 0..<width {
+                bytes[offset + index] = UInt8(truncatingIfNeeded: value >> (8 * (width - index - 1)))
+            }
+        }
+        let text = try legacyMOBIBytes(markup)
+        let boundary = text.range(of: Data("<mbp:pagebreak".utf8)).map { $0.lowerBound + 4 } ?? text.count / 2
+        let image = root.appending(path: "Legacy fixed MOBI image.png")
+        if !FileManager.default.fileExists(atPath: image.path) { try makePublicationCover(image) }
+        let imageData = try Data(contentsOf: image)
+        var header = Data(count: 256)
+        header.replaceSubrange(16..<20, with: "MOBI".utf8)
+        for (offset, value) in [(20, 240), (28, 1252), (36, 6), (108, 3), (128, 0x40), (244, Int(UInt32.max))] {
+            write(value, at: offset, in: &header)
+        }
+        write(1, at: 0, width: 2, in: &header)
+        write(text.count, at: 4, in: &header)
+        write(2, at: 8, width: 2, in: &header)
+        var extended = [(122, "true"), (527, "rtl"), (503, name)]
+        if let resolution { extended.append((126, resolution)) }
+        var exth = Data(count: 12)
+        exth.replaceSubrange(0..<4, with: "EXTH".utf8)
+        for (type, value) in extended {
+            let bytes = try legacyMOBIBytes(value)
+            let start = exth.count
+            exth.append(Data(count: 8))
+            write(type, at: start, in: &exth)
+            write(8 + bytes.count, at: start + 4, in: &exth)
+            exth.append(bytes)
+        }
+        write(exth.count, at: 4, in: &exth)
+        write(extended.count, at: 8, in: &exth)
+        header.append(exth)
+        let records = [header, text.prefix(boundary), text.suffix(from: boundary), imageData]
+        var pdb = Data(count: 78 + records.count * 8 + 2)
+        pdb.replaceSubrange(60..<68, with: "BOOKMOBI".utf8)
+        write(records.count, at: 76, width: 2, in: &pdb)
+        for (index, record) in records.enumerated() {
+            write(pdb.count, at: 78 + index * 8, in: &pdb)
+            pdb.append(record)
+        }
+        let file = root.appending(path: name + ".mobi")
+        try pdb.write(to: file)
+        return file
+    }
+
+    private static func legacyMOBIBytes(_ markup: String) throws -> Data {
+        guard let data = markup.data(using: .windowsCP1252) else { throw ReaderFailure.damagedKindleBook }
+        return data
+    }
+
+    @MainActor
+    private static func checkNativeLegacyFixedMOBI(in root: URL) async throws {
+        let opening = """
+        <html><head><style>.paper #caption { position:absolute;left:110px;top:116px;font-size:35px;color:#d00; }</style></head>
+        <body class="paper" style="margin:0"><a filepos="AAAAAAAAAA"><img recindex="0001" alt="Painted cover"></a><mbp:pagebreak/>
+        """
+        let second = """
+        <div id="caption">Café on the western pier</div><mbp:pagebreak/>
+        """
+        let third = """
+        <meta name="viewport" content="width=520,height=430"><img recindex="0001"
+           style="position:absolute;left:22px;top:35px;width:120px;height:240px">
+        <svg style="position:absolute;left:240px;top:40px" width="160" height="140" viewBox="0 0 160 140">
+          <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
+        </svg><mbp:pagebreak/></body></html>
+        """
+        let destinationByte = try legacyMOBIBytes(opening).count
+        let markup = opening.replacingOccurrences(of: "AAAAAAAAAA", with: String(format: "%010d", destinationByte)) + second + third
+        let file = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI", markup: markup)
+        let original = try ReaderKindleFile(file: file)
+        precondition(original.isFixedLayout && !original.usesKF8 && original.originalResolution == CGSize(width: 640, height: 480))
+        let package = try ReaderEPUBPackage.openReflow(file: file, format: .mobi)
+        precondition(package is ReaderMOBI6Publication && package.layout == "pre-paginated"
+                     && package.spine.map(\.isLinear) == [true, true, true, false])
+        let delimiter = try legacyMOBIBytes(markup).range(of: Data("<mbp:pagebreak".utf8))!.lowerBound
+        precondition(package.spine[1].resource.id == "mobi6:1:\(delimiter)")
+        let first = try package.chapter(at: 0)
+        let middle = try package.chapter(at: 1)
+        let last = try package.chapter(at: 2)
+        precondition(middle.text.string == "Café on the western pier")
+        let viewport = CGSize(width: 450, height: 520)
+        let firstSize = try ReaderEPUBLayout.fixedDimensions(first, in: package, viewport: viewport)
+        let lastSize = try ReaderEPUBLayout.fixedDimensions(last, in: package, viewport: viewport)
+        precondition(firstSize == CGSize(width: 640, height: 480) && lastSize == CGSize(width: 520, height: 430))
+        let spread = package.fixedSpreads(viewport: CGSize(width: 940, height: 620), columns: .automatic)
+        precondition(spread[0] == nil && spread[1]?.right == 1 && spread[1]?.left == 2 && spread[1] == spread[2])
+        let portrait = package.fixedSpreads(viewport: viewport, columns: .automatic)
+        precondition(portrait.isEmpty)
+        let expectedTarget = ReaderEPUBReference(path: "1", fragment: "filepos" + String(format: "%010d", destinationByte))
+        let caption = middle.element(withFragment: "caption")!
+        precondition(middle.offset(for: expectedTarget) == caption.range.lowerBound)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let cover = try ReaderEPUBLayout(package: package, chapter: first, configuration: configuration)
+            let bounds = cover.fixedPageBounds(onPage: 0)!
+            let scale = bounds.width / 640
+            func coverPoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: bounds.minX + x * scale, y: bounds.minY + y * scale)
+            }
+            precondition(cover.graphicalLink(at: coverPoint(220, 40), onPage: 0) == .book(expectedTarget))
+            precondition(cover.graphicalLink(at: coverPoint(60, 40), onPage: 0) == nil)
+            let bitmap = FormulaBitmap.make(size: cover.pages[0].size)
+            cover.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let point = coverPoint(x, y)
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            let art = pixel(220, 40)
+            precondition(art[0] < 80 && art[2] > 145 && pixel(60, 40) == [255, 255, 255])
+            let positioned = try ReaderEPUBLayout(package: package, chapter: middle, configuration: configuration)
+            let sheet = positioned.fixedPageBounds(onPage: 0)!
+            let selection = positioned.selectionRects(for: caption.range, onPage: 0).first!
+            precondition(abs((selection.minX - sheet.minX) / scale - 110) < 1)
+            precondition(abs((selection.minY - sheet.minY) / scale - 116) < 4)
+            precondition(positioned.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: 0)
+                .map { caption.range.contains($0.logicalOffset) } == true)
+
+            let vectorPage = try ReaderEPUBLayout(package: package, chapter: last, configuration: configuration)
+            let vectorBounds = vectorPage.fixedPageBounds(onPage: 0)!
+            let vectorScale = vectorBounds.width / 520
+            let vectorBitmap = FormulaBitmap.make(size: vectorPage.pages[0].size)
+            vectorPage.draw(page: 0, in: vectorBitmap)
+            let vectorBytes = vectorBitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func vectorPixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let offset = Int(vectorBounds.minY + y * vectorScale) * vectorBitmap.bytesPerRow
+                    + Int(vectorBounds.minX + x * vectorScale) * 4
+                return (0..<3).map { Int(vectorBytes[offset + $0]) }
+            }
+            precondition(vectorPixel(268, 70) == [8, 189, 113] && vectorPixel(365, 145) == [255, 255, 255])
+        }
+
+        let library = ReaderLibrary(root: root.appending(path: "Fixed Legacy MOBI library"))
+        let book = try await library.importBook(from: file)
+        let prepared = try await library.prepareReading(book.id, resolveFile: { target, _ in
+            try await library.file(for: target)
+        }, supportsNativeReflow: { file, format in await ReaderEPUBSession.canOpenNative(file: file, format: format) })
+        precondition(prepared.nativeReflow)
+        let point = ReaderPagePoint(x: 0.4, y: 0.55)
+        let position = ReaderLocation(resource: "0", spineID: package.spine[0].fixedLocationID,
+                                      selectorVersion: 1, publicationRevision: book.id, pagePoint: point)
+        let session = ReaderEPUBSession(library: library, readingLease: prepared.lease, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        await session.open(file: prepared.file, book: prepared.book, edition: nil, initialPosition: position,
+                           appearance: .init(columns: .single),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        guard let cover = session.layout, cover.chapter.spineIndex == 0 else {
+            preconditionFailure("The native session did not open on the fixed MOBI cover")
+        }
+        precondition(session.fixed && session.fixedPagePoint == point)
+        precondition(session.ebookFooter?.pages.map(\.number) == [1] && session.ebookFooter?.count == 3)
+        precondition(session.previewEbookPosition(1)?.label == .pages(2...2, count: 3))
+        let initialPresentation = session.presentation
+        session.tapLink(.book(expectedTarget), on: cover, point: point)
+        for _ in 0..<150 where session.presentation == initialPresentation { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.layout?.chapter.spineIndex == 1 && session.readingOffset == caption.range.lowerBound)
+        session.showReadingViewport(CGRect(origin: .zero, size: viewport), for: session.presentation)
+        let textLocation = ReaderEPUBAnchor.location(in: middle, range: caption.range.lowerBound..<caption.range.lowerBound,
+            revision: book.id, spineID: package.spine[1].resource.id, sectionCount: package.spine.count)!
+        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { reopened.stop() }
+        reopened.setViewport(viewport)
+        await reopened.open(file: prepared.file, book: prepared.book, edition: nil, initialPosition: textLocation,
+                            appearance: .init(columns: .single, fixedZoom: .actualSize),
+                            location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(reopened.layout?.chapter.spineIndex == 1 && reopened.readingOffset == caption.range.lowerBound)
+
+        let implicit = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI with intrinsic images",
+            markup: "<html><body><mbp:pagebreak/><img recindex=\"0001\"><mbp:pagebreak/><img recindex=\"0001\"><mbp:pagebreak/></body></html>",
+            resolution: nil)
+        let implicitPackage = try ReaderEPUBPackage.openReflow(file: implicit, format: .mobi)
+        let implicitNative = await ReaderEPUBSession.canOpenNative(file: implicit, format: .mobi)
+        let implicitChapter = try implicitPackage.chapter(at: 1)
+        precondition(implicitNative && implicitPackage.spine.map(\.isLinear) == [false, true, true, false])
+        precondition(implicitChapter.fixedPageSize == CGSize(width: 80, height: 160))
+        let implicitBook = try await library.importBook(from: implicit)
+        let implicitSession = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { implicitSession.stop() }
+        implicitSession.setViewport(viewport)
+        await implicitSession.open(file: implicit, book: implicitBook, edition: nil, initialPosition: nil,
+                                   appearance: .init(columns: .single), location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(implicitSession.layout?.chapter.spineIndex == 1)
+        precondition(implicitSession.ebookFooter?.pages.map(\.number) == [1] && implicitSession.ebookFooter?.count == 2)
+        precondition(implicitSession.previewEbookPosition(1)?.label == .pages(1...1, count: 2))
+        let beforeSeek = implicitSession.presentation
+        implicitSession.seekEbookPosition(1)
+        for _ in 0..<150 where implicitSession.presentation == beforeSeek { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(implicitSession.layout?.chapter.spineIndex == 2)
+        precondition(implicitSession.ebookFooter?.pages.map(\.number) == [2] && implicitSession.ebookFooter?.count == 2)
+        let unknown = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI without canvas",
+            markup: "<html><body><p>Text with no fixed viewport</p></body></html>", resolution: nil)
+        let unknownNative = await ReaderEPUBSession.canOpenNative(file: unknown, format: .mobi)
+        precondition(!unknownNative, "A fixed text page needs authored dimensions")
+        print("Native fixed MOBI6 preserved byte-offset links, canvas sizes, SVG, page art, RTL spreads, page numbers and saved positions")
     }
 
     private static func makeFixedKindle(in root: URL, hybrid: Bool) throws -> URL {

@@ -60,7 +60,7 @@ struct ReaderEPUBChapter: Sendable {
     let stylesheets: [Stylesheet]
     let imagePage: ReaderEPUBReference?
     let viewport: String?
-    let fixedPageSize: CGSize?
+    var fixedPageSize: CGSize?
     let fixedMarkup: Bool
     var isFixedPage: Bool { fixedMarkup || imagePage != nil }
 
@@ -359,10 +359,11 @@ struct ReaderEPUBChapterBuilder {
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
                          fixedMarkup: Bool = false, fixedPageSize: CGSize? = nil, kindle: ReaderKF8Publication.Chapter? = nil,
-                         kindleText: ReaderKF8TextSource? = nil) -> ReaderEPUBChapter {
+                         kindleText: ReaderKF8TextSource? = nil, sharedStyles: [ReaderEPUBChapter.Stylesheet] = [],
+                         sharedViewport: String? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(),
                           svgDefinitionText: svgDefinitionText.finish(), elements: elements, formulas: formulas,
-                          stylesheets: stylesheets, imagePage: imagePage, viewport: viewport, fixedMarkup: fixedMarkup,
+                          stylesheets: sharedStyles + stylesheets, imagePage: imagePage, viewport: viewport ?? sharedViewport, fixedMarkup: fixedMarkup,
                           fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText)
     }
 

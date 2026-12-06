@@ -91,12 +91,14 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         switch format {
         case .epub: return try ReaderEPUBPackage(file: file)
         case .mobi, .azw3:
-            let book = try ReaderKindleFile(file: file)
-            if book.usesKF8 { return try ReaderKF8ReflowPublication(file: book) }
-            guard !book.isFixedLayout else { throw ReaderFailure.invalidFormat }
-            return try ReaderMOBI6Publication(file: book)
+            return try openKindle(ReaderKindleFile(file: file))
         case .pdf: throw ReaderFailure.invalidFormat
         }
+    }
+
+    static func openKindle(_ book: ReaderKindleFile) throws -> any ReaderReflowPublication {
+        if book.usesKF8 { return try ReaderKF8ReflowPublication(file: book) }
+        return try ReaderMOBI6Publication(file: book)
     }
     struct Resource: Sendable {
         let id: String

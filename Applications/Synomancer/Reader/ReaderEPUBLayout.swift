@@ -301,6 +301,8 @@ final class ReaderEPUBLayout {
                                                      svgTextInstance: typography.svgTextInstance,
                                                      viewport: configuration.fixedDocumentViewport ?? size,
                                                      svgResources: svgImages.resources,
+                                                     legacyPageImage: package is ReaderMOBI6Publication
+                                                         ? ReaderMOBI6Publication.unpositionedPageImage(in: chapter, css: css) : nil,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
                                                      svgImageHasAspectRatio: svgImages.hasAspectRatio) { reference in
@@ -2506,7 +2508,7 @@ final class ReaderEPUBLayout {
         return (canvas, rect, zoom)
     }
 
-    fileprivate static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
+    static func imageSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
         if package.isSVGImage(reference) { return ReaderEPUBSVGImages(publication: package).size(of: reference) }
         guard let source = try imageSource(reference, in: package),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
