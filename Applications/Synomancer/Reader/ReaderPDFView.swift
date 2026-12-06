@@ -129,6 +129,7 @@ struct ReaderPDFView: View {
     @Environment(\.locale) private var locale
     @State private var recognizedPages: [String: [ReaderPDFRecognizedLine]] = [:]
     @State private var wholeOCRPages: [String: [ReaderPDFRecognizedLine]] = [:]
+    @State private var ocrCatalogVersion = UUID()
     @State private var recognizedWordWork: (id: UUID, task: Task<Void, Never>)?
     @State private var latestRecognition: [Int: [ReaderPDFRecognizedLine]] = [:]
     @State private var searchPages: ReaderPDFSearchPages?
@@ -2215,7 +2216,12 @@ struct ReaderPDFView: View {
         let profile = recognitionProfile
         let fileRevision = revision
         let session = privateRecognition
-        var addedRecognition = false
+        var updatedRecognition = false
+        defer {
+            if updatedRecognition, self.document === document, recognitionProfile == profile, ocrSearchEnabled {
+                searchRecognizedText()
+            }
+        }
         for index in indices {
             try Task.checkCancellation()
             guard isTabActive, self.document === document, fingerprint == documentFingerprint,
@@ -2239,21 +2245,22 @@ struct ReaderPDFView: View {
                         try ReaderPDFRecognition.recognize(source: source, target: target, profile: profile)
                     }
                     lines = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
-                    _ = try await library.savePDFRecognitionResult(lines, key: key, for: book.generation)
+                    lines = try await library.savePDFRecognitionResult(lines, key: key, for: book.generation)
                 }
+                try await refreshRecognition(document, fingerprint: fingerprint, profile: profile, pageID: id)
             }
             try Task.checkCancellation()
             guard isTabActive, self.document === document, fingerprint == documentFingerprint,
                   profile == recognitionProfile, pageIDs.indices.contains(index), pageIDs[index] == id else {
                 throw CancellationError()
             }
-            rememberWholeOCRPage(lines, id: id)
-            addedRecognition = addedRecognition || !lines.isEmpty
+            if session == nil { wholeOCRPages[id] = lines }
+            else { rememberPrivateOCRPage(lines, id: id) }
+            updatedRecognition = true
         }
-        if addedRecognition, ocrSearchEnabled { searchRecognizedText() }
     }
 
-    private func rememberWholeOCRPage(_ lines: [ReaderPDFRecognizedLine], id: String) {
+    private func rememberPrivateOCRPage(_ lines: [ReaderPDFRecognizedLine], id: String) {
         let previous = recognizedPages[id] ?? []
         let identified = lines.map { line in
             var value = line
@@ -2272,15 +2279,30 @@ struct ReaderPDFView: View {
 
     private func loadRecognition() async {
         guard canRecognize, let document, !document.isEncrypted else { return }
-        let fingerprint = documentFingerprint
-        let profile = recognitionProfile
         do {
-            let pages = try await library.cachedPDFRecognition(fingerprint, profile: profile)
-            guard self.document === document, fingerprint == documentFingerprint,
-                  profile == recognitionProfile, !Task.isCancelled else { return }
-            recognizedPages.merge(pages) { current, cached in ReaderPDFRecognition.merge(current, adding: cached) }
+            try await refreshRecognition(document, fingerprint: documentFingerprint, profile: recognitionProfile)
             if ocrSearchEnabled { searchRecognizedText() }
+        } catch is CancellationError {
+            return
         } catch { operationError = error.localizedDescription }
+    }
+
+    private func refreshRecognition(_ document: PDFDocument, fingerprint: String, profile: ReaderPDFRecognitionProfile,
+                                    pageID: String? = nil) async throws {
+        while self.document === document, fingerprint == documentFingerprint, profile == recognitionProfile {
+            try Task.checkCancellation()
+            let version = ocrCatalogVersion
+            let pages = try await library.cachedPDFRecognition(fingerprint, profile: profile, pageID: pageID)
+            try Task.checkCancellation()
+            guard self.document === document, fingerprint == documentFingerprint, profile == recognitionProfile else { break }
+            // A newer publication may have installed a different snapshot while this read was suspended.
+            guard version == ocrCatalogVersion else { continue }
+            if let pageID { recognizedPages[pageID] = pages[pageID] }
+            else { recognizedPages = pages }
+            ocrCatalogVersion = UUID()
+            return
+        }
+        throw CancellationError()
     }
 
     private func recognize(_ ids: Set<String>, region: CGRect? = nil) {
@@ -2295,7 +2317,13 @@ struct ReaderPDFView: View {
         let profile = recognitionProfile
         ocrProgress = 0
         ocrTask = Task(priority: .utility) {
-            defer { ocrTask = nil; ocrProgress = nil }
+            defer {
+                ocrTask = nil
+                ocrProgress = nil
+                if self.document === document, recognitionProfile == profile, ocrSearchEnabled {
+                    searchRecognizedText()
+                }
+            }
             do {
                 var batch: [Int: [ReaderPDFRecognizedLine]] = [:]
                 let privateSession = try await privateRecognition?.value
@@ -2326,14 +2354,17 @@ struct ReaderPDFView: View {
                     try Task.checkCancellation()
                     guard self.document === document, fingerprint == documentFingerprint,
                           profile == recognitionProfile else { return }
+                    if privateSession == nil {
+                        try await refreshRecognition(document, fingerprint: fingerprint, profile: profile, pageID: target.pageID)
+                    }
                     if target.region == nil, lines.allSatisfy({ $0.glyphs != nil }) {
-                        rememberWholeOCRPage(lines, id: target.pageID)
-                        if !document.isEncrypted && !lines.isEmpty { batch[target.index] = lines }
-                    } else if !lines.isEmpty {
+                        if privateSession == nil { wholeOCRPages[target.pageID] = lines }
+                        else { rememberPrivateOCRPage(lines, id: target.pageID) }
+                    } else if privateSession != nil, !lines.isEmpty {
                         recognizedPages[target.pageID] = ReaderPDFRecognition.merge(
                             recognizedPages[target.pageID] ?? [], adding: lines)
-                        if !document.isEncrypted { batch[target.index] = lines }
                     }
+                    if !document.isEncrypted && !lines.isEmpty { batch[target.index] = lines }
                     ocrProgress = Double(index + 1) / Double(targets.count)
                 }
                 latestRecognition = batch

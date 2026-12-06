@@ -1241,21 +1241,37 @@ actor ReaderLibrary {
         return pages.isEmpty ? try readLegacyPDFRecognition(legacyFile) : pages
     }
 
-    func cachedPDFRecognition(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
+    func cachedPDFRecognition(_ fingerprint: String, profile: ReaderPDFRecognitionProfile, pageID: String? = nil)
         throws -> [String: [ReaderPDFRecognizedLine]] {
-        guard ReaderCloudMerge.isFingerprint(fingerprint) else { throw ReaderFailure.invalidCloudData }
-        let results = try store().pdfRecognitionResults(fingerprint, profile: profile)
-        guard profile == ReaderPDFRecognition.profile(for: []) else { return results }
-        let legacy = try cachedPDFRecognition(fingerprint)
-        return results.merging(legacy) { current, old in ReaderPDFRecognition.merge(current, adding: old) }
+        try pdfRecognitionSnapshot(fingerprint, profile: profile, pageID: pageID).pages
     }
 
     func pdfRecognitionForSummary(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
         throws -> (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>) {
+        try pdfRecognitionSnapshot(fingerprint, profile: profile, pageID: nil)
+    }
+
+    private func pdfRecognitionSnapshot(_ fingerprint: String, profile: ReaderPDFRecognitionProfile, pageID: String?)
+        throws -> (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>) {
+        guard ReaderCloudMerge.isFingerprint(fingerprint) else { throw ReaderFailure.invalidCloudData }
         let database = try store()
         return try database.transaction {
-            let pages = try cachedPDFRecognition(fingerprint, profile: profile)
-            return (pages, try database.completedPDFRecognitionPages(fingerprint, profile: profile))
+            var snapshot = try database.pdfRecognitionSnapshot(fingerprint, profile: profile, pageID: pageID)
+            guard profile == ReaderPDFRecognition.profile(for: []) else { return snapshot }
+            let legacy: [String: [ReaderPDFRecognizedLine]]
+            if let pageID {
+                guard !snapshot.completed.contains(pageID) else { return snapshot }
+                let lines = if try database.hasPDFRecognition(fingerprint) {
+                    try database.pdfRecognitionPage(pageID, fingerprint: fingerprint)
+                } else {
+                    try readLegacyPDFRecognition(legacyPDFRecognitionFile(fingerprint))[pageID] ?? []
+                }
+                legacy = lines.isEmpty ? [:] : [pageID: lines]
+            } else {
+                legacy = try cachedPDFRecognition(fingerprint).filter { !snapshot.completed.contains($0.key) }
+            }
+            snapshot.pages.merge(legacy) { current, old in ReaderPDFRecognition.merge(current, adding: old) }
+            return snapshot
         }
     }
 

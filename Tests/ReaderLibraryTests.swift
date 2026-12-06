@@ -476,6 +476,13 @@ struct ReaderLibraryTests {
         let emptyPage = try await reopened.cachedPDFRecognitionResult(key(english), for: book.generation)
         let englishDisplay = try await reopened.cachedPDFRecognition(book.id, profile: english)
         precondition(exactRegion == [scoped] && emptyPage == [] && englishDisplay == [pages[0]: [scoped]])
+        _ = try await library.savePDFRecognitionResult([], key: key(standard), for: book.generation)
+        let refreshedLegacy = try await reopened.pdfRecognitionForSummary(book.id, profile: standard)
+        precondition(refreshedLegacy.completed == [pages[0]])
+        precondition(refreshedLegacy.pages == [pages[0]: [added], pages[1]: [second]])
+        let refreshedPage = try await reopened.cachedPDFRecognition(book.id, profile: standard, pageID: pages[0])
+        precondition(refreshedPage == [pages[0]: [added]],
+                     "A completed whole-page scan replaces legacy text while keeping a separate region.")
 
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -13955,6 +13962,8 @@ struct ReaderLibraryTests {
         _ = try await library.savePDFRecognitionResult([outside, superseded], key: oldKey, for: book.generation)
         let beforeRefresh = try await library.pdfRecognitionForSummary(book.id, profile: profile)
         precondition(beforeRefresh.pages[pageID] == [outside, superseded] && beforeRefresh.completed.isEmpty)
+        let initialVisible = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
+        precondition(initialVisible[pageID] == [outside, superseded])
         let staleHit = try await library.cachedPDFRecognitionResult(newKey, for: book.generation)
         precondition(staleHit == nil)
         let captured = try ReaderPDFRecognition.recognize(source: source, target: whole, profile: profile)
@@ -13963,6 +13972,18 @@ struct ReaderLibraryTests {
         let reopened = ReaderLibrary(root: libraryURL)
         let afterRefresh = try await reopened.pdfRecognitionForSummary(book.id, profile: profile)
         precondition(afterRefresh.pages[pageID] == updated && afterRefresh.completed == [pageID])
+        let liveRefresh = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
+        precondition(liveRefresh[pageID] == updated && liveRefresh[pageID]?.contains(superseded) == false)
+
+        let oldRegionKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: top, profile: previous)
+        let newRegionKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: top, profile: profile)
+        let staleRegion = ReaderPDFRecognizedLine(pageID: pageID, text: "STALE REGION", bounds: first.bounds)
+        _ = try await library.savePDFRecognitionResult([staleRegion], key: oldRegionKey, for: book.generation)
+        let withOldRegion = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
+        precondition(withOldRegion[pageID]?.contains(staleRegion) == true)
+        _ = try await library.savePDFRecognitionResult(scoped, key: newRegionKey, for: book.generation)
+        let withNewRegion = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
+        precondition(withNewRegion[pageID] == updated && withNewRegion[pageID]?.contains(staleRegion) == false)
         print("Vision OCR preserved inline scanned words and regional export without duplicating native PDF text; older cache refreshed safely")
     }
 

@@ -273,11 +273,13 @@ final class ReaderDatabase {
         }
     }
 
-    func pdfRecognitionResults(_ fingerprint: String, profile: ReaderPDFRecognitionProfile)
-        throws -> [String: [ReaderPDFRecognizedLine]] {
-        try withStatement("""
-            SELECT result.page_id, result.payload FROM reader_pdf_recognition_requests result
-            WHERE result.fingerprint = ?1 AND (
+    func pdfRecognitionSnapshot(_ fingerprint: String, profile: ReaderPDFRecognitionProfile, pageID: String?)
+        throws -> (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>) {
+        let pageFilter = pageID == nil ? "" : "AND result.page_id = ?4"
+        return try withStatement("""
+            SELECT result.page_id, result.payload, result.region = '' AND result.profile = ?2
+            FROM reader_pdf_recognition_requests result
+            WHERE result.fingerprint = ?1 \(pageFilter) AND (
                 result.profile = ?2 OR (result.profile = ?3 AND NOT EXISTS (
                     SELECT 1 FROM reader_pdf_recognition_requests refreshed
                     WHERE refreshed.fingerprint = result.fingerprint AND refreshed.profile = ?2
@@ -289,34 +291,18 @@ final class ReaderDatabase {
             try bind(fingerprint, at: 1, statement)
             try bind(profile.cacheIdentifier, at: 2, statement)
             try bind(profile.previous?.cacheIdentifier ?? profile.cacheIdentifier, at: 3, statement)
+            if let pageID { try bind(pageID, at: 4, statement) }
             let decoder = JSONDecoder()
             var pages: [String: [ReaderPDFRecognizedLine]] = [:]
+            var completed: Set<String> = []
             while true {
                 switch sqlite3_step(statement) {
-                case SQLITE_DONE: return pages
+                case SQLITE_DONE: return (pages, completed)
                 case SQLITE_ROW:
                     guard let page = text(statement, 0), let payload = data(statement, 1) else { throw failure }
+                    if sqlite3_column_int(statement, 2) != 0 { completed.insert(page) }
                     let lines = try decoder.decode([ReaderPDFRecognizedLine].self, from: payload)
                     if !lines.isEmpty { pages[page] = ReaderPDFRecognition.merge(pages[page] ?? [], adding: lines) }
-                default: throw failure
-                }
-            }
-        }
-    }
-
-    func completedPDFRecognitionPages(_ fingerprint: String, profile: ReaderPDFRecognitionProfile) throws -> Set<String> {
-        try withStatement("""
-            SELECT page_id FROM reader_pdf_recognition_requests WHERE fingerprint = ?1 AND profile = ?2 AND region = ''
-            """) { statement in
-            try bind(fingerprint, at: 1, statement)
-            try bind(profile.cacheIdentifier, at: 2, statement)
-            var pages: Set<String> = []
-            while true {
-                switch sqlite3_step(statement) {
-                case SQLITE_DONE: return pages
-                case SQLITE_ROW:
-                    guard let page = text(statement, 0) else { throw failure }
-                    pages.insert(page)
                 default: throw failure
                 }
             }
