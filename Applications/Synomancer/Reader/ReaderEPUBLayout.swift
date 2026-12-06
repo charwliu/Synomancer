@@ -1465,9 +1465,10 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        for (index, layer) in fixed.page.layers.enumerated() where !layer.clip.isEmpty && layer.pathClip?.isEmpty != true {
+        func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int) {
+            guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
-            layer.applyClip(in: context)
+            context.clip(to: layer.clip)
             switch layer.content {
             case .text:
                 if let column = fixed.textLayers[index] { drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
@@ -1506,6 +1507,22 @@ final class ReaderEPUBLayout {
             case .vector(let vector): vector.draw(in: context)
             }
             context.restoreGState()
+        }
+        for (index, layer) in fixed.page.layers.enumerated() {
+            for group in layer.groupsStarting {
+                context.saveGState()
+                if let clip = group.clip {
+                    context.addPath(clip)
+                    context.clip()
+                }
+                context.setAlpha(group.opacity)
+                context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
+            }
+            drawLayer(layer, at: index)
+            for _ in 0..<layer.groupsEnding {
+                context.endTransparencyLayer()
+                context.restoreGState()
+            }
         }
     }
 

@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
         try await checkNativeEPUBSVGClips(in: root)
+        try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
@@ -11115,6 +11116,135 @@ struct ReaderLibraryTests {
             precondition(!canOpenNative, "Unsupported clip entered native reader: \(name)")
         }
         print("Native SVG clip paths preserved painted geometry, image and text hits, selection, visible anchors and compatibility routing")
+    }
+
+    private static func checkNativeEPUBSVGOpacity(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="420">
+          <style>
+            .half { opacity: 50%; }
+            .paint { fill-opacity: .5; stroke-opacity: 50%; }
+          </style>
+          <defs>
+            <rect id="template" width="90" height="65" fill="red" opacity=".5"/>
+            <clipPath id="round"><circle cx="500" cy="90" r="60"/></clipPath>
+          </defs>
+          <rect x="20" y="83" width="220" height="35" fill="green"/>
+          <g class="half" opacity=".8">
+            <rect x="20" y="20" width="140" height="98" fill="red"/>
+            <rect x="110" y="20" width="130" height="98" fill="blue"/>
+          </g>
+          <g opacity=".5"><g opacity="inherit">
+            <rect x="270" y="20" width="70" height="90" fill="red"/>
+            <rect x="300" y="20" width="70" height="90" fill="blue"/>
+          </g></g>
+          <g class="half" clip-path="url(#round)">
+            <rect x="420" y="15" width="160" height="140" fill="#008000"/>
+            <rect x="500" y="15" width="75" height="140" fill="blue"/>
+          </g>
+          <rect x="36" y="168" width="100" height="75" fill="red" stroke="blue" stroke-width="28" opacity=".5"/>
+          <rect x="185" y="168" width="100" height="75" fill="red" stroke="blue" stroke-width="28" opacity=".5" class="paint"/>
+          <use href="#template" x="324" y="173" opacity=".5"/>
+          <use href="#template" x="445" y="173"/>
+          <a href="#transparent"><g opacity="-0.5"><rect id="transparent" x="36" y="289" width="100" height="70" fill="red"/></g></a>
+          <rect x="148" y="292" width="34" height="51" fill="yellow" opacity="120%"/>
+          <image href="cover.png" x="206" y="287" width="106" height="90" preserveAspectRatio="none" opacity="50%"/>
+          <text id="reference" x="345" y="316" font-family="Menlo" font-size="38">MMM</text>
+          <text id="sample" x="345" y="364" font-family="Menlo" font-size="38" opacity="50%">M<tspan id="soft-span" opacity="inherit">M</tspan>M</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG opacity", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let reference = chapter.element(withFragment: "reference")!.range
+        let sample = chapter.element(withFragment: "sample")!.range
+        let span = chapter.element(withFragment: "soft-span")!.range
+        precondition(reference.count == 3 && sample.count == 3 && span == (sample.lowerBound + 1)..<(sample.lowerBound + 2))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 520, height: 350), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let location = point(x, y)
+                let offset = Int(location.y) * bitmap.bytesPerRow + Int(location.x) * 4
+                let pixel = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(pixel, rgb).allSatisfy { abs($0 - $1) < 10 },
+                             "Unexpected SVG opacity at \(x), \(y): \(pixel), expected \(rgb)")
+            }
+            check(60, 52, [255, 128, 128])   // red, alone inside the group
+            check(132, 52, [128, 128, 255])  // blue completely covers red before the group is composited
+            check(210, 52, [128, 128, 255])
+            check(132, 96, [0, 64, 128])    // the same overlap over an opaque colored backdrop
+            check(280, 52, [255, 191, 191])
+            check(318, 52, [191, 191, 255])
+            check(465, 91, [128, 192, 128])
+            check(520, 91, [128, 128, 255])
+            check(445, 33, [255, 255, 255])
+            let edgeStart = point(510, 97)
+            let edgeEnd = point(565, 149)
+            var edgeSamples = 0
+            for y in Int(ceil(edgeStart.y))..<Int(floor(edgeEnd.y)) {
+                for x in Int(ceil(edgeStart.x))..<Int(floor(edgeEnd.x)) {
+                    let offset = y * bitmap.bytesPerRow + x * 4
+                    let red = Int(bytes[offset])
+                    guard (145...240).contains(red) else { continue }
+                    edgeSamples += 1
+                    precondition(abs(red - Int(bytes[offset + 1])) < 3 && bytes[offset + 2] > 248,
+                                 "Covered green leaked through the clipped edge of the blue group")
+                }
+            }
+            precondition(edgeSamples > 5)
+            check(42, 203, [128, 128, 255]) // the stroke is composited over the fill inside one object
+            check(86, 203, [255, 128, 128])
+            check(191, 203, [191, 159, 223])
+            check(231, 203, [255, 191, 191])
+            check(175, 203, [191, 191, 255])
+            check(363, 202, [255, 191, 191])
+            check(484, 202, [255, 128, 128])
+            check(91, 319, [255, 255, 255])
+            check(165, 319, [255, 255, 0])
+            check(260, 332, [245, 218, 148])
+            precondition(layout.graphicalLink(at: point(91, 319), onPage: 0)
+                         == .book(.init(path: chapter.reference.path, fragment: "transparent")))
+            precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "transparent")!) != nil)
+            func ink(for offset: Int) -> (frame: CGRect, darkest: Int) {
+                let frame = layout.selectionRects(for: offset..<(offset + 1), onPage: 0).first!
+                var darkest = 255
+                for y in Int(ceil(frame.minY))..<Int(floor(frame.maxY)) {
+                    for x in Int(ceil(frame.minX))..<Int(floor(frame.maxX)) {
+                        darkest = min(darkest, Int(bytes[y * bitmap.bytesPerRow + x * 4]))
+                    }
+                }
+                return (frame, darkest)
+            }
+            for index in 0..<3 {
+                let solid = ink(for: reference.lowerBound + index)
+                let faded = ink(for: sample.lowerBound + index)
+                precondition(abs(solid.frame.minX - faded.frame.minX) < 1)
+                precondition(solid.darkest < 25)
+                precondition(abs(faded.darkest - (index == 1 ? 191 : 128)) < 13,
+                             "Wrong opacity for shaped text span \(index): \(faded.darkest)")
+            }
+        }
+        let expression = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="150" height="150">
+          <g style="opacity: calc(.25 + .25)"><rect width="120" height="120" fill="red"/></g>
+        </svg>
+        """
+        let compatibility = try makeEPUB(in: root, name: "SVG opacity expression", chapterMarkup: expression,
+                                         fixedLayout: true, svgChapter: true)
+        let expressionOpensNatively = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
+        precondition(!expressionOpensNatively)
+        print("Native SVG opacity isolated objects, nested groups, referenced shapes, raster images and shaped text without changing links")
     }
 
     private static func checkNativeEPUBSVGTextPath(in root: URL) async throws {

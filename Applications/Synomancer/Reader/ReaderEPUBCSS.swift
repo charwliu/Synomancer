@@ -116,7 +116,7 @@ struct ReaderEPUBCSS {
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow",
-        "text-anchor", "fill-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
+        "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "clip-rule",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "dx", "dy", "rotate"]
 
