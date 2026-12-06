@@ -99,7 +99,13 @@ struct ReaderEPUBTypography {
 
     let attributed: NSAttributedString
     let svgDefinitionText: NSAttributedString
-    let svgTextInstance: (ReaderEPUBChapter.Element, ReaderEPUBChapter.Element) throws -> NSAttributedString?
+    typealias SVGAncestor = (element: ReaderEPUBChapter.Element, declarations: [String: String])
+    enum SVGInstance {
+        case clip(host: ReaderEPUBChapter.Element)
+        case use(root: [Int], ancestors: [SVGAncestor])
+    }
+    typealias SVGTextInstance = (SVGInstance, ReaderEPUBChapter.Element) throws -> NSAttributedString?
+    let svgTextInstance: SVGTextInstance
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
@@ -214,7 +220,7 @@ struct ReaderEPUBTypography {
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
         // A text instance inherits from <use>. Its stylesheet selectors are scoped to the referenced subtree.
         var instanceChildren: [[Int]: [ReaderEPUBChapter.Element]]?
-        svgTextInstance = { host, root in
+        svgTextInstance = { instance, root in
             let range = root.svgDefinitionRange ?? root.range
             guard chapter.fixedMarkup, !range.isEmpty else { return nil }
             let definition = root.svgDefinitionRange != nil
@@ -223,11 +229,26 @@ struct ReaderEPUBTypography {
             if instanceChildren == nil {
                 instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
             }
+            let instanceRoot: [Int]
+            let hostStyle: Style
+            switch instance {
+            case .clip(let host):
+                instanceRoot = root.path
+                hostStyle = styles[host.path] ?? initialStyle
+            case let .use(path, ancestors):
+                instanceRoot = path
+                hostStyle = ancestors.reduce(initialStyle) { inherited, ancestor in
+                    var style = Self.resolvedStyle(for: ancestor.element, declarations: ancestor.declarations,
+                                                   inherited: inherited, fixed: true, baseSize: baseSize)
+                    style.language = ancestor.element.language ?? inherited.language
+                    return style
+                }
+            }
             func format(_ element: ReaderEPUBChapter.Element, inherited: Style, paragraph: Style?) throws {
                 try Task.checkCancellation()
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
                 guard !span.isEmpty else { return }
-                let values = stylesheet.svgDeclarations(for: element, instanceRoot: root.path)
+                let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot)
                 var style = Self.resolvedStyle(for: element, declarations: values, inherited: inherited,
                                                fixed: true, baseSize: baseSize)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
@@ -243,7 +264,7 @@ struct ReaderEPUBTypography {
                     try format(child, inherited: style, paragraph: paragraph ?? style)
                 }
             }
-            try format(root, inherited: styles[host.path] ?? initialStyle, paragraph: nil)
+            try format(root, inherited: hostStyle, paragraph: nil)
             return result
         }
     }

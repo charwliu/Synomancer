@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
+        try await checkNativeEPUBSVGUse(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -11101,6 +11102,128 @@ struct ReaderLibraryTests {
             precondition(ink(381, 50, [3, 75, 170]), "Visible glyph must be stretched along with its selection geometry")
         }
         print("Native SVG text length calibrated glyphs, spacing, nested spans, RTL, paths and clipping with stable source anchors")
+    }
+
+    private static func checkNativeEPUBSVGUse(in root: URL) async throws {
+        let sprite = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="80" viewBox="0 0 100 80">
+          <style>.inside { fill: url(#paper); }</style>
+          <defs>
+            <linearGradient id="paper">
+              <stop offset="0" stop-color="#ad5320"/><stop offset="1" stop-color="#ad5320"/>
+            </linearGradient>
+            <symbol id="徽章" viewBox="0 0 60 30" preserveAspectRatio="none">
+              <rect class="inside" width="60" height="30"/>
+              <text x="9" y="21" font-family="Menlo" font-size="14" fill="white">INK</text>
+            </symbol>
+            <symbol id="inherited" viewBox="0 0 60 30" preserveAspectRatio="none">
+              <rect width="60" height="30"/>
+            </symbol>
+          </defs>
+          <rect width="100" height="80" fill="#5a2fa3"/>
+          <use href="#徽章" x="10" y="11" width="60" height="30"/>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="352">
+          <style>
+            .catalog .swatch { fill: red; }
+            .card > .seal { fill: #f5d644; }
+            .inside { fill: blue; }
+          </style>
+          <g class="catalog"><symbol id="card" class="card" width="80" height="40" viewBox="0 0 80 40">
+            <rect class="swatch" x="-9" y="-6" width="98" height="52"/>
+            <circle class="seal" cx="68" cy="20" r="7"/>
+            <text x="9" y="29" fill="white">TAG</text>
+          </symbol></g>
+          <defs>
+            <linearGradient id="paper">
+              <stop offset="0" stop-color="#267c43"/><stop offset="1" stop-color="#267c43"/>
+            </linearGradient>
+            <g id="bundle"><use href="#card"/><rect x="87" y="9" width="14" height="22" fill="#7b52c5"/></g>
+            <symbol id="pin" width="24" height="24" viewBox="0 0 24 24" refX="center" refY="bottom">
+              <circle cx="12" cy="12" r="8"/>
+            </symbol>
+            <clipPath id="half" clipPathUnits="objectBoundingBox"><rect width=".5" height="1"/></clipPath>
+            <g id="first"><rect width="12" height="12" fill="#bb3525"/><use href="#second" x="18"/></g>
+            <g id="second"><rect width="12" height="12" fill="#55a036"/><use href="#first" x="18"/></g>
+          </defs>
+          <a href="chapter-2.xhtml#destination"><use id="large" href="#card" x="24" y="24" width="160" height="80"
+             fill="#147e92" font-family="Menlo" font-size="18"/></a>
+          <use id="group" href="#bundle" x="223" y="28" transform="translate(12 4)"
+               fill="#2b8a55" font-size="13" opacity=".5" clip-path="url(#half)"/>
+          <use href="#pin" x="392" y="94" fill="#be2557"/>
+          <use id="external" xlink:href="art/Paper%20Set.svg#%E5%BE%BD%E7%AB%A0" x="29" y="140" width="164" height="72"/>
+          <a href="chapter-2.xhtml#destination"><use id="root-copy" href="art/Paper%20Set.svg" x="234" y="126"
+                width="160" height="128"/></a>
+          <use href="#first" x="435" y="147"/>
+          <use href="#missing" x="435" y="178"/>
+          <use href="https://example.invalid/book.svg#card" x="435" y="207"/>
+          <use href="art/Paper%20Set.svg#inherited" x="435" y="232" width="102" height="51" fill="url(#paper)"/>
+          <text id="ordinary" x="32" y="294" font-family="Menlo" font-size="24">Source text</text>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=352"/></head>
+          <body><p id="destination">Sprite destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG graphical instances", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/Paper Set.svg": sprite])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "SVG instance fixture must enter the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(chapter.text.string == "Source text", "Template labels must not become original page text")
+        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 510, height: 356), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let probe = point(x, y)
+                let index = Int(probe.y) * bitmap.bytesPerRow + Int(probe.x) * 4
+                let actual = (0..<3).map { Int(pixels[index + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) < 11 },
+                             "SVG use at \(x), \(y): \(actual), expected \(expected)")
+            }
+            check(39, 35, [20, 126, 146])
+            check(160, 64, [245, 214, 68])
+            check(18, 37, [255, 255, 255])
+            check(246, 38, [149, 197, 170])
+            check(315, 38, [255, 255, 255])
+            check(392, 82, [190, 37, 87])
+            check(392, 101, [255, 255, 255])
+            check(61, 158, [173, 83, 32])
+            check(252, 151, [173, 83, 32])
+            check(374, 240, [90, 47, 163])
+            check(441, 152, [187, 53, 37])
+            check(458, 152, [85, 160, 54])
+            check(476, 152, [255, 255, 255])
+            check(439, 188, [255, 255, 255])
+            check(439, 215, [255, 255, 255])
+            check(451, 257, [38, 124, 67])
+            precondition(layout.graphicalLink(at: point(39, 35), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(374, 240), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(18, 37), onPage: 0) == nil)
+            precondition(layout.hit(at: point(63, 67), onPage: 0) == nil, "Artwork text must not select unrelated source text")
+            let large = layout.fixedGraphicPoint(for: chapter.element(withFragment: "large")!)!
+            precondition(abs(large.x * 600 - 104) < 0.1 && abs(large.y * 352 - 64) < 0.1)
+            precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "card")!) == nil)
+            let range = chapter.element(withFragment: "ordinary")!.range
+            precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
+        }
+        print("Native SVG use resolved local and packaged symbols, group inheritance, viewport transforms, clipping, cycles and links")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

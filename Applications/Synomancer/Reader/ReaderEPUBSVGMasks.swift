@@ -692,12 +692,14 @@ final class ReaderEPUBSVGMasks {
             for property in ReaderEPUBSVGMarkers.properties {
                 if let marker = markers.definition(for: properties[property]) { visit(marker.element) }
             }
-            if element.name == "use", let fragment = properties["href"], fragment.hasPrefix("#"),
-               let shape = fragment.dropFirst().removingPercentEncoding.flatMap(page.chapter.element(withFragment:)) {
+            if element.name == "use", let href = properties["href"],
+               let reference = ReaderEPUBReference(href: href, from: page.chapter.reference.path),
+               reference.path == page.chapter.reference.path,
+               let shape = reference.fragment.flatMap(page.chapter.element(withFragment:)) {
                 visit(shape)
             }
             for child in page.children[element.path, default: []]
-                where !["defs", "mask", "clippath", "marker", "title", "desc", "metadata"].contains(child.name) {
+                where !["defs", "symbol", "mask", "clippath", "marker", "title", "desc", "metadata"].contains(child.name) {
                 visit(child)
             }
         }
