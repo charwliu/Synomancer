@@ -10034,6 +10034,7 @@ struct ReaderLibraryTests {
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="left" href="left.xhtml" media-type="application/xhtml+xml" properties="svg"/>
                 <item id="right" href="right.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+                <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
             </manifest>
             <spine page-progression-direction="ltr">
                 <itemref idref="cover" properties="rendition:page-spread-center"/>
@@ -10043,6 +10044,17 @@ struct ReaderLibraryTests {
             </spine>
         </package>
         """, "book.opf")
+        try write("""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <nav epub:type="toc"><ol>
+                <li><span>Upper group</span><ol><li><a href="right.xhtml#panel">Plate</a></li></ol></li>
+                <li><span>Lower group</span><ol><li><a href="right.xhtml#figure">Plate</a></li></ol></li>
+            </ol></nav>
+            <nav epub:type="page-list"><ol>
+                <li><a href="right.xhtml#panel">101</a></li><li><a href="right.xhtml#figure">102</a></li>
+            </ol></nav>
+        </body></html>
+        """, "nav.xhtml")
         try makePublicationCover(source.appending(path: "cover.png"))
         for (name, height, other) in [("left", 1600, "right"), ("right", 1500, "left")] {
             try write("""
@@ -10059,7 +10071,8 @@ struct ReaderLibraryTests {
             </body></html>
             """, "\(name).xhtml")
         }
-        try zipEPUB(target, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.png", "left.xhtml", "right.xhtml"])
+        let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "left.xhtml", "right.xhtml"]
+        try zipEPUB(target, source: source, entries: entries)
         let book = try ReaderEPUBPackage(file: target)
         let landscape = CGSize(width: 960, height: 680)
         let portrait = CGSize(width: 680, height: 960)
@@ -10164,7 +10177,7 @@ struct ReaderLibraryTests {
             }
             try write(opf, "book.opf")
             let file = root.appending(path: "Final fixed EPUB spread \(direction).epub")
-            try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.png", "left.xhtml", "right.xhtml"])
+            try zipEPUB(file, source: source, entries: entries)
             try await checkNativeEPUBFixedSpreadCompletion(file, in: root, viewport: landscape, rightToLeft: direction == "rtl")
         }
         print("Fixed EPUB completion uses the visible final page in both reading directions")
@@ -10206,9 +10219,21 @@ struct ReaderLibraryTests {
                 && writes.last?.spineID == package.spine[section].fixedLocationID)
         }
 
+        let plates = session.outline.filter { $0.label == "Plate" }
+        let printPages = session.pages
+        precondition(plates.count == 2 && plates.allSatisfy { $0.depth == 1 } && plates[0].id != plates[1].id)
+        precondition(printPages.map(\.label) == ["101", "102"])
+        func expectSelection(_ index: Int) {
+            precondition(session.progress?.chapterID == plates[index].id && session.progress?.pageID == printPages[index].id,
+                         "The selected contents and print page must follow the fixed graphic focus.")
+        }
+
+        let panelPoint = ReaderPagePoint(x: 0.76, y: 1090.0 / 1500)
+        let figurePoint = ReaderPagePoint(x: 0.9, y: 1430.0 / 1500)
         var origin = session.presentation
         session.tapLink(link, on: left, point: source)
-        try await confirmMove(from: origin, section: 2, expected: ReaderPagePoint(x: 0.76, y: 1090.0 / 1500))
+        try await confirmMove(from: origin, section: 2, expected: panelPoint)
+        expectSelection(0)
         precondition(session.canGoBack)
         origin = session.presentation
         session.navigate("back", "")
@@ -10219,14 +10244,28 @@ struct ReaderLibraryTests {
         origin = session.presentation
         session.tapLink(.book(.init(path: "right.xhtml", fragment: "figure")), on: returned, point: nil)
         // The rightmost 20 source units are outside the fixed sheet.
-        try await confirmMove(from: origin, section: 2, expected: ReaderPagePoint(x: 0.9, y: 1430.0 / 1500))
+        try await confirmMove(from: origin, section: 2, expected: figurePoint)
+        expectSelection(1)
 
         guard let right = session.layout else { throw ReaderFailure.storage("The illustration page did not open.") }
         origin = session.presentation
         session.tapLink(.book(.init(path: "right.xhtml", fragment: "hidden")), on: right, point: nil)
         for _ in 0..<100 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.positionError != nil && session.presentation == origin && writes.count == 3)
-        print("Fixed EPUB graphic links used transformed SVG and clipped XHTML image positions, with confirmed history and hidden-target rejection")
+        session.clearPositionError()
+        session.navigate("location", plates[0].href!)
+        try await confirmMove(from: origin, section: 2, expected: panelPoint)
+        expectSelection(0)
+        origin = session.presentation
+        session.navigate("back")
+        try await confirmMove(from: origin, section: 2, expected: figurePoint)
+        expectSelection(1)
+
+        let slot = session.fixedSpread!.geometry.rect(for: 2)!
+        let panel = CGPoint(x: slot.minX + slot.width * panelPoint.x, y: slot.minY + slot.height * panelPoint.y)
+        session.imagePanned(in: CGRect(x: panel.x - 75, y: panel.y - 75, width: 150, height: 150))
+        expectSelection(0)
+        print("Fixed EPUB graphic links, same-title contents, and print pages followed the drawn focus after jumps, history, and pan")
     }
 
     @MainActor

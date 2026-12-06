@@ -1316,21 +1316,26 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func publish(reading: Bool, notifyingLocation: Bool = true, fixedViewport: CGRect? = nil) -> ReaderLocation? {
         if reading { pendingJumpOrigin = nil }
         guard let address, let package, let chapter, let layout else { return nil }
-        let entry = navigationEntry(contentsEntries, in: chapter, offset: address.offset)
-        let page = navigationEntry(pageEntries, in: chapter, offset: address.offset)
+        let point = fixedPagePoint
+        func currentEntry(_ entries: [Entry]) -> ReaderReflowOutlineItem? {
+            point.flatMap { fixedNavigationEntry(entries, layout: layout, focus: $0) }
+                ?? navigationEntry(entries, in: chapter, offset: address.offset)
+        }
+        let entry = currentEntry(contentsEntries)
+        let page = currentEntry(pageEntries)
         let atEnd = pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
             && (continuousWritingMode == nil || continuousAtEnd)
             && showsLinearEnd(package.spine.lastIndex(where: \.isLinear), focusedSection: address.section, in: fixedViewport)
         var location: ReaderLocation?
         if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
-            let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
-            location = fixedPointLocation(on: chapter, point: point, in: package, atEnd: atEnd)
+            location = fixedPointLocation(on: chapter, point: point ?? ReaderPagePoint(x: 0.5, y: 0.5),
+                                          in: package, atEnd: atEnd)
         } else {
             location = ReaderEPUBAnchor.location(in: chapter, range: address.offset..<address.offset,
                                                  revision: revision, spineID: package.spine[address.section].resource.id,
                                                  sectionCount: package.spine.count, reachedEnd: atEnd)
-            location?.pagePoint = fixedPagePoint
+            location?.pagePoint = point
         }
         location?.chapterPath = chapterPathBySection[address.section]
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
@@ -1417,6 +1422,38 @@ final class ReaderEPUBSession: ReaderReflowSession {
         pageEntries = printPages
         outline = contents.map(\.item)
         pages = printPages.map(\.item)
+    }
+
+    private func fixedNavigationEntry(_ entries: [Entry], layout: ReaderEPUBLayout,
+                                      focus: ReaderPagePoint) -> ReaderReflowOutlineItem? {
+        guard let bounds = layout.fixedPageBounds(onPage: pageIndex), !bounds.isEmpty else { return nil }
+        let chapter = layout.chapter
+        var hasGraphic = false
+        var nearest: (distance: Double, item: ReaderReflowOutlineItem)?
+        for entry in entries {
+            guard let target = entry.target, section(forPath: target.path) == chapter.spineIndex else { continue }
+            let element = target.fragment.flatMap { chapter.element(withFragment: $0) }
+            let point: ReaderPagePoint
+            if let element, let graphic = layout.fixedGraphicPoint(for: element) {
+                point = graphic
+                hasGraphic = true
+            } else if element.map(ReaderEPUBFixedPage.isGraphicFragment) == true {
+                continue
+            } else if target.fragment == nil, target.sourceByte == nil {
+                point = .init(x: 0.5, y: 0)
+            } else if let offset = chapter.offset(for: target),
+                      let text = layout.fixedTextPoint(for: offset, onPage: pageIndex) {
+                point = text
+            } else {
+                continue
+            }
+            let dx = (point.x - focus.x) * Double(bounds.width)
+            let dy = (point.y - focus.y) * Double(bounds.height)
+            let distance = dx * dx + dy * dy
+            if nearest.map({ distance < $0.distance }) ?? true { nearest = (distance, entry.item) }
+        }
+        // Text-only navigation keeps using the publication's logical text offsets.
+        return hasGraphic ? nearest?.item : nil
     }
 
     private func navigationEntry(_ entries: [Entry], in chapter: ReaderEPUBChapter, offset: Int) -> ReaderReflowOutlineItem? {
