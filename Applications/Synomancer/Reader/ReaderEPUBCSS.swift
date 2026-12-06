@@ -116,6 +116,8 @@ struct ReaderEPUBCSS {
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
+        "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
+        "paint-order", "vector-effect",
         "transform", "float", "clip-path", "filter", "opacity", "overflow",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
@@ -401,6 +403,8 @@ struct ReaderEPUBCSS {
             let important = value.lowercased().hasSuffix("!important")
             if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
             guard !value.isEmpty else { continue }
+            if property == "paint-order", !["inherit", "initial", "unset", "revert"].contains(value),
+               ReaderEPUBFixedPage.Vector.PaintOperation.order(value) == nil { continue }
             let values: [String: String]
             if property == "mask" {
                 values = ReaderEPUBSVGMasks.shorthand(value)

@@ -46,9 +46,11 @@ struct ReaderEPUBSVGMarkers {
             return CGPoint(x: x, y: y)
         }
 
-        func transform(for vertex: Vertex, strokeWidth: CGFloat) -> CGAffineTransform? {
+        func transform(for vertex: Vertex, strokeWidth: CGFloat, into host: CGAffineTransform,
+                       nonScalingStroke: Bool) -> CGAffineTransform? {
+            let units = style["markerUnits"] ?? style["markerunits"] ?? "strokeWidth"
             let scale: CGFloat
-            switch style["markerUnits"] ?? style["markerunits"] ?? "strokeWidth" {
+            switch units {
             case "strokeWidth": scale = strokeWidth
             case "userSpaceOnUse": scale = 1
             default: return nil
@@ -63,7 +65,16 @@ struct ReaderEPUBSVGMarkers {
                 angle = fixed
             }
             guard scale > 0 else { return nil }
-            return CGAffineTransform(translationX: vertex.point.x, y: vertex.point.y).rotated(by: angle).scaledBy(x: scale, y: scale)
+            if nonScalingStroke, units == "strokeWidth" {
+                let origin = vertex.point.applying(host)
+                let heading = atan2(host.b * cos(angle) + host.d * sin(angle),
+                                    host.a * cos(angle) + host.c * sin(angle))
+                let handedness: CGFloat = host.a * host.d - host.b * host.c < 0 ? -1 : 1
+                return CGAffineTransform(translationX: origin.x, y: origin.y)
+                    .rotated(by: heading).scaledBy(x: scale, y: scale * handedness)
+            }
+            return CGAffineTransform(translationX: vertex.point.x, y: vertex.point.y)
+                .rotated(by: angle).scaledBy(x: scale, y: scale).concatenating(host)
         }
     }
 

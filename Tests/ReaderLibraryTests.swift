@@ -6574,6 +6574,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
+        try await checkNativeEPUBSVGStrokeEffects(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
         try await checkNativeEPUBSVGTangentGradients(in: root)
         try await checkNativeEPUBSVGExternalGradients(in: root)
@@ -10927,6 +10928,99 @@ struct ReaderLibraryTests {
             check(320, 200, id: "translucent", rgb: [127, 127, 255])
         }
         print("Native SVG strokes preserved caps, joins, calibrated dashes, opacity and exact link geometry")
+    }
+
+    private static func checkNativeEPUBSVGStrokeEffects(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="340">
+          <style>
+            .constant { vector-effect: non-scaling-stroke; stroke-width: 8; }
+            .dash { stroke-dasharray: 12 12; }
+            .under { paint-order: markers stroke; paint-order: stroke stroke; }
+          </style>
+          <defs>
+            <marker id="scaled" markerWidth="3" markerHeight="3" viewBox="0 0 8 8" refY="4" orient="auto">
+              <rect width="8" height="8" fill="#844ea7"/>
+            </marker>
+            <marker id="order" markerUnits="userSpaceOnUse" markerWidth="24" markerHeight="24" refX="12" refY="12">
+              <rect width="24" height="24" fill="#009900"/>
+            </marker>
+            <linearGradient id="stroke-color" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="10" y2="44">
+              <stop stop-color="red"/><stop offset="1" stop-color="blue"/>
+            </linearGradient>
+            <path id="reference" d="M0 0V41"/>
+          </defs>
+          <g transform="translate(25 25) scale(3 1)" vector-effect="non-scaling-stroke">
+            <a href="#caption"><path d="M30 12V88" class="constant" stroke="#1a54b5" marker-end="url(#scaled)"/></a>
+            <path d="M65 12V88" stroke="#1a54b5" stroke-width="8" marker-end="url(#scaled)"/>
+            <path d="M4 136H72" class="constant dash" stroke="#1a54b5"/>
+          </g>
+          <svg x="325" y="23" width="180" height="120" viewBox="0 0 90 60">
+            <path d="M22 10V44" transform="skewX(30)" class="constant" stroke="url(#stroke-color)"/>
+          </svg>
+          <use href="#reference" x="154" y="148" transform="scale(3 1)" vector-effect="non-scaling-stroke"
+               stroke="#1a54b5" stroke-width="8"/>
+          <g class="under" fill="#f0b41e" stroke="#1a54b5" stroke-width="18" marker-start="url(#order)">
+            <rect x="50" y="220" width="125" height="70"/>
+            <rect x="210" y="220" width="125" height="70" paint-order="normal"/>
+            <rect x="370" y="220" width="125" height="70" opacity=".5" paint-order="stroke"/>
+          </g>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="325" width="9" height="9" fill="#ff00ff"/>
+          <text x="24" y="320" id="caption">Stroke effect caption</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG stroke effects", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 12) {
+                let p = point(x, y)
+                let index = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let color = (0..<3).map { Int(bytes[index + $0]) }
+                precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Unexpected SVG stroke effect at \(x), \(y): \(color), expected \(expected)")
+            }
+            let blue = [26, 84, 181], violet = [132, 78, 167], white = [255, 255, 255]
+            check(115, 69, blue)
+            check(122, 69, white)
+            check(229, 69, blue)
+            check(235, 69, white)
+            check(124, 125, violet)
+            check(130, 125, white)
+            check(247, 125, violet)
+            check(42, 161, blue)
+            check(55, 161, white)
+            check(66, 161, blue)
+            check(401, 77, [128, 0, 127], tolerance: 20)
+            check(410, 77, white)
+            check(462, 165, blue)
+            check(470, 165, white)
+            check(55, 224, [240, 180, 30])
+            check(45, 220, blue)
+            check(44, 209, [0, 153, 0])
+            check(216, 224, [0, 153, 0])
+            check(245, 224, blue)
+            check(402, 224, [248, 218, 142])
+            check(375, 224, [127, 204, 127])
+            let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "caption"))
+            precondition(layout.graphicalLink(at: point(117, 69), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(122, 69), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(124, 125), onPage: 0) == nil)
+        }
+        print("Native SVG stroke effects preserved host line widths, marker scale, paint order, gradients and hit geometry")
     }
 
     private static func checkNativeEPUBSVGFilters(in root: URL) async throws {

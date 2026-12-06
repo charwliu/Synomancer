@@ -5,8 +5,9 @@ import Foundation
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "text-anchor", "direction", "dominant-baseline"])
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "text-anchor", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
+    private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"])
     private static let svgCoordinates = ["x", "y", "dx", "dy"]
     static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
 
@@ -18,11 +19,10 @@ struct ReaderEPUBFixedPage {
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
         case vector(Vector)
-        case markers([Layer], CGRect)
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
-            case .text, .positionedText, .fill, .markers: return false
+            case .text, .positionedText, .fill: return false
             case .image(_, let rect): return rect.contains(point)
             case .positionedImage(let image):
                 let local = point.applying(image.transform.inverted())
@@ -37,6 +37,18 @@ struct ReaderEPUBFixedPage {
     }
 
     struct Vector {
+        enum PaintOperation: String, CaseIterable {
+            case fill, stroke, markers
+
+            static func order(_ value: String) -> [Self]? {
+                if value == "normal" { return allCases }
+                let words = value.split(whereSeparator: \.isWhitespace)
+                let specified = words.compactMap { Self(rawValue: String($0)) }
+                guard !specified.isEmpty, words.count == specified.count, Set(specified).count == specified.count else { return nil }
+                return specified + allCases.filter { !specified.contains($0) }
+            }
+        }
+
         struct Paint {
             enum Source {
                 case empty
@@ -83,15 +95,26 @@ struct ReaderEPUBFixedPage {
         let fill: Paint?
         let stroke: Paint?
         let fillRule: CGPathFillRule
+        let order: [PaintOperation]
+        var markers: [Layer] = []
+        var markerBounds: CGRect = .null
 
         var bounds: CGRect {
             (fill?.path.boundingBoxOfPath ?? .null).union(stroke?.path.boundingBoxOfPath ?? .null)
         }
 
-        func draw(in context: CGContext, pixelLimit: Int?,
+        func draw(in context: CGContext, scale: CGFloat, pixelLimit: Int?,
                   drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
-            fill?.draw(in: context, using: fillRule, pixelLimit: pixelLimit, drawImage: drawImage)
-            stroke?.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+            for operation in order {
+                switch operation {
+                case .fill: fill?.draw(in: context, using: fillRule, pixelLimit: pixelLimit, drawImage: drawImage)
+                case .stroke: stroke?.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+                case .markers:
+                    if !markers.isEmpty {
+                        ReaderEPUBFixedPage.drawLayers(markers, in: context, scale: scale, maskPixels: pixelLimit, drawImage: drawImage)
+                    }
+                }
+            }
         }
     }
 
@@ -237,7 +260,7 @@ struct ReaderEPUBFixedPage {
             let contentBounds: CGRect
             switch content {
             case .text, .positionedText: contentBounds = pathClip.map { clip.intersection($0.boundingBoxOfPath) } ?? clip
-            default: contentBounds = graphicBounds
+            default: contentBounds = graphicPaintBounds
             }
             return groupsStarting.reduce(contentBounds) { $0.union($1.bounds) }
         }
@@ -251,7 +274,7 @@ struct ReaderEPUBFixedPage {
                 let (path, transform) = text.cellOutline
                 ink = ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath.intersection(clip)
             case .fill(_, let rect): ink = rect.intersection(clip)
-            default: ink = graphicBounds
+            default: ink = graphicPaintBounds
             }
             return groupsStarting.reduce(ink) { $0.union($1.filter?.bounds ?? .null) }
         }
@@ -281,8 +304,6 @@ struct ReaderEPUBFixedPage {
             case .fill(_, let rect), .image(_, let rect): return visibleBounds(of: rect, transform: .identity)
             case .positionedImage(let image):
                 return visibleBounds(of: image.clip.map { image.rect.intersection($0) } ?? image.rect, transform: image.transform)
-            case .markers(_, let bounds):
-                return visibleBounds(of: bounds, transform: .identity)
             case .imageAlternative(let alternative):
                 return visibleBounds(of: CGRect(origin: .zero, size: alternative.size), transform: alternative.transform)
             case .vector(let vector):
@@ -291,6 +312,12 @@ struct ReaderEPUBFixedPage {
                 let stroke = vector.stroke.map { Self.clippedBounds(of: $0.path, clip: clip, pathClip: pathClip) } ?? .null
                 return fill.union(stroke)
             }
+        }
+
+        private var graphicPaintBounds: CGRect {
+            let shape = graphicBounds
+            guard case .vector(let vector) = content, !vector.markerBounds.isEmpty else { return shape }
+            return shape.union(visibleBounds(of: vector.markerBounds, transform: .identity))
         }
     }
 
@@ -438,8 +465,7 @@ struct ReaderEPUBFixedPage {
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)
-            case .vector(let vector): vector.draw(in: context, pixelLimit: limit, drawImage: drawImage)
-            case .markers(let artwork, _): drawLayers(artwork, in: context, scale: scale, maskPixels: limit, drawImage: drawImage)
+            case .vector(let vector): vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
             }
             context.restoreGState()
         }
@@ -624,7 +650,7 @@ struct ReaderEPUBFixedPage {
                 if clipDefinitions.contains(parent), element.name != "text" {
                     return svgShapeNames.contains(element.name) || ["use", "title", "desc", "metadata"].contains(element.name)
                 }
-                svgStyles[element.path] = properties.filter { svgInheritedStyles.contains($0.key) }
+                svgStyles[element.path] = properties.filter { svgCarriedStyles.contains($0.key) }
                 var viewport = svgViewports[parent] ?? size
                 if element.name == "svg" {
                     if svgViewports[parent] != nil {
@@ -714,6 +740,13 @@ struct ReaderEPUBFixedPage {
                                       inherited: [String: String]) -> [String: String] {
         let attributes = ReaderEPUBSVGMarkers.presentationAttributes(element.attributes)
         var properties = inherited.merging(attributes) { _, new in new }.merging(css) { _, new in new }
+        let effect = css["vector-effect"] ?? attributes["vector-effect"]
+        properties["vector-effect"] = effect == "inherit" ? inherited["vector-effect"] : effect
+        if let order = properties["paint-order"], order == "inherit" || order == "unset" || order == "revert" {
+            properties["paint-order"] = inherited["paint-order"]
+        } else if let order = properties["paint-order"], order != "initial", Vector.PaintOperation.order(order) == nil {
+            properties["paint-order"] = inherited["paint-order"]
+        }
         for key in ReaderEPUBSVGMarkers.properties where properties[key] == "inherit" || properties[key] == "unset" {
             properties[key] = inherited[key]
         }
@@ -1531,10 +1564,7 @@ struct ReaderEPUBFixedPage {
                     }
                 }
                 if element.id != nil, ReaderEPUBFixedPage.isGraphicFragment(element) {
-                    for index in layers.indices {
-                        if case .markers = layers[index].content { continue }
-                        layers[index].anchorPaths.append(element.path)
-                    }
+                    for index in layers.indices { layers[index].anchorPaths.append(element.path) }
                 }
                 let geometry = ReaderEPUBMaskImage.Geometry.svg(fill: objectBounds, stroke: strokeBounds,
                                                                 viewport: CGRect(origin: .zero, size: viewport))
@@ -1605,7 +1635,8 @@ struct ReaderEPUBFixedPage {
                 clipSpace = local.concatenating(map)
                 map = (reference.attributes["transform"].flatMap(affine) ?? .identity).concatenating(clipSpace)
                 paintStyle = svgProperties(reference, css: css.svgDeclarations(for: reference),
-                                           inherited: style.filter { svgInheritedStyles.contains($0.key) })
+                                           inherited: style.filter { svgCarriedStyles.contains($0.key) })
+                if style["vector-effect"] == "non-scaling-stroke" { paintStyle["vector-effect"] = "non-scaling-stroke" }
                 shape = reference
             } else {
                 shape = element
@@ -1636,12 +1667,9 @@ struct ReaderEPUBFixedPage {
                     guard let color = color(resolved) else { return nil }
                     return .color(color.copy(alpha: color.alpha * opacity) ?? color)
                 }
-                let painting = try svgVector(vector, style: paintStyle, transform: map, viewport: viewport) { key, ink, opacity in
+                var painting = try svgVector(vector, style: paintStyle, transform: map, viewport: viewport) { key, ink, opacity in
                     try source(key, ink: ink, opacity: opacity, chain: resourceChain)
                 }
-                var layer = Layer(content: .vector(painting), clip: clip, link: link)
-                if retainGeometry { layer.objectGeometry = (vector, map) }
-                layers.append(layer)
                 if let markerPath {
                     let determinant = map.a * map.d - map.b * map.c
                     if determinant.isFinite, determinant != 0 {
@@ -1651,16 +1679,21 @@ struct ReaderEPUBFixedPage {
                         for vertex in markerPath.vertices() {
                             guard let definition = definitions.first(where: { $0.0 == vertex.property })?.1 else { continue }
                             artwork += try marker(definition, at: vertex, width: width, viewport: viewport, transform: map,
+                                                  nonScalingStroke: paintStyle["vector-effect"] == "non-scaling-stroke",
                                                   clip: clip, resources: resources, chain: resourceChain) { key, ink, opacity, chain in
                                 try source(key, ink: ink.applying(inverse), opacity: opacity, chain: chain)
                             }
                         }
                         let markerBounds = artwork.reduce(CGRect.null) { $0.union($1.paintBounds) }
                         if !markerBounds.isEmpty {
-                            layers.append(Layer(content: .markers(artwork, markerBounds), clip: clip, link: nil))
+                            painting.markers = artwork
+                            painting.markerBounds = markerBounds
                         }
                     }
                 }
+                var layer = Layer(content: .vector(painting), clip: clip, link: link)
+                if retainGeometry { layer.objectGeometry = (vector, map) }
+                layers.append(layer)
                 if element.name == "use" {
                     let fill = vector.boundingBoxOfPath
                     let stroke = painting.stroke.map {
@@ -1686,7 +1719,7 @@ struct ReaderEPUBFixedPage {
                                     mask: referenceMask, filter: referenceFilter, layers: &layers, in: layers.indices)
                 }
             }
-            let childPaint = style.filter { svgInheritedStyles.contains($0.key) }
+            let childPaint = style.filter { svgCarriedStyles.contains($0.key) }
             for child in children[element.path, default: []] {
                 layers += try svgNode(child, transform: map, clip: clip, inherited: childPaint, link: link, viewport: viewport,
                                       resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
@@ -1696,17 +1729,18 @@ struct ReaderEPUBFixedPage {
         }
 
         private func marker(_ definition: ReaderEPUBSVGMarkers.Definition, at vertex: ReaderEPUBSVGMarkers.Vertex,
-                            width: CGFloat, viewport: CGSize, transform: CGAffineTransform, clip: CGRect,
+                            width: CGFloat, viewport: CGSize, transform: CGAffineTransform, nonScalingStroke: Bool, clip: CGRect,
                             resources: Resources, chain: Set<ReaderEPUBReference>, contextPaint: @escaping ContextPaint) throws -> [Layer] {
             guard chain.count < 32, !chain.contains(definition.reference),
                   let size = definition.size(in: viewport),
-                  let position = definition.transform(for: vertex, strokeWidth: width) else { return [] }
+                  let position = definition.transform(for: vertex, strokeWidth: width, into: transform,
+                                                      nonScalingStroke: nonScalingStroke) else { return [] }
             let frame = CGRect(origin: .zero, size: size)
             guard let local = SVGViewport(definition.element, frame: frame, stretchesViewBox: false),
                   let origin = definition.origin(in: local.bounds) else { return [] }
             let reference = origin.applying(local.transform)
             var map = CGAffineTransform(translationX: -reference.x, y: -reference.y)
-                .concatenating(position).concatenating(transform)
+                .concatenating(position)
             let overflow = definition.style["overflow"] ?? "hidden"
             let pathClip = overflow == "visible" ? nil : CGPath(rect: frame, transform: &map)
             let bounds = clip.intersection(pathClip?.boundingBoxOfPath ?? clip)
@@ -2216,10 +2250,12 @@ struct ReaderEPUBFixedPage {
                                   viewport: CGSize,
                                   source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> Vector {
         var map = transform
-        func paint(_ key: String, outline: CGPath) throws -> Vector.Paint? {
+        func paint(_ key: String, outline: CGPath, inHostSpace: Bool = false) throws -> Vector.Paint? {
             let opacity = min(1, max(0, length(style["\(key)-opacity"], relative: 1) ?? 1))
-            guard let paint = try source(key, outline.boundingBoxOfPath, opacity),
-                  let mapped = outline.copy(using: &map), !mapped.isEmpty else { return nil }
+            let ink = inHostSpace ? ReaderEPUBSVGClips.map(outline, through: transform.inverted()).boundingBoxOfPath
+                : outline.boundingBoxOfPath
+            let mapped = inHostSpace ? outline : outline.copy(using: &map)
+            guard let mapped, !mapped.isEmpty, let paint = try source(key, ink, opacity) else { return nil }
             if case .empty = paint { return nil }
             return Vector.Paint(path: mapped, source: paint)
         }
@@ -2239,11 +2275,19 @@ struct ReaderEPUBFixedPage {
             default: .miter
             }
             let limit = length(style["stroke-miterlimit"]).flatMap { $0 >= 1 ? $0 : nil } ?? 4
-            let centerline = dashedSVGPath(path, style: style, diagonal: diagonal)
-            let outline = centerline.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
-            stroke = try paint("stroke", outline: outline)
+            let nonScaling = style["vector-effect"] == "non-scaling-stroke"
+            let determinant = transform.a * transform.d - transform.b * transform.c
+            if !nonScaling || (determinant.isFinite && determinant != 0) {
+                // The non-scaling stroke is measured in the SVG host viewport.
+                // Its paint stays in the element's user coordinates.
+                let centerline = nonScaling ? ReaderEPUBSVGClips.map(path, through: transform) : path
+                let dashed = dashedSVGPath(centerline, style: style, diagonal: diagonal)
+                let outline = dashed.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
+                stroke = try paint("stroke", outline: outline, inHostSpace: nonScaling)
+            }
         }
-        return Vector(fill: fill, stroke: stroke, fillRule: style["fill-rule"] == "evenodd" ? .evenOdd : .winding)
+        let order = style["paint-order"].flatMap(Vector.PaintOperation.order) ?? Vector.PaintOperation.allCases
+        return Vector(fill: fill, stroke: stroke, fillRule: style["fill-rule"] == "evenodd" ? .evenOdd : .winding, order: order)
     }
 
     private static func dashedSVGPath(_ path: CGPath, style: [String: String], diagonal: CGFloat) -> CGPath {
