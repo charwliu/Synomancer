@@ -287,7 +287,7 @@ struct ReaderEPUBFixedPage {
         let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children, resources: svgResources)
         let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children, resources: svgResources)
-        let filters = ReaderEPUBSVGFilters(chapter: chapter, css: css, children: children)
+        let filters = ReaderEPUBSVGFilters(chapter: chapter, css: css, children: children, resources: svgResources)
         let textLayout = SVGTextLayout(chapter: chapter, css: css, children: children, text: text, definitionText: definitionText,
                                        svgTextInstance: svgTextInstance, layoutRange: layoutRange, svgResources: svgResources)
         let composer = Composer(textLayout: textLayout, children: children, size: size, gradients: gradients,
@@ -529,7 +529,7 @@ struct ReaderEPUBFixedPage {
         let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
         let clips = ReaderEPUBSVGClips(chapter: chapter, css: css, children: children, resources: svgResources)
         let masks = ReaderEPUBSVGMasks(chapter: chapter, css: css, children: children, resources: svgResources)
-        let filters = ReaderEPUBSVGFilters(chapter: chapter, css: css, children: children)
+        let filters = ReaderEPUBSVGFilters(chapter: chapter, css: css, children: children, resources: svgResources)
         let selected = maskContent.map { masks.elementsUsed(by: $0.root, clips: clips) }
         let elements = selected.map { paths in chapter.elements.filter { paths.contains($0.path) } } ?? chapter.elements
         let scope = ReaderEPUBSVGResources.Scope(chapter: chapter, css: css, children: children)
@@ -605,7 +605,7 @@ struct ReaderEPUBFixedPage {
                 if element.name == "text" || svgTextPaths.contains(parent) {
                     if element.name != "text", let clip = properties["clip-path"], clip != "none" { return false }
                     if !clipText, element.name != "text", ReaderEPUBSVGMasks.usesMask(properties) { return false }
-                    if !clipText, element.name != "text", ReaderEPUBSVGFilters.usesFilter(properties["filter"]) { return false }
+                    if !clipText, element.name != "text", filters.applies(properties["filter"]) { return false }
                     guard supportsSVGText(element, properties: properties, geometryOnly: clipText) else { return false }
                     svgTextPaths.insert(element.path)
                     if clipText { clipTextPaths.insert(element.path) }
@@ -632,7 +632,8 @@ struct ReaderEPUBFixedPage {
                 if let clip = style["clip-path"], clip != "none" { return false }
                 if let opacity = style["opacity"], opacity != "none", opacity != "1" { return false }
                 if ReaderEPUBSVGFilters.usesFilter(style["filter"]) {
-                    guard ownsFixedBox(element, style: style), filters.supports(style["filter"]) else { return false }
+                    guard filters.supports(style["filter"]),
+                          ownsFixedBox(element, style: style) || !filters.applies(style["filter"]) else { return false }
                 }
                 if ReaderEPUBSVGMasks.usesMask(style) {
                     guard ownsFixedBox(element, style: style), masks.supports(style, viewport: size) else { return false }
@@ -1148,7 +1149,7 @@ struct ReaderEPUBFixedPage {
             try Task.checkCancellation()
             let style = css.svgDeclarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden" else { return (0, []) }
-            let appliesCSSFilter = element.name != "svg" && ReaderEPUBSVGFilters.usesFilter(style["filter"])
+            let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
             let absolute = style["position"] == "absolute"
             let relative = style["position"] == "relative"
             let base = absolute ? containing : flow

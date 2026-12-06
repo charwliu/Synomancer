@@ -284,7 +284,35 @@ struct ReaderEPUBCSS {
                 values[key] = rebase(value, from: declaration.path)
             }
         }
+        if let filter = declarations["filter"], filter.path != chapter.reference.path, filter.value.utf8.count <= 16_384 {
+            var rest = filter.value.drop(while: \.isWhitespace)
+            var tokens: [String] = []
+            while !rest.isEmpty, tokens.count < 16 {
+                if let address = Self.address(in: rest) {
+                    tokens.append(rebase(rest[..<address.rest.startIndex], from: filter.path))
+                    rest = address.rest
+                } else if let function = Self.filterFunction(in: rest) {
+                    tokens.append(String(rest[..<function.rest.startIndex]))
+                    rest = function.rest
+                } else { break }
+                rest = rest.drop(while: \.isWhitespace)
+            }
+            if rest.isEmpty { values["filter"] = tokens.joined(separator: " ") }
+        }
         return values
+    }
+
+    static func filterFunction(in text: Substring) -> (name: String, arguments: Substring, rest: Substring)? {
+        guard let open = text.firstIndex(of: "("), open != text.startIndex else { return nil }
+        let name = text[..<open].lowercased()
+        let start = text.index(after: open)
+        var depth = 1
+        for index in text[start...].indices {
+            if text[index] == "(" { depth += 1 }
+            if text[index] == ")" { depth -= 1 }
+            if depth == 0 { return (name, text[start..<index], text[text.index(after: index)...]) }
+        }
+        return nil
     }
 
     private static func encodeURLComponent(_ value: String) -> String {

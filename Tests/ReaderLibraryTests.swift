@@ -6584,6 +6584,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
+        try await checkNativeEPUBSVGPackagedFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
@@ -11207,14 +11208,125 @@ struct ReaderLibraryTests {
                 precondition(!layout.selectionRects(for: range.location..<(range.location + range.length), onPage: 0).isEmpty)
             }
         }
-        for (name, value) in [("negative blur", "blur(-1px)"), ("missing argument delimiter", "brightness(.5"),
-                              ("missing reference", "invert() url(#absent)")] {
+        for (name, value) in [("negative blur", "blur(-1px)"), ("missing argument delimiter", "brightness(.5")] {
             let invalid = try makeEPUB(in: root, name: "Invalid CSS filter \(name)", chapterMarkup: svg
                 .replacingOccurrences(of: "brightness(50%) invert(1)", with: value), fixedLayout: true, svgChapter: true)
             let native = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
             precondition(!native)
         }
         print("Native CSS filter chains preserved sRGB ordering, SVG references, cropped shadows, XHTML containing blocks and selection")
+    }
+
+    private static func checkNativeEPUBSVGPackagedFilters(in root: URL) async throws {
+        let filters = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 50 50">
+          <style>defs { color: red; color-interpolation-filters: sRGB; }
+            .paint { flood-color: currentColor; }</style>
+          <defs>
+            <filter id="paint墨"><feFlood class="paint" result="red"/>
+              <feComposite in="red" in2="SourceAlpha" operator="in"/></filter>
+            <filter id="shift" filterUnits="objectBoundingBox" primitiveUnits="objectBoundingBox" x="0" y="0" width="2" height="1">
+              <feOffset dx=".5" dy="0"/>
+            </filter>
+            <filter id="template" xlink:href="#shift" x=".25" width="1"><title>Clipped shift</title></filter>
+            <filter id="cycle" href="#loop"/><filter id="loop" href="#cycle"/>
+            <filter id="isolated" href="../other.svg#paint"/>
+            <filter id="empty"/><filter id="keep"><feOffset/></filter>
+            <filter id="unknown"><feTurbulence baseFrequency=".1"/></filter>
+            <rect id="shape" width="15" height="15"/>
+          </defs>
+        </svg>
+        """
+        let stylesheet = """
+        .chain { filter: opacity(.5) url("../../art/Page%20Filters.shape#paint%E5%A2%A8")
+                         grayscale(1) url('../../art/Page%20Filters.shape#keep') brightness(1); }
+        .panel { filter: url(../../art/Page%20Filters.shape#paint%E5%A2%A8); background-color: blue; }
+        .local { filter: url(#paint%E5%A2%A8); }
+        .paint { flood-color: #00ff00; }
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="480" height="300">
+          <style>@import 'css/deep/book.css';</style>
+          <defs>
+            <filter id="paint墨"><feFlood flood-color="blue"/></filter>
+            <filter id="shifted" href="art/Page%20Filters.shape#template"/>
+          </defs>
+          <a href="chapter-2.xhtml#caption"><rect x="25" y="25" width="60" height="45" fill="green"
+            filter="url(art/Page%20Filters.shape#paint%E5%A2%A8)"/></a>
+          <rect x="115" y="25" width="60" height="45" fill="green" class="chain"/>
+          <rect x="200" y="25" width="60" height="45" fill="green" class="local"/>
+          <rect x="280" y="25" width="60" height="45" fill="#ff8000" filter="url(#shifted)"/>
+          <rect x="390" y="25" width="60" height="45" fill="green" filter="url(other.svg#paint)"/>
+          <rect x="25" y="115" width="60" height="45" fill="red" filter="invert() url(art/Page%20Filters.shape#shape)"/>
+          <rect x="115" y="115" width="60" height="45" fill="red" filter="invert() url(art/Page%20Filters.shape#cycle)"/>
+          <rect x="200" y="115" width="60" height="45" fill="red" filter="invert() url(art/Page%20Filters.shape#isolated)"/>
+          <rect x="285" y="115" width="60" height="45" fill="red" filter="invert() url(missing.svg#paint)"/>
+          <rect x="375" y="115" width="60" height="45" fill="red" filter="url(art/Page%20Filters.shape#empty)"/>
+          <text x="30" y="240" font-size="24">Packaged filters</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=480,height=300"/>
+          <link rel="stylesheet" href="css/deep/book.css"/></head><body style="margin:0">
+          <div class="panel" style="position:absolute;left:25px;top:25px;width:100px;height:65px"/>
+          <p id="caption" style="position:absolute;left:25px;top:100px;font-size:24px">Selectable packaged filter caption</p>
+        </body></html>
+        """
+        let other = """
+        <svg xmlns="http://www.w3.org/2000/svg"><defs>
+          <filter id="paint"><feFlood flood-color="#00ff00"/></filter>
+        </defs></svg>
+        """
+        let resources = ["art/Page Filters.shape": filters, "other.svg": other]
+        let file = try makeEPUB(in: root, name: "Native packaged SVG filters", chapterMarkup: svg, additionalChapters: [xhtml],
+                                stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true,
+                                svgChapter: true, svgImages: resources)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Packaged filter sample must open through the native fixed-page reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        for chapterIndex in 0...1 {
+            let chapter = try publication.chapter(at: chapterIndex)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 440, height: 330), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 480
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                    let point = CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                    let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                    let color = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= 6 },
+                                 "Unexpected packaged filter color at \(x), \(y): \(color), expected \(expected)")
+                }
+                check(52, 48, [255, 0, 0])
+                if chapterIndex == 0 {
+                    check(145, 48, [155, 155, 155])
+                    check(225, 48, [0, 0, 255])
+                    check(305, 48, [255, 255, 255])
+                    check(331, 48, [255, 128, 0])
+                    check(358, 48, [255, 255, 255])
+                    check(420, 48, [0, 255, 0])
+                    for x in [52.0, 145, 225, 315] { check(x, 138, [255, 0, 0]) }
+                    check(400, 138, [255, 255, 255])
+                    let point = CGPoint(x: page.minX + 52 * scale, y: page.minY + 48 * scale)
+                    precondition(layout.graphicalLink(at: point, onPage: 0) ==
+                        .book(.init(path: "chapter-2.xhtml", fragment: "caption")))
+                }
+                let phrase = chapterIndex == 0 ? "Packaged filters" : "Selectable packaged filter caption"
+                let range = (chapter.text.string as NSString).range(of: phrase)
+                precondition(range.location != NSNotFound)
+                precondition(!layout.selectionRects(for: range.location..<(range.location + range.length), onPage: 0).isEmpty)
+            }
+        }
+        let unsupported = try makeEPUB(in: root, name: "Unsupported packaged filter", chapterMarkup: svg.replacingOccurrences(
+            of: "art/Page%20Filters.shape#paint%E5%A2%A8", with: "art/Page%20Filters.shape#unknown"),
+            stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true, svgChapter: true, svgImages: resources)
+        let supportsUnknown = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
+        precondition(!supportsUnknown)
+        print("Native packaged filters resolved style paths, template units and scope, invalid references, links and original ranges")
     }
 
     private static func checkNativeEPUBSVGGradients(in root: URL) async throws {
@@ -12408,7 +12520,12 @@ struct ReaderLibraryTests {
         let unsupported = try makeEPUB(in: root, name: "Unsupported SVG mask image",
             chapterMarkup: "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"><rect width=\"80\" height=\"80\" style=\"mask:url(asset.svg)\"/></svg>",
             fixedLayout: true, svgChapter: true,
-            svgImages: ["asset.svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"80\"><rect width=\"80\" height=\"80\" filter=\"url(#effect)\"/></svg>"])
+            svgImages: ["asset.svg": """
+                <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
+                  <defs><filter id="effect"><feTurbulence baseFrequency=".1"/></filter></defs>
+                  <rect width="80" height="80" filter="url(#effect)"/>
+                </svg>
+                """])
         let acceptsUnsupported = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
         precondition(!acceptsUnsupported, "Mask images honor the SVG renderer's static capability check")
         print("CSS SVG mask images preserved intrinsic dimensions, viewport scaling, layer composition, isolation and link geometry")

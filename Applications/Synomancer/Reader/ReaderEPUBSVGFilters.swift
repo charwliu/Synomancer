@@ -105,6 +105,12 @@ final class ReaderEPUBSVGFilters {
         let linearRGB: Bool
     }
 
+    private enum Lookup {
+        case missing
+        case unsupported
+        case definition(Definition)
+    }
+
     private enum Effect {
         case reference(Definition)
         case function(Operation)
@@ -189,7 +195,7 @@ final class ReaderEPUBSVGFilters {
                 let image = grid.evaluate(step.operation, inputs: inputs, output: output)
                 results.append(Raster(image: image, region: output))
             }
-            return results.last ?? sourceGraphic
+            return results.last ?? Raster(image: nil, region: pass.region)
         }
     }
 
@@ -381,11 +387,12 @@ final class ReaderEPUBSVGFilters {
     }
 
     private let scope: ReaderEPUBSVGResources.Scope
-    private var validated: [[Int]: Definition] = [:]
-    private var unsupported: Set<[Int]> = []
+    private let resources: ReaderEPUBSVGResources?
+    private var definitions: [ReaderEPUBReference: Lookup] = [:]
 
-    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [Element]]) {
+    init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [Element]], resources: ReaderEPUBSVGResources? = nil) {
         scope = .init(chapter: chapter, css: css, children: children)
+        self.resources = resources
     }
 
     static func usesFilter(_ value: String?) -> Bool {
@@ -394,6 +401,10 @@ final class ReaderEPUBSVGFilters {
 
     func supports(_ value: String?) -> Bool {
         !Self.usesFilter(value) || effects(value, em: 16, color: nil) != nil
+    }
+
+    func applies(_ value: String?) -> Bool {
+        effects(value, em: 16, color: nil)?.isEmpty == false
     }
 
     func plan(for value: String?, bounds: CGRect, ink: CGRect? = nil, viewport: CGSize,
@@ -467,17 +478,26 @@ final class ReaderEPUBSVGFilters {
         guard let value, Self.usesFilter(value) else { return [] }
         guard value.utf8.count <= 16_384 else { return nil }
         var remaining = value.drop(while: \.isWhitespace)
+        var count = 0
         var effects: [Effect] = []
+        var missingReference = false
         var work = 0
         while !remaining.isEmpty {
-            guard effects.count < 16 else { return nil }
+            count += 1
+            guard count <= 16 else { return nil }
             if let address = ReaderEPUBCSS.address(in: remaining) {
-                guard let filter = definition(address.url) else { return nil }
-                effects.append(.reference(filter))
-                work += max(1, filter.primitives.count)
+                switch definition(address.url) {
+                case .missing:
+                    missingReference = true
+                case .unsupported:
+                    return nil
+                case .definition(let filter):
+                    effects.append(.reference(filter))
+                    work += max(1, filter.primitives.count)
+                }
                 remaining = address.rest
             } else {
-                guard let function = Self.function(in: remaining),
+                guard let function = ReaderEPUBCSS.filterFunction(in: remaining),
                       let operation = Self.cssOperation(function.name, arguments: function.arguments, em: em, color: color) else { return nil }
                 effects.append(.function(operation))
                 work += 1
@@ -486,20 +506,7 @@ final class ReaderEPUBSVGFilters {
             guard work <= 64 else { return nil }
             remaining = remaining.drop(while: \.isWhitespace)
         }
-        return effects
-    }
-
-    private static func function(in text: Substring) -> (name: String, arguments: Substring, rest: Substring)? {
-        guard let open = text.firstIndex(of: "("), open != text.startIndex else { return nil }
-        let name = text[..<open].lowercased()
-        let start = text.index(after: open)
-        var depth = 1
-        for index in text[start...].indices {
-            if text[index] == "(" { depth += 1 }
-            if text[index] == ")" { depth -= 1 }
-            if depth == 0 { return (name, text[start..<index], text[text.index(after: index)...]) }
-        }
-        return nil
+        return missingReference ? [] : effects
     }
 
     private static func cssOperation(_ name: String, arguments: Substring, em: CGFloat, color: CGColor?) -> Operation? {
@@ -595,31 +602,70 @@ final class ReaderEPUBSVGFilters {
                        deviation: CGSize(width: radius, height: radius), color: paint ?? current)
     }
 
-    private func definition(_ address: String) -> Definition? {
-        guard address.hasPrefix("#"),
-              let reference = ReaderEPUBReference(href: address, from: scope.chapter.reference.path),
-              let fragment = reference.fragment, let element = scope.chapter.element(withFragment: fragment),
+    private func filter(at reference: ReaderEPUBReference) -> (ReaderEPUBSVGResources.Scope, Element)? {
+        let origin: ReaderEPUBSVGResources.Scope
+        if reference.path == scope.chapter.reference.path {
+            origin = scope
+        } else {
+            guard let document = try? resources?.document(for: reference) else { return nil }
+            origin = document.scope
+        }
+        guard let fragment = reference.fragment, let element = origin.chapter.element(withFragment: fragment),
               element.name == "filter", element.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }
-        if let definition = validated[element.path] { return definition }
-        guard !unsupported.contains(element.path) else { return nil }
-        let result = parse(element)
-        if let result { validated[element.path] = result }
-        else { unsupported.insert(element.path) }
+        return (origin, element)
+    }
+
+    private func definition(_ address: String) -> Lookup {
+        guard let reference = ReaderEPUBReference(href: address, from: scope.chapter.reference.path),
+              reference.fragment != nil else { return .missing }
+        if let cached = definitions[reference] { return cached }
+        let result = resolve(reference)
+        if !Task.isCancelled { definitions[reference] = result }
         return result
     }
 
-    private func parse(_ element: Element) -> Definition? {
-        let scope = scope
+    private func resolve(_ reference: ReaderEPUBReference) -> Lookup {
+        guard let (origin, root) = filter(at: reference) else { return .missing }
+        var current = reference
+        var scope = origin
+        var element = root
+        var primitiveSource: (scope: ReaderEPUBSVGResources.Scope, element: Element)?
+        var attributes: [String: String] = [:]
+        var visited: Set<ReaderEPUBReference> = []
+        let lengths = ["x", "y", "width", "height"]
+        while true {
+            guard !Task.isCancelled, visited.count < 16, visited.insert(current).inserted else { return .missing }
+            let properties = scope.properties(of: element)
+            for key in lengths where attributes[key] == nil { attributes[key] = properties[key] }
+            for key in ["filterUnits", "primitiveUnits"] where attributes[key] == nil {
+                attributes[key] = element.attributes[key] ?? element.attributes[key.lowercased()]
+            }
+            if primitiveSource == nil, scope.children[element.path, default: []].contains(where: { !Self.descriptive($0) }) {
+                primitiveSource = (scope, element)
+            }
+            guard let href = element.attributes["href"] else { break }
+            guard let next = ReaderEPUBReference(href: href, from: current.path),
+                  current.path == self.scope.chapter.reference.path || next.path == current.path,
+                  let (nextScope, nextFilter) = self.filter(at: next) else { return .missing }
+            current = next
+            scope = nextScope
+            element = nextFilter
+        }
+        let source = primitiveSource ?? (origin, root)
+        guard let definition = parse(source.element, in: source.scope, attributes: attributes) else { return .unsupported }
+        return .definition(definition)
+    }
+
+    private func parse(_ element: Element, in scope: ReaderEPUBSVGResources.Scope, attributes: [String: String]) -> Definition? {
         var style = scope.properties(of: element)
         for key in ["color-interpolation-filters", "color"] where style[key] == nil || style[key] == "inherit" {
             style[key] = (0..<element.path.count).reversed().lazy
                 .compactMap { scope.chapter.element(at: Array(element.path.prefix($0))) }
                 .compactMap { scope.properties(of: $0)[key] }.first { $0 != "inherit" }
         }
-        guard let units = Units(rawValue: style["filterUnits"] ?? style["filterunits"] ?? "objectBoundingBox"),
-              let primitiveUnits = Units(rawValue: style["primitiveUnits"] ?? style["primitiveunits"] ?? "userSpaceOnUse"),
-              let region = Region(style, units: units),
-              style["href"] == nil, style["xlink:href"] == nil, style["{http://www.w3.org/1999/xlink}href"] == nil else { return nil }
+        guard let units = Units(rawValue: attributes["filterUnits"] ?? "objectBoundingBox"),
+              let primitiveUnits = Units(rawValue: attributes["primitiveUnits"] ?? "userSpaceOnUse"),
+              let region = Region(attributes, units: units) else { return nil }
 
         var primitives: [Primitive] = []
         var names: [String: Int] = [:]
