@@ -39,6 +39,12 @@ struct ReaderEPUBPageView: View {
     var onReadFromHere: ((Int) -> Void)?
     var onWordPress: ((CGPoint) -> Void)?
     var onWordPressEnd: ((Bool) -> Void)?
+    #if os(iOS)
+    var onPadSelection: ((Range<Int>?) -> Void)?
+    var onPadSelectionDrag: ((CGPoint, CGPoint, Bool) -> Void)?
+    var onPadSelectionEnd: ((Bool) -> Void)?
+    var onPadSelectionTap: (() -> Bool)?
+    #endif
     #if os(macOS) || os(iOS)
     var onArrowKey: ((Bool) -> Void)?
     var spaceTurnsRight: Bool?
@@ -550,6 +556,18 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         tap.require(toFail: select)
         view.addGestureRecognizer(tap)
         view.addGestureRecognizer(select)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            select.delegate = view
+            select.allowableMovement = 8
+            select.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue),
+                                        NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+            let pointerDrag = UIPanGestureRecognizer(target: view, action: #selector(Surface.didDragPointer(_:)))
+            pointerDrag.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            pointerDrag.maximumNumberOfTouches = 1
+            pointerDrag.delegate = view
+            tap.require(toFail: pointerDrag)
+            view.addGestureRecognizer(pointerDrag)
+        }
         for direction in [UISwipeGestureRecognizer.Direction.left, .right] {
             let swipe = UISwipeGestureRecognizer(target: view, action: #selector(Surface.didSwipe(_:)))
             swipe.direction = direction
@@ -566,9 +584,17 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         view.setNeedsDisplay()
     }
 
-    final class Surface: ReaderPageKeySurface {
+    final class Surface: ReaderPageKeySurface, UIGestureRecognizerDelegate {
+        private struct PadPress {
+            let origin: CGPoint
+            let anchor: Int
+            var word: Range<Int>?
+            var dragging = false
+        }
+
         private var page: ReaderEPUBPageView?
         private var selectedWord: (word: Range<Int>, displayed: Range<Int>)?
+        private var press: PadPress?
         private weak var curl: ReaderWebPageCurl?
 
         func configure(_ next: ReaderEPUBPageView) {
@@ -604,7 +630,11 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
 
         @objc func didTap(_ gesture: UITapGestureRecognizer) {
             focusReader()
-            page?.hit(gesture.location(in: self))
+            let point = gesture.location(in: self)
+            guard let page else { return }
+            if let character = page.sourceCharacter(at: point), page.selection?.contains(character.lowerBound) == true,
+               page.onPadSelectionTap?() == true { return }
+            page.hit(point)
         }
 
         @objc func didSwipe(_ gesture: UISwipeGestureRecognizer) {
@@ -614,6 +644,23 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
         @objc func didSelect(_ gesture: UILongPressGestureRecognizer) {
             guard let page else { return }
             let point = gesture.location(in: self)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                switch gesture.state {
+                case .began:
+                    guard let origin = press?.origin else { return }
+                    press?.word = page.word(at: origin)
+                    if let word = press?.word { page.onPadSelection?(word) }
+                case .changed:
+                    movePadPress(to: point, on: page)
+                case .ended:
+                    movePadPress(to: point, on: page)
+                    endPadPress(on: page, cancelled: false)
+                case .cancelled, .failed:
+                    endPadPress(on: page, cancelled: true)
+                default: break
+                }
+                return
+            }
             if let onWordPress = page.onWordPress {
                 switch gesture.state {
                 case .began: onWordPress(page.uncroppedPoint(point))
@@ -640,6 +687,47 @@ private struct ReaderEPUBPlatformPage: UIViewRepresentable {
             case .ended, .cancelled, .failed: selectedWord = nil
             default: break
             }
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard let page, page.onPadSelection != nil else { return false }
+            let point = touch.location(in: self)
+            guard page.sourceCharacter(at: point) != nil, let hit = page.textHit(point), !hit.isRuby else { return false }
+            press = PadPress(origin: point, anchor: hit.logicalOffset)
+            return true
+        }
+
+        @objc func didDragPointer(_ gesture: UIPanGestureRecognizer) {
+            guard let page else { return }
+            switch gesture.state {
+            case .began, .changed:
+                movePadPress(to: gesture.location(in: self), on: page)
+            case .ended:
+                movePadPress(to: gesture.location(in: self), on: page)
+                endPadPress(on: page, cancelled: false)
+            case .cancelled, .failed:
+                endPadPress(on: page, cancelled: true)
+            default: break
+            }
+        }
+
+        private func movePadPress(to point: CGPoint, on page: ReaderEPUBPageView) {
+            guard let press, press.dragging || hypot(point.x - press.origin.x, point.y - press.origin.y) >= 3 else { return }
+            self.press?.dragging = true
+            if let drag = page.onPadSelectionDrag {
+                drag(page.uncroppedPoint(press.origin), page.uncroppedPoint(point), press.word != nil)
+            } else if let hit = page.textHit(point), !hit.isRuby {
+                let anchor = press.word ?? press.anchor..<press.anchor
+                let range = min(anchor.lowerBound, hit.logicalOffset)..<max(anchor.upperBound, hit.logicalOffset)
+                page.onPadSelection?(range.isEmpty ? nil : range)
+            }
+        }
+
+        private func endPadPress(on page: ReaderEPUBPageView, cancelled: Bool) {
+            guard let press else { return }
+            self.press = nil
+            guard press.dragging || press.word != nil else { return }
+            page.onPadSelectionEnd?(cancelled)
         }
     }
 }

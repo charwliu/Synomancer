@@ -1842,14 +1842,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         setSelection(range, on: page, index: pageIndex, pressedOffset: pressedOffset, movesReadingPoint: true)
     }
 
-    #if os(macOS)
     func selectLookupWord(_ range: Range<Int>, on page: ReaderEPUBLayout, index: Int) {
         guard !range.isEmpty, selectionDrag == nil, !selectionTurning,
               page === layout || fixedSpread?.layouts[page.chapter.spineIndex] === page
                   || visibleContinuation?.layout === page || continuousLayouts.contains(where: { $0 === page }) else { return }
         setSelection(range, on: page, index: index, pressedOffset: nil, movesReadingPoint: false)
     }
-    #endif
 
     private func setSelection(_ requestedRange: Range<Int>, on page: ReaderEPUBLayout, index: Int,
                               pressedOffset: Int?, movesReadingPoint: Bool) {

@@ -60,6 +60,9 @@ struct ReaderEPUBReadingSurface: View {
     @GestureState private var handleGestureActive = false
     @State private var grabbedHandle: ReaderEPUBSpineSelection.Edge?
     @State private var handleDragOffset = CGSize.zero
+    @State private var padSelectionMenuID: UUID?
+
+    private var usesPadTextSelection: Bool { UIDevice.current.userInterfaceIdiom == .pad }
     #endif
 
     private var usesUIKitPageKeys: Bool {
@@ -145,7 +148,7 @@ struct ReaderEPUBReadingSurface: View {
             reportNarrationViewport()
         }
         #if os(iOS)
-        .simultaneousGesture(spineSelectionGesture, including: acceptsArrows && session.supportsSpineSelection ? .all : .none)
+        .simultaneousGesture(spineSelectionGesture, including: acceptsArrows && session.supportsSpineSelection && !usesPadTextSelection ? .all : .none)
         .onChange(of: gestureActive) { _, active in
             if !active, trackingDrag {
                 Task { @MainActor in
@@ -155,8 +158,15 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         .overlay { selectionHandles }
+        .overlay {
+            if acceptsArrows, usesPadTextSelection {
+                ReaderEPUBPadSelectionMenu(id: padSelectionMenuID, target: padSelectionMenuTarget,
+                                           actions: padSelectionActions, lookupTerm: padLookupTerm)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .bottom) {
-            if acceptsArrows, session.hasCompletedSelection {
+            if acceptsArrows, session.hasCompletedSelection, !usesPadTextSelection {
                 HStack {
                     if session.readOnly {
                         Button("Copy Selection", systemImage: "document.on.document", action: copySelection)
@@ -297,7 +307,7 @@ struct ReaderEPUBReadingSurface: View {
             page.onArrowKey = session.turnWithArrow
             page.spaceTurnsRight = spaceTurnsRight
         }
-        if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil {
+        if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil, !usesPadTextSelection {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
             page.onWordPressEnd = { cancelled in
                 // The enclosing gesture continues across pages. This also handles
@@ -326,6 +336,34 @@ struct ReaderEPUBReadingSurface: View {
         }
         let address = pageAddress(in: layout, index: index)
         page.frameAddress = address
+        #if os(iOS)
+        if acceptsArrows, usesPadTextSelection {
+            page.onPadSelection = { range in
+                padSelectionMenuID = nil
+                if let range { session.selectLookupWord(range, on: layout, index: index) }
+                else { session.dismissSelection() }
+            }
+            page.onPadSelectionTap = {
+                guard session.hasCompletedSelection else { return false }
+                padSelectionMenuID = UUID()
+                return true
+            }
+            page.onPadSelectionEnd = { cancelled in
+                guard grabbedHandle == nil else { return }
+                if trackingDrag { finishDrag(cancelled: cancelled) }
+                else if cancelled { session.dismissSelection() }
+                padSelectionMenuID = cancelled ? nil : UUID()
+            }
+            if session.supportsSpineSelection, layout.pages[index].table == nil {
+                page.onPadSelectionDrag = { origin, current, beginsAtWord in
+                    guard grabbedHandle == nil, let frame = pageFrames[address] else { return }
+                    padSelectionMenuID = nil
+                    updateDrag(from: CGPoint(x: origin.x + frame.minX, y: origin.y + frame.minY),
+                               to: CGPoint(x: current.x + frame.minX, y: current.y + frame.minY), beginsAtWord: beginsAtWord)
+                }
+            }
+        }
+        #endif
         if acceptsArrows, layout.pages[index].table?.needsHorizontalScroll == true {
             page.positionWriter = positionWriter
             page.onTablePan = { offset in
@@ -626,6 +664,74 @@ struct ReaderEPUBReadingSurface: View {
             .onEnded { _ in if grabbedHandle == nil { finishDrag() } }
     }
 
+    private var padSelectionMenuTarget: CGRect? {
+        guard padSelectionMenuID != nil, session.hasCompletedSelection else { return nil }
+        let viewport = CGRect(origin: .zero, size: surfaceSize)
+        var layouts = session.continuousLayouts
+        if let layout = session.layout { layouts.append(layout) }
+        if let continuation = session.visibleContinuation { layouts.append(continuation.layout) }
+        if let spread = session.fixedSpread { layouts.append(contentsOf: spread.layouts.values) }
+        let frames = pageFrames.filter { !$0.key.tableContent && $0.value.intersects(viewport) }
+            .sorted { ($0.value.minY, $0.value.minX) < ($1.value.minY, $1.value.minX) }
+        for (address, frame) in frames {
+            guard let layout = layouts.first(where: { ObjectIdentifier($0) == address.layout }),
+                  layout.pages.indices.contains(address.page), let range = session.selectionRange(in: layout) else { continue }
+            let page = layout.pages[address.page]
+            let scale = frame.width / page.size.width
+            let origin: CGPoint
+            let rects: [CGRect]
+            if let table = page.table {
+                let scroll = pageFrames[address.table]?.minX ?? 0
+                origin = CGPoint(x: frame.minX + (table.frame.minX + scroll) * scale, y: frame.minY + table.frame.minY * scale)
+                rects = layout.tableSelectionRects(for: range, onPage: address.page)
+            } else {
+                origin = frame.origin
+                rects = layout.selectionRects(for: range, onPage: address.page)
+            }
+            let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale, tx: origin.x, ty: origin.y)
+            if let rect = rects.lazy.map({ $0.applying(transform).intersection(viewport) }).first(where: { !$0.isEmpty }) {
+                return rect
+            }
+        }
+        return nil
+    }
+
+    private var padLookupTerm: String? {
+        guard let text = session.selectedLocation?.quote?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !text.isEmpty, text.utf16.count <= 128, !text.contains(where: \.isNewline) else { return nil }
+        return text
+    }
+
+    private var padSelectionActions: [UIMenuElement] {
+        var actions: [UIMenuElement] = []
+        if !session.readOnly {
+            let colors = ReaderTextMark.Color.allCases.map { color in
+                UIAction(title: color.name) { _ in
+                    session.addTextMark(color: color)
+                    session.dismissSelection()
+                }
+            }
+            actions.append(UIMenu(title: String(localized: "Highlight"), image: UIImage(systemName: "highlighter"), children: colors))
+            if let addSelectionToNote {
+                actions.append(UIAction(title: String(localized: "Add to Note"), image: UIImage(systemName: "note.text")) { _ in
+                    addSelectionToNote()
+                })
+            }
+        }
+        actions.append(UIAction(title: String(localized: "Copy Selection"), image: UIImage(systemName: "document.on.document")) { _ in
+            copySelection()
+        })
+        actions.append(UIAction(title: String(localized: "Translate Selection"), image: UIImage(systemName: "translate")) { _ in
+            translateSelection()
+        })
+        if let selector = session.selectedLocation?.selector {
+            actions.append(UIAction(title: String(localized: "Read Selection"), image: UIImage(systemName: "speaker.wave.2")) { _ in
+                session.readAloud(selection: selector)
+            })
+        }
+        return actions
+    }
+
     private var selectionHandles: some View {
         GeometryReader { geometry in
             let viewport = CGRect(origin: .zero, size: geometry.size)
@@ -679,6 +785,7 @@ struct ReaderEPUBReadingSurface: View {
             guard let section = session.selectionBounds?[identity].section, let layout = visibleLayout(for: section), let caret, !trackingDrag,
                   session.beginSelectionAdjustment(identity, on: layout) else { return }
             grabbedHandle = identity
+            if usesPadTextSelection { padSelectionMenuID = nil }
             trackingDrag = true
             handleDragOffset = CGSize(width: caret.bar.midX - drag.startLocation.x, height: caret.bar.midY - drag.startLocation.y)
         }
@@ -691,6 +798,7 @@ struct ReaderEPUBReadingSurface: View {
         grabbedHandle = nil
         handleDragOffset = .zero
         finishDrag(cancelled: cancelled)
+        if usesPadTextSelection { padSelectionMenuID = UUID() }
     }
     #endif
 
@@ -743,7 +851,9 @@ struct ReaderEPUBReadingSurface: View {
         let page = ReaderEPUBPageView(layout: layout, index: index)
         let character = page.sourceCharacter(at: point)
         let pressedOffset = character?.lowerBound
-        if let pressedOffset, session.retainSelectionForContext(at: pressedOffset, on: layout) { return }
+        #if os(iOS)
+        if !usesPadTextSelection, let pressedOffset, session.retainSelectionForContext(at: pressedOffset, on: layout) { return }
+        #endif
         guard let word = page.word(at: point, character: character) else { return }
         session.beginSpineSelection(word, on: layout, pressedOffset: pressedOffset)
         trackingDrag = session.draggingSpineSelection
@@ -1570,6 +1680,75 @@ private struct ReaderEPUBMouseSelection: NSViewRepresentable {
 #endif
 
 #if os(iOS)
+private struct ReaderEPUBPadSelectionMenu: UIViewRepresentable {
+    let id: UUID?
+    let target: CGRect?
+    let actions: [UIMenuElement]
+    let lookupTerm: String?
+
+    func makeUIView(context: Context) -> Surface { Surface(frame: .zero) }
+
+    func updateUIView(_ view: Surface, context: Context) { view.configure(self) }
+
+    final class Surface: UIView, @preconcurrency UIEditMenuInteractionDelegate {
+        private lazy var menu = UIEditMenuInteraction(delegate: self)
+        private var configuration: ReaderEPUBPadSelectionMenu?
+        private var shownID: UUID?
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            addInteraction(menu)
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        func configure(_ next: ReaderEPUBPadSelectionMenu) {
+            configuration = next
+            guard let id = next.id, let target = next.target else {
+                if shownID != nil { menu.dismissMenu(); shownID = nil }
+                return
+            }
+            guard let window, !window.isHidden, shownID != id else { return }
+            shownID = id
+            menu.presentEditMenu(with: .init(identifier: id as NSUUID, sourcePoint: CGPoint(x: target.midX, y: target.midY)))
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { shownID = nil }
+            else if let configuration { configure(configuration) }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration,
+                                 suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let selection = self.configuration, selection.target != nil else { return nil }
+            var actions = selection.actions
+            if let term = selection.lookupTerm {
+                actions.append(UIAction(title: String(localized: "Look Up"), image: UIImage(systemName: "book")) { [weak self] _ in
+                    self?.lookUp(term)
+                })
+            }
+            return UIMenu(children: actions)
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, targetRectFor configuration: UIEditMenuConfiguration) -> CGRect {
+            self.configuration?.target ?? .null
+        }
+
+        private func lookUp(_ term: String) {
+            var responder = next
+            while let current = responder {
+                if let controller = current as? UIViewController {
+                    guard controller.presentedViewController == nil else { return }
+                    controller.present(UIReferenceLibraryViewController(term: term), animated: true)
+                    return
+                }
+                responder = current.next
+            }
+        }
+    }
+}
+
 private struct ReaderEPUBSelectionHandle: View {
     let caret: ReaderEPUBLayout.SelectionCaret?
 
