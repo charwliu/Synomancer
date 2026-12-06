@@ -117,6 +117,7 @@ struct ReaderEPUBCSS {
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "fill", "stroke", "stroke-width", "fill-rule", "transform", "float", "clip-path", "filter", "opacity", "overflow",
         "text-anchor", "fill-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
+        "stop-color", "stop-opacity", "color-interpolation",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "dx", "dy", "rotate"]
 
     private let chapter: ReaderEPUBChapter
@@ -297,7 +298,7 @@ struct ReaderEPUBCSS {
         return ReaderEPUBReference(href: url, from: path)
     }
 
-    private static func address(in source: Substring, allowQuoted: Bool = false) -> (url: String, rest: Substring)? {
+    static func address(in source: Substring, allowQuoted: Bool = false) -> (url: String, rest: Substring)? {
         var text = source.drop(while: \.isWhitespace)
         let wrapped = text.prefix(4).lowercased() == "url("
         if wrapped { text = text.dropFirst(4).drop(while: \.isWhitespace) }

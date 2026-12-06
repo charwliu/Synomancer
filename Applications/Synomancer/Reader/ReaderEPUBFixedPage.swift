@@ -37,7 +37,24 @@ struct ReaderEPUBFixedPage {
     struct Vector {
         struct Paint {
             let path: CGPath
-            let color: CGColor
+            let source: ReaderEPUBSVGGradients.Paint
+
+            func draw(in context: CGContext, using rule: CGPathFillRule) {
+                switch source {
+                case .empty: break
+                case .color(let color):
+                    context.setFillColor(color)
+                    context.addPath(path)
+                    context.fillPath(using: rule)
+                case .shading(let shading, let transform):
+                    context.saveGState()
+                    context.addPath(path)
+                    context.clip(using: rule)
+                    context.concatenate(transform)
+                    context.drawShading(shading)
+                    context.restoreGState()
+                }
+            }
         }
 
         let fill: Paint?
@@ -49,16 +66,8 @@ struct ReaderEPUBFixedPage {
         }
 
         func draw(in context: CGContext) {
-            if let fill {
-                context.setFillColor(fill.color)
-                context.addPath(fill.path)
-                context.fillPath(using: fillRule)
-            }
-            if let stroke {
-                context.setFillColor(stroke.color)
-                context.addPath(stroke.path)
-                context.fillPath()
-            }
+            fill?.draw(in: context, using: fillRule)
+            stroke?.draw(in: context, using: .winding)
         }
     }
 
@@ -130,7 +139,9 @@ struct ReaderEPUBFixedPage {
         let sheet = CGRect(origin: .zero, size: size)
         let root = chapter.elements.first
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
-        let composer = Composer(css: css, text: text, source: chapter.text.string as NSString, children: children, size: size)
+        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
+        let composer = Composer(css: css, text: text, source: chapter.text.string as NSString,
+                                children: children, size: size, gradients: gradients)
         var anchors: [[Int]: CGRect] = [:]
         let resources = Resources(layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   elementForFragment: chapter.element(withFragment:),
@@ -213,10 +224,13 @@ struct ReaderEPUBFixedPage {
     }
 
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS) -> Bool {
-        guard dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) != nil else { return false }
+        guard let size = dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
         let svgElements = svgShapeNames.union(["svg", "g", "defs", "use", "a", "image", "title", "desc", "metadata",
-                                               "text", "tspan", "textpath"])
+                                               "text", "tspan", "textpath", "stop"]).union(ReaderEPUBSVGGradients.elementNames)
+        let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
+        let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children)
         var svgStyles: [[Int]: [String: String]] = [:]
+        var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
         return chapter.elements.allSatisfy { element in
             let style = css.declarations(for: element)
@@ -227,6 +241,14 @@ struct ReaderEPUBFixedPage {
                 let parent = Array(element.path.dropLast())
                 let properties = svgProperties(element, css: style, inherited: svgStyles[parent] ?? [:])
                 svgStyles[element.path] = properties.filter { svgInheritedStyles.contains($0.key) }
+                var viewport = svgViewports[parent] ?? size
+                if element.name == "svg" {
+                    viewport = viewBox(element)?.size ?? CGSize(
+                        width: length(properties["width"], relative: viewport.width) ?? viewport.width,
+                        height: length(properties["height"], relative: viewport.height) ?? viewport.height)
+                }
+                svgViewports[element.path] = viewport
+                var paintProperties = properties
                 if element.name == "textpath" || element.name == "use" {
                     let reference = svgFragment(element).flatMap(chapter.element(withFragment:))
                     let usesBasicShape = reference.map { $0.namespace == ReaderEPUBMarkup.svgNamespace
@@ -237,13 +259,26 @@ struct ReaderEPUBFixedPage {
                               properties["side"].map({ $0 == "left" || $0 == "right" }) != false,
                               properties["startOffset"].map({ length($0, relative: 1) != nil }) != false,
                               properties["path"].flatMap(path) != nil || usesBasicShape else { return false }
-                    } else if !usesBasicShape { return false }
+                    } else {
+                        guard usesBasicShape, let reference else { return false }
+                        paintProperties = svgProperties(reference, css: css.declarations(for: reference),
+                                                       inherited: svgStyles[element.path] ?? [:])
+                    }
+                }
+                if svgShapeNames.contains(element.name) || element.name == "use" {
+                    guard gradients.supportsPaint(paintProperties["fill"], viewport: viewport),
+                          gradients.supportsPaint(paintProperties["stroke"], viewport: viewport) else { return false }
                 }
                 if element.name == "text" || svgTextPaths.contains(parent) {
                     guard supportsSVGText(element, properties: properties) else { return false }
                     svgTextPaths.insert(element.path)
                 } else if element.name == "tspan" {
                     return false
+                }
+                if ReaderEPUBSVGGradients.elementNames.contains(element.name) {
+                    let transform = style["transform"] ?? element.attributes["gradientTransform"]
+                        ?? element.attributes["gradienttransform"]
+                    return transform == nil || transform == "none" || transform.flatMap(affine) != nil
                 }
                 if ["clip-path", "filter", "opacity"].contains(where: {
                     let value = element.attributes[$0]
@@ -476,15 +511,17 @@ struct ReaderEPUBFixedPage {
         let source: NSString
         let children: [[Int]: [ReaderEPUBChapter.Element]]
         let size: CGSize
+        let gradients: ReaderEPUBSVGGradients
         let setter: CTFramesetter
 
         init(css: ReaderEPUBCSS, text: NSAttributedString, source: NSString, children: [[Int]: [ReaderEPUBChapter.Element]],
-             size: CGSize) {
+             size: CGSize, gradients: ReaderEPUBSVGGradients) {
             self.css = css
             self.text = text
             self.source = source
             self.children = children
             self.size = size
+            self.gradients = gradients
             setter = CTFramesetterCreateWithAttributedString(text)
         }
 
@@ -708,7 +745,8 @@ struct ReaderEPUBFixedPage {
             try Task.checkCancellation()
             let style = svgProperties(element, css: css.declarations(for: element), inherited: inherited)
             guard style["display"] != "none", style["visibility"] != "hidden",
-                  !["title", "desc", "metadata", "defs"].contains(element.name) else { return [] }
+                  !["title", "desc", "metadata", "defs", "stop"].contains(element.name),
+                  !ReaderEPUBSVGGradients.elementNames.contains(element.name) else { return [] }
             let link = element.link ?? inheritedLink
             var map = (element.attributes["transform"].flatMap(affine) ?? .identity).concatenating(transform)
             if element.name == "text" {
@@ -760,7 +798,7 @@ struct ReaderEPUBFixedPage {
             }
             var layers: [Layer] = []
             if let vector, !vector.isEmpty {
-                let painting = svgVector(vector, style: paintStyle, transform: map, viewport: viewport)
+                let painting = svgVector(vector, style: paintStyle, transform: map, viewport: viewport, gradients: gradients)
                 layers.append(Layer(content: .vector(painting), clip: clip, link: link))
             }
             let childPaint = style.filter { svgInheritedStyles.contains($0.key) }
@@ -1077,15 +1115,26 @@ struct ReaderEPUBFixedPage {
     }
 
     private static func svgVector(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
-                                  viewport: CGSize) -> Vector {
+                                  viewport: CGSize, gradients: ReaderEPUBSVGGradients) -> Vector {
         var map = transform
-        func paint(_ key: String, path: CGPath) -> Vector.Paint? {
-            let value = style[key] == "currentColor" ? style["color"] ?? "black" : style[key]
-            guard let color = color(value), let mapped = path.copy(using: &map), !mapped.isEmpty else { return nil }
-            let opacity = length(style["\(key)-opacity"], relative: 1) ?? 1
-            return Vector.Paint(path: mapped, color: color.copy(alpha: color.alpha * min(1, max(0, opacity))) ?? color)
+        func paint(_ key: String, outline: CGPath) -> Vector.Paint? {
+            guard var value = style[key] else { return nil }
+            let opacity = min(1, max(0, length(style["\(key)-opacity"], relative: 1) ?? 1))
+            if let address = ReaderEPUBCSS.address(in: value[...]) {
+                if address.url.hasPrefix("#"), let fragment = address.url.dropFirst().removingPercentEncoding,
+                   let source = gradients.paint(for: fragment, bounds: path.boundingBoxOfPath,
+                                                paintBounds: outline.boundingBoxOfPath, viewport: viewport,
+                                                opacity: opacity, transform: transform) {
+                    if case .empty = source { return nil }
+                    return outline.copy(using: &map).map { Vector.Paint(path: $0, source: source) }
+                }
+                value = address.rest.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let resolved = value == "currentColor" ? style["color"] ?? "black" : value
+            guard let color = color(resolved), let mapped = outline.copy(using: &map), !mapped.isEmpty else { return nil }
+            return Vector.Paint(path: mapped, source: .color(color.copy(alpha: color.alpha * opacity) ?? color))
         }
-        let fill = paint("fill", path: path)
+        let fill = paint("fill", outline: path)
         let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
         let width = length(style["stroke-width"], relative: diagonal) ?? 1
         var stroke: Vector.Paint?
@@ -1103,7 +1152,7 @@ struct ReaderEPUBFixedPage {
             let limit = length(style["stroke-miterlimit"]).flatMap { $0 >= 1 ? $0 : nil } ?? 4
             let centerline = dashedSVGPath(path, style: style, diagonal: diagonal)
             let outline = centerline.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
-            stroke = paint("stroke", path: outline)
+            stroke = paint("stroke", outline: outline)
         }
         return Vector(fill: fill, stroke: stroke, fillRule: style["fill-rule"] == "evenodd" ? .evenOdd : .winding)
     }
@@ -1162,7 +1211,7 @@ struct ReaderEPUBFixedPage {
         return vector
     }
 
-    private static func affine(_ source: String) -> CGAffineTransform? {
+    static func affine(_ source: String) -> CGAffineTransform? {
         var result = CGAffineTransform.identity
         var remainder = source[...]
         while !remainder.isEmpty {
