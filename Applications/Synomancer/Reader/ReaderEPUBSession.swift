@@ -132,6 +132,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var destinations: [String: ReaderEPUBReference] = [:]
     private var spineByPath: [String: [Int]] = [:]
     private var spineByID: [String: [Int]] = [:]
+    private var sectionByChapterPath: [[String]: Int] = [:]
+    private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
     private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
@@ -388,6 +390,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         history = .init()
         spineByPath.removeAll()
         spineByID.removeAll()
+        sectionByChapterPath.removeAll()
+        chapterPathBySection.removeAll()
         sectionTitleEntries.removeAll()
         precedingSectionTitles.removeAll()
         resetProgressPagination()
@@ -1096,37 +1100,51 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return fixedSpread?.layouts[index]?.chapter ?? continuousCache[index]?.chapter
     }
 
-    private func section(for position: ReaderLocation) -> Int? {
+    private func section(for position: ReaderLocation, allowsChapterPath: Bool = true) -> Int? {
         guard let package else { return nil }
         if position.spineID?.hasPrefix("epub-spine:") == true {
             return (package as? ReaderEPUBPackage)?.fixedSection(for: position, revision: revision)
         }
+        // A catalogue path can recover a chapter, but only the original text can verify its anchor.
+        let chapterPath: [String]?
+        if allowsChapterPath, position.publicationRevision == revision, position.epubRangeEnd == nil,
+           let quote = position.quote, !ReaderEPUBAnchor.normalize(quote).isEmpty,
+           let stored = position.chapterPath, stored.utf16.count <= 1024 {
+            chapterPath = try? JSONDecoder().decode([String].self, from: Data(stored.utf8))
+        } else {
+            chapterPath = nil
+        }
+        let mapped = chapterPath.flatMap { sectionByChapterPath[$0] }
+        let resource = position.resource.map { $0.precomposedStringWithCanonicalMapping }
+        let resourceIndices = resource.flatMap { path in
+            spineByPath[path] ?? path.removingPercentEncoding.flatMap { spineByPath[$0.precomposedStringWithCanonicalMapping] }
+        }
+        let spineIndices = position.spineID.flatMap { spineByID[$0] }
         if package is ReaderKF8ReflowPublication || package is ReaderMOBI6Publication,
            let spineID = position.spineID, spineID.hasPrefix("kf8:") || spineID.hasPrefix("mobi6:") {
-            guard let indices = spineByID[spineID] else { return nil }
-            if indices.count == 1 { return indices[0] }
+            if let spineIndices, spineIndices.count == 1 { return spineIndices[0] }
+            if spineIndices == nil, chapterPath == nil { return nil }
         }
         if position.publicationRevision == nil || position.publicationRevision == revision,
            let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
            let index = package.spine.firstIndex(where: {
                $0.cfiSteps.map(\.index) == cfi.package.map(\.index)
                    && zip(cfi.package, $0.cfiSteps).allSatisfy { stored, actual in stored.id == nil || stored.id == actual.id }
-           }) { return index }
-        if let spineID = position.spineID, let indices = spineByID[spineID], indices.count == 1 {
-            return indices[0]
+           }) {
+            // Old package steps can still parse after moving to a different chapter.
+            if chapterPath == nil || mapped == index || spineIndices?.contains(index) == true
+                || resourceIndices?.contains(index) == true { return index }
         }
-        if let resource = position.resource {
-            if let index = section(forPath: resource, preferCurrent: false) { return index }
-            if let decoded = resource.removingPercentEncoding { return section(forPath: decoded, preferCurrent: false) }
-        }
-        return nil
+        if let spineIndices, spineIndices.count == 1 { return spineIndices[0] }
+        if let resourceIndices, resourceIndices.count == 1 { return resourceIndices[0] }
+        return mapped
     }
 
-    private func section(forPath path: String, preferCurrent: Bool = true) -> Int? {
+    private func section(forPath path: String) -> Int? {
         let key = path.precomposedStringWithCanonicalMapping
         guard let indices = spineByPath[key] else { return nil }
-        if preferCurrent, let current = address?.section, indices.contains(current) { return current }
-        return preferCurrent || indices.count == 1 ? indices.first : nil
+        if let current = address?.section, indices.contains(current) { return current }
+        return indices.first
     }
 
     private func resolved(_ location: ReaderLocation, in chapter: ReaderEPUBChapter) -> Address? {
@@ -1192,6 +1210,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                                  sectionCount: package.spine.count, reachedEnd: atEnd)
             location?.pagePoint = fixedPagePoint
         }
+        location?.chapterPath = chapterPathBySection[address.section]
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
@@ -1202,7 +1221,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func installNavigation(_ navigation: ReaderEPUBPackage.Navigation) {
         var nextID = 0
         destinations = [:]
-        func flatten(_ entries: [ReaderEPUBPackage.NavigationItem], depth: Int = 0, into result: inout [Entry]) {
+        var sectionsByPath: [[String]: Set<Int>] = [:]
+        var chapterPaths: [(labels: [String], serialized: String)] = []
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        func flatten(_ entries: [ReaderEPUBPackage.NavigationItem], depth: Int = 0, parent: [String]?, into result: inout [Entry]) {
             for entry in entries {
                 let id = nextID
                 nextID += 1
@@ -1213,13 +1236,26 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 }
                 result.append(Entry(item: .init(id: id, label: entry.title, href: href, progressID: id, depth: depth),
                                     target: entry.target))
-                flatten(entry.children, depth: depth + 1, into: &result)
+                let label = ReaderEPUBAnchor.normalize(entry.title)
+                let labels = parent.map { label.isEmpty ? $0 : $0 + [label] }
+                if let labels, !label.isEmpty, let target = entry.target, let sections = spineByPath[target.path],
+                   let bytes = try? encoder.encode(labels), let serialized = String(data: bytes, encoding: .utf8),
+                   serialized.utf16.count <= 1024 {
+                    if sectionsByPath[labels] == nil { chapterPaths.append((labels, serialized)) }
+                    sectionsByPath[labels, default: []].formUnion(sections)
+                }
+                flatten(entry.children, depth: depth + 1, parent: labels, into: &result)
             }
         }
         var contents: [Entry] = []
         var printPages: [Entry] = []
-        flatten(navigation.contents, into: &contents)
-        flatten(navigation.pages, into: &printPages)
+        flatten(navigation.contents, parent: [], into: &contents)
+        flatten(navigation.pages, parent: nil, into: &printPages)
+        for path in chapterPaths {
+            guard let sections = sectionsByPath[path.labels], sections.count == 1, let section = sections.first else { continue }
+            sectionByChapterPath[path.labels] = section
+            if chapterPathBySection[section] == nil { chapterPathBySection[section] = path.serialized }
+        }
         contentsEntries = contents
         for entry in contents {
             guard let path = entry.target?.path else { continue }
@@ -1485,6 +1521,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         selectedLocation = ReaderEPUBAnchor.location(in: chapter, range: range, revision: revision,
                                                       spineID: package.spine[chapter.spineIndex].resource.id,
                                                       sectionCount: package.spine.count)
+        selectedLocation?.chapterPath = chapterPathBySection[chapter.spineIndex]
         selectedLocation?.pagePoint = page.fixedTextPoint(for: range.lowerBound, onPage: index)
         if movesReadingPoint, let point = selectedLocation?.pagePoint, address?.pointsToText != true {
             cancelPositionRestoration()
@@ -1942,7 +1979,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let openedSession = sessionID
         let location = mark.location
         guard let book, mark.bookID == book.id, (mark.libraryGeneration ?? 0) == book.generation.number,
-              location.publicationRevision == revision, let index = section(for: location),
+              location.publicationRevision == revision, let index = section(for: location, allowsChapterPath: false),
               location.spineID == package?.spine[index].resource.id else { return nil }
         let chapter = try await chapter(for: index)
         let text: String
@@ -2044,7 +2081,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
         guard ready, target.isValid, let location = target.reflowLocation, let package,
-              location.publicationRevision == revision, let index = section(for: location) else { return false }
+              location.publicationRevision == revision, let index = section(for: location, allowsChapterPath: false) else { return false }
         let spineID = package.spine[index].resource.id
         let legacy = if case .web = target.anchor { true } else { false }
         guard legacy || !readOnly || location.spineID == spineID else { return false }

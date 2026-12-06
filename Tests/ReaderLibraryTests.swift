@@ -5763,6 +5763,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
+        try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBSpineSelection(in: root)
         try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
@@ -7771,6 +7772,102 @@ struct ReaderLibraryTests {
         let pending = try await library.pendingCloudChanges()
         precondition(persisted == [existing] && pending == changes && archive.marks.isEmpty)
         print("Read-only native EPUBs retained selection text and rejected annotation and appearance writes")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBChapterPath(in root: URL) async throws {
+        let quote = "The courier reached the lighthouse before dawn."
+        let repeated = "The wet stones mark the entrance."
+        let navigation = """
+        <nav epub:type="toc"><ol>
+          <li><span>Volume One</span><ol><li><a href="chapter.xhtml">Arrival</a></li></ol></li>
+          <li><span>Volume   Two</span><ol><li><a href="chapter-2.xhtml">Arrival</a></li></ol></li>
+          <li><span>Ambiguous</span><ol>
+            <li><a href="chapter.xhtml">Arrival</a></li><li><a href="chapter-2.xhtml">Arrival</a></li>
+          </ol></li>
+        </ol></nav>
+        """
+        let file = try makeEPUB(in: root, name: "Native chapter path",
+                                chapterMarkup: "<html><body><p>Wrong shore. \(quote)</p></body></html>",
+                                additionalChapters: ["<html><body><p>Correct shore. \(quote)</p><p>\(repeated) \(repeated)</p></body></html>"],
+                                navigationLists: navigation)
+        let library = ReaderLibrary(root: root.appending(path: "Native chapter path library"))
+        let book = try await library.importBook(from: file)
+        let package = try ReaderEPUBPackage(file: file)
+        let first = try package.chapter(at: 0)
+        let second = try package.chapter(at: 1)
+        let matched = (second.text.string as NSString).range(of: quote)
+        let range = matched.location..<NSMaxRange(matched)
+        let decoy = (first.text.string as NSString).range(of: quote)
+        let titlePath = #"["Volume Two","Arrival"]"#
+        var resume = ReaderLocation(selector: first.pointSelector(at: decoy.location, affinity: .after),
+                                    resource: "renamed.xhtml", spineID: "old-chapter", chapterPath: titlePath,
+                                    selectorVersion: 1, publicationRevision: book.id, quote: quote,
+                                    progression: 0, sectionProgression: 0)
+        let highlight = ReaderLocation(selector: "invalid", resource: resume.resource, spineID: resume.spineID,
+                                       chapterPath: titlePath, selectorVersion: 1, publicationRevision: book.id, quote: quote)
+        let mark = ReaderTextMark(bookID: book.id, location: highlight, color: .yellow, note: "Legacy highlight")
+        try await library.saveTextMark(mark)
+
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        var emitted: ReaderLocation?
+        var confirmed = false
+        var readingWrites = 0
+        session.setViewport(.init(width: 620, height: 540))
+        await session.open(file: file, book: book, edition: nil, initialPosition: resume, appearance: .init(),
+                           location: { location, _, reading in
+            emitted = location
+            if reading { readingWrites += 1 }
+        }, restored: { confirmed = true }, external: { _ in })
+        guard let layout = session.layout, layout.chapter.spineIndex == 1, session.readingOffset == range.lowerBound else {
+            throw ReaderFailure.storage("A displaced legacy CFI resolved to the wrong chapter despite the unique saved title path.")
+        }
+        session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+        precondition(confirmed && emitted?.chapterPath == titlePath && readingWrites == 0)
+        await session.reloadMarks()
+        let displayed = session.displayedHighlights(in: layout)
+        precondition(displayed.count == 1 && displayed[0].markID == mark.id && displayed[0].range == range && session.marks == [mark])
+        session.select(range, on: layout)
+        precondition(session.selectedLocation?.chapterPath == titlePath)
+
+        let before = session.presentation
+        resume.selector = nil
+        for (path, revision, text) in [
+            (#"["Ambiguous","Arrival"]"#, book.id, quote),
+            (titlePath, "another-edition", quote),
+            (titlePath, book.id, repeated),
+            (titlePath, book.id, "This quote does not occur in the chapter.")
+        ] {
+            var rejected = resume
+            rejected.chapterPath = path
+            if path != titlePath { rejected.selector = first.pointSelector(at: decoy.location, affinity: .after) }
+            rejected.publicationRevision = revision
+            rejected.quote = text
+            let destination = await session.goToAnchor(rejected, recordsReading: true)
+            precondition(destination == nil && session.presentation == before && readingWrites == 0)
+            session.clearPositionError()
+        }
+
+        let other = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { other.stop() }
+        other.setViewport(.init(width: 330, height: 240))
+        await other.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(textSize: 145),
+                         location: { _, _, reading in if reading { readingWrites += 1 } }, restored: nil, external: { _ in })
+        let original = other.presentation
+        let jump = Task { await other.goToAnchor(resume, recordsReading: true) }
+        for _ in 0..<200 where other.presentation == original {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard other.presentation != original, let destination = other.layout else {
+            jump.cancel()
+            throw ReaderFailure.storage("The legacy bookmark did not navigate to its saved chapter path.")
+        }
+        precondition(destination.chapter.spineIndex == 1 && other.readingOffset == range.lowerBound && readingWrites == 0)
+        other.showReadingViewport(CGRect(origin: .zero, size: destination.pages[other.pageIndex].size), for: other.presentation)
+        let jumped = await jump.value
+        precondition(jumped?.chapterPath == titlePath && readingWrites == 1 && other.canGoBack)
+        print("Native EPUB chapter paths restored a legacy resume, bookmark and highlight with verified quotes")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {
