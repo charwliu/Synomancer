@@ -582,7 +582,8 @@ struct ReaderPDFView: View {
             ReaderPDFPositionRail(fraction: scroll?.fraction ?? stops.fraction(for: pageIndex),
                                   visibleFraction: scroll?.visibleFraction,
                                   pageLabel: { fraction in
-                                      let range = fraction.flatMap { stops.pages(at: $0) } ?? stops.pages(containing: pageIndex)
+                                      let target = scroll == nil ? fraction : nil
+                                      let range = target.flatMap { stops.pages(at: $0) } ?? stops.pages(containing: pageIndex)
                                       return positionDescription(range, in: document)
                                   },
                                   seek: { seekPositionRail($0, stops: stops) },
@@ -611,7 +612,7 @@ struct ReaderPDFView: View {
             pdfView.clearOCRSelection()
             pdfView.clearPassageHighlights()
             pdfView.scrollToPositionFraction(fraction)
-            storeCurrentPage()
+            captureReadingScroll()
         } else if let target = stops.pages(at: fraction), !target.contains(pageIndex) {
             activatePositionPane()
             go(to: target.lowerBound)
@@ -1980,6 +1981,9 @@ struct ReaderPDFView: View {
               let index = location.pageIndex else { return false }
         let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
         let atScrollEnd = pdfView.positionScrollMetrics.map { $0.fraction >= 0.999 } ?? false
+        pageIndex = index
+        activePageID = location.pdfPageID
+        reportedPageID = location.pdfPageID
         preferredPageLocation = location
         onLocation(location, lastVisible + 1 == document.pageCount && (reachingNewPage || atScrollEnd), true)
         return true

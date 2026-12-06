@@ -83,7 +83,9 @@ struct ReaderPDFPositionRail: View {
         .focusable(presented)
         .focused($focused)
         .onKeyPress(keys: [.upArrow, .downArrow, .home, .end, .escape], phases: [.down]) { press in
-            guard presented, press.modifiers.isEmpty else { return .ignored }
+            guard presented, press.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else {
+                return .ignored
+            }
             switch press.key {
             case .escape:
                 guard grab != nil else { return .ignored }
