@@ -997,10 +997,13 @@ final class ReaderNoteDrafts {
 fileprivate final class ReaderNoteEditing {
     let library: ReaderLibrary
     let narration = ReaderNoteNarration()
+    let undoManager = UndoManager()
     private(set) var base: ReaderNoteRevision
     private(set) var title: String
     private(set) var markdown: String
     var sourceSelection: [NSRange]
+    var linkCompletionError: String?
+    private(set) var restoringLinkUndo = false
     private(set) var failure: String?
     private(set) var saving = false
     private var debounce: Task<Void, Never>?
@@ -1041,26 +1044,22 @@ fileprivate final class ReaderNoteEditing {
     }
 
     @discardableResult
-    func replaceMarkdown(_ value: String, expecting expected: String, selection: [NSRange]? = nil,
-                         undoManager: UndoManager) -> Bool {
-        guard markdown.utf8.elementsEqual(expected.utf8) else { return false }
+    func replaceMarkdown(_ value: String, expecting expected: String, selection: [NSRange]? = nil) -> Bool {
+        guard !restoringLinkUndo, markdown.utf8.elementsEqual(expected.utf8) else { return false }
         let after = MarkdownSnapshot(text: value, selection: selection ?? sourceSelection)
         if value.utf8.elementsEqual(expected.utf8) {
             if selection != nil { sourceSelection = after.selection }
             return true
         }
         let before = MarkdownSnapshot(text: expected, selection: sourceSelection)
-        applyMarkdown(after, expecting: before, undoManager: undoManager)
+        applyMarkdown(after, expecting: before)
         return true
     }
 
-    private func applyMarkdown(_ snapshot: MarkdownSnapshot, expecting expected: MarkdownSnapshot, undoManager: UndoManager) {
+    private func applyMarkdown(_ snapshot: MarkdownSnapshot, expecting expected: MarkdownSnapshot) {
         guard markdown.utf8.elementsEqual(expected.text.utf8) else { return }
-        undoManager.registerUndo(withTarget: self) { [weak undoManager] editor in
-            MainActor.assumeIsolated {
-                guard let undoManager else { return }
-                editor.applyMarkdown(expected, expecting: snapshot, undoManager: undoManager)
-            }
+        undoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated { editor.applyMarkdown(expected, expecting: snapshot) }
         }
         changeMarkdown(snapshot.text)
         sourceSelection = snapshot.selection
@@ -1129,10 +1128,29 @@ fileprivate final class ReaderNoteEditing {
         return (before, after)
     }
 
-    func restoreCompletedLink(from expected: ReaderNoteRevision, to snapshot: ReaderNoteRevision) async throws {
+    private func restoreCompletedLink(from expected: ReaderNoteRevision, to snapshot: ReaderNoteRevision) async throws {
         let current = try await savedVersionForAI()
         _ = try await replaceCompletedLink(expecting: expected.markdown, from: current) { library in
             try await library.restorePersonalNoteLinkEdit(noteID: current.noteID, baseID: current.id, snapshotID: snapshot.id)
+        }
+    }
+
+    func registerLinkUndo(from current: ReaderNoteRevision, to snapshot: ReaderNoteRevision,
+                          currentSelection: [NSRange], restoredSelection: [NSRange]) {
+        undoManager.registerUndo(withTarget: self) { editor in
+            MainActor.assumeIsolated {
+                guard !editor.restoringLinkUndo else { return }
+                editor.registerLinkUndo(from: snapshot, to: current,
+                                        currentSelection: restoredSelection, restoredSelection: currentSelection)
+                editor.restoringLinkUndo = true
+                Task {
+                    defer { editor.restoringLinkUndo = false }
+                    do {
+                        try await editor.restoreCompletedLink(from: current, to: snapshot)
+                        editor.sourceSelection = restoredSelection
+                    } catch { editor.linkCompletionError = error.localizedDescription }
+                }
+            }
         }
     }
 
@@ -1246,7 +1264,8 @@ fileprivate final class ReaderNoteEditing {
     }
 
     func open(_ revision: ReaderNoteRevision) {
-        guard !hasEdits, !saving else { return }
+        guard !hasEdits, !saving, !restoringLinkUndo else { return }
+        if !revision.source.elementsEqual(markdown.utf8) { undoManager.removeAllActions() }
         base = revision
         title = revision.title
         markdown = revision.markdown
@@ -1290,7 +1309,6 @@ private struct ReaderNoteEditor: View {
     @State private var editorFocused = false
     @State private var dismissedLinkCompletion: NSRange?
     @State private var completingLink = false
-    @State private var linkCompletionError: String?
     @State private var sourceViewport = ReaderNoteViewport()
     @State private var previewViewport = ReaderNoteViewport()
     @State private var viewportRestoration: ReaderNoteViewport.Restoration?
@@ -1318,8 +1336,6 @@ private struct ReaderNoteEditor: View {
     #endif
     @Binding var showsAI: Bool
     @Binding var showsLinks: Bool
-    @Environment(\.undoManager) private var undoManager
-    @State private var noteUndoManager = UndoManager()
     @Environment(\.openReaderSourceCitation) private var openSourceCitation
     @State private var exportError: String?
     @State private var citationFailure: CitationFailure?
@@ -1407,11 +1423,11 @@ private struct ReaderNoteEditor: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("Could Not Edit Linked Note", isPresented: Binding(
-            get: { linkCompletionError != nil }, set: { if !$0 { linkCompletionError = nil } }
+            get: { editing.linkCompletionError != nil }, set: { if !$0 { editing.linkCompletionError = nil } }
         )) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text(linkCompletionError ?? "")
+            Text(editing.linkCompletionError ?? "")
         }
         .onChange(of: preview) { _, _ in editorFocusChanged(false) }
         .sheet(item: $blockEdit) { draft in
@@ -1429,8 +1445,7 @@ private struct ReaderNoteEditor: View {
                         guard let replacement = draft.block.replacing(in: editing.markdown, expecting: draft.source,
                                                                       with: blockDraft) else { return }
                         let range = NSRange(location: draft.block.sourceRange.location, length: blockDraft.utf16.count)
-                        editing.replaceMarkdown(replacement, expecting: draft.source, selection: [range],
-                                                undoManager: undoManager ?? noteUndoManager)
+                        editing.replaceMarkdown(replacement, expecting: draft.source, selection: [range])
                         blockEdit = nil
                     }
                     .keyboardShortcut(.defaultAction)
@@ -1940,6 +1955,8 @@ private struct ReaderNoteEditor: View {
         .frame(maxWidth: 235)
     }
 
+    private var canEditBody: Bool { !attaching && !completingLink && !editing.restoringLinkUndo }
+
     private func switchPreview(_ enabled: Bool) {
         guard enabled != preview else { return }
         let outgoing = preview ? previewViewport : sourceViewport
@@ -1955,12 +1972,12 @@ private struct ReaderNoteEditor: View {
     private var actions: some View {
         HStack {
             formatMenu
-            Button("Undo", systemImage: "arrow.uturn.backward") { (undoManager ?? noteUndoManager).undo() }
+            Button("Undo", systemImage: "arrow.uturn.backward") { editing.undoManager.undo() }
                 .labelStyle(.iconOnly)
-                .disabled(attaching)
-            Button("Redo", systemImage: "arrow.uturn.forward") { (undoManager ?? noteUndoManager).redo() }
+                .disabled(!canEditBody)
+            Button("Redo", systemImage: "arrow.uturn.forward") { editing.undoManager.redo() }
                 .labelStyle(.iconOnly)
-                .disabled(attaching)
+                .disabled(!canEditBody)
             Button { editing.flush() } label: { Label("Save", systemImage: "checkmark") }
                 .disabled(!editing.hasEdits || editing.saving)
                 .keyboardShortcut("s", modifiers: .command)
@@ -2031,14 +2048,13 @@ private struct ReaderNoteEditor: View {
     }
 
     private func applyFormat(_ format: ReaderMarkdownFormatting, to selection: SourceSelection) {
-        guard !attaching, selection.source.utf8.elementsEqual(editing.markdown.utf8),
+        guard canEditBody, selection.source.utf8.elementsEqual(editing.markdown.utf8),
               let result = format.apply(to: selection.source, selections: selection.ranges) else { return }
-        editing.replaceMarkdown(result.source, expecting: selection.source, selection: result.selections,
-                                undoManager: undoManager ?? noteUndoManager)
+        editing.replaceMarkdown(result.source, expecting: selection.source, selection: result.selections)
     }
 
     private var linkCompletion: ReaderNoteLinkCompletion? {
-        guard editorFocused, !attaching, !completingLink,
+        guard editorFocused, canEditBody,
               let completion = ReaderNoteLinkCompletion(in: editing.markdown, selection: editing.sourceSelection),
               completion.range != dismissedLinkCompletion else { return nil }
         return completion
@@ -2101,7 +2117,7 @@ private struct ReaderNoteEditor: View {
     }
 
     private func acceptLink(_ choice: ReaderNoteLinkCompletion.Choice, completion: ReaderNoteLinkCompletion, in snapshot: String) {
-        guard !completingLink, editing.markdown.utf8.elementsEqual(snapshot.utf8),
+        guard canEditBody, editing.markdown.utf8.elementsEqual(snapshot.utf8),
               ReaderNoteLinkCompletion(in: snapshot, selection: editing.sourceSelection)?.range == completion.range,
               let range = Range(completion.range, in: snapshot),
               let target = linkNotes.first(where: { $0.id == choice.destination.noteID })?.current,
@@ -2126,42 +2142,24 @@ private struct ReaderNoteEditor: View {
             do {
                 let edit = try await editing.completeLink(binding, replacing: snapshot, with: proposed, targetRevision: target.id)
                 editing.sourceSelection = afterSelection
-                registerLinkUndo(from: edit.after, to: edit.before, currentSelection: afterSelection, restoredSelection: beforeSelection)
-            } catch { linkCompletionError = error.localizedDescription }
-        }
-    }
-
-    private func registerLinkUndo(from current: ReaderNoteRevision, to snapshot: ReaderNoteRevision,
-                                  currentSelection: [NSRange], restoredSelection: [NSRange]) {
-        let manager = undoManager ?? noteUndoManager
-        manager.registerUndo(withTarget: editing) { editor in
-            MainActor.assumeIsolated {
-                guard !completingLink else { return }
-                registerLinkUndo(from: snapshot, to: current, currentSelection: restoredSelection, restoredSelection: currentSelection)
-                completingLink = true
-                Task {
-                    defer { completingLink = false }
-                    do {
-                        try await editor.restoreCompletedLink(from: current, to: snapshot)
-                        editor.sourceSelection = restoredSelection
-                    } catch { linkCompletionError = error.localizedDescription }
-                }
-            }
+                editing.registerLinkUndo(from: edit.after, to: edit.before,
+                                         currentSelection: afterSelection, restoredSelection: beforeSelection)
+            } catch { editing.linkCompletionError = error.localizedDescription }
         }
     }
 
     private var noteContent: some View {
         ZStack {
             ReaderRawMarkdownEditor(text: Binding(get: { editing.markdown }, set: { value in
-                editing.replaceMarkdown(value, expecting: editing.markdown, undoManager: undoManager ?? noteUndoManager)
+                editing.replaceMarkdown(value, expecting: editing.markdown)
             }),
-                                    identifier: "MarkdownSource", selection: sourceSelection, undo: undoManager ?? noteUndoManager,
-                                    editable: !attaching && !preview, visible: !preview,
+                                    identifier: "MarkdownSource", selection: sourceSelection, undo: editing.undoManager,
+                                    editable: canEditBody && !preview, visible: !preview,
                                     accessibilityName: String(localized: "Markdown Source"),
                                     viewport: sourceViewport, viewportRestoration: preview ? nil : viewportRestoration,
                                     focusChanged: { if !preview { editorFocusChanged($0) } },
                                     commitEdit: { value, previous, selection in
-                editing.replaceMarkdown(value, expecting: previous, selection: selection, undoManager: undoManager ?? noteUndoManager)
+                editing.replaceMarkdown(value, expecting: previous, selection: selection)
             })
                 .opacity(preview ? 0 : 1)
                 .allowsHitTesting(!preview)
@@ -2195,22 +2193,22 @@ private struct ReaderNoteEditor: View {
                   editing.base.aiCitation(link.source) == link.citation else { return }
             openAnswerCitation(link.citation)
         },
-                                     toggleTask: attaching ? nil : action, editBlock: attaching ? nil : { block, source in
+                                     toggleTask: canEditBody ? action : nil, editBlock: !canEditBody ? nil : { block, source in
             guard editing.markdown.utf8.elementsEqual(source.utf8), let text = block.text(in: source) else { return }
             blockDraft = text
             blockEdit = BlockEdit(block: block, source: source)
-        }, proseEditing: attaching ? nil : .init(selection: sourceSelection, undo: undoManager ?? noteUndoManager) { edit in
-            guard !attaching else { return false }
+        }, proseEditing: !canEditBody ? nil : .init(selection: sourceSelection, undo: editing.undoManager) { edit in
+            guard canEditBody else { return false }
             return editing.replaceMarkdown(edit.markdown, expecting: edit.original,
-                                           selection: [NSRange(location: edit.caret, length: 0)], undoManager: undoManager ?? noteUndoManager)
+                                           selection: [NSRange(location: edit.caret, length: 0)])
         }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
                                   focusChanged: { if preview { editorFocusChanged($0) } })
         .id(searchPassage?.id)
     }
 
     private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {
-        guard !attaching, let value = task.toggled(in: displayedSource) else { return }
-        editing.replaceMarkdown(value, expecting: displayedSource, undoManager: undoManager ?? noteUndoManager)
+        guard canEditBody, let value = task.toggled(in: displayedSource) else { return }
+        editing.replaceMarkdown(value, expecting: displayedSource)
     }
 
     private var versionPicker: some View {
