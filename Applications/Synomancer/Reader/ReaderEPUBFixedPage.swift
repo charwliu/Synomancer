@@ -2292,7 +2292,7 @@ struct ReaderEPUBFixedPage {
     }
 
     /// Converts SVG endpoint parameters to a transformed Core Graphics circular arc.
-    private static func appendArc(to path: CGMutablePath, from start: CGPoint, end: CGPoint, radii: CGSize,
+    static func appendArc(to path: CGMutablePath, from start: CGPoint, end: CGPoint, radii: CGSize,
                                   rotation: CGFloat, large: Bool, sweep: Bool) -> Bool {
         if start == end { return true }
         var rx = abs(radii.width)

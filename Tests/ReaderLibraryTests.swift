@@ -6579,6 +6579,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGExternalClips(in: root)
         try await checkNativeEPUBCSSShapeClips(in: root)
+        try await checkNativeEPUBCSSCalculatedClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
@@ -11762,6 +11763,129 @@ struct ReaderLibraryTests {
             }
         }
         print("Native CSS clip shapes preserved the SVG viewport and box geometry, holes, XHTML selection, links and anchors")
+    }
+
+    private static func checkNativeEPUBCSSCalculatedClips(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="540" height="340">
+          <style>
+            .ring { clip-path: shape(evenodd from calc(1em - 6px) 10%,
+              hline to clamp(85%, calc(100% - 10px), 95%), vline by 75%, hline to 10px, close,
+              move to 30% 30%, line by 40% 0, vline to 65%, hline to 30%, close); }
+            .arc { clip-path: shape(from center 10%, arc to center 90% cw of 40% 25% rotate calc(.5turn / 2),
+              arc to center 10% rotate 90deg of 40% 25% small cw, close); }
+            .curve { clip-path: shape(from 10px 40%, curve to 50% 10% with 5% 10%, smooth to 90% 40%,
+              curve by -40% 45% with 0 50% from start / 20% 0 from end,
+              smooth by -40% -45% with 0 50% from end, close); }
+            .disc { clip-path: circle(min(calc(50% - 2px), 24px) at calc(100% - 25px) center); }
+          </style>
+          <a href="chapter-2.xhtml#caption"><rect class="ring" x="30" y="30" width="100" height="95" fill="red"/></a>
+          <rect class="arc" x="160" y="30" width="100" height="100" fill="blue"/>
+          <rect class="curve" x="286" y="30" width="100" height="100" fill="#008000"/>
+          <rect x="410" y="30" width="100" height="100" fill="#008000"
+            clip-path="path('M10 40 Q5 10 50 10 T90 40 C90 90 70 85 50 85 S10 90 10 40 Z')"/>
+          <rect class="disc" x="30" y="154" width="100" height="65" fill="#ff8000"/>
+          <rect x="160" y="154" width="100" height="65" fill="#008000"
+            clip-path="inset(calc(2 * (4px + 2px)) calc(10% + 4px) 10% 0 round max(4px, 7%))"/>
+          <rect x="286" y="154" width="100" height="65" fill="blue"
+            clip-path="polygon(calc(25% + 2px) 0, 100% 50%, calc(1em + 8px) 100%)"/>
+          <text x="30" y="290" font-family="Menlo" font-size="26"
+            clip-path="shape(from calc(1em + 6px) top, line to right top, vline to bottom, line to calc(1em + 6px) bottom, close)">XXVisible</text>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=340"/></head>
+          <body style="margin:0">
+            <div style="position:absolute;left:40px;top:30px;width:170px;height:100px;padding:10px;background-color:blue;
+              clip-path:content-box shape(from calc(25% + 5px) top, hline to right, vline to bottom, hline to calc(25% + 5px), close)"/>
+            <a id="caption" href="chapter.svg" style="position:absolute;left:30px;top:200px;display:block;width:300px;height:50px;
+              font-size:26px;font-family:Menlo;clip-path:inset(0 0 0 calc(1em + 6px))">XXVisible</a>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS calculated clips", chapterMarkup: svg, additionalChapters: [html],
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let white = [255, 255, 255]
+        let red = [255, 0, 0]
+        let blue = [0, 0, 255]
+        let green = [0, 128, 0]
+        for index in 0...1 {
+            let chapter = try publication.chapter(at: index)
+            let hidden = (chapter.text.string as NSString).range(of: "XX")
+            let visible = (chapter.text.string as NSString).range(of: "Visible")
+            precondition(hidden.location != NSNotFound && visible.location != NSNotFound)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 540
+                let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: canvas)
+                let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: Int, _ y: Int) -> CGPoint {
+                    CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
+                }
+                func pixel(_ x: Int, _ y: Int) -> [Int] {
+                    let location = point(x, y)
+                    let offset = Int(location.y) * canvas.bytesPerRow + Int(location.x) * 4
+                    return (0..<3).map { Int(bytes[offset + $0]) }
+                }
+                func check(_ x: Int, _ y: Int, _ expected: [Int]) {
+                    let observed = pixel(x, y)
+                    precondition(zip(observed, expected).allSatisfy { abs($0 - $1) <= 6 },
+                                 "Unexpected calculated clip sample \(x),\(y): \(observed), expected \(expected)")
+                }
+                if index == 0 {
+                    check(45, 55, red)
+                    check(34, 55, white)
+                    check(80, 75, white)
+                    check(210, 80, blue)
+                    check(179, 80, white)
+                    check(210, 43, blue)
+                    check(331, 80, green)
+                    check(290, 49, white)
+                    for y in stride(from: 38, through: 126, by: 4) {
+                        for x in stride(from: 290, through: 382, by: 4) {
+                            let first = pixel(x, y)
+                            let second = pixel(x + 124, y)
+                            if first == white || first == green, second == white || second == green {
+                                precondition(first == second, "Shape's curve disagrees with equivalent SVG path at \(x),\(y)")
+                            }
+                        }
+                    }
+                    check(105, 180, [255, 128, 0])
+                    check(70, 180, white)
+                    check(188, 172, green)
+                    check(188, 160, white)
+                    check(315, 187, blue)
+                    check(301, 187, white)
+                    precondition(layout.graphicalLink(at: point(45, 55), onPage: 0) ==
+                                 .book(.init(path: "chapter-2.xhtml", fragment: "caption")))
+                    precondition(layout.graphicalLink(at: point(80, 75), onPage: 0) == nil)
+                } else {
+                    check(106, 65, blue)
+                    check(81, 65, white)
+                    check(106, 36, white)
+                }
+                precondition(layout.selectionRects(for: hidden.location..<(hidden.location + hidden.length), onPage: 0).isEmpty)
+                precondition(!layout.selectionRects(for: visible.location..<(visible.location + visible.length), onPage: 0).isEmpty)
+            }
+        }
+        for value in ["inset(calc(10%+ 3px))", "circle(calc(8px / 0))", "inset(calc(1px * 2%))",
+                      "shape(from 0 0, arc to 10px 10px cw ccw of 5px)", "shape(from 0 0, curve by 10px 10px)",
+                      "shape(from 0 0, line by 1deg 2px)"] {
+            let malformed = try makeEPUB(in: root, name: UUID().uuidString, chapterMarkup: """
+                <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
+                  <rect width="40" height="40" clip-path="\(value)"/>
+                </svg>
+                """, fixedLayout: true, svgChapter: true)
+            let supportsMalformed = await ReaderEPUBSession.canOpenNative(file: malformed, format: .epub)
+            precondition(!supportsMalformed, "Accepted malformed clip \(value)")
+        }
+        print("Native calculated clips matched responsive path commands, arithmetic, reference boxes, hit holes and original text selection")
     }
 
     private static func checkNativeEPUBSVGExternalClips(in root: URL) async throws {

@@ -226,19 +226,19 @@ struct ReaderEPUBMaskImage {
     struct Position {
         struct Anchor {
             let edge: CGFloat
-            var length: String?
+            var length: ReaderEPUBCSSMeasurement?
             var fromEnd = false
 
             func offset(freeSpace: CGFloat, em: CGFloat) -> CGFloat {
-                let extra = ReaderEPUBFixedPage.length(length, relative: freeSpace, em: em) ?? 0
+                let extra = length?.resolve(relative: freeSpace, em: em) ?? 0
                 return freeSpace * edge + (fromEnd ? -extra : extra)
             }
         }
         let x: Anchor
         let y: Anchor
 
-        static func parse(_ value: String) -> Position? {
-            let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
+        static func parse(_ value: String, allowsCalculations: Bool = false) -> Position? {
+            let parts = ReaderEPUBCSS.words(in: value[...]).map { $0.lowercased() }
             let center = Anchor(edge: 0.5)
             func horizontal(_ token: String) -> Anchor? {
                 switch token {
@@ -256,8 +256,12 @@ struct ReaderEPUBMaskImage {
                 default: return nil
                 }
             }
+            func measurement(_ token: String) -> ReaderEPUBCSSMeasurement? {
+                guard allowsCalculations || ReaderEPUBMaskImage.isLength(token) else { return nil }
+                return ReaderEPUBCSSMeasurement(token)
+            }
             func length(_ token: String) -> Anchor? {
-                ReaderEPUBMaskImage.isLength(token) ? Anchor(edge: 0, length: token) : nil
+                measurement(token).map { Anchor(edge: 0, length: $0) }
             }
             if parts.count == 1 {
                 if let x = horizontal(parts[0]) ?? length(parts[0]) { return Position(x: x, y: center) }
@@ -280,8 +284,8 @@ struct ReaderEPUBMaskImage {
                     centers += 1
                 } else {
                     guard var anchor = horizontal(token) ?? vertical(token) else { return nil }
-                    if index < parts.count, ReaderEPUBMaskImage.isLength(parts[index]) {
-                        anchor.length = parts[index]
+                    if index < parts.count, let length = measurement(parts[index]) {
+                        anchor.length = length
                         anchor.fromEnd = anchor.edge == 1
                         index += 1
                     }
@@ -785,7 +789,7 @@ final class ReaderEPUBSVGMasks {
         let repetitions = keywords("mask-repeat", default: "repeat")
         let origins = keywords("mask-origin", default: "border-box")
         let clips = keywords("mask-clip", default: "border-box")
-        let parsedPositions = positions.compactMap(ReaderEPUBMaskImage.Position.parse)
+        let parsedPositions = positions.compactMap { ReaderEPUBMaskImage.Position.parse($0) }
         let parsedSizes = sizes.compactMap(ReaderEPUBMaskImage.Size.parse)
         let parsedRepetitions = repetitions.compactMap(ReaderEPUBMaskImage.Repeat.pair)
         let parsedOrigins = origins.compactMap(ReaderEPUBMaskImage.Box.init(rawValue:))

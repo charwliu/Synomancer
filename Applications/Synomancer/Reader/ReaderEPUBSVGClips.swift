@@ -258,29 +258,57 @@ final class ReaderEPUBSVGClips {
 }
 
 private struct ReaderEPUBBasicClip {
+    private typealias Length = ReaderEPUBCSSMeasurement
+
     private enum Shape {
         case box
-        case inset([String], Corners?)
-        case rect([String], Corners?)
-        case xywh([String], Corners?)
-        case ellipse(String, String?, ReaderEPUBMaskImage.Position)
-        case polygon([(String, String)], CGPathFillRule)
+        case inset([Length], Corners?)
+        case rect([Length?], Corners?)
+        case xywh([Length], Corners?)
+        case ellipse(Radius, Radius?, ReaderEPUBMaskImage.Position)
+        case polygon([(Length, Length)], CGPathFillRule)
         case path(CGPath)
+        case shape(ReaderEPUBCSSShape)
+    }
+
+    private enum Radius {
+        case closest, farthest, length(Length)
+
+        init?(_ source: String) {
+            switch source {
+            case "closest-side": self = .closest
+            case "farthest-side": self = .farthest
+            default:
+                guard let value = Length(source, nonnegative: true) else { return nil }
+                self = .length(value)
+            }
+        }
+
+        func resolve(edges: [CGFloat], relative: CGFloat, em: CGFloat) -> CGFloat {
+            switch self {
+            case .closest: edges.min() ?? 0
+            case .farthest: edges.max() ?? 0
+            case .length(let length): length.resolve(relative: relative, em: em)
+            }
+        }
     }
 
     private struct Corners {
-        let horizontal: [String]
-        let vertical: [String]
+        let horizontal: [Length]
+        let vertical: [Length]
 
         init?(_ tokens: ArraySlice<Substring>) {
-            let sides = tokens.joined(separator: " ").split(separator: "/", omittingEmptySubsequences: false)
+            let sides = ReaderEPUBCSS.components(tokens.joined(separator: " ")[...], separatedBy: "/")
             guard (1...2).contains(sides.count) else { return nil }
-            let radii = sides.map { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
-            guard radii.allSatisfy({
-                (1...4).contains($0.count) && $0.allSatisfy { ReaderEPUBMaskImage.isLength($0, negative: false) }
-            }) else { return nil }
-            horizontal = Self.expand(radii[0])
-            vertical = Self.expand(radii.last!)
+            func radii(_ side: Substring) -> [Length]? {
+                let tokens = ReaderEPUBCSS.words(in: side)
+                let lengths = tokens.compactMap { Length(String($0), nonnegative: true) }
+                guard (1...4).contains(lengths.count), lengths.count == tokens.count else { return nil }
+                return Self.expand(lengths)
+            }
+            guard let horizontal = radii(sides[0]), let vertical = radii(sides.last!) else { return nil }
+            self.horizontal = horizontal
+            self.vertical = vertical
         }
 
         static func expand<T>(_ values: [T]) -> [T] {
@@ -289,8 +317,8 @@ private struct ReaderEPUBBasicClip {
         }
 
         func path(in rect: CGRect, em: CGFloat) -> CGPath {
-            var x = horizontal.map { ReaderEPUBFixedPage.length($0, relative: rect.width, em: em) ?? 0 }
-            var y = vertical.map { ReaderEPUBFixedPage.length($0, relative: rect.height, em: em) ?? 0 }
+            var x = horizontal.map { $0.resolve(relative: rect.width, em: em) }
+            var y = vertical.map { $0.resolve(relative: rect.height, em: em) }
             let sides = [(rect.width, x[0] + x[1]), (rect.width, x[3] + x[2]),
                          (rect.height, y[0] + y[3]), (rect.height, y[1] + y[2])]
             let factor = sides.reduce(CGFloat(1)) { $1.1 > 0 ? min($0, $1.0 / $1.1) : $0 }
@@ -347,35 +375,41 @@ private struct ReaderEPUBBasicClip {
     }
 
     private static func parse(_ name: String, args: Substring) -> Shape? {
-        let tokens = ReaderEPUBCSS.words(in: args)
+        let tokens = ReaderEPUBCSS.words(in: args.lowercased()[...])
         switch name {
         case "circle", "ellipse":
             let at = tokens.firstIndex(of: "at") ?? tokens.endIndex
-            let radii = tokens[..<at].map(String.init)
-            guard radii.isEmpty || radii.count == (name == "circle" ? 1 : 2),
-                  radii.allSatisfy({ $0 == "closest-side" || $0 == "farthest-side" || ReaderEPUBMaskImage.isLength($0, negative: false) }),
+            let radiusTokens = tokens[..<at]
+            let radii = radiusTokens.compactMap { Radius(String($0)) }
+            guard radii.count == radiusTokens.count, radii.isEmpty || radii.count == (name == "circle" ? 1 : 2),
                   let position = ReaderEPUBMaskImage.Position.parse(at == tokens.endIndex ? "center" :
-                    tokens[(at + 1)...].joined(separator: " ")) else { return nil }
-            return .ellipse(radii.first ?? "closest-side", name == "ellipse" ? (radii.last ?? "closest-side") : nil, position)
+                    tokens[(at + 1)...].joined(separator: " "), allowsCalculations: true) else { return nil }
+            return .ellipse(radii.first ?? .closest, name == "ellipse" ? (radii.last ?? .closest) : nil, position)
         case "inset", "rect", "xywh":
             let round = tokens.firstIndex(of: "round") ?? tokens.endIndex
             let values = tokens[..<round].map(String.init)
             guard name == "inset" ? (1...4).contains(values.count) : values.count == 4 else { return nil }
-            guard values.enumerated().allSatisfy({ index, value in
-                (name == "rect" && value == "auto") || ReaderEPUBMaskImage.isLength(value, negative: name != "xywh" || index < 2)
-            }) else { return nil }
             let corners = round == tokens.endIndex ? nil : Corners(tokens[(round + 1)...])
             guard round == tokens.endIndex || corners != nil else { return nil }
-            switch name {
-            case "inset": return .inset(Corners.expand(values), corners)
-            case "rect": return .rect(values, corners)
-            default: return .xywh(values, corners)
+            var lengths: [Length?] = []
+            for (index, value) in values.enumerated() {
+                if name == "rect", value == "auto" { lengths.append(nil) }
+                else {
+                    guard let length = Length(value, nonnegative: name == "xywh" && index >= 2) else { return nil }
+                    lengths.append(length)
+                }
             }
+            if name == "rect" { return .rect(lengths, corners) }
+            let coordinates = lengths.compactMap { $0 }
+            return name == "inset" ? .inset(Corners.expand(coordinates), corners) : .xywh(coordinates, corners)
+        case "shape":
+            return ReaderEPUBCSSShape(args).map(Shape.shape)
         case "polygon", "path":
             var parts = ReaderEPUBCSS.components(args, separatedBy: ",")
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            let rule: CGPathFillRule = parts.first == "evenodd" ? .evenOdd : .winding
-            if parts.first == "evenodd" || parts.first == "nonzero" { parts.removeFirst() }
+            let ruleName = parts.first?.lowercased()
+            let rule: CGPathFillRule = ruleName == "evenodd" ? .evenOdd : .winding
+            if ruleName == "evenodd" || ruleName == "nonzero" { parts.removeFirst() }
             if name == "path" {
                 guard parts.count == 1, let quote = parts[0].first, quote == "\"" || quote == "'",
                       parts[0].count >= 2, parts[0].last == quote,
@@ -383,11 +417,11 @@ private struct ReaderEPUBBasicClip {
                 return .path(outline.normalized(using: rule))
             }
             guard (3...1024).contains(parts.count) else { return nil }
-            var vertices: [(String, String)] = []
+            var vertices: [(Length, Length)] = []
             for part in parts {
-                let point = part.split(whereSeparator: \.isWhitespace).map(String.init)
-                guard point.count == 2, point.allSatisfy({ ReaderEPUBMaskImage.isLength($0) }) else { return nil }
-                vertices.append((point[0], point[1]))
+                let point = ReaderEPUBCSS.words(in: part[...])
+                guard point.count == 2, let x = Length(String(point[0])), let y = Length(String(point[1])) else { return nil }
+                vertices.append((x, y))
             }
             return .polygon(vertices, rule)
         default:
@@ -398,8 +432,8 @@ private struct ReaderEPUBBasicClip {
     func path(in geometry: ReaderEPUBMaskImage.Geometry, margin: CGRect?, em: CGFloat) -> CGPath {
         let frame = (usesMargin ? margin : nil) ?? geometry.rect(for: box)
         guard !frame.isNull, !frame.isInfinite else { return CGMutablePath() }
-        func length(_ value: String, _ relative: CGFloat) -> CGFloat {
-            ReaderEPUBFixedPage.length(value, relative: relative, em: em) ?? 0
+        func length(_ value: Length, _ relative: CGFloat) -> CGFloat {
+            value.resolve(relative: relative, em: em)
         }
         func rectangle(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat, _ corners: Corners?) -> CGPath {
             guard width > 0, height > 0 else { return CGMutablePath() }
@@ -415,10 +449,10 @@ private struct ReaderEPUBBasicClip {
             return rectangle(left, top, frame.width - left - length(values[1], frame.width),
                              frame.height - top - length(values[2], frame.height), corners)
         case let .rect(values, corners):
-            let left = length(values[3], frame.width)
-            let top = length(values[0], frame.height)
-            let right = values[1] == "auto" ? frame.width : length(values[1], frame.width)
-            let bottom = values[2] == "auto" ? frame.height : length(values[2], frame.height)
+            let left = values[3].map { length($0, frame.width) } ?? 0
+            let top = values[0].map { length($0, frame.height) } ?? 0
+            let right = values[1].map { length($0, frame.width) } ?? frame.width
+            let bottom = values[2].map { length($0, frame.height) } ?? frame.height
             return rectangle(left, top, right - left, bottom - top, corners)
         case let .xywh(values, corners):
             return rectangle(length(values[0], frame.width), length(values[1], frame.height),
@@ -426,19 +460,12 @@ private struct ReaderEPUBBasicClip {
         case let .ellipse(horizontal, vertical, position):
             let x = position.x.offset(freeSpace: frame.width, em: em)
             let y = position.y.offset(freeSpace: frame.height, em: em)
-            func radius(_ value: String, edges: [CGFloat], relative: CGFloat) -> CGFloat {
-                switch value {
-                case "closest-side": return edges.min() ?? 0
-                case "farthest-side": return edges.max() ?? 0
-                default: return length(value, relative)
-                }
-            }
             let horizontalEdges = [abs(x), abs(frame.width - x)]
             let verticalEdges = [abs(y), abs(frame.height - y)]
             let rx = vertical == nil
-                ? radius(horizontal, edges: horizontalEdges + verticalEdges, relative: hypot(frame.width, frame.height) / sqrt(2))
-                : radius(horizontal, edges: horizontalEdges, relative: frame.width)
-            let ry = vertical.map { radius($0, edges: verticalEdges, relative: frame.height) } ?? rx
+                ? horizontal.resolve(edges: horizontalEdges + verticalEdges, relative: hypot(frame.width, frame.height) / sqrt(2), em: em)
+                : horizontal.resolve(edges: horizontalEdges, relative: frame.width, em: em)
+            let ry = vertical?.resolve(edges: verticalEdges, relative: frame.height, em: em) ?? rx
             guard rx > 0, ry > 0 else { return CGMutablePath() }
             return CGPath(ellipseIn: CGRect(x: frame.minX + x - rx, y: frame.minY + y - ry, width: 2 * rx, height: 2 * ry), transform: nil)
         case let .polygon(vertices, rule):
@@ -449,6 +476,8 @@ private struct ReaderEPUBBasicClip {
             return path.normalized(using: rule)
         case let .path(path):
             return ReaderEPUBSVGClips.map(path, through: CGAffineTransform(translationX: frame.minX, y: frame.minY))
+        case let .shape(shape):
+            return shape.path(in: frame, em: em)
         }
     }
 }
