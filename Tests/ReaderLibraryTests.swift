@@ -9674,6 +9674,19 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("A final spread opened on the penultimate page was marked finished.")
         }
 
+        let finalViewport = size.offsetBy(dx: last.minX, dy: 50)
+        session.showFixedPanViewport(finalViewport, for: UUID())
+        precondition(session.visiblePanBookmarkLocation() == nil)
+        let readingWrites = updates.count
+        session.showFixedPanViewport(finalViewport, for: session.presentation)
+        guard let bookmark = session.visiblePanBookmarkLocation(), bookmark.resource == "right.xhtml",
+              bookmark.spineID?.hasPrefix("epub-spine:") == true, let point = bookmark.pagePoint else {
+            throw ReaderFailure.storage("The bookmark did not use the visible page during a spread pan.")
+        }
+        precondition(abs(point.x * last.width + last.minX - finalViewport.midX) <= 0.5)
+        precondition(abs(point.y * last.height + last.minY - finalViewport.midY) <= 0.5)
+        precondition(updates.count == readingWrites)
+
         let firstViewport = size.offsetBy(dx: first.minX, dy: 50)
         precondition(firstViewport.intersection(last).isEmpty)
         session.imagePanned(in: firstViewport)
@@ -9705,7 +9718,6 @@ struct ReaderLibraryTests {
         precondition(reopenedPage.chapter.spineIndex == 1 && reopened.fixedSpread == nil)
         precondition(reopenedPage.showsFixedPoint(savedPoint, onPage: 0, in: CGRect(origin: pan, size: portrait)))
 
-        let finalViewport = size.offsetBy(dx: last.minX, dy: 50)
         session.imagePanned(in: finalViewport)
         guard let final = updates.last, final.location.resource == "right.xhtml", final.finished,
               final.location.reachedPublicationEnd == true, final.location.progression == 1 else {

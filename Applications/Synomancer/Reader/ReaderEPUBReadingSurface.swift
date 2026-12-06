@@ -1072,6 +1072,7 @@ struct ReaderEPUBReadingSurface: View {
 
     private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
         let spread = session.fixedSpread
+        let presentation = session.presentation
         let (canvas, placements) = Self.pagePlacements(layout, spread: spread, index: session.pageIndex)
         let axes: Axis.Set = canvas.width > viewport.width + 0.5 ? [.horizontal, .vertical] : .vertical
         return ScrollView(axes) {
@@ -1110,9 +1111,12 @@ struct ReaderEPUBReadingSurface: View {
         }
         .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { old, visible in
             fixedVisible = visible
+            guard acceptsArrows, magnification == nil, old.size == visible.size, old.origin != visible.origin else { return }
+            if pan.isPositionedByUser || fixedPanOrigin?.presentation == presentation {
+                session.showFixedPanViewport(visible, for: presentation)
+            }
             // A wheel or scrollbar may move this viewport without a scroll phase.
-            guard acceptsArrows, magnification == nil, pan.isPositionedByUser, fixedScrollPhase == .idle,
-                  old.size == visible.size, old.origin != visible.origin else { return }
+            guard pan.isPositionedByUser, fixedScrollPhase == .idle else { return }
             if fixedPanOrigin == nil {
                 session.cancelPositionRestoration()
                 fixedPanOrigin = (session.presentation, old.origin)

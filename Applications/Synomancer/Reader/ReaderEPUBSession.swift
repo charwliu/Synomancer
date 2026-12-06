@@ -171,6 +171,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var pendingRestoration:
         (address: Address, opening: Bool, text: TextDestination?, finish: (Bool) -> Void)?
     @ObservationIgnored private var pageExposure: (presentation: UUID, visible: CGRect, tableOffset: CGFloat?)?
+    @ObservationIgnored private var fixedPanViewport: (presentation: UUID, visible: CGRect)?
     struct NarrationPage {
         let layout: ReaderEPUBLayout
         let index: Int
@@ -377,6 +378,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func deactivate() {
         pageExposure = nil
+        fixedPanViewport = nil
         narrationViewport = nil
         cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
         restorePendingJumpOrigin()
@@ -410,6 +412,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         ready = false
         exactOpeningPosition = false
         pageExposure = nil
+        fixedPanViewport = nil
         narrationViewport = nil
         updateLocation = nil
         didRestorePosition = nil
@@ -1277,10 +1280,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var location: ReaderLocation?
         if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
             let point = fixedPagePoint ?? ReaderPagePoint(x: 0.5, y: 0.5)
-            let fraction = atEnd ? 1 : Double(address.section) / Double(package.spine.count)
-            location = ReaderLocation(resource: chapter.reference.path, spineID: package.spine[address.section].fixedLocationID,
-                                      selectorVersion: 1, publicationRevision: revision, progression: fraction,
-                                      reachedPublicationEnd: atEnd, pagePoint: point)
+            location = fixedPointLocation(on: chapter, point: point, in: package, atEnd: atEnd)
         } else {
             location = ReaderEPUBAnchor.location(in: chapter, range: address.offset..<address.offset,
                                                  revision: revision, spineID: package.spine[address.section].resource.id,
@@ -1293,6 +1293,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
         if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
         return location
+    }
+
+    private func fixedPointLocation(on chapter: ReaderEPUBChapter, point: ReaderPagePoint,
+                                    in package: any ReaderReflowPublication, atEnd: Bool) -> ReaderLocation {
+        let section = chapter.spineIndex
+        return ReaderLocation(resource: chapter.reference.path, spineID: package.spine[section].fixedLocationID,
+                              selectorVersion: 1, publicationRevision: revision,
+                              progression: atEnd ? 1 : Double(section) / Double(package.spine.count),
+                              reachedPublicationEnd: atEnd, pagePoint: point)
     }
 
     private func showsLinearEnd(_ lastSection: Int?, focusedSection: Int, in fixedViewport: CGRect?) -> Bool {
@@ -1400,6 +1409,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard activate(page), let chapter else { return }
         if hasTextSelection || rubySearchMatch != nil { clearSelection(); return }
         if let point {
+            fixedPanViewport = nil
             cancelPositionRestoration()
             pendingJumpOrigin = nil
             address?.offset = hit.logicalOffset
@@ -1451,7 +1461,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
         cancelPositionRestoration()
         zoomFocus = nil
         updateFixedPagePoint(point)
+        showFixedPanViewport(visible, for: presentation)
         publish(reading: true, fixedViewport: visible)
+    }
+
+    func showFixedPanViewport(_ visible: CGRect, for presentation: UUID) {
+        guard self.presentation == presentation else { return }
+        fixedPanViewport = (presentation, visible)
+    }
+
+    func visiblePanBookmarkLocation() -> ReaderLocation? {
+        guard ready, fixed, let package, let viewport = fixedPanViewport, viewport.presentation == presentation,
+              let (page, point) = visiblePage(in: viewport.visible) else { return nil }
+        return fixedPointLocation(on: page.chapter, point: point, in: package, atEnd: false)
     }
 
     func showReadingViewport(_ visible: CGRect, tableOffset: CGFloat? = nil, for presentation: UUID) {
@@ -1574,6 +1596,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func updateFixedPagePoint(_ point: ReaderPagePoint) {
         pendingJumpOrigin = nil
+        fixedPanViewport = nil
         address?.offset = 0
         address?.point = point
         address?.pointsToText = false

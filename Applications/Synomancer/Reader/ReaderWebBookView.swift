@@ -13,6 +13,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     let initialPosition: ReaderLocation?
     let onLocation: (ReaderLocation, Bool, Bool) -> Void
     let bookmarkPanel: ReaderBookmarkPanel?
+    let onAddBookmark: ((ReaderLocation) -> Void)?
     let resumeRequest: ReaderPositionRequest?
     let onPositionRestored: (() -> Void)?
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
@@ -41,6 +42,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @State private var handledNoteCitation: UUID?
     @Environment(\.readerControls) private var controls
+    @Environment(\.readerBookToolbar) private var bookToolbar
     #if os(macOS)
     @Environment(\.appearsActive) private var windowAppearsActive
     @State private var hoveringReadingViewport = false
@@ -53,6 +55,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
          sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
          onLocation: @escaping (ReaderLocation, Bool, Bool) -> Void, bookmarkPanel: ReaderBookmarkPanel? = nil,
+         onAddBookmark: ((ReaderLocation) -> Void)? = nil,
          resumeRequest: ReaderPositionRequest? = nil,
          onPositionRestored: (() -> Void)? = nil, onResume: ((UUID, ReaderLocation?, Bool) -> Void)? = nil) {
         self.edition = edition
@@ -62,6 +65,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         self.initialPosition = initialPosition
         self.onLocation = onLocation
         self.bookmarkPanel = bookmarkPanel
+        self.onAddBookmark = onAddBookmark
         self.resumeRequest = resumeRequest
         self.onPositionRestored = onPositionRestored
         self.onResume = onResume
@@ -347,6 +351,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     private var bookContentWithNavigation: some View {
         readerAndSidebar
+        .environment(\.readerBookToolbar, bookmarkToolbar)
         .environment(\.addEbookSelectionToNote, excerptSelectionAction)
         .task {
             let settings = await session.appearanceStore.load(for: book.generation)
@@ -381,6 +386,16 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
         .onChange(of: jump) { _, value in
             if let target = value?.location { Task { await session.goToAnchor(target, recordsReading: true) } }
         }
+    }
+
+    private var bookmarkToolbar: ReaderBookToolbar? {
+        guard var toolbar = bookToolbar, let onAddBookmark, let native = session as? ReaderEPUBSession else { return bookToolbar }
+        let addAtReadingPosition = toolbar.addBookmark
+        toolbar.addBookmark = {
+            if let location = native.visiblePanBookmarkLocation() { onAddBookmark(location) }
+            else { addAtReadingPosition() }
+        }
+        return toolbar
     }
 
     var body: some View {
