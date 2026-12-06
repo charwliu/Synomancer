@@ -6596,6 +6596,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
+        try await checkNativeEPUBSVGSpatialFilters(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGPackagedFilters(in: root)
         try await checkNativeEPUBSVGMaskLayers(in: root)
@@ -11768,6 +11769,123 @@ struct ReaderLibraryTests {
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
         precondition(!accepted)
         print("Native SVG filters blurred and composited fixed pages while retaining link and text geometry")
+    }
+
+    private static func checkNativeEPUBSVGSpatialFilters(in root: URL) async throws {
+        let shared = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <filter id="shift" filterUnits="userSpaceOnUse" x="280" y="18" width="135" height="128"
+            color-interpolation-filters="sRGB">
+            <feFlood flood-color="red" flood-opacity=".25" result="offsets"/>
+            <feDisplacementMap in="SourceGraphic" in2="offsets" scale="40" xChannelSelector="R" yChannelSelector="G"
+              x="321" y="58" width="80" height="80" color-interpolation-filters="linearRGB"/>
+          </filter>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="dilate" x="-30%" y="-30%" width="160%" height="160%">
+              <feMorphology operator="dilate" radius="9 5"/>
+            </filter>
+            <filter id="erode" primitiveUnits="objectBoundingBox">
+              <feMorphology radius=".2 .25"/>
+            </filter>
+            <filter id="reverse" x="-.75" y="-1" width="2.5" height="3" primitiveUnits="objectBoundingBox">
+              <feFlood flood-color="blue" flood-opacity=".5" result="offsets"/>
+              <feDisplacementMap in="SourceGraphic" in2="offsets" scale="-.5" xChannelSelector="B"/>
+            </filter>
+            <filter id="wide" filterUnits="userSpaceOnUse" x="30" y="170" width="70" height="60">
+              <feMorphology operator="dilate" radius="90"/>
+            </filter>
+            <filter id="thin" filterUnits="userSpaceOnUse" x="140" y="170" width="70" height="60">
+              <feMorphology radius="90"/>
+            </filter>
+            <filter id="identity">
+              <feMorphology operator="dilate" radius="-5 10" result="same"/>
+              <feDisplacementMap in="same" in2="SourceAlpha" scale="0"/>
+            </filter>
+            <filter id="caption" x="-20%" y="-30%" width="140%" height="160%">
+              <feMorphology in="SourceAlpha" operator="dilate" radius="2" result="expanded"/>
+              <feFlood flood-color="blue" result="ink"/>
+              <feComposite in="ink" in2="expanded" operator="in"/>
+            </filter>
+          </defs>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="585" y="335" width="9" height="9" fill="#ff00ff"/>
+          <a href="chapter-2.xhtml#destination"><rect x="60" y="45" width="50" height="38" fill="red" filter="url(#dilate)"/></a>
+          <rect x="165" y="45" width="60" height="36" fill="blue" filter="url(#erode)"/>
+          <rect x="335" y="42" width="45" height="37" fill="#008000" filter="url(art/spatial.svg#shift)"/>
+          <rect x="455" y="45" width="56" height="40" fill="#ff8000" filter="url(#reverse)"/>
+          <rect x="40" y="190" width="42" height="30" fill="red" filter="url(#wide)"/>
+          <rect x="150" y="190" width="42" height="30" fill="blue" filter="url(#thin)"/>
+          <rect x="256" y="190" width="42" height="30" fill="red" filter="url(#identity)"/>
+          <text x="330" y="213" font-size="22" filter="url(#caption)">Selectable outline caption</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body style="margin:0">
+            <div id="destination" style="position:absolute;left:60px;top:45px;width:80px;height:42px;background-color:#00ff00"/>
+            <p style="position:absolute;left:42px;top:150px">Filter destination</p>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG spatial filters", chapterMarkup: svg,
+                                additionalChapters: [xhtml], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/spatial.svg": shared])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Spatial filters must open in the native fixed reader")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let caption = (chapter.text.string as NSString).range(of: "Selectable outline caption")
+        precondition(caption.location != NSNotFound)
+        let red = [255, 0, 0], blue = [0, 0, 255], green = [0, 128, 0]
+        let orange = [255, 128, 0], white = [255, 255, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 500, height: 320), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 600, y: page.minY + y * page.height / 350)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 7 },
+                             "Unexpected \(zoom) spatial filter pixel at \(x),\(y): \(actual), expected \(expected)")
+            }
+            check(54, 62, red)
+            check(47, 62, white)
+            check(75, 42, red)
+            check(75, 36, white)
+            check(169, 62, white)
+            check(185, 62, blue)
+            check(197, 49, white)
+            check(317, 74, white)
+            check(327, 74, green)
+            check(345, 90, green)
+            check(375, 55, white)
+            check(462, 60, white)
+            check(477, 60, orange)
+            check(520, 60, orange)
+            check(535, 60, white)
+            check(33, 174, red)
+            check(25, 174, white)
+            check(169, 204, white)
+            check(275, 203, red)
+            check(249, 205, white)
+            precondition(layout.graphicalLink(at: point(54, 62), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(65, 62), onPage: 0) ==
+                         .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+            let range = caption.location..<(caption.location + caption.length)
+            precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
+        }
+        print("Native SVG spatial filters matched premultiplied morphology, channel displacement, primitive clipping and original interaction geometry")
     }
 
     private static func checkNativeEPUBSVGColorFilters(in root: URL) async throws {

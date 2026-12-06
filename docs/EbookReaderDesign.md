@@ -344,6 +344,10 @@ iPad 模拟器从书库打开含投影的固定页样书，通过截图核对原
 
 原生绘制回归在适页和原尺寸下核对色相、饱和度、通道曲线、透明度及原语裁切范围。iPad 模拟器从书库打开同一组合成色样，核对了九处屏幕像素，包括半透明混合和跨步骤色彩空间转换。
 
+固定页支持形态滤镜 `feMorphology` 和位移贴图 `feDisplacementMap`。形态滤镜沿矩形范围分别扩张或收缩预乘 RGBA 各通道，横纵半径按 `primitiveUnits` 映射到当前像素网格。位移滤镜从第二输入读取指定的 RGBA 通道，颜色通道先解除预乘，再按位移量反向采样原图。原图保留自身色彩空间，亚像素位置以双线性插值采样。两类滤镜都可引用前序步骤，受滤镜区域与步骤裁切限制。图形链接及文字选区沿用原始几何。 [SVG 形态滤镜](https://www.w3.org/TR/filter-effects-1/#feMorphologyElement) · [SVG 位移贴图](https://www.w3.org/TR/filter-effects-1/#feDisplacementMapElement)
+
+Mac 适页和原尺寸回归核对了横纵半径、半透明位移贴图、裁切、书包内引用及选区。iPad 模拟器从书库打开同一样书并核对色值。点按滤镜扩张区域停在原页，点按原图形进入目标页。
+
 SVG 图形和已有独立布局盒的固定 XHTML 元素都可以使用 CSS `filter`。原生支持模糊、亮度、对比度、投影、灰度、色相旋转、反色、透明度、棕褐色及饱和度。列表按书稿顺序执行，支持在 CSS 函数之间穿插同一文档的 SVG `url(#id)` 引用。CSS 函数使用 sRGB 计算，SVG 引用按定义使用自身的工作色彩空间，并把上一步的绘制结果用作 `SourceGraphic`。投影色可继承 `currentColor`，偏移随作者字体单位解析。固定 XHTML 的滤镜盒为绝对定位子元素提供定位基准，并将背景、文字和子元素一起合成。 [CSS Filter Effects](https://www.w3.org/TR/filter-effects-1/#FilterProperty)
 
 滤镜列表也可引用书包内独立 SVG 的 `filter`。外部样式表中的相对地址按声明所在文件解析，纯片段仍指向当前书页。独立 SVG 使用自身的内嵌样式，以静态模式解析。旧式 `href` 和 `xlink:href` 模板可补齐滤镜区域、坐标单位及缺少的滤镜步骤。模板内的步骤沿用定义文件的样式，几何以使用滤镜的对象和视口为准。独立资源内的模板引用限于该文件。目标缺失、类型不符或模板循环时忽略整条滤镜列表，显示原图形。 [CSS 滤镜引用](https://www.w3.org/TR/filter-effects-1/#FilterProperty) · [SVG 1.1 滤镜模板](https://www.w3.org/TR/SVG11/filters.html#FilterElementXLinkHrefAttribute)

@@ -17,6 +17,8 @@ final class ReaderEPUBSVGFilters {
 
     fileprivate enum Operation {
         case blur(CGSize)
+        case morphology(radius: CGSize, dilates: Bool)
+        case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
         case offset(CGSize)
         case flood(CGColor)
         case composite(CGBlendMode)
@@ -25,6 +27,27 @@ final class ReaderEPUBSVGFilters {
         case transfer([Transfer])
         case merge
         case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
+    }
+
+    fileprivate enum Channel: Int {
+        case red, green, blue, alpha
+
+        init?(_ value: String) {
+            switch value {
+            case "R": self = .red
+            case "G": self = .green
+            case "B": self = .blue
+            case "A": self = .alpha
+            default: return nil
+            }
+        }
+
+        func value(in pixel: UnsafePointer<UInt8>?) -> Float {
+            guard let pixel else { return 0 }
+            let alpha = Float(pixel[Self.alpha.rawValue])
+            if self == .alpha { return alpha / 255 }
+            return alpha > 0 ? min(1, Float(pixel[rawValue]) / alpha) : 0
+        }
     }
 
     fileprivate enum Transfer {
@@ -257,6 +280,11 @@ final class ReaderEPUBSVGFilters {
             switch operation {
             case .blur(let deviation):
                 return render(in: output) { draw(blur(inputs[0].image, deviation: deviation), in: $0) }
+            case let .morphology(radius, dilates):
+                return morphology(inputs[0].image, radius: radius, dilates: dilates, output: output)
+            case let .displacement(scale, horizontal, vertical):
+                return displace(inputs[0].image, using: inputs[1].image, scale: scale,
+                                horizontal: horizontal, vertical: vertical, output: output)
             case .offset(let offset):
                 return render(in: output) { draw(inputs[0].image, in: $0, offset: offset) }
             case .flood(let color):
@@ -353,6 +381,77 @@ final class ReaderEPUBSVGFilters {
             return render(in: output) { draw(image, in: $0) }
         }
 
+        private func morphology(_ image: CGImage?, radius: CGSize, dilates: Bool, output: CGRect) -> CGImage? {
+            guard let image, !output.isEmpty else { return nil }
+            let horizontal = Int(min(CGFloat(width - 1), floor(max(0, radius.width) * scaleX)))
+            let vertical = Int(min(CGFloat(height - 1), floor(max(0, radius.height) * scaleY)))
+            // A disabled primitive still converts the input to its working space and clips it.
+            guard radius.width > 0, radius.height > 0, horizontal > 0 || vertical > 0 else {
+                return render(in: output) { draw(image, in: $0) }
+            }
+            // Samples beyond the finite source grid are transparent black. They only affect erosion.
+            if !dilates, width <= 2 * horizontal || height <= 2 * vertical { return nil }
+            let valid = dilates ? output : output.intersection(region.insetBy(dx: CGFloat(horizontal) / scaleX,
+                                                                              dy: CGFloat(vertical) / scaleY))
+            guard !valid.isEmpty, let first = bitmap(), let second = bitmap(),
+                  let firstData = first.data, let secondData = second.data else { return nil }
+            first.draw(image, in: pixels)
+            var source = vImage_Buffer(data: firstData, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                       rowBytes: first.bytesPerRow)
+            var target = vImage_Buffer(data: secondData, height: vImagePixelCount(height), width: vImagePixelCount(width),
+                                       rowBytes: second.bytesPerRow)
+            let rows = vImagePixelCount(vertical * 2 + 1)
+            let columns = vImagePixelCount(horizontal * 2 + 1)
+            let result = dilates
+                ? vImageMax_ARGB8888(&source, &target, nil, 0, 0, rows, columns, vImage_Flags(kvImageNoFlags))
+                : vImageMin_ARGB8888(&source, &target, nil, 0, 0, rows, columns, vImage_Flags(kvImageNoFlags))
+            guard result == kvImageNoError, let filtered = second.makeImage() else { return nil }
+            return render(in: valid) { draw(filtered, in: $0) }
+        }
+
+        private func displace(_ image: CGImage?, using map: CGImage?, scale: CGSize,
+                              horizontal: Channel, vertical: Channel, output: CGRect) -> CGImage? {
+            guard let image, !output.isEmpty else { return nil }
+            // Only the displacement map uses color-interpolation-filters. Preserve the artwork's samples.
+            let sourceGrid = workingSpace(linearRGB: image.colorSpace?.name == CGColorSpace.linearSRGB)
+            guard scale != .zero else { return sourceGrid.render(in: output) { sourceGrid.draw(image, in: $0) } }
+            guard let source = sourceGrid.bitmap(), let target = sourceGrid.bitmap(),
+                  let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
+                  let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            source.draw(image, in: pixels)
+            let displacement = map.flatMap { _ in bitmap() }
+            if let map {
+                guard let displacement else { return nil }
+                displacement.draw(map, in: pixels)
+            }
+            let mapBytes = displacement?.data?.assumingMemoryBound(to: UInt8.self)
+            let dx = Float(scale.width * scaleX), dy = Float(scale.height * scaleY)
+            func read(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                guard (0..<width).contains(x), (0..<height).contains(y) else { return .zero }
+                let value = sourceBytes.advanced(by: y * source.bytesPerRow + 4 * x)
+                return SIMD4(Float(value[0]), Float(value[1]), Float(value[2]), Float(value[3]))
+            }
+            for y in 0..<height {
+                let mapRow = mapBytes?.advanced(by: y * (displacement?.bytesPerRow ?? 0))
+                let targetRow = targetBytes.advanced(by: y * target.bytesPerRow)
+                for x in 0..<width {
+                    let channels = mapRow.map { UnsafePointer($0.advanced(by: 4 * x)) }
+                    let sampleX = Float(x) + dx * (horizontal.value(in: channels) - 0.5)
+                    let sampleY = Float(y) + dy * (vertical.value(in: channels) - 0.5)
+                    guard sampleX > -1, sampleX < Float(width), sampleY > -1, sampleY < Float(height) else { continue }
+                    let left = Int(floor(sampleX)), top = Int(floor(sampleY))
+                    let xFraction = sampleX - Float(left), yFraction = sampleY - Float(top)
+                    let topRow = read(left, top) * (1 - xFraction) + read(left + 1, top) * xFraction
+                    let bottomRow = read(left, top + 1) * (1 - xFraction) + read(left + 1, top + 1) * xFraction
+                    let value = topRow * (1 - yFraction) + bottomRow * yFraction
+                    let pixel = targetRow.advanced(by: 4 * x)
+                    for channel in 0..<4 { pixel[channel] = UInt8(clamping: Int(value[channel].rounded())) }
+                }
+            }
+            guard let filtered = target.makeImage() else { return nil }
+            return sourceGrid.render(in: output) { sourceGrid.draw(filtered, in: $0) }
+        }
+
         private func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
             guard let image else { return nil }
             // Three box convolutions approximate a Gaussian independently on each axis.
@@ -447,6 +546,10 @@ final class ReaderEPUBSVGFilters {
             let operation: Operation
             switch item.operation {
             case .blur(let size): operation = .blur(dimensions(size))
+            case let .morphology(radius, dilates):
+                operation = .morphology(radius: dimensions(radius), dilates: dilates)
+            case let .displacement(scale, horizontal, vertical):
+                operation = .displacement(scale: dimensions(scale), horizontal: horizontal, vertical: vertical)
             case .offset(let size): operation = .offset(dimensions(size))
             case let .shadow(offset, deviation, color):
                 operation = .shadow(offset: dimensions(offset), deviation: dimensions(deviation), color: color)
@@ -708,6 +811,18 @@ final class ReaderEPUBSVGFilters {
                     guard (values["edgeMode"] ?? values["edgemode"] ?? "none") == "none",
                           let deviation = Self.deviation(values["stdDeviation"] ?? values["stddeviation"], defaultValue: 0) else { return nil }
                     operation = .blur(deviation)
+                case "femorphology":
+                    let mode = values["operator"] ?? "erode"
+                    guard mode == "erode" || mode == "dilate",
+                          let radius = Self.sizePair(values["radius"], defaultValue: 0) else { return nil }
+                    operation = .morphology(radius: radius, dilates: mode == "dilate")
+                case "fedisplacementmap":
+                    guard let other = input(values["in2"]),
+                          let scale = Self.number(values["scale"] ?? "0"),
+                          let horizontal = Channel(values["xChannelSelector"] ?? values["xchannelselector"] ?? "A"),
+                          let vertical = Channel(values["yChannelSelector"] ?? values["ychannelselector"] ?? "A") else { return nil }
+                    inputs.append(other)
+                    operation = .displacement(scale: CGSize(width: scale, height: scale), horizontal: horizontal, vertical: vertical)
                 case "feoffset":
                     guard let offset = Self.offset(values, defaultValue: 0) else { return nil }
                     operation = .offset(offset)
@@ -863,10 +978,15 @@ final class ReaderEPUBSVGFilters {
     }
 
     private static func deviation(_ value: String?, defaultValue: CGFloat) -> CGSize? {
+        guard let result = sizePair(value, defaultValue: defaultValue), result.width >= 0, result.height >= 0 else { return nil }
+        return result
+    }
+
+    private static func sizePair(_ value: String?, defaultValue: CGFloat) -> CGSize? {
         guard let value else { return CGSize(width: defaultValue, height: defaultValue) }
         let parts = value.split(whereSeparator: { $0.isWhitespace || $0 == "," })
         guard (1...2).contains(parts.count), let first = parts.first, let last = parts.last,
-              let width = number(String(first)), width >= 0, let height = number(String(last)), height >= 0 else { return nil }
+              let width = number(String(first)), let height = number(String(last)) else { return nil }
         return CGSize(width: width, height: height)
     }
 
