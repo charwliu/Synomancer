@@ -318,6 +318,7 @@ struct ReaderEPUBChapterBuilder {
         var preservingWhitespace = false
         var inSVG = false
         var inSVGText = false
+        var inSVGDefinitions = false
     }
 
     let reference: ReaderEPUBReference
@@ -380,6 +381,7 @@ struct ReaderEPUBChapterBuilder {
         var context = inherited
         context.inSVG = isSVG
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
+        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs")
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
@@ -396,9 +398,14 @@ struct ReaderEPUBChapterBuilder {
             try appendAuxiliary(node, path: path, to: &builder)
             auxiliaryText = builder.finish()
         }
-        let attributes = node.attributes.filter { key, _ in
+        var attributes = node.attributes.filter { key, _ in
             let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
             return !local.hasPrefix("on") && !Self.urlAttributes.contains(local)
+        }
+        if isSVG, (name == "textpath" || name == "use"),
+           let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"],
+           href.hasPrefix("#") {
+            attributes["href"] = href
         }
         elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
                               attributes: attributes,
@@ -426,7 +433,9 @@ struct ReaderEPUBChapterBuilder {
                     previousChunkLength = 0
                 case .text(let value):
                     // CFI counts only element siblings. Character data lies between two even steps.
-                    try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                    if !context.inSVGDefinitions {
+                        try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                    }
                     previousChunkLength += value.utf16.count
                 }
             }

@@ -6261,6 +6261,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
+        try await checkNativeEPUBSVGTextPath(in: root)
         try checkNativeEPUBSVGRaster(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
@@ -10176,6 +10177,102 @@ struct ReaderLibraryTests {
             precondition(abs(center.x - 0.2) < 0.001 && abs(center.y - 140.0 / 360) < 0.001)
         }
         print("Fixed SVG arcs preserved both sweeps, rotated ellipses, corrected radii, compact flags and the same geometry for drawing, links and bookmarks")
+    }
+
+    private static func checkNativeEPUBSVGTextPath(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="650" height="430">
+          <g transform="translate(350 60)"><defs>
+            <path id="level" d="M40 100H340" transform="translate(20 0)" pathLength="150"/>
+            <path id="diagonal" d="M60 160L270 286"/>
+            <circle id="circle" cx="470" cy="130" r="55"/>
+            <text>Forbidden decoration</text>
+          </defs></g>
+          <a href="#diagonal"><use href="#diagonal" x="20" y="0" fill="none" stroke="#008000" stroke-width="4"/></a>
+          <g font-family="Helvetica" font-size="28" fill="#d00">
+            <text><textPath href="#level" startOffset="20"><tspan id="calibrated">M</tspan></textPath></text>
+            <text fill="#00f"><textPath xlink:href="#diagonal" startOffset="30%"><a href="#calibrated"><tspan id="slope">Copper</tspan></a><tspan id="lift" dy="-12" rotate="10">A</tspan></textPath></text>
+            <text x="15" y="335"><tspan id="before">B</tspan><textPath path="M80 340H240" startOffset="30"><tspan id="inline">C</tspan></textPath><tspan id="after">D</tspan></text>
+            <text><textPath path="M300 350H555" startOffset="25%" side="right"><tspan id="reverse">M</tspan></textPath></text>
+            <text text-anchor="middle"><textPath href="#circle" startOffset="-25%"><tspan id="closed">MMM</tspan></textPath></text>
+            <text><textPath path="M335 395H365" startOffset="99%"><tspan id="clipped">MMM</tspan></textPath></text>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG text on path", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Same-document and inline paths must use the native entry point")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(!chapter.text.string.contains("Forbidden decoration"))
+        let reference = chapter.reference.path
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 540, height: 350), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 650
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func rects(_ id: String) -> [CGRect] { layout.selectionRects(for: range(id), onPage: 0) }
+            func author(_ id: String) -> CGRect {
+                rects(id).reduce(CGRect.null) { $0.union($1) }.offsetBy(dx: -page.minX, dy: -page.minY)
+                    .applying(.init(scaleX: 1 / scale, y: 1 / scale))
+            }
+            func near(_ actual: CGFloat, _ expected: CGFloat, _ label: String) {
+                precondition(abs(actual - expected) < 1, "\(label): \(actual), expected \(expected)")
+            }
+            near(author("calibrated").minX, 100, "reference transform and calibrated startOffset")
+            near(author("before").minX, 15, "straight text before a textPath")
+            near(author("inline").minX, 110, "inline startOffset")
+            near(author("after").minX, 240, "resumption at the end of the path")
+            near(author("reverse").maxX, 491.25, "reversed percentage startOffset")
+            precondition(author("reverse").midY > 350, "Reversal must also flip the glyph tangent")
+            precondition(rects("closed").count == 3 && rects("clipped").isEmpty)
+            precondition(layout.graphicalLink(at: project(143, 198), onPage: 0) == .book(.init(path: reference, fragment: "diagonal")))
+            precondition(layout.graphicalLink(at: project(123, 198), onPage: 0) == nil, "Definition was drawn")
+            let glyphs = rects("slope")
+            precondition(glyphs.count >= 5 && glyphs.last!.midY > glyphs.first!.midY + 24 * scale)
+            for rect in glyphs {
+                let point = CGPoint(x: rect.midX, y: rect.midY)
+                let hit = layout.hit(at: point, onPage: 0)
+                precondition(hit.flatMap { chapter.link(at: $0.logicalOffset, affinity: $0.affinity) }
+                    == .book(.init(path: reference, fragment: "calibrated")))
+            }
+            let anchor = ReaderEPUBAnchor.location(in: chapter, range: range("slope"), revision: "path-fixture",
+                                                   spineID: publication.spine[0].resource.id, sectionCount: 1)!
+            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "path-fixture",
+                                                   requiringExactAnchor: true) == range("slope"))
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            layout.draw(page: 0, in: selected, selection: range("slope"))
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
+            func counts(in rect: CGRect) -> (ink: Int, changed: Int) {
+                let area = rect.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+                guard !area.isEmpty else { return (0, 0) }
+                var ink = 0
+                var changed = 0
+                for y in Int(area.minY)..<Int(area.maxY) {
+                    for x in Int(area.minX)..<Int(area.maxX) {
+                        let pixel = y * bitmap.bytesPerRow + x * 4
+                        if pixels[pixel] < 70 && pixels[pixel + 1] < 70 && pixels[pixel + 2] > 155 { ink += 1 }
+                        if (0..<3).contains(where: { abs(Int(pixels[pixel + $0]) - Int(highlights[pixel + $0])) > 12 }) {
+                            changed += 1
+                        }
+                    }
+                }
+                return (ink, changed)
+            }
+            for glyph in glyphs {
+                let check = counts(in: glyph)
+                precondition(check.ink > 10 && check.changed > 10)
+            }
+            precondition(counts(in: rects("calibrated")[0]).changed == 0)
+        }
+        print("Native SVG textPath preserved transformed references, curved and reversed baselines, clipping, source hits, links and highlights")
     }
 
     private static func checkNativeEPUBSVGRaster(in root: URL) throws {
