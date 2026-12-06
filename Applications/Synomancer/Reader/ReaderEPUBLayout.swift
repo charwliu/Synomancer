@@ -290,8 +290,10 @@ final class ReaderEPUBLayout {
         writingMode = typography.writingMode
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         let spanningSize = !chapter.fixedMarkup && writingMode == .horizontal && bounds.count == 2 ? bounds[0].union(bounds[1]).size : nil
+        let documentViewport = configuration.fixedDocumentViewport ?? size
+        let fixedSize = chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: documentViewport) : nil
         text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, css: css, mode: writingMode,
-                                       maxAttachmentSize: bounds.first?.size ?? size, spanningSize: spanningSize,
+                                       maxAttachmentSize: fixedSize ?? bounds.first?.size ?? size, spanningSize: spanningSize,
                                        package: package, imageDimensions: imageDimensions)
         if chapter.fixedMarkup {
             var imageSizes: [String: CGSize] = [:]
@@ -299,7 +301,7 @@ final class ReaderEPUBLayout {
             let authorPage = try ReaderEPUBFixedPage(chapter: chapter, css: css, text: text.attributed,
                                                      definitionText: typography.svgDefinitionText,
                                                      svgTextInstance: typography.svgTextInstance,
-                                                     viewport: configuration.fixedDocumentViewport ?? size,
+                                                     viewport: documentViewport,
                                                      svgResources: svgImages.resources,
                                                      legacyPageImage: package is ReaderMOBI6Publication
                                                          ? ReaderMOBI6Publication.unpositionedPageImage(in: chapter, css: css) : nil,
@@ -1446,7 +1448,13 @@ final class ReaderEPUBLayout {
 
     func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index) else { return nil }
-        for column in pages[index].columns where column.bounds.contains(point) {
+        let page = pages[index]
+        if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
+        let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
+        let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
+        for column in columns where column.admits(point) {
+            let point = column.warp?.sourcePoint(at: point) ?? point.applying(column.transform.inverted())
+            guard column.bounds.contains(point) else { continue }
             for line in column.lines where line.bounds.contains(point) {
                 if let item = formulaPlacements(on: line).first(where: { $0.rect.contains(point) })?.item { return item }
             }
@@ -1459,7 +1467,10 @@ final class ReaderEPUBLayout {
         if let table = pages[index].table {
             return table.fragment.readingRanges.flatMap { text.formulas(in: $0) }.filter(\.canExpand)
         }
-        return text.formulas(in: pages[index].layoutRange).filter(\.canExpand)
+        let page = pages[index]
+        return text.formulas(in: page.layoutRange).filter {
+            $0.canExpand && (page.fixedDrawing == nil || !selectionRects(for: $0.formula.range, onPage: index).isEmpty)
+        }
     }
 
     private func formulaPlacements(on line: Line) -> [FormulaPlacement] {
@@ -2808,7 +2819,9 @@ private struct ReaderEPUBLayoutText {
                 edits.append(Edit(sourceOffset: position, value: .lineBreak, mode: localMode))
             }
         }
-        for formula in chapter.formulas where !chapter.fixedMarkup {
+        // Fixed-layout image elements keep their authored boxes in ReaderEPUBFixedPage.
+        let fixedMathRanges = chapter.fixedMarkup ? Set(chapter.elements.lazy.filter { $0.name == "math" }.map(\.range)) : []
+        for formula in chapter.formulas where !chapter.fixedMarkup || fixedMathRanges.contains(formula.range) {
             try Task.checkCancellation()
             let horizontal = horizontalBlock(at: formula.range.lowerBound)
             let item = Self.formula(formula, in: attributed, mode: horizontal == nil ? mode : .horizontal,

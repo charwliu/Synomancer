@@ -6568,6 +6568,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFonts(in: root)
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
+        try await checkNativeEPUBFixedMath(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -10262,6 +10263,106 @@ struct ReaderLibraryTests {
             precondition(layout.visibleText(onPage: last).contains("Readable paragraph"))
         }
         print("Native MathML scripts, fractions, radicals, matrices, image alternatives, atomic CFI, bitmap and oversized detail passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedMath(in root: URL) async throws {
+        let namespace = "http://www.w3.org/1998/Math/MathML"
+        let wide = String(repeating: "oversized formula ", count: 25)
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+        <body><p id="target" style="position:absolute;left:40px;top:40px;font-size:24px;color:#146500">Formula destination</p></body></html>
+        """
+        let url = try makeEPUB(in: root, name: "Fixed MathML", chapterMarkup: """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+        <body>
+          <p style="position:absolute;left:40px;top:26px;width:510px;font-size:30px">Before
+            <a href="chapter-2.xhtml#target"><math xmlns="\(namespace)" id="fraction" alttext="Thirty-five divided by seventy-nine"
+                style="color:#0055c0">
+              <mfrac><mn>35</mn><mn>79</mn></mfrac>
+            </math></a> <span id="after">after</span>.
+          </p>
+          <div style="position:absolute;left:40px;top:105px;width:480px;font-size:22px">
+            <math xmlns="\(namespace)" id="matrix" display="block"><mtable>
+              <mtr><mtd><mn>1</mn></mtd><mtd><mn>2</mn></mtd></mtr>
+              <mtr><mtd><mn>3</mn></mtd><mtd><mn>4</mn></mtd></mtr>
+            </mtable></math>
+            <p id="following">Text below the standalone equation.</p>
+          </div>
+          <math xmlns="\(namespace)" id="fallback" display="block" altimg="cover.png" alttext="Book-supplied fallback"
+              style="position:absolute;left:40px;top:216px;width:480px"><mphantom><mn>42</mn></mphantom></math>
+          <math xmlns="\(namespace)" id="oversized" display="block" style="position:absolute;left:0;top:330px;width:600px;color:#c000c0">
+            <mtext>\(wide)</mtext>
+          </math>
+          <math xmlns="\(namespace)" display="block" style="display:none"><mtext>\(wide)</mtext></math>
+        </body></html>
+        """, additionalChapters: [next], fixedLayout: true)
+        let book = try ReaderEPUBPackage(file: url)
+        let chapter = try book.chapter(at: 0)
+        precondition(chapter.fixedMarkup && ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book))
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        let fraction = range("fraction")
+        let source = chapter.selector(for: fraction)
+        precondition(source.flatMap { chapter.logicalRange(for: $0) } == fraction)
+
+        var fractionInAuthorSpace: CGRect?
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage, .fitWidth] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration:
+                .init(viewport: CGSize(width: 460, height: 380), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas)
+            func bounds(_ id: String) -> CGRect {
+                guard let rect = layout.selectionRects(for: range(id), onPage: 0).first else {
+                    preconditionFailure("Missing fixed formula or text bounds for \(id) at \(zoom)")
+                }
+                return rect
+            }
+            for id in ["fraction", "matrix", "fallback", "oversized"] {
+                let rect = bounds(id)
+                func point(_ f: CGFloat) -> CGPoint { CGPoint(x: rect.minX + rect.width * f, y: rect.midY) }
+                guard let item = layout.formula(at: point(0.5), onPage: 0) else {
+                    preconditionFailure("Fixed formula \(id) cannot be hit at \(zoom)")
+                }
+                let expected = range(id)
+                precondition(item.formula.range == expected)
+                precondition(layout.hit(at: point(0.2), onPage: 0)?.logicalOffset == expected.lowerBound)
+                precondition(layout.hit(at: point(0.8), onPage: 0)?.logicalOffset == expected.upperBound)
+                let interior = expected.lowerBound + 1
+                precondition(layout.selectionRects(for: interior..<(interior + 1), onPage: 0) == [rect])
+                if id == "fraction", let hit = layout.hit(at: point(0.5), onPage: 0) {
+                    let target = ReaderEPUBReference(path: "chapter-2.xhtml", fragment: "target")
+                    precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(target))
+                }
+                if id == "fallback", case .math = item.drawing {
+                    preconditionFailure("MathML image fallback was replaced with text")
+                }
+            }
+            let rect = bounds("fraction")
+            precondition(rect.maxX <= bounds("after").minX && rect.midY < bounds("matrix").minY)
+            precondition(bounds("matrix").maxY <= bounds("following").minY)
+            precondition(FormulaBitmap.hasRule(in: rect, buffer: canvas), "Fixed page bitmap has no fraction bar")
+            let authored = rect.offsetBy(dx: -page.minX, dy: -page.minY)
+                .applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+            if let previous = fractionInAuthorSpace {
+                precondition(abs(authored.minX - previous.minX) < 0.01 && abs(authored.minY - previous.minY) < 0.01)
+                precondition(abs(authored.width - previous.width) < 0.01 && abs(authored.height - previous.height) < 0.01)
+            }
+            fractionInAuthorSpace = authored
+            precondition(layout.expandableFormulas(onPage: 0).map(\.formula.range) == [range("oversized")])
+        }
+        print("Native fixed MathML bitmap, display flow, fallback image, expandable bounds, zoom and whole-formula CFI passed")
+        let library = ReaderLibrary(root: root.appending(path: "Fixed MathML library"))
+        let imported = try await library.importBook(from: url)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 460, height: 380))
+        await session.open(file: url, book: imported, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        guard let layout = session.layout, !layout.selectionRects(for: fraction, onPage: 0).isEmpty else {
+            preconditionFailure("Library reading session did not show the first formula")
+        }
     }
 
     private enum FormulaBitmap {

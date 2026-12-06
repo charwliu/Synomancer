@@ -706,7 +706,7 @@ struct ReaderEPUBFixedPage {
 
     private static func ownsFixedBox(_ element: ReaderEPUBChapter.Element, style: [String: String]) -> Bool {
         fixedBoxes.contains(element.name) || style["position"] == "absolute" || style["position"] == "relative"
-            || style["display"] == "block"
+            || style["display"] == "block" || (element.name == "math" && element.attributes["display"] == "block")
     }
 
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
@@ -834,7 +834,7 @@ struct ReaderEPUBFixedPage {
                     guard filters.supports(properties["filter"]) else { return false }
                 }
             }
-            if ["table", "math", "canvas"].contains(element.name) { return false }
+            if ["table", "canvas"].contains(element.name) { return false }
             if ["writing-mode", "-epub-writing-mode", "-webkit-writing-mode"].contains(where: {
                 style[$0].map { !["horizontal-tb", "lr-tb"].contains($0) } == true
             }) { return false }
