@@ -4,13 +4,8 @@ import Foundation
 /// Resolves paint servers from the reading document and its packaged SVG resources. Gradient coordinates stay
 /// in their own space until Core Graphics draws through the transformed path.
 final class ReaderEPUBSVGGradients {
+    typealias Paint = ReaderEPUBFixedPage.Vector.Paint.Source
     static let elementNames: Set<String> = ["lineargradient", "radialgradient"]
-
-    enum Paint {
-        case empty
-        case color(CGColor)
-        case shading(CGShading, CGAffineTransform)
-    }
 
     private enum Spread: String {
         case pad, repeatColors = "repeat", reflect

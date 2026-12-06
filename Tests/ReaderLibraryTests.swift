@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
         try await checkNativeEPUBSVGExternalGradients(in: root)
+        try await checkNativeEPUBSVGPatterns(in: root)
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGExternalClips(in: root)
         try await checkNativeEPUBCSSShapeClips(in: root)
@@ -11419,6 +11420,163 @@ struct ReaderLibraryTests {
         let canOpenNative = await ReaderEPUBSession.canOpenNative(file: fixture, format: .epub)
         precondition(!canOpenNative, "Unsupported radial repetition entered the native layout")
         print("Native SVG gradients preserved local templates, color stops, coordinates, spread, paths and link geometry")
+    }
+
+    private static func checkNativeEPUBSVGPatterns(in root: URL) async throws {
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <style>.tile { fill: #008000; }</style>
+          <defs>
+            <pattern id="motif墨" patternUnits="userSpaceOnUse" width="40" height="20"
+                     viewBox="0 0 10 10" preserveAspectRatio="xMaxYMin meet">
+              <rect class="tile" width="10" height="10"/>
+            </pattern>
+            <pattern id="moved" href="#motif墨" patternTransform="translate(5 0)"/>
+          </defs>
+        </svg>
+        """
+        let stamp = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="80" height="60">
+          <pattern id="local" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+            <rect width=".25" height=".5" fill="blue"/>
+          </pattern>
+          <rect width="80" height="60" fill="url(#local)"/>
+        </svg>
+        """
+        let stylesheet = """
+        .packaged { fill: url('../../art/Tile%20Palette.shape#moved'); }
+        .tile { fill: red; }
+        .rotate { transform: rotate(90deg); }
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="540" height="350">
+          <style>@import 'css/deep/book.css';</style>
+          <pattern id="checker" patternUnits="userSpaceOnUse" x="3" y="5" width="20" height="20">
+            <rect width="10" height="10" fill="red"/>
+            <rect x="10" y="10" width="10" height="10" fill="blue"/>
+          </pattern>
+          <defs>
+            <pattern id="prototype" x=".1" y=".1" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+              <g><rect width=".25" height=".25" fill="currentColor"/></g>
+            </pattern>
+            <pattern id="from-template" xlink:href="#prototype" color="blue"/>
+            <pattern id="stripe" patternUnits="userSpaceOnUse" width="20" height="20">
+              <rect width="10" height="20" fill="#008000"/>
+            </pattern>
+            <pattern id="rotated" href="#stripe" class="rotate"/>
+            <pattern id="skewed" href="#stripe" patternTransform="skewX(45)"/>
+            <pattern id="nested" patternUnits="userSpaceOnUse" width="20" height="20">
+              <rect width="20" height="20" fill="url(#checker)"/>
+            </pattern>
+            <pattern id="bitmap" patternUnits="userSpaceOnUse" width="25" height="26">
+              <image href="cover.png" width="13" height="26"/>
+            </pattern>
+            <pattern id="text-tile" patternUnits="userSpaceOnUse" width="130" height="24">
+              <text x="2" y="17" font-size="14" fill="blue">Tile prose</text>
+            </pattern>
+            <pattern id="loop-a" href="#loop-b"/><pattern id="loop-b" href="#loop-a"/>
+            <pattern id="empty" width="0" height=".5"><rect width="10" height="10" fill="red"/></pattern>
+            <clipPath id="edge"><rect x="20" y="20" width="105" height="70"/></clipPath>
+          </defs>
+          <a href="chapter-2.xhtml#caption"><rect id="linked" x="20" y="20" width="130" height="70"
+            fill="url(#checker)" clip-path="url(#edge)"/></a>
+          <rect x="172" y="20" width="120" height="60" fill="url(#from-template)"/>
+          <rect x="320" y="20" width="180" height="60" class="packaged"/>
+          <path d="M30 140H154" stroke="url(#stripe)" stroke-width="12" fill="none"/>
+          <rect x="180" y="116" width="100" height="52" fill="url(#rotated)"/>
+          <rect x="300" y="116" width="80" height="52" fill="url(#nested)" fill-opacity=".5"/>
+          <rect x="400" y="116" width="80" height="52" fill="url(#bitmap)"/>
+          <rect x="20" y="206" width="90" height="50" fill="url(#loop-a) #ff8000"/>
+          <rect id="invisible" x="130" y="206" width="60" height="50" fill="url(#empty) red"/>
+          <image x="224" y="200" width="80" height="60" href="art/stamp.svg"/>
+          <rect x="350" y="194" width="170" height="58" fill="url(#text-tile)"/>
+          <rect x="175" y="265" width="110" height="28" fill="url(#skewed)"/>
+          <text x="35" y="304" font-size="24">Selectable pattern caption</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=350"/></head>
+          <body style="margin:0"><p id="caption" style="position:absolute;left:30px;top:70px;font-size:24px">Pattern destination</p>
+          <img src="art/stamp.svg" style="position:absolute;left:25px;top:25px;width:80px;height:60px"/></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG pattern paints", chapterMarkup: svg, additionalChapters: [xhtml],
+                                stylesheet: stylesheet, stylesheetPath: "css/deep/book.css", fixedLayout: true,
+                                svgChapter: true, svgImages: ["art/Tile Palette.shape": external, "art/stamp.svg": stamp])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let white = [255, 255, 255]
+        let red = [255, 0, 0]
+        let green = [0, 128, 0]
+        let blue = [0, 0, 255]
+        for chapterIndex in 0...1 {
+            let chapter = try book.chapter(at: chapterIndex)
+            precondition(!chapter.text.string.contains("Tile prose"))
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 500, height: 316), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 540
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                }
+                func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                    let p = point(x, y)
+                    let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                    return (0..<3).map { Int(bytes[offset + $0]) }
+                }
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 8) {
+                    let color = pixel(x, y)
+                    precondition(zip(color, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                                 "Unexpected pattern color at \(x), \(y): \(color), expected \(expected)")
+                }
+                if chapterIndex == 0 {
+                    check(27, 29, red)
+                    check(37, 29, white)
+                    check(47, 29, red)
+                    check(37, 39, blue)
+                    check(130, 29, white)
+                    check(194, 32, blue)
+                    check(224, 32, white)
+                    check(330, 32, white)
+                    check(353, 32, green)
+                    check(45, 140, green)
+                    check(55, 140, white)
+                    check(195, 124, green)
+                    check(195, 135, white)
+                    check(307, 127, [255, 127, 127])
+                    check(317, 127, white)
+                    // Sample the center of the bitmap artwork many tiles from the pattern origin.
+                    check(407, 143, [235, 181, 41], tolerance: 18)
+                    check(420, 138, white)
+                    check(45, 230, [255, 128, 0])
+                    check(150, 230, white)
+                    check(232, 214, blue)
+                    check(250, 214, white)
+                    check(180, 278, green)
+                    check(190, 278, white)
+                    let textPixels = (194..<252).flatMap { y in (350..<520).map { x in pixel(CGFloat(x), CGFloat(y)) } }
+                    precondition(textPixels.contains(where: { $0[0] < 100 && $0[2] > 200 }))
+                    let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
+                    precondition(layout.graphicalLink(at: point(27, 29), onPage: 0) == link)
+                    precondition(layout.graphicalLink(at: point(37, 29), onPage: 0) == link)
+                    precondition(layout.graphicalLink(at: point(130, 29), onPage: 0) == nil)
+                    precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "invisible")!) == nil)
+                } else {
+                    check(32, 42, blue)
+                    check(52, 42, white)
+                }
+                let phrase = chapterIndex == 0 ? "Selectable pattern caption" : "Pattern destination"
+                let range = (chapter.text.string as NSString).range(of: phrase)
+                precondition(range.location != NSNotFound)
+                precondition(!layout.selectionRects(for: range.location..<(range.location + range.length), onPage: 0).isEmpty)
+            }
+        }
+        print("Native SVG patterns preserved tile phase, transform, template scope, stroke, image artwork, clipping, links and reading order")
     }
 
     private static func checkNativeEPUBSVGExternalGradients(in root: URL) async throws {

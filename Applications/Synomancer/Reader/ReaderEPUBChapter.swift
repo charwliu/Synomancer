@@ -398,7 +398,7 @@ struct ReaderEPUBChapterBuilder {
         var context = inherited
         context.inSVG = isSVG
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
-        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "clippath" || name == "mask" || name == "filter"
+        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern"
                                              || ReaderEPUBSVGGradients.elementNames.contains(name))
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction
@@ -424,7 +424,7 @@ struct ReaderEPUBChapterBuilder {
         }
         if isSVG, let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"] {
             let bookPath = name == "textpath" && ReaderEPUBReference(href: href, from: reference.path)?.fragment != nil
-            if bookPath || name == "filter" || ReaderEPUBSVGGradients.elementNames.contains(name) || (name == "use" && href.hasPrefix("#")) {
+            if bookPath || name == "filter" || name == "pattern" || ReaderEPUBSVGGradients.elementNames.contains(name) || (name == "use" && href.hasPrefix("#")) {
                 attributes["href"] = href
             }
         }
