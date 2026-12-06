@@ -2486,7 +2486,7 @@ final class ReaderEPUBLayout {
             let lines = zip(raw, origins).map { line, origin in
                 makeLine(line, baseline: CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y), mode: mode)
             }
-            let column = Column(bounds: clip, lines: lines, frame: frame)
+            let column = Column(bounds: clip, lines: lines, frame: frame, clipInPage: clip, clipPathInPage: layer.pathClip)
             columns.append(column)
             textLayers[index] = column
         }

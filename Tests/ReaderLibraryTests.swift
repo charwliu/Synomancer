@@ -6578,6 +6578,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGExternalGradients(in: root)
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGExternalClips(in: root)
+        try await checkNativeEPUBCSSShapeClips(in: root)
         try await checkNativeEPUBSVGTextClips(in: root)
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
@@ -11625,7 +11626,7 @@ struct ReaderLibraryTests {
             precondition(layout.firstVisibleOffset(onPage: 0, in: words).map { visible.contains($0) } == true)
         }
         for (name, definitions, value) in [
-            ("CSS basic clip", "", "circle(20%)"),
+            ("malformed CSS basic clip", "", "circle(-20%)"),
             ("cyclic SVG clip", "<clipPath id=\"crop\" clip-path=\"url(#crop)\"><rect width=\"30\" height=\"30\"/></clipPath>", "url(#crop)"),
             ("indirect SVG clip", "<g id=\"shape\"><rect width=\"20\" height=\"20\"/></g><clipPath id=\"crop\"><use href=\"#shape\"/></clipPath>", "url(#crop)")
         ] {
@@ -11639,6 +11640,128 @@ struct ReaderLibraryTests {
             precondition(!canOpenNative, "Unsupported clip entered native reader: \(name)")
         }
         print("Native SVG clip paths preserved painted geometry, image and text hits, selection, visible anchors and compatibility routing")
+    }
+
+    private static func checkNativeEPUBCSSShapeClips(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="520" height="360">
+          <style>.disc { clip-path: fill-box circle(40%); }
+            #ring { clip-path: path(evenodd, "M0 0H100V80H0Z M25 20H75V60H25Z"); }</style>
+          <a href="chapter-2.xhtml#copy"><rect id="disc" class="disc" x="20" y="20" width="100" height="50" fill="red"/></a>
+          <g transform="translate(219 21) rotate(90)" clip-path="ellipse(40px 20px at center) fill-box">
+            <rect x="0" y="0" width="90" height="50" fill="blue"/>
+          </g>
+          <svg x="245" y="20" width="100" height="80" viewBox="100 200 100 80">
+            <rect x="100" y="200" width="100" height="80" fill="#008000"
+                  clip-path="inset(10px 20px 10px 20px) view-box"/>
+          </svg>
+          <path d="M380 50H490" fill="none" stroke="#ff8000" stroke-width="20"
+                clip-path="inset(0 50% 0 0) stroke-box"/>
+          <a href="chapter-2.xhtml#copy"><rect id="ring" x="20" y="135" width="100" height="80" fill="red"/></a>
+          <rect x="155" y="135" width="90" height="80" fill="blue"
+                clip-path="inset(0 round 30px 0 0 0 / 25px 0 0 0)"/>
+          <rect x="275" y="135" width="70" height="80" fill="#008000"
+                clip-path="polygon(50% 0, 100% 100%, 0 100%)"/>
+          <rect x="375" y="135" width="60" height="80" fill="#ff8000"
+                clip-path="xywh(20% 25% 60% 50%)"/>
+          <rect x="452" y="135" width="50" height="80" fill="#ff8000"
+                clip-path="rect(20px auto 50px 0)"/>
+          <text x="20" y="300" font-size="26" font-family="Menlo" clip-path="inset(0 0 0 32px)">XXVisible</text>
+          <rect id="hidden" x="275" y="260" width="70" height="60" fill="red" clip-path="inset(70% 0)"/>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=520,height=360"/>
+          <style>#wrapper { clip-path: content-box inset(0 0 0 40%); }</style></head>
+          <body style="margin:0">
+            <div id="wrapper" style="position:absolute;left:40px;top:32px;width:180px;height:80px;
+                padding:10px;background-color:blue">
+              <img id="clipped-child" src="cover.png" width="40" height="40" style="position:absolute;left:0;top:0"/>
+            </div>
+            <a id="copy" href="chapter.svg#disc" style="display:block;position:absolute;left:20px;top:180px;
+                 width:300px;height:50px;font-size:26px;font-family:Menlo;clip-path:inset(0 0 0 32px)">XXVisible</a>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 70"
+              style="position:absolute;left:360px;top:135px;width:80px;height:70px">
+              <rect width="80" height="70" fill="red" clip-path="inset(10px)"/>
+            </svg>
+          </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS clipping shapes", chapterMarkup: svg, additionalChapters: [xhtml],
+                                fixedLayout: true, svgChapter: true)
+        let supportsNative = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supportsNative, "Native fixed pages should accept supported CSS clip shapes")
+        let publication = try ReaderEPUBPackage(file: file)
+        let white = [255, 255, 255]
+        let red = [255, 0, 0]
+        let blue = [0, 0, 255]
+        let green = [0, 128, 0]
+        let orange = [255, 128, 0]
+        for index in 0...1 {
+            let chapter = try publication.chapter(at: index)
+            let hidden = (chapter.text.string as NSString).range(of: "XX")
+            let visible = (chapter.text.string as NSString).range(of: "Visible")
+            precondition(hidden.location != NSNotFound && visible.location != NSNotFound)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 470, height: 320), appearance: .init(fixedZoom: zoom)))
+                let page = layout.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 520
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+                layout.draw(page: 0, in: bitmap)
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                }
+                func check(_ x: CGFloat, _ y: CGFloat, _ color: [Int]) {
+                    let p = point(x, y)
+                    let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                    let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                    precondition(zip(actual, color).allSatisfy { abs($0 - $1) <= 7 },
+                                 "Clip shape sample \(x),\(y) was \(actual), expected \(color)")
+                }
+                if index == 0 {
+                    check(70, 45, red)
+                    check(36, 45, white)
+                    check(194, 66, blue)
+                    check(172, 66, white)
+                    check(275, 53, green)
+                    check(259, 53, white)
+                    check(402, 50, orange)
+                    check(466, 50, white)
+                    check(23, 167, red)
+                    check(70, 178, white)
+                    check(159, 138, white)
+                    check(231, 138, blue)
+                    check(311, 185, green)
+                    check(278, 153, white)
+                    check(408, 173, orange)
+                    check(381, 175, white)
+                    check(475, 179, orange)
+                    check(475, 198, white)
+                    check(300, 280, white)
+                    precondition(layout.graphicalLink(at: point(70, 45), onPage: 0) ==
+                                 .book(.init(path: "chapter-2.xhtml", fragment: "copy")))
+                    precondition(layout.graphicalLink(at: point(36, 45), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(70, 178), onPage: 0) == nil)
+                    precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "hidden")!) == nil)
+                } else {
+                    check(80, 62, white)
+                    check(145, 62, blue)
+                    check(145, 39, white)
+                    check(398, 158, red)
+                    check(366, 158, white)
+                    precondition(layout.fixedGraphicPoint(for: chapter.element(withFragment: "clipped-child")!) == nil)
+                }
+                let hiddenRects = layout.selectionRects(for: hidden.location..<(hidden.location + hidden.length), onPage: 0)
+                precondition(hiddenRects.isEmpty, "Clipped text must have no selection geometry")
+                let visibleRects = layout.selectionRects(for: visible.location..<(visible.location + visible.length), onPage: 0)
+                precondition(!visibleRects.isEmpty)
+                let sample = visibleRects[0]
+                precondition(layout.hit(at: CGPoint(x: sample.midX, y: sample.midY), onPage: 0) != nil)
+                precondition(layout.hit(at: CGPoint(x: point(23, 0).x, y: sample.midY), onPage: 0) == nil)
+            }
+        }
+        print("Native CSS clip shapes preserved the SVG viewport and box geometry, holes, XHTML selection, links and anchors")
     }
 
     private static func checkNativeEPUBSVGExternalClips(in root: URL) async throws {
