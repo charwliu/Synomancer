@@ -6572,6 +6572,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBSVGText(in: root)
+        try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -10817,6 +10818,93 @@ struct ReaderLibraryTests {
                                                    requiringExactAnchor: true) == source("second"))
         }
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
+    }
+
+    private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="320">
+          <style>
+            .heavy { font-family: Helvetica; font-size: 52px; font-weight: bold; letter-spacing: -4px;
+                     fill: #f2bf30; stroke: #147c42; stroke-width: 12; stroke-linejoin: round; }
+            .behind { paint-order: stroke; }
+          </style>
+          <defs><path id="curve" d="M26 258 Q120 189 230 255"/></defs>
+          <text x="34" y="82" class="heavy" id="above">HHH</text>
+          <a href="#above"><text x="34" y="165" class="heavy behind" id="below">HHH</text></a>
+          <text x="255" y="84" font-family="Helvetica" font-size="40" font-weight="bold"
+                fill="none" color="#d22155" stroke="currentColor" stroke-width="6" stroke-opacity="55%">Rim</text>
+          <text x="255" y="165" font-family="Helvetica" font-size="47" font-weight="bold"
+                fill="#ecbe35" stroke="#083688" stroke-width="6" paint-order="stroke">
+            <tspan id="stroked-span">H</tspan><tspan id="plain-span" dx="20" fill="#168ccc" stroke="none">H</tspan>
+          </text>
+          <g transform="translate(431 165) rotate(-21)">
+            <text font-family="Helvetica" font-size="44" fill="#f2bf30" fill-opacity=".5" stroke="#083688"
+                  stroke-width=".11em" stroke-dasharray="4 2" paint-order="stroke">Slant</text>
+          </g>
+          <text font-family="Helvetica" font-size="31" font-weight="bold" stroke="#147c42" stroke-width="6"
+                fill="#f2bf30" paint-order="stroke"><textPath href="#curve" method="stretch" startOffset="6"
+                id="stroked-curve">Curved label</textPath></text>
+          <text x="314" y="254" font-family="Helvetica" font-size="43" fill="#0848a0" stroke="#d22155" stroke-width="8"
+                paint-order="stroke"><tspan opacity=".5">H</tspan><tspan dx="16">H</tspan></text>
+          <rect x="6" y="6" width="9" height="9" fill="#ff00ff"/>
+          <rect x="545" y="305" width="9" height="9" fill="#ff00ff"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG outlined text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 497, height: 337), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func count(_ xs: Range<Int>, _ ys: Range<Int>, _ sample: [Int], tolerance: Int = 12) -> Int {
+                var count = 0
+                for y in ys {
+                    for x in xs {
+                        let column = Int(page.minX + CGFloat(x) * scale)
+                        let row = Int(page.minY + CGFloat(y) * scale)
+                        let index = row * bitmap.bytesPerRow + column * 4
+                        if (0..<3).allSatisfy({ abs(Int(bytes[index + $0]) - sample[$0]) <= tolerance }) { count += 1 }
+                    }
+                }
+                return count
+            }
+            let upper = count(25..<185, 35..<95, [242, 191, 48])
+            let lower = count(25..<185, 118..<178, [242, 191, 48])
+            precondition(lower > upper + 300, "Text paint order should expose the fill underneath a foreground stroke: \(upper), \(lower)")
+            precondition(count(25..<185, 118..<178, [20, 124, 66]) > 450)
+            precondition(count(244..<364, 40..<96, [230, 133, 162]) > 100)
+            precondition(count(246..<294, 122..<172, [8, 54, 136]) > 80)
+            precondition(count(313..<365, 122..<172, [8, 54, 136]) == 0)
+            precondition(count(313..<365, 122..<172, [22, 140, 204]) > 100)
+            precondition(count(415..<534, 106..<175, [8, 54, 136]) > 35)
+            precondition(count(415..<534, 106..<175, [246, 223, 154]) > 85)
+            precondition(count(23..<200, 197..<270, [20, 124, 66]) > 150)
+            precondition(count(306..<352, 215..<262, [233, 144, 170]) > 70)
+            precondition(count(354..<417, 215..<262, [210, 33, 85]) > 70)
+
+            for fragment in ["below", "stroked-curve"] {
+                let range = chapter.element(withFragment: fragment)!.range
+                let rects = layout.selectionRects(for: range, onPage: 0)
+                precondition(!rects.isEmpty)
+                precondition(rects.contains { rect in
+                    guard let hit = layout.hit(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0),
+                          range.contains(hit.logicalOffset) else { return false }
+                    return fragment != "below" || chapter.link(at: hit.logicalOffset, affinity: hit.affinity)
+                        == .book(.init(path: chapter.reference.path, fragment: "above"))
+                })
+                let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture",
+                                                        spineID: publication.spine[0].resource.id, sectionCount: 1)!
+                precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture", requiringExactAnchor: true) == range)
+            }
+        }
+        print("Native SVG outlined text preserved fill order, styled spans, curved glyphs, opacity, selection and anchors")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

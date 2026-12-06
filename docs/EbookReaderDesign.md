@@ -236,6 +236,10 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 Core Text 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
 
+SVG 文字支持实色描边、仅描边的文字和独立的填色及描边透明度。Core Text 完成塑形，Core Graphics 用定位后的字形轮廓绘制描边。同一排版块内样式相同的轮廓合在一起绘制，`paint-order` 决定描边位于填色上方或下方。`tspan` 可继承、覆盖或取消描边，路径字形也保留描边。线宽、接角、虚线和 `non-scaling-stroke` 沿用图形的描边计算。选区、链接及 CFI 继续采用字形对应的原文范围。 [SVG 文字绘制顺序](https://www.w3.org/TR/SVG2/text.html#TextRenderingOrder)
+
+Mac 适页和原尺寸回归核对了描边顺序、局部样式、透明度、曲线字形和原文定位。iPad 模拟器从书库打开同一份样书，核对页面色值，并长按描边标题打开选区菜单。
+
 原生 `textPath` 的对齐排版支持内联路径，也支持引用同页或书包内独立 SVG 的路径及基本图形。引用形状按文字所在视口解释长度和百分比，应用形状自身的变换。独立 SVG 资源以静态方式解析，使用该文件内嵌的样式，只提取被引用形状的几何。按路径长度计算起始偏移，以字形中心处的切线和法线确定位置和朝向，支持反向行进、单闭合路径绕行及开放路径裁切。同一个字形变换用于绘制、命中、选区、高亮和书内链接。路径定义可放在 `defs` 内，局部几何可通过 `use` 实例化。 [SVG 路径文字规范](https://www.w3.org/TR/SVG2/text.html#TextPathElement)
 
 `textPath method="stretch"` 取 Core Text 塑形后的字形轮廓，将轮廓各点沿路径的法线重新定位，再由 Core Graphics 填充。选区底色、高亮、文字命中、裁剪和蒙版复用同一套曲线映射，书内链接与批注继续使用原文字范围。一个字形组没有可用轮廓时沿用切线定位。 [SVG 拉伸排版规则](https://www.w3.org/TR/SVG2/text.html#TextPathElementMethodAttribute)

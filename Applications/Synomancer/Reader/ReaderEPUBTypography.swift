@@ -15,6 +15,11 @@ enum ReaderEPUBWritingMode: Equatable {
 
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
+    static let svgStroke = NSAttributedString.Key("SynomancerSVGTextStroke")
+    private static let svgStrokeProperties: Set<String> = [
+        "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "vector-effect"
+    ]
 
     private enum Combination: Equatable {
         case all, digits(Int)
@@ -46,6 +51,8 @@ struct ReaderEPUBTypography {
         var language: String?
         var color: String?
         var svgFill: String?
+        var svgFillOpacity: CGFloat = 1
+        var svgStroke: [String: String] = [:]
     }
 
     private struct StyledElement {
@@ -447,13 +454,26 @@ struct ReaderEPUBTypography {
         if svg {
             let properties = element.attributes.filter {
                 ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
-                 "text-decoration", "fill", "color"].contains($0.key)
+                 "text-decoration", "fill", "fill-opacity", "color"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
             values = properties.merging(values) { _, new in new }
             for key in ["font-size", "letter-spacing"] {
                 if let value = values[key], Double(value) != nil { values[key] = value + "px" }
             }
-            style.svgFill = values["fill"] ?? inherited.svgFill ?? "black"
+            if let fill = values["fill"], fill != "inherit", fill != "unset" {
+                style.svgFill = fill == "initial" ? "black" : fill
+            } else { style.svgFill = inherited.svgFill ?? "black" }
+            style.svgFillOpacity = values["fill-opacity"].flatMap {
+                $0 == "unset" ? inherited.svgFillOpacity : ReaderEPUBFixedPage.svgOpacity($0, inheriting: inherited.svgFillOpacity)
+            } ?? inherited.svgFillOpacity
+            for key in svgStrokeProperties {
+                let value = values[key]
+                if value == "initial" || (key == "vector-effect" && value != "inherit") {
+                    style.svgStroke[key] = key == "vector-effect" && value == "non-scaling-stroke" ? value : nil
+                } else if let value, value != "inherit", value != "unset" {
+                    style.svgStroke[key] = value
+                }
+            }
             style.underline = inherited.underline
         }
         apply(values, to: &style, inherited: inherited, baseSize: baseSize)
@@ -588,16 +608,27 @@ struct ReaderEPUBTypography {
         case let fill?: fill
         case nil: style.color
         }
+        let textColor = ReaderEPUBFixedPage.color(color)
+            ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme))
+        let fill = style.svgFillOpacity == 1 ? textColor
+            : textColor.copy(alpha: textColor.alpha * style.svgFillOpacity) ?? textColor
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
-            .init(kCTForegroundColorAttributeName as String): ReaderEPUBFixedPage.color(color)
-                ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme)),
+            .init(kCTForegroundColorAttributeName as String): fill,
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
         ]
         if let spacing { attributes[.init(kCTKernAttributeName as String)] = spacing }
         if let language = style.language { attributes[.init(kCTLanguageAttributeName as String)] = language }
+        if let stroke = style.svgStroke["stroke"], stroke != "none" {
+            var painting = style.svgStroke
+            painting["stroke"] = stroke == "currentColor" ? style.color ?? "black" : stroke
+            attributes[svgStroke] = painting as NSDictionary
+        } else if style.svgFill != nil {
+            // An unoutlined tspan must clear the attribute already installed by its parent.
+            attributes[svgStroke] = NSDictionary()
+        }
         return attributes
     }
 
