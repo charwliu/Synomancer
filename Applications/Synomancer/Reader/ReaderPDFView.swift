@@ -1854,7 +1854,7 @@ struct ReaderPDFView: View {
         guard pdfView.document === document else { return }
         cancelPendingPageRequest()
         restoreVisiblePage(index, in: document) { location in
-            if let location { reportJump(location, at: index, in: document) }
+            if let location { reportJump(location, in: document) }
         }
     }
 
@@ -1866,13 +1866,13 @@ struct ReaderPDFView: View {
         restoreVisiblePage(index, in: document, point: bookmark.location.pdfPagePoint) { location in
             guard pendingBookmarkJump?.id == bookmark.id else { return }
             pendingBookmarkJump = nil
-            if let location { reportJump(location, at: index, in: document) }
+            if let location { reportJump(location, in: document) }
         }
     }
 
-    private func reportJump(_ location: ReaderLocation, at index: Int, in document: PDFDocument) {
-        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
-        onLocation(location, lastVisible + 1 == document.pageCount, true)
+    private func reportJump(_ location: ReaderLocation, in document: PDFDocument) {
+        guard pdfView.document === document else { return }
+        onLocation(location, pdfView.hasReachedReadingEnd, true)
     }
 
     private func resume(_ request: ReaderPositionRequest) {
@@ -1882,7 +1882,7 @@ struct ReaderPDFView: View {
         }
         pendingBookmarkJump = nil
         restoreVisiblePage(index, in: document, point: request.location.pdfPagePoint) { location in
-            finishResume(request, at: location, reachedEnd: location != nil && index + 1 == document.pageCount)
+            finishResume(request, at: location, reachedEnd: location != nil && pdfView.hasReachedReadingEnd)
         }
     }
 
@@ -1974,18 +1974,16 @@ struct ReaderPDFView: View {
     }
 
     @discardableResult
-    private func captureReadingScroll(reachingNewPage: Bool = false) -> Bool {
+    private func captureReadingScroll() -> Bool {
         guard canCaptureReadingPosition, let document, pdfView.document === document,
               let location = navigationInput.captureScroll(in: pdfView, pageIDs: pageIDs, fingerprint: documentFingerprint,
                                                            allowingMomentum: allowsReadingMomentum),
               let index = location.pageIndex else { return false }
-        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
-        let atScrollEnd = pdfView.positionScrollMetrics.map { $0.fraction >= 0.999 } ?? false
         pageIndex = index
         activePageID = location.pdfPageID
         reportedPageID = location.pdfPageID
         preferredPageLocation = location
-        onLocation(location, lastVisible + 1 == document.pageCount && (reachingNewPage || atScrollEnd), true)
+        onLocation(location, pdfView.hasReachedReadingEnd, true)
         return true
     }
 
@@ -2003,10 +2001,9 @@ struct ReaderPDFView: View {
         let userNavigation = canCaptureReadingPosition && changed
             && navigationInput.canReportPageChange(at: pdfView.readingScrollPosition(fingerprint: documentFingerprint),
                                                    allowingMomentum: allowsReadingMomentum)
-        if userNavigation, captureReadingScroll(reachingNewPage: true) { return }
-        let lastVisible = pageStops(for: document).pages(containing: index)?.upperBound ?? index
+        if userNavigation, captureReadingScroll() { return }
         if userNavigation { preferredPageLocation = location }
-        onLocation(location, lastVisible + 1 == document.pageCount, userNavigation)
+        onLocation(location, userNavigation && pdfView.hasReachedReadingEnd, userNavigation)
     }
 
     private func search() {
@@ -2093,7 +2090,6 @@ struct ReaderPDFView: View {
         guard pdfView.document === document, target.page.document === document else { return }
         let origin = if let pendingJump { pendingJump.origin } else { currentViewport() }
         guard origin != nil || traversal == nil else { return }
-        let index = document.index(for: target.page)
         cancelPendingPageRequest()
         activatePositionPane()
         pendingJump = PendingJump(origin: origin, isSearch: isSearch)
@@ -2106,7 +2102,7 @@ struct ReaderPDFView: View {
                 guard let origin, jumpHistory.confirm(traversal.direction, from: origin, to: traversal.target) else { return }
             }
             highlight?()
-            reportJump(location, at: index, in: document)
+            reportJump(location, in: document)
         }
     }
 

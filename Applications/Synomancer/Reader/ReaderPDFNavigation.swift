@@ -964,6 +964,22 @@ final class ReaderPDFNavigationView: PDFView {
         return !target.isEmpty && !convert(target, from: page).intersection(visible).isEmpty
     }
 
+    var hasReachedReadingEnd: Bool {
+        guard let document, document.pageCount > 0, let last = document.page(at: document.pageCount - 1),
+              let viewport = visibleReadingRect(on: last) else { return false }
+        let paper = convert(last.bounds(for: displayBox), from: last).standardized
+        guard !paper.intersection(viewport).isEmpty else { return false }
+        if displayMode.readerIsContinuous {
+            if let scrollView {
+                let axis = positionScrollAxis(in: scrollView)
+                if axis.hasTravel { return axis.isAtEnd(positionScrollOffset(in: scrollView)) }
+            }
+            return viewport.contains(paper)
+        }
+        return paper.contains(CGPoint(x: viewport.midX, y: viewport.midY))
+            || viewport.contains(CGPoint(x: paper.midX, y: paper.midY))
+    }
+
     func readingPagePoint(on page: PDFPage) -> ReaderPDFPagePoint? {
         guard let visible = visibleReadingRect(on: page) else { return nil }
         let paper = visible.intersection(convert(page.bounds(for: displayBox), from: page))
@@ -1309,12 +1325,15 @@ final class ReaderPDFNavigationView: PDFView {
         guard displayMode.readerIsContinuous, let scrollView else { return nil }
         let axis = positionScrollAxis(in: scrollView)
         guard axis.hasTravel else { return nil }
+        return .init(fraction: axis.position(from: positionScrollOffset(in: scrollView)), visibleFraction: axis.visibleFraction)
+    }
+
+    private func positionScrollOffset(in scrollView: ReaderPDFNativeScrollView) -> CGFloat {
         #if os(macOS)
-        let offset = scrollView.contentView.bounds.minY
+        scrollView.contentView.bounds.minY
         #else
-        let offset = scrollView.contentOffset.y
+        scrollView.contentOffset.y
         #endif
-        return .init(fraction: axis.position(from: offset), visibleFraction: axis.visibleFraction)
     }
 
     func scrollToPositionFraction(_ fraction: Double) {

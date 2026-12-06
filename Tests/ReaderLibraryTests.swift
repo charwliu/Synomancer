@@ -2256,6 +2256,58 @@ struct ReaderLibraryTests {
                                                       source: url, in: temporary)
         try await checkPDFScrollPositionHandoff(source: url, in: temporary)
         try await checkCitedPDFViewport(source: url, firstLine: upper, laterLine: lower, scanRegion: scanBox)
+        try await checkPDFReadingEnd(source: url)
+    }
+
+    @MainActor
+    private static func checkPDFReadingEnd(source: URL) async throws {
+        let frame = CGRect(x: 0, y: 0, width: 420, height: 360)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+        guard let document = PDFDocument(url: source), let first = document.page(at: 0), let last = document.page(at: 1) else {
+            throw ReaderFailure.storage("The PDF completion fixture needs two pages.")
+        }
+
+        func show(_ page: PDFPage, mode: PDFDisplayMode, scale: CGFloat, region: CGRect? = nil) async throws {
+            view.prepareNavigation {
+                view.document = document
+                view.displaysAsBook = false
+                view.applyReaderPageLayout(mode)
+                view.autoScales = false
+                view.scaleFactor = scale
+            }
+            var result: ReaderPDFNavigationView.ReadingRestoreResult?
+            view.restoreReadingPage(page, region: region) { result = $0 }
+            for _ in 0..<100 where result == nil { try await Task.sleep(for: .milliseconds(20)) }
+            guard result == .visible else { throw ReaderFailure.storage("Could not show the PDF completion fixture page.") }
+        }
+
+        let corner = CGRect(x: 90, y: 920, width: 50, height: 25)
+        try await show(first, mode: .twoUp, scale: 1.6, region: corner)
+        precondition(!view.isReadingPageVisible(last) && !view.hasReachedReadingEnd)
+        try await show(last, mode: .twoUp, scale: 1.6, region: corner)
+        precondition(view.isReadingPageVisible(last) && view.hasReachedReadingEnd)
+        try await show(first, mode: .twoUp, scale: 0.22)
+        precondition(view.isReadingPageVisible(first) && view.isReadingPageVisible(last) && view.hasReachedReadingEnd)
+
+        try await show(last, mode: .singlePageContinuous, scale: 1.5, region: corner)
+        precondition(view.isReadingPageVisible(last) && !view.hasReachedReadingEnd)
+        view.scrollToPositionFraction(1)
+        view.layoutDocumentView()
+        precondition(view.isReadingPageVisible(last) && view.hasReachedReadingEnd)
+        view.scrollToPositionFraction(0)
+        view.layoutDocumentView()
+        precondition(!view.hasReachedReadingEnd)
+
+        let increasing = ReaderPDFScrollAxis(start: -10, end: 100_000, viewport: 360)
+        precondition(!increasing.isAtEnd(99_997) && increasing.isAtEnd(99_999.5) && increasing.isAtEnd(100_025))
+        let decreasing = ReaderPDFScrollAxis(start: 1_000, end: 0, viewport: 360)
+        precondition(!decreasing.isAtEnd(2) && decreasing.isAtEnd(0.5) && decreasing.isAtEnd(-15))
+        print("PDF completion required an actually visible final page or the continuous scroll end")
     }
 
     @MainActor

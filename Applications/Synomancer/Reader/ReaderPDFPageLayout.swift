@@ -101,6 +101,12 @@ struct ReaderPDFScrollAxis {
         return min(1, max(0, Double((offset - start) / (end - start))))
     }
 
+    func isAtEnd(_ offset: CGFloat) -> Bool {
+        guard hasTravel, offset.isFinite else { return false }
+        let remaining = end > start ? end - offset : offset - end
+        return remaining <= 1
+    }
+
     func offset(at position: Double) -> CGFloat? {
         guard hasTravel, position.isFinite else { return nil }
         return start + (end - start) * CGFloat(min(1, max(0, position)))
