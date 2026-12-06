@@ -5764,6 +5764,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedSpreads(in: root)
         try checkNativeEPUBAnchors(in: root)
         try await checkNativeEPUBChapterPath(in: root)
+        try await checkNativeEPUBApproximateResume(in: root)
         try await checkNativeEPUBSpineSelection(in: root)
         try checkKF8TextSource()
         let forged = root.appending(path: "Truncated.azw3")
@@ -7772,6 +7773,86 @@ struct ReaderLibraryTests {
         let pending = try await library.pendingCloudChanges()
         precondition(persisted == [existing] && pending == changes && archive.marks.isEmpty)
         print("Read-only native EPUBs retained selection text and rejected annotation and appearance writes")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBApproximateResume(in root: URL) async throws {
+        let file = try makeEPUB(in: root, name: "Native approximate resume",
+                                chapterMarkup: "<html><body><p>First chapter anchor begins before the old oak tree.</p></body></html>",
+                                notesMarkup: "<html><body><p>Nonlinear note anchor only belongs to the note.</p></body></html>",
+                                additionalChapters: [
+                                    "<html><body><p>A👩‍💻B</p></body></html>",
+                                    "<html><body><p>Last chapter ends beside a wooden pier.</p></body></html>"
+                                ])
+        let library = ReaderLibrary(root: root.appending(path: "Native approximate resume library"))
+        let imported = try await library.importBook(from: file)
+        let publication = try ReaderEPUBPackage(file: file)
+        let first = try publication.chapter(at: 0)
+        let note = try publication.chapter(at: 1)
+        let last = try publication.chapter(at: 3)
+        precondition(publication.spine.map(\.isLinear) == [true, false, true, true])
+
+        let missing = ReaderLocation(selector: "retired-cfi", resource: "missing.xhtml", spineID: "retired",
+                                     publicationRevision: imported.id, quote: "B", progression: 0.625, sectionProgression: 0.99)
+        let saved = try await library.savePosition(missing, for: imported.id, reachedEnd: false)
+        let state = try await library.readingState(for: imported.id)
+        precondition(saved?.location == missing && state?.book.primaryPosition == saved)
+
+        var known = missing
+        known.spineID = publication.spine[0].resource.id
+        known.resource = first.reference.path
+        known.quote = "No longer matches"
+        known.progression = 0.875
+        known.sectionProgression = 0.25
+        var noChapterFraction = known
+        noChapterFraction.sectionProgression = nil
+        var nonlinear = missing
+        nonlinear.progression = 0.375
+        var end = missing
+        end.progression = 1
+        var onlyOldChapterFraction = missing
+        onlyOldChapterFraction.progression = nil
+        var exact = ReaderEPUBAnchor.location(in: note, range: 10..<10, revision: imported.id,
+                                              spineID: publication.spine[1].resource.id, sectionCount: 4)!
+        exact.progression = 0.875
+        exact.sectionProgression = 0.99
+
+        struct Scenario {
+            let name: String
+            let position: ReaderLocation?
+            let section: Int
+            let offset: Int
+            var exact = false
+        }
+        let scenarios: [Scenario] = [
+            .init(name: "unknown chapter at whole-book fraction", position: nil, section: 2, offset: 1),
+            .init(name: "known chapter with its own fraction", position: known, section: 0, offset: first.text.length / 4),
+            .init(name: "known chapter without its own fraction", position: noChapterFraction, section: 3, offset: last.text.length / 2),
+            .init(name: "global fraction within an auxiliary section", position: nonlinear, section: 2, offset: 0),
+            .init(name: "global fraction at the end", position: end, section: 3, offset: last.text.length),
+            .init(name: "unknown chapter without a global fraction", position: onlyOldChapterFraction, section: 0, offset: 0),
+            .init(name: "valid source anchor in a nonlinear section", position: exact, section: 1, offset: 10, exact: true)
+        ]
+        let book = state!.book
+        for scenario in scenarios {
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            var confirmed = false
+            var readingWrites = 0
+            session.setViewport(.init(width: 520, height: 475))
+            await session.open(file: file, book: book, edition: nil, initialPosition: scenario.position, appearance: .init(),
+                               location: { _, _, reading in if reading { readingWrites += 1 } },
+                               restored: { confirmed = true }, external: { _ in })
+            guard let layout = session.layout, layout.chapter.spineIndex == scenario.section,
+                  session.readingOffset == scenario.offset else {
+                throw ReaderFailure.storage("Incorrect EPUB resume for \(scenario.name).")
+            }
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            precondition(confirmed == scenario.exact && readingWrites == 0, scenario.name)
+        }
+        let after = try await library.readingState(for: book.id)
+        precondition(after?.book.primaryPosition == saved)
+        print("Native approximate EPUB resume separated chapter and publication fractions and preserved the stored candidate")
     }
 
     @MainActor

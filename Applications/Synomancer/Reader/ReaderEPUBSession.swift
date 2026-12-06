@@ -288,9 +288,30 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             installNavigation(navigation)
             let position = initialPosition ?? book.location
-            let index = openingSection(position, package: package)
-            let chapter = try await loader.chapter(at: index)
-            if let partner = spreadPlan(for: chapter)?.sections.first(where: { $0 != index }) {
+            let mappedChapter: ReaderEPUBChapter?
+            if let index = position.flatMap({ section(for: $0) }) {
+                mappedChapter = try await loader.chapter(at: index)
+            } else {
+                mappedChapter = nil
+            }
+            try Task.checkCancellation()
+            guard id == sessionID else { return }
+            let exact = position.flatMap { saved in mappedChapter.flatMap { resolved(saved, in: $0) } }
+            let chapter: ReaderEPUBChapter
+            let opening: Address
+            if let exact, let mappedChapter {
+                chapter = mappedChapter
+                opening = exact
+            } else {
+                let source = approximateOpeningSource(position, in: mappedChapter, sectionCount: package.spine.count)
+                if let mappedChapter, source.section == mappedChapter.spineIndex { chapter = mappedChapter }
+                else { chapter = try await loader.chapter(at: source.section) }
+                let offset = chapter.isFixedPage ? 0 : source.textOffset(in: chapter.text.string)
+                opening = Address(section: source.section, offset: offset)
+            }
+            try Task.checkCancellation()
+            guard id == sessionID else { return }
+            if let partner = spreadPlan(for: chapter)?.sections.first(where: { $0 != opening.section }) {
                 let loaded = try? await loader.chapter(at: partner)
                 try Task.checkCancellation()
                 guard id == sessionID else { return }
@@ -298,12 +319,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
-            if let position, let target = resolved(position, in: chapter) {
-                address = target
-                exactOpeningPosition = true
-            } else {
-                address = Address(section: index, offset: approximateOffset(position, in: chapter))
-            }
+            address = opening
+            exactOpeningPosition = exact != nil
             self.chapter = chapter
             rebuild()
             if !readOnly {
@@ -1162,25 +1179,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func openingSection(_ position: ReaderLocation?, package: any ReaderReflowPublication) -> Int {
-        if let position {
-            if let index = section(for: position) { return index }
-            if let fraction = position.progression, (0...1).contains(fraction) {
-                return min(package.spine.count - 1, Int(fraction * Double(package.spine.count)))
-            }
+    private func approximateOpeningSource(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter?, sectionCount: Int)
+        -> ReaderEbookPosition.SourcePosition {
+        if let chapter, !chapter.isFixedPage, let fraction = position?.sectionProgression, (0...1).contains(fraction) {
+            return .init(section: chapter.spineIndex, fractionInSection: fraction)
         }
-        return package.spine.firstIndex(where: \.isLinear) ?? 0
-    }
-
-    private func approximateOffset(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter) -> Int {
-        guard let position else { return 0 }
-        let fraction: Double
-        if let section = position.sectionProgression, (0...1).contains(section) { fraction = section }
-        else if let progress = position.progression, (0...1).contains(progress), let package {
-            fraction = min(1, max(0, progress * Double(package.spine.count) - Double(chapter.spineIndex)))
-        } else { fraction = 0 }
-        let offset = Int(fraction * Double(chapter.text.length))
-        return chapter.text.isScalarBoundary(offset) ? offset : max(0, offset - 1)
+        if let fraction = position?.progression, (0...1).contains(fraction),
+           let source = progressSource(at: fraction, count: sectionCount) { return source }
+        return .init(section: chapter?.spineIndex ?? continuousSpine?.linear.first ?? 0, fractionInSection: 0)
     }
 
     private func showMissingPosition() {
