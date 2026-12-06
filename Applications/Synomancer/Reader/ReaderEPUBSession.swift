@@ -1697,8 +1697,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard selection == nil else { return }
         if let viewport = narrationViewport, viewport.presentation == presentation {
             for page in viewport.pages {
-                if let offset = page.layout.firstVisibleNarrationOffset(onPage: page.index, in: page.visible,
-                                                                       tableOffset: page.tableOffset) {
+                if let offset = page.layout.firstVisibleTextOffset(onPage: page.index, in: page.visible,
+                                                                   tableOffset: page.tableOffset) {
                     let chapter = page.layout.chapter
                     startNarration(from: .init(section: chapter.spineIndex, offset: offset), to: nil, in: chapter)
                     return

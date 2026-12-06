@@ -8791,8 +8791,8 @@ struct ReaderLibraryTests {
             let digit = layout.tableSelectionRects(for: second.lowerBound..<(second.lowerBound + 1), onPage: secondPage).first!
             let exposedDigit = digit.insetBy(dx: digit.width * 0.22, dy: digit.height * 0.22)
                 .offsetBy(dx: page.frame.minX - offset, dy: page.frame.minY)
-            precondition(layout.firstVisibleNarrationOffset(onPage: secondPage, in: exposedDigit, tableOffset: offset) == second.lowerBound)
-            precondition(layout.firstVisibleNarrationOffset(onPage: secondPage, in: exposedDigit, tableOffset: nil) == nil)
+            precondition(layout.firstVisibleTextOffset(onPage: secondPage, in: exposedDigit, tableOffset: offset) == second.lowerBound)
+            precondition(layout.firstVisibleTextOffset(onPage: secondPage, in: exposedDigit, tableOffset: nil) == nil)
             precondition(layout.hasSearchTarget(.body(second), onPage: secondPage))
             precondition(!layout.hasSearchTarget(.body(second), onPage: firstPage))
             let item = page.fragment.cells.first { $0.source.id == "second" }!
@@ -8869,8 +8869,8 @@ struct ReaderLibraryTests {
             let caption = (chapter.text.string as NSString).range(of: "text")
             let letter = layout.selectionRects(for: caption.location..<(caption.location + 1), onPage: 0).first!
             let visibleLetter = letter.insetBy(dx: letter.width * 0.22, dy: letter.height * 0.22)
-            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: visibleLetter, tableOffset: nil) == caption.location)
-            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: away, tableOffset: nil) == nil)
+            precondition(layout.firstVisibleTextOffset(onPage: 0, in: visibleLetter, tableOffset: nil) == caption.location)
+            precondition(layout.firstVisibleTextOffset(onPage: 0, in: away, tableOffset: nil) == nil)
             let anchor = ReaderEPUBAnchor.location(in: chapter, range: range, revision: "fixture", spineID: "chapter", sectionCount: 3)!
             precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixture") == range)
             appearance.restorePublicationTypography()
@@ -9511,6 +9511,12 @@ struct ReaderLibraryTests {
             precondition(layout.readingAnchorVisibility(at: back.lowerBound, onPage: page, in: textViewport.offsetBy(dx: 0, dy: viewport.height)) != true)
             let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: page)!
             precondition(back.contains(hit.logicalOffset))
+            let sourceWord = (chapter.text.string as NSString).range(of: "source", options: [], range: NSRange(back))
+            let firstVisible = sourceWord.location
+            let firstGlyph = layout.selectionRects(for: firstVisible..<(firstVisible + 1), onPage: page)[0]
+            let clippedNote = firstGlyph.insetBy(dx: firstGlyph.width / 4, dy: firstGlyph.height / 4)
+            precondition(layout.continuousAnchorOffset(onPage: page, in: clippedNote) == firstVisible,
+                         "A clipped horizontal footnote must save the visible text, not the offscreen line start")
             precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: "chapter.xhtml", fragment: "source")))
             let callout = chapter.element(withFragment: "callout")!
             guard case .book(let destination) = callout.link else { preconditionFailure("Missing footnote link") }
@@ -9534,6 +9540,20 @@ struct ReaderLibraryTests {
             let restored = narrow.pageIndex(forSelector: saved)!
             precondition(chapter.logicalRange(for: saved) == back && !narrow.selectionRects(for: back, onPage: restored).isEmpty)
             precondition(narrow.selectionCaret(at: back.lowerBound, edge: .start, onPage: restored)!.bar.height > 2)
+            let position = ReaderEPUBAnchor.location(in: chapter, range: firstVisible..<firstVisible,
+                                                      revision: "mixed-writing", spineID: book.spine[0].resource.id,
+                                                      sectionCount: book.spine.count)!
+            let recovered = ReaderEPUBAnchor.resolve(position, in: chapter, revision: "mixed-writing")
+            precondition(recovered == firstVisible..<firstVisible)
+            let visiblePage = narrow.pageIndex(forLogicalOffset: firstVisible)!
+            let visibleMode = narrow.writingMode
+            let frame = narrow.continuousFrame(onPage: visiblePage, mode: visibleMode)
+            let leading = narrow.continuousLeadingOffset(forLogicalOffset: firstVisible, onPage: visiblePage, mode: visibleMode) ?? 0
+            var exposure = frame
+            if visibleMode == .verticalLeftToRight { exposure.origin.x += leading }
+            exposure.size.width -= leading
+            precondition(narrow.readingAnchorVisibility(at: firstVisible, onPage: visiblePage, in: exposure) == true,
+                         "The clipped note anchor must be visible after changing text size and viewport")
             precondition(narrow.pages.indices.map { narrow.visibleText(onPage: $0) }.joined() == chapter.text.string)
         }
         print("Native EPUB mixed writing modes preserved horizontal footnotes, vertical continuation, note links and resized anchors")
@@ -11123,7 +11143,7 @@ struct ReaderLibraryTests {
             let nextCharacter = saved + 1
             let box = layout.selectionRects(for: nextCharacter..<(nextCharacter + 1), onPage: 0).first!
             let exposed = box.insetBy(dx: box.width * 0.22, dy: box.height * 0.22)
-            precondition(layout.firstVisibleNarrationOffset(onPage: 0, in: exposed, tableOffset: nil) == nextCharacter,
+            precondition(layout.firstVisibleTextOffset(onPage: 0, in: exposed, tableOffset: nil) == nextCharacter,
                          "The first visible narration character must follow source order in \(mode)")
             let trailingMargin: CGRect
             switch mode {

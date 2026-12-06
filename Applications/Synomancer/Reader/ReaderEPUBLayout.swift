@@ -572,16 +572,24 @@ final class ReaderEPUBLayout {
             let transform = column.transform.concatenating(fixed)
             let clip = column.clipInPage?.applying(fixed) ?? column.bounds.applying(transform)
             let visible = rect.intersection(clip)
+            guard !visible.isEmpty else { continue }
+            let localVisible = visible.applying(transform.inverted())
             for line in column.lines {
-                if !line.bounds.applying(transform).intersection(visible).isEmpty {
-                    return text.sourceOffset(forLayout: line.layoutRange.lowerBound)
+                let exposure = line.bounds.intersection(localVisible)
+                guard !exposure.isEmpty else { continue }
+                // A horizontal inset can be clipped along the line when the book scrolls sideways.
+                let clipped = line.mode == .horizontal ? exposure.width + 0.01 < line.bounds.width
+                    : exposure.height + 0.01 < line.bounds.height
+                if clipped {
+                    return firstVisibleTextOffset(onPage: index, in: rect, tableOffset: nil)
                 }
+                return text.sourceOffset(forLayout: line.layoutRange.lowerBound)
             }
         }
         return nil
     }
 
-    func firstVisibleNarrationOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
+    func firstVisibleTextOffset(onPage index: Int, in rect: CGRect, tableOffset: CGFloat?) -> Int? {
         guard pages.indices.contains(index), !rect.isEmpty else { return nil }
         let page = pages[index]
         let columns: [Column]
