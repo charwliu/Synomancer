@@ -6,12 +6,66 @@ final class ReaderEPUBSpeech {
     typealias Position = SpeechReadingStream.Position
     typealias Segment = SpeechReadingStream.Segment
 
+    private struct LanguageRun {
+        var end: Int
+        let language: String?
+    }
+
+    private struct Chapter {
+        let value: ReaderEPUBChapter
+        let source: NSString
+        let languages: [LanguageRun]
+
+        init(_ value: ReaderEPUBChapter, language: String?) {
+            self.value = value
+            let source = value.text.string as NSString
+            self.source = source
+            var runs: [LanguageRun] = []
+            var scopes: [LanguageRun] = [.init(end: value.text.length, language: language)]
+            var offset = 0
+
+            func advance(to end: Int, language: String?) {
+                guard offset < end else { return }
+                if let last = runs.indices.last, runs[last].language?.lowercased() == language?.lowercased() {
+                    runs[last].end = end
+                } else {
+                    runs.append(.init(end: end, language: language))
+                }
+                offset = end
+            }
+
+            func characterBoundary(_ offset: Int) -> Int {
+                guard offset > 0, offset < source.length else { return offset }
+                let character = source.rangeOfComposedCharacterSequence(at: offset)
+                // Keep a grapheme together if an inline element starts with its combining mark.
+                return character.location == offset ? offset : NSMaxRange(character)
+            }
+
+            // Parser element ranges are in document order, with enclosing ranges before their children.
+            for element in value.elements where !element.range.isEmpty {
+                guard let tag = element.attributes["xml:lang"] ?? element.attributes["lang"] else { continue }
+                let start = characterBoundary(element.range.lowerBound)
+                let end = characterBoundary(element.range.upperBound)
+                guard start < end else { continue }
+                while scopes.count > 1, let scope = scopes.last, scope.end <= start {
+                    advance(to: scope.end, language: scope.language)
+                    scopes.removeLast()
+                }
+                advance(to: start, language: scopes.last?.language)
+                let tagValue = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                scopes.append(.init(end: end, language: tagValue.isEmpty ? nil : tagValue))
+            }
+            for scope in scopes.reversed() { advance(to: scope.end, language: scope.language) }
+            languages = runs
+        }
+    }
+
     private let start: Position
     private let end: Position?
     private let linearSections: [Bool]
     private let language: String?
     private let loadChapter: @MainActor (Int) async throws -> ReaderEPUBChapter
-    private var cachedChapter: ReaderEPUBChapter?
+    private var cachedChapter: Chapter?
 
     init(start: Position, end: Position?, publication: any ReaderReflowPublication, currentChapter: ReaderEPUBChapter,
          loadChapter: @escaping @MainActor (Int) async throws -> ReaderEPUBChapter) {
@@ -20,7 +74,7 @@ final class ReaderEPUBSpeech {
         self.linearSections = publication.spine.map(\.isLinear)
         self.language = publication.language
         self.loadChapter = loadChapter
-        self.cachedChapter = currentChapter
+        self.cachedChapter = Chapter(currentChapter, language: publication.language)
     }
 
     func stream() -> SpeechReadingStream {
@@ -36,17 +90,19 @@ final class ReaderEPUBSpeech {
             let lower = section == position.section ? position.offset : 0
             if let end, section == end.section, lower >= end.offset { return nil }
             guard section == start.section || section == end?.section || linearSections[section] else { continue }
-            let chapter: ReaderEPUBChapter
-            if let cachedChapter, cachedChapter.spineIndex == section {
+            let chapter: Chapter
+            if let cachedChapter, cachedChapter.value.spineIndex == section {
                 chapter = cachedChapter
             } else {
-                chapter = try await loadChapter(section)
+                let loaded = try await loadChapter(section)
                 try Task.checkCancellation()
-                guard chapter.spineIndex == section else { throw ReaderEPUBError.invalidPackage }
+                guard loaded.spineIndex == section else { throw ReaderEPUBError.invalidPackage }
+                chapter = Chapter(loaded, language: language)
                 cachedChapter = chapter
             }
-            let upper = end.flatMap { $0.section == section ? $0.offset : nil } ?? chapter.text.length
-            guard chapter.text.isScalarBoundary(lower), chapter.text.isScalarBoundary(upper) else {
+            let text = chapter.value.text
+            let upper = end.flatMap { $0.section == section ? $0.offset : nil } ?? text.length
+            guard text.isScalarBoundary(lower), text.isScalarBoundary(upper) else {
                 throw ReaderEPUBError.invalidPackage
             }
             if let segment = segment(in: chapter, lower: lower, upper: upper) { return segment }
@@ -54,27 +110,42 @@ final class ReaderEPUBSpeech {
         return nil
     }
 
-    private func segment(in chapter: ReaderEPUBChapter, lower: Int, upper: Int) -> Segment? {
-        let paragraphs = chapter.text.paragraphs
-        var index = 0
-        var end = paragraphs.count
-        while index < end {
-            let middle = index + (end - index) / 2
-            if paragraphs[middle].upperBound <= lower { index = middle + 1 }
-            else { end = middle }
-        }
-        let source = chapter.text.string as NSString
-        for paragraph in paragraphs[index...] {
+    private func segment(in chapter: Chapter, lower: Int, upper: Int) -> Segment? {
+        let paragraphs = chapter.value.text.paragraphs
+        let section = chapter.value.spineIndex
+        let firstParagraph = firstIndex(in: paragraphs, endingAfter: lower, endAt: \.upperBound)
+        var languageIndex = firstIndex(in: chapter.languages, endingAfter: lower, endAt: \.end)
+        for paragraph in paragraphs[firstParagraph...] {
             guard paragraph.lowerBound < upper else { break }
-            let from = max(lower, paragraph.lowerBound)
-            let to = min(upper, paragraph.upperBound)
-            guard from < to else { continue }
-            let text = source.substring(with: NSRange(from..<to))
-            guard !text.allSatisfy(\.isWhitespace) else { continue }
-            let language = chapter.elements.last { $0.range.contains(from) }?.language ?? language
-            return Segment(text: text, language: language, start: .init(section: chapter.spineIndex, offset: from),
-                           end: .init(section: chapter.spineIndex, offset: to))
+            var from = max(lower, paragraph.lowerBound)
+            let limit = min(upper, paragraph.upperBound)
+            while from < limit, languageIndex < chapter.languages.count {
+                let run = chapter.languages[languageIndex]
+                if run.end <= from {
+                    languageIndex += 1
+                    continue
+                }
+                let to = min(limit, run.end)
+                let text = chapter.source.substring(with: NSRange(from..<to))
+                    .replacingOccurrences(of: "\u{00AD}", with: "", options: .literal)
+                if !text.allSatisfy(\.isWhitespace) {
+                    return Segment(text: text, language: run.language, start: .init(section: section, offset: from),
+                                   end: .init(section: section, offset: to))
+                }
+                from = to
+            }
         }
         return nil
+    }
+
+    private func firstIndex<Value>(in values: [Value], endingAfter offset: Int, endAt: KeyPath<Value, Int>) -> Int {
+        var index = 0
+        var end = values.count
+        while index < end {
+            let middle = index + (end - index) / 2
+            if values[middle][keyPath: endAt] <= offset { index = middle + 1 }
+            else { end = middle }
+        }
+        return index
     }
 }

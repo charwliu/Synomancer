@@ -43,6 +43,7 @@ xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path
     Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
     Applications/Synomancer/Services/AssistantMessageContent.swift \
     Applications/Synomancer/Services/SpeechReadingStream.swift \
+    Applications/Synomancer/Services/SpeechReadingVoice.swift \
     "${reader_files[@]}" -o "$app/MacOS/ReaderLibraryTests"
 
 if [[ "${1:-}" == "--full-volume" && "$#" -eq 1 ]]; then

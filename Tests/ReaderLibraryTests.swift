@@ -5587,6 +5587,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBTranslation(in: root)
         try checkSharedChineseWords(in: root)
         try await checkNativeEPUBSpeech(in: root)
+        try await checkNativeEPUBSpeechLanguages(in: root)
         try await checkMarkdownPreviewReading()
         try await checkReaderAIHistory(in: root.appending(path: "AI History"))
         try checkNativeEPUBCombinedText(in: root)
@@ -5937,6 +5938,79 @@ struct ReaderLibraryTests {
         precondition(fromHit?.text == "岸。")
         try await checkNarrationViewport(file: url, root: root)
         print("Native ebook speech continued across chapters, retried the unread position and stopped at the selection endpoint")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSpeechLanguages(in root: URL) async throws {
+        let mixed = """
+            <html><body xml:lang="zh-Hans">
+              <p>甲<span lang="en">co&#xAD;<b lang="EN">operate</b> <i xml:lang="fr" lang="de">bonjour</i> again</span>乙。</p>
+              <p><span lang="en">Cafe</span><span lang="fr">&#x301; salut</span>尾。</p>
+              <p>公式<math xmlns="http://www.w3.org/1998/Math/MathML" alttext="fraction" xml:lang="en"><mfrac><mi>x</mi><mi>y</mi></mfrac></math>结束。</p>
+            </body></html>
+            """
+        let empty = "<html><body/></html>"
+        let spaces = "<html><body><pre> &#xA0;   </pre></body></html>"
+        let last = "<html><body lang='zh-Hant'><p>船返港。</p></body></html>"
+        let url = try makeEPUB(in: root, name: "Multilingual Native Speech", chapterMarkup: mixed,
+                               notesMarkup: empty, notesLinear: true, additionalChapters: [spaces, last, empty])
+        let publication = try ReaderEPUBPackage(file: url)
+        let first = try publication.chapter(at: 0)
+        let source = first.text.string as NSString
+        let start = SpeechReadingStream.Position(section: 0, offset: 0)
+        let target = SpeechReadingStream.Position(section: 3, offset: 2)
+        var loads: [Int] = []
+        let speech = ReaderEPUBSpeech(start: start, end: nil, publication: publication, currentChapter: first) { index in
+            loads.append(index)
+            return try publication.chapter(at: index)
+        }
+        var cursor = start
+        var spoken: [String] = []
+        var languages: [String?] = []
+        while let segment = try await speech.segment(after: cursor) {
+            precondition(segment.start >= cursor && segment.end > segment.start)
+            if segment.start.section == 0 {
+                let original = source.substring(with: NSRange(segment.start.offset..<segment.end.offset))
+                precondition(segment.text == original.replacingOccurrences(of: "\u{00AD}", with: ""))
+            }
+            spoken.append(segment.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            languages.append(segment.language)
+            cursor = segment.end
+        }
+        precondition(spoken == ["甲", "cooperate", "bonjour", "again", "乙。", "Cafe\u{301}", "salut", "尾。",
+                                "公式", "fraction", "结束。", "船返港。"], "Unexpected speech segments: \(spoken)")
+        precondition(languages == ["zh-Hans", "en", "fr", "en", "zh-Hans", "en", "fr", "zh-Hans",
+                                   "zh-Hans", "en", "zh-Hans", "zh-Hant"], "Unexpected language order: \(languages)")
+        precondition(loads == [1, 2, 3, 4] && cursor.section == 3)
+
+        let insideEnglish = SpeechReadingStream.Position(section: 0, offset: source.range(of: "operate").location)
+        let selection = ReaderEPUBSpeech(start: insideEnglish, end: target, publication: publication,
+                                         currentChapter: first) { try publication.chapter(at: $0) }
+        cursor = insideEnglish
+        let initial = try await selection.segment(after: cursor)!
+        precondition(initial.text == "operate" && initial.language == "en" && initial.start == insideEnglish)
+        while let segment = try await selection.segment(after: cursor) {
+            precondition(segment.end <= target)
+            if segment.end == target { precondition(segment.text == "船返" && segment.language == "zh-Hant") }
+            cursor = segment.end
+        }
+        precondition(cursor == target)
+
+        loads.removeAll()
+        let chapterBoundary = SpeechReadingStream.Position(section: 3, offset: 0)
+        let beforeLast = ReaderEPUBSpeech(start: start, end: chapterBoundary, publication: publication,
+                                          currentChapter: first) { index in
+            loads.append(index)
+            return try publication.chapter(at: index)
+        }
+        let afterFirst = SpeechReadingStream.Position(section: 0, offset: first.text.length)
+        let noMoreText = try await beforeLast.segment(after: afterFirst)
+        precondition(noMoreText == nil && loads == [1, 2])
+        if let traditional = SpeechReadingVoice.resolve("zh-TW", available: []) {
+            let voice = SpeechReadingVoice.resolve("zh-Hant", available: [])
+            precondition(voice?.language == traditional.language)
+        }
+        print("Native ebook speech switched inline languages, kept graphemes and source limits, and skipped empty chapters")
     }
 
     @MainActor
@@ -11537,7 +11611,7 @@ struct ReaderLibraryTests {
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
-                                 notesLinear: Bool = false, navigationLists: String? = nil,
+                                 notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
                                  fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false,
                                  coverImage: URL? = nil) throws -> URL {
@@ -11545,6 +11619,7 @@ struct ReaderLibraryTests {
         let target = root.appending(path: "\(name).epub")
         let chapterPath = svgChapter ? "chapter.svg" : "chapter.xhtml"
         let chapterType = svgChapter ? "image/svg+xml" : "application/xhtml+xml"
+        let additionalFiles = additionalChapters.indices.map { "chapter-\($0 + 2).xhtml" }
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
         try Data("application/epub+zip".utf8).write(to: source.appending(path: "mimetype"))
         try Data("""
@@ -11567,11 +11642,13 @@ struct ReaderLibraryTests {
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
+                \(additionalFiles.enumerated().map { #"<item id="extra\#($0.offset)" href="\#($0.element)" media-type="application/xhtml+xml"/>"# }.joined())
                 \(stylesheet == nil ? "" : #"<item id="css" href="\#(stylesheetPath)" media-type="text/css"/>"#)
               </manifest>
               <spine\(pageDirection.map { #" page-progression-direction="\#($0)""# } ?? "")>
                 <itemref idref="chapter"/>\(coverInSpine ? #"<itemref idref="cover"/>"# : "")
                 \(notesMarkup == nil ? "" : #"<itemref idref="notes" linear="\#(notesLinear ? "yes" : "no")"\#(fixedLayout ? #" properties="rendition:layout-reflowable""# : "")/>"#)
+                \(additionalFiles.indices.map { #"<itemref idref="extra\#($0)"/>"# }.joined())
               </spine>
             </package>
             """.utf8).write(to: source.appending(path: "book.opf"))
@@ -11606,6 +11683,10 @@ struct ReaderLibraryTests {
         if let notesMarkup {
             try Data(notesMarkup.utf8).write(to: source.appending(path: "notes.xhtml"))
             entries.append("notes.xhtml")
+        }
+        for (path, markup) in zip(additionalFiles, additionalChapters) {
+            try Data(markup.utf8).write(to: source.appending(path: path))
+            entries.append(path)
         }
         if let algorithm {
             try Data("""

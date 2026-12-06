@@ -400,11 +400,7 @@ final class SpeechSynthesizer: NSObject, ObservableObject {
     private func speakReadingSegment(_ segment: ReadingSegment) {
         let utterance = AVSpeechUtterance(string: segment.text)
         if let language = segment.language {
-            let requested = Locale.Language(identifier: language)
-            utterance.voice = AVSpeechSynthesisVoice(language: language) ?? voices.first {
-                let available = Locale.Language(identifier: $0.language)
-                return requested.languageCode == available.languageCode && requested.script == available.script
-            }
+            utterance.voice = SpeechReadingVoice.resolve(language, available: voices)
         }
         utterance.volume = playbackVolume
         utteranceID = ObjectIdentifier(utterance)
