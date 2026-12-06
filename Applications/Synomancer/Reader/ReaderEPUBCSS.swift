@@ -682,7 +682,11 @@ struct ReaderEPUBCSS {
             guard pair.count == 2 else { continue }
             let name = pair[0].trimmingCharacters(in: .whitespacesAndNewlines)
             let custom = isCustomProperty(name)
-            let property = custom ? name : name.lowercased()
+            let property = switch custom ? name : name.lowercased() {
+            case "-webkit-transform": "transform"
+            case "-webkit-transform-origin": "transform-origin"
+            case let standard: standard
+            }
             guard custom || properties.contains(property) else { continue }
             var value = pair[1].trimmingCharacters(in: .whitespacesAndNewlines)
             let important = value.lowercased().hasSuffix("!important")

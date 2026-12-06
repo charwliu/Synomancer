@@ -940,7 +940,13 @@ struct ReaderEPUBFixedPage {
                     guard ownsFixedBox(element, style: style), masks.supports(style, viewport: size) else { return false }
                 }
             }
-            if !isSVG, let transform = style["transform"], transform != "none" { return false }
+            if !isSVG, let value = transformValue(style) {
+                let reference = CGRect(x: 0, y: 0, width: 100, height: 100)
+                guard ownsFixedBox(element, style: style),
+                      !["td", "th", "caption"].contains(element.name),
+                      htmlTransform(value, style: style, border: reference, content: reference, em: 16, viewport: size) != nil
+                else { return false }
+            }
             return style["float"] == nil || style["float"] == "none"
         }
     }
@@ -1527,14 +1533,22 @@ struct ReaderEPUBFixedPage {
             return (em, foreground)
         }
 
-        func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip: CGRect,
+        struct BoxLayout {
+            let height: CGFloat
+            let layers: [Layer]
+            let boxHeight: CGFloat
+        }
+
+        func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
                  cellHeight: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
-                 embeddedRoot: Bool = false) throws
-            -> (height: CGFloat, layers: [Layer]) {
+                 embeddedRoot: Bool = false) throws -> BoxLayout {
             try Task.checkCancellation()
             let style = embeddedRoot ? [:] : css.svgDeclarations(for: element)
-            guard style["display"] != "none", style["visibility"] != "hidden" else { return (0, []) }
+            guard style["display"] != "none", style["visibility"] != "hidden" else {
+                return BoxLayout(height: 0, layers: [], boxHeight: 0)
+            }
+            let transformValue = element.name != "svg" ? ReaderEPUBFixedPage.transformValue(style) : nil
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
             let absolute = cellHeight == nil && style["position"] == "absolute"
@@ -1611,15 +1625,49 @@ struct ReaderEPUBFixedPage {
                 ?? alternativeHeight
             let x = base.minX + margin.left + (absolute ? (left ?? right.map { base.width - outerWidth - $0 - margin.left - margin.right } ?? 0)
                 : relative ? (left ?? -(right ?? 0)) : 0)
-            let y = base.minY + margin.top + (absolute ? (top ?? bottom.map { base.height - (requiredHeight ?? 0) - $0 - margin.top - margin.bottom } ?? 0)
+            let transformedHeight: CGFloat?
+            if transformValue != nil, !measureOnly {
+                if let requiredHeight, table == nil, cellHeight == nil {
+                    transformedHeight = requiredHeight
+                } else {
+                    // The transform origin and positioned descendants need the used height of auto-sized boxes.
+                    transformedHeight = try box(element, flow: flow, containing: containing, clip: inheritedClip, link: inherited,
+                                                resources: resources, parentOpacity: parentOpacity, cellHeight: cellHeight,
+                                                cellInsets: cellInsets, measureOnly: true, embeddedRoot: embeddedRoot).boxHeight
+                }
+            } else { transformedHeight = nil }
+            let y = base.minY + margin.top + (absolute
+                ? (top ?? bottom.map { base.height - (transformedHeight ?? requiredHeight ?? 0) - $0 - margin.top - margin.bottom } ?? 0)
                 : relative ? (top ?? -(bottom ?? 0)) : 0)
             let availableHeight = if cellHeight != nil || table != nil { max(base.maxY - y, size.height) }
                 else { max(0, requiredHeight ?? max(base.maxY - y, size.height)) }
             let frame = CGRect(x: x, y: y, width: outerWidth, height: availableHeight)
             let contentFrame = CGRect(x: x + contentInsets.left, y: y + contentInsets.top, width: widthForText,
                                       height: max(0, availableHeight - insetHeight))
-            let drawingClip = style["overflow"] == "hidden" ? clip.intersection(frame) : clip
-            guard measureOnly || !drawingClip.isEmpty else { return (0, []) }
+            let transformedBox = transformedHeight.map { CGRect(x: x, y: y, width: outerWidth, height: $0) }
+            let transform: CGAffineTransform?
+            let clip: CGRect
+            if let transformValue, let transformedBox {
+                let content = CGRect(x: contentFrame.minX, y: contentFrame.minY, width: widthForText,
+                                     height: max(0, transformedBox.height - insetHeight))
+                let matrix = htmlTransform(transformValue, style: style, border: transformedBox, content: content,
+                                           em: filterStyle(for: element).em, viewport: size)
+                let determinant = matrix.map { $0.a * $0.d - $0.b * $0.c } ?? 0
+                guard let matrix, determinant.isFinite, determinant != 0 else {
+                    let extent = absolute ? 0 : margin.top + transformedBox.height + margin.bottom
+                    return BoxLayout(height: extent, layers: [], boxHeight: transformedBox.height)
+                }
+                transform = matrix
+                // Lay out in author coordinates. The embedded layer applies the exact inherited clip after projection.
+                clip = inheritedClip.isEmpty ? .null : inheritedClip.applying(matrix.inverted())
+            } else {
+                transform = nil
+                clip = inheritedClip
+            }
+            let drawingClip = style["overflow"] == "hidden" ? clip.intersection(transformedBox ?? frame) : clip
+            let measureOnly = measureOnly || drawingClip.isEmpty
+            let establishesContainingBlock = absolute || relative || transformValue != nil || (appliesCSSFilter && element.name != "html")
+            let nextContaining = establishesContainingBlock ? transformedBox ?? frame : containing
             var contents: [Layer] = []
             var flowHeight: CGFloat = 0
             if let reference = element.image, let intrinsic {
@@ -1643,13 +1691,11 @@ struct ReaderEPUBFixedPage {
             } else if let table, let columns, let tableBorders {
                 let result = try tableBox(table, borders: tableBorders, columns: columns, frame: contentFrame, insets: contentInsets,
                                           minimumHeight: max(0, (requiredHeight ?? 0) - insetHeight),
-                                          containing: absolute || relative ? frame : containing, clip: drawingClip,
+                                          containing: nextContaining, clip: drawingClip,
                                           link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
                 flowHeight = result.height
                 contents = result.layers
             } else {
-                let establishesContainingBlock = absolute || relative || (appliesCSSFilter && element.name != "html")
-                let nextContaining = establishesContainingBlock ? frame : containing
                 var groups: [(z: Int, layers: [Layer])] = []
                 var offset = element.range.lowerBound
                 func addText(until limit: Int) {
@@ -1686,7 +1732,7 @@ struct ReaderEPUBFixedPage {
             let boxHeight = if cellHeight != nil || table != nil { max(requiredHeight ?? 0, cellHeight ?? 0, naturalHeight) }
                 else { requiredHeight ?? naturalHeight }
             let flowExtent = absolute ? 0 : margin.top + boxHeight + margin.bottom
-            if measureOnly { return (flowExtent, []) }
+            if measureOnly { return BoxLayout(height: flowExtent, layers: [], boxHeight: boxHeight) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             var decoration: [Layer] = []
             if let color = color(style["background-color"] ?? style["background"]) {
@@ -1744,7 +1790,12 @@ struct ReaderEPUBFixedPage {
             if element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
                 for index in layers.indices { layers[index].anchorPaths.append(element.path) }
             }
-            return (flowExtent, layers)
+            if let transform, !layers.isEmpty {
+                let ink = layers.reduce(CGRect.null) { $0.union($1.paintBounds) }
+                let embedded = Embedded(transform: transform, bounds: ink, selectable: true, layers: layers)
+                layers = [Layer(content: .embedded(embedded), clip: inheritedClip, link: nil)]
+            }
+            return BoxLayout(height: flowExtent, layers: layers, boxHeight: boxHeight)
         }
 
         private func inheritedTableProperty(_ property: String, at element: ReaderEPUBChapter.Element,
@@ -1780,8 +1831,7 @@ struct ReaderEPUBFixedPage {
                               containing: CGRect, clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
                               opacity: CGFloat, measureOnly: Bool) throws -> (height: CGFloat, layers: [Layer]) {
             func cellBox(_ element: ReaderEPUBChapter.Element, x: CGFloat, y: CGFloat, width: CGFloat,
-                         height: CGFloat, edges: ReaderEPUBTableBorders.Insets = .init(), measure: Bool)
-                throws -> (height: CGFloat, layers: [Layer]) {
+                         height: CGFloat, edges: ReaderEPUBTableBorders.Insets = .init(), measure: Bool) throws -> BoxLayout {
                 let flow = CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: frame.height)
                 return try box(element, flow: flow, containing: containing, clip: clip, link: link, resources: resources,
                                parentOpacity: opacity, cellHeight: height, cellInsets: edges, measureOnly: measure)
@@ -3229,11 +3279,28 @@ struct ReaderEPUBFixedPage {
                height: max(0, length(style["height"], relative: viewport.height, em: em) ?? 0))
     }
 
+    private static func transformValue(_ style: [String: String]) -> String? {
+        guard let transform = style["transform"],
+              !["none", "initial", "unset", "revert", "revert-layer"].contains(transform.lowercased()) else { return nil }
+        return transform
+    }
+
+    private static func htmlTransform(_ value: String, style: [String: String], border: CGRect, content: CGRect,
+                                      em: CGFloat, viewport: CGSize) -> CGAffineTransform? {
+        let reference: CGRect
+        switch style["transform-box"]?.lowercased() {
+        case "content-box", "fill-box": reference = content
+        case nil, "border-box", "stroke-box", "view-box", "initial", "unset", "revert", "revert-layer": reference = border
+        default: return nil
+        }
+        return transformMatrix(value, origin: style["transform-origin"], reference: reference,
+                               defaultOrigin: CGPoint(x: reference.midX, y: reference.midY), em: em, pageViewport: viewport)
+    }
+
     static func svgTransform(_ element: ReaderEPUBChapter.Element, style: [String: String], view: CGRect,
                              em: CGFloat, cssTransform: Bool, outerFrame: CGRect? = nil, shape: CGPath? = nil,
                              pageViewport: CGSize? = nil, checking: Bool = false) -> CGAffineTransform? {
-        guard let value = style["transform"], !["none", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
-        else { return .identity }
+        guard let value = transformValue(style) else { return .identity }
         guard let box = SVGTransformBox(style["transform-box"], hasLayoutBox: outerFrame != nil) else { return nil }
         let reference: CGRect
         switch box {
@@ -3251,9 +3318,23 @@ struct ReaderEPUBFixedPage {
                 } else { reference = fill.isNull ? .zero : fill }
             }
         }
+        let defaultOrigin: CGPoint
+        if cssTransform, outerFrame != nil {
+            defaultOrigin = CGPoint(x: reference.midX, y: reference.midY)
+        } else if cssTransform || style["transform-box"] != nil {
+            defaultOrigin = reference.origin
+        } else {
+            defaultOrigin = .zero
+        }
+        return transformMatrix(value, origin: style["transform-origin"], reference: reference, defaultOrigin: defaultOrigin,
+                               em: em, pageViewport: pageViewport, defaultViewport: view.size)
+    }
+
+    private static func transformMatrix(_ value: String, origin: String?, reference: CGRect, defaultOrigin: CGPoint,
+                                        em: CGFloat, pageViewport: CGSize?, defaultViewport: CGSize? = nil) -> CGAffineTransform? {
         guard let matrix = affine(value, reference: reference.size, em: em, pageViewport: pageViewport) else { return nil }
         let pivot: CGPoint
-        if let origin = style["transform-origin"], !["initial", "unset", "revert", "revert-layer"].contains(origin.lowercased()) {
+        if let origin, !["initial", "unset", "revert", "revert-layer"].contains(origin.lowercased()) {
             var positions = ReaderEPUBCSS.words(in: origin[...])
             if positions.count == 3 {
                 let depth = positions.removeLast()
@@ -3264,18 +3345,16 @@ struct ReaderEPUBFixedPage {
             guard (1...2).contains(positions.count),
                   let position = ReaderEPUBMaskImage.Position.parse(positions.joined(separator: " "), forBasicShape: true)
             else { return nil }
-            let viewport = pageViewport ?? view.size
+            let viewport = pageViewport ?? defaultViewport ?? reference.size
             pivot = CGPoint(x: reference.minX + position.x.offset(freeSpace: reference.width, em: em, viewport: viewport),
                             y: reference.minY + position.y.offset(freeSpace: reference.height, em: em, viewport: viewport))
-        } else if cssTransform, outerFrame != nil {
-            pivot = CGPoint(x: reference.midX, y: reference.midY)
-        } else if cssTransform || style["transform-box"] != nil {
-            pivot = reference.origin
         } else {
-            pivot = .zero
+            pivot = defaultOrigin
         }
-        return CGAffineTransform(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
+        let transform = CGAffineTransform(translationX: -pivot.x, y: -pivot.y).concatenating(matrix)
             .concatenating(.init(translationX: pivot.x, y: pivot.y))
+        return [transform.a, transform.b, transform.c, transform.d, transform.tx, transform.ty].allSatisfy(\.isFinite)
+            ? transform : nil
     }
 
     static func affine(_ source: String) -> CGAffineTransform? {

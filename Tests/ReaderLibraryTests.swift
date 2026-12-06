@@ -6571,6 +6571,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedMath(in: root)
         try await checkNativeEPUBFixedTable(in: root)
         try await checkNativeEPUBFixedTableBorders(in: root)
+        try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
@@ -10581,6 +10582,93 @@ struct ReaderLibraryTests {
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.layout?.selectionRects(for: element("first").range, onPage: 0).isEmpty == false)
         print("Native fixed table collapse, shared-edge conflicts, spanning gaps, separate spacing, RTL and source links passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedXHTMLTransforms(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <meta name="viewport" content="width=600,height=360"/>
+          <style>
+            body { margin: 0; font-size: 17px; }
+            .turn { position: absolute; left: 40px; top: 40px; width: 120px; height: 80px;
+                    background-color: #ffcccc; overflow: hidden; transform-origin: 0 0;
+                    transform: translateX(120px) rotate(90deg); }
+            .flow { margin-top: 215px; width: 80px; padding: 0 10px; background-color: #dd8800;
+                    transform: translateX(100%); transform-box: content-box; }
+          </style></head><body>
+          <div class="turn">
+            <div style="position:absolute; left:10px; top:8px; width:108px; height:29px">
+              <a id="rotated" href="chapter-2.xhtml#destination">Rotated text</a>
+            </div>
+            <a href="chapter-2.xhtml#destination" style="position:absolute; left:90px; top:30px; width:50px; height:30px; -webkit-transform:translateX(5px)">
+              <img id="photo" src="cover.png" width="50" height="30"/>
+            </a>
+          </div>
+          <div style="position:absolute; left:-140px; top:175px; width:40px; height:20px; background:#008000; transform:translateX(180px)"></div>
+          <div style="position:absolute; left:220px; top:25px; width:60px; height:30px; background:blue; transform:scale(0)"></div>
+          <div class="flow">
+            <div style="height:28px"></div>
+            <div style="position:absolute; right:0; bottom:0; width:14px; height:8px; background:#0000ff"></div>
+          </div>
+          <div style="width:42px; height:20px; background:#00ccdd"></div>
+        </body></html>
+        """
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=360"/></head>
+          <body><p id="destination">Destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML native transforms", chapterMarkup: markup,
+                                additionalChapters: [target], fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Block transforms should open natively")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let link: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let rotated = chapter.element(withFragment: "rotated")!
+        let photo = chapter.element(withFragment: "photo")!
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 525, height: 320), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let rgb = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(rgb == expected, "Wrong transformed pixel at \(x), \(y): \(rgb), expected \(expected)")
+            }
+            let white = [255, 255, 255]
+            check(88, 90, [255, 204, 204])
+            check(65, 90, white)
+            check(120, 167, white)
+            check(55, 182, [0, 128, 0])
+            check(245, 39, white)
+            check(88, 224, [221, 136, 0])
+            check(72, 224, white)
+            check(173, 239, [0, 0, 255])
+            check(20, 251, [0, 204, 221])
+            precondition(layout.graphicalLink(at: point(115, 145), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(115, 134), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(115, 165), onPage: 0) == nil)
+            let anchor = layout.fixedGraphicPoint(for: photo)!
+            precondition(abs(anchor.x - 115.0 / 600) < 0.001 && abs(anchor.y - 147.5 / 360) < 0.001)
+            let selection = layout.selectionRects(for: rotated.range, onPage: 0).first!
+            precondition(selection.height > selection.width * 2)
+            let lastWord = (rotated.range.lowerBound + "Rotated ".utf16.count)..<rotated.range.upperBound
+            precondition(!layout.selectionRects(for: lastWord, onPage: 0).isEmpty)
+            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: 0)!
+            precondition(rotated.range.contains(hit.logicalOffset))
+            precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == link)
+        }
+        print("Fixed XHTML transforms matched authored flow, pixels, nested graphic links and text selection at both zoom levels")
     }
 
     @MainActor

@@ -238,6 +238,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 书页复用同一套 MathML 排版。行内公式随正文基线排列，`display="block"` 的独立公式占用自己的布局盒。公式绘制、选区和链接均采用书页坐标，切换适页、适宽或原尺寸时一起缩放，选区仍指向原 MathML 节点。超出书页尺寸的公式可打开原生缩放视图。 [MathML 根元素规范](https://www.w3.org/TR/mathml-core/#the-top-level-math-element)
 
+固定版式 XHTML 的块级元素、绝对定位元素、图片和整张表格可使用 CSS 二维平移、旋转、缩放、错切和矩阵。以元素实际布局盒计算百分比和变换原点，支持嵌套变换和旧书使用的 `-webkit-transform`。元素先按原文档流排版，再连同背景、文字、图片和裁剪一起变换。选区与链接命中使用绘制后的坐标，并保留原文位置。 [CSS 二维变换](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
+
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
