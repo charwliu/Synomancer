@@ -255,10 +255,10 @@ struct ReaderEPUBCSS {
         resolved(for: element, instanceRoot: instanceRoot).mapValues(\.value)
     }
 
-    func svgDeclarations(for element: ReaderEPUBChapter.Element) -> [String: String] {
-        let declarations = resolved(for: element)
+    func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
+        let declarations = resolved(for: element, instanceRoot: instanceRoot)
         var values = declarations.mapValues(\.value)
-        for key in ["fill", "stroke"] {
+        for key in ["fill", "stroke", "clip-path"] {
             guard let declaration = declarations[key], declaration.path != chapter.reference.path,
                   let address = Self.address(in: declaration.value[...]), !address.url.hasPrefix("#") else { continue }
             if let reference = ReaderEPUBReference(href: address.url, from: declaration.path) {
