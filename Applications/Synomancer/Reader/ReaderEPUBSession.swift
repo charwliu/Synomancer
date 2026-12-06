@@ -196,32 +196,54 @@ final class ReaderEPUBSession: ReaderReflowSession {
         self.readOnly = readOnly
     }
 
-    @concurrent
     static func canOpenNative(file: URL, format: ReaderFormat) async -> Bool {
-        switch format {
-        case .epub:
-            guard let book = try? ReaderEPUBPackage(file: file) else { return false }
-            return book.spine.enumerated().allSatisfy { index, item in
-                guard book.isFixedLayout(item) else { return true }
-                if let mime = book.contentResource(for: item)?.mediaType, mime.hasPrefix("image/"), mime != "image/svg+xml" { return true }
-                guard !Task.isCancelled, let chapter = try? book.chapter(at: index) else { return false }
-                return ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book)
-            }
-        case .mobi, .azw3:
-            guard let original = try? ReaderKindleFile(file: file) else { return false }
-            if !original.isFixedLayout { return true }
-            guard let book = try? ReaderEPUBPackage.openKindle(original) else { return false }
-            return book.spine.indices.allSatisfy { index in
-                guard !Task.isCancelled, let chapter = try? book.chapter(at: index) else { return false }
-                if !original.usesKF8, !book.spine[index].isLinear, chapter.fixedPageSize == nil, chapter.viewport == nil,
-                   chapter.text.length == 0, !chapter.elements.contains(where: { $0.image != nil || $0.name == "svg" }) {
-                    // Preserve delimiter-only sections for filepos without requiring their own artwork dimensions.
-                    return true
+        guard format != .pdf else { return false }
+        return (try? await validateNative(file: file, format: format)) != nil
+    }
+
+    @concurrent
+    static func validateNative(file: URL, format: ReaderFormat) async throws {
+        do {
+            switch format {
+            case .epub:
+                let book = try ReaderEPUBPackage(file: file)
+                for (index, item) in book.spine.enumerated() where book.isFixedLayout(item) {
+                    if let mime = book.contentResource(for: item)?.mediaType, mime.hasPrefix("image/"), mime != "image/svg+xml" {
+                        continue
+                    }
+                    try validateFixedChapter(at: index, in: book)
                 }
-                return ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book)
+            case .mobi, .azw3:
+                let original = try ReaderKindleFile(file: file)
+                if original.isFixedLayout {
+                    let book = try ReaderEPUBPackage.openKindle(original)
+                    for index in book.spine.indices { try validateFixedChapter(at: index, in: book) }
+                }
+            case .pdf:
+                break
             }
-        case .pdf:
-            return false
+            try Task.checkCancellation()
+        } catch let error as ReaderEPUBError {
+            switch error {
+            case .protectedBook: throw ReaderFailure.protectedBook
+            case .resourceLimit: throw ReaderFailure.publicationResourceLimit
+            case .invalidArchive, .invalidPackage: throw ReaderFailure.invalidFormat
+            }
+        }
+    }
+
+    nonisolated private static func validateFixedChapter(at index: Int, in book: any ReaderReflowPublication) throws {
+        try Task.checkCancellation()
+        let chapter = try book.chapter(at: index)
+        let legacy = book as? ReaderMOBI6Publication
+        if legacy != nil, !book.spine[index].isLinear, chapter.fixedPageSize == nil, chapter.viewport == nil,
+           chapter.text.length == 0, !chapter.elements.contains(where: { $0.image != nil || $0.name == "svg" }) {
+            // Keep delimiter-only sections for filepos without requiring artwork dimensions.
+            return
+        }
+        guard ReaderEPUBLayout.supportsFixedMarkup(chapter, in: book) else {
+            let page = index - (legacy?.fixedPageSections.lowerBound ?? 0) + 1
+            throw ReaderFailure.unsupportedFixedLayout(page: max(1, page))
         }
     }
 

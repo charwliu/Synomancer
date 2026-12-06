@@ -1,11 +1,11 @@
-import Observation
 import SwiftUI
-import WebKit
 #if os(macOS)
 import CoreServices
+#elseif os(iOS)
+import UIKit
 #endif
 
-struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
+struct ReaderReflowBookView: View {
     let edition: ReaderDerivedEPUB?
     let file: URL
     let book: ReaderBook
@@ -18,7 +18,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     let onPositionRestored: (() -> Void)?
     let onResume: ((UUID, ReaderLocation?, Bool) -> Void)?
     let previewMarks: [ReaderTextMark]
-    @State private var session: Session
+    @State private var session: ReaderEPUBSession
     @Binding var sidebarSection: ReaderSidebarSection?
     @State private var query = ""
     @State private var appearance = ReaderWebAppearance()
@@ -51,7 +51,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     @State private var readingHeight: CGFloat = 0
     #endif
 
-    init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: Session, edition: ReaderDerivedEPUB? = nil,
+    init(file: URL, book: ReaderBook, jump: ReaderBookmark?, session: ReaderEPUBSession, edition: ReaderDerivedEPUB? = nil,
          sidebarSection: Binding<ReaderSidebarSection?>, previewMarks: [ReaderTextMark],
          initialPosition: ReaderLocation? = nil,
          onLocation: @escaping (ReaderLocation, Bool, Bool) -> Void, bookmarkPanel: ReaderBookmarkPanel? = nil,
@@ -102,12 +102,10 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             guard isTabActive else { return false }
             return await session.openAICitation(target)
         })
-        if session is ReaderEPUBSession {
-            panel.readBookPassages = { question in try await aiBookPassages(for: question) }
-            panel.readSummarySource = {
-                guard isTabActive, let source = session.aiSummarySource() else { throw ReaderAIBookSummary.Failure.noReadableText }
-                return source
-            }
+        panel.readBookPassages = { question in try await aiBookPassages(for: question) }
+        panel.readSummarySource = {
+            guard isTabActive, let source = session.aiSummarySource() else { throw ReaderAIBookSummary.Failure.noReadableText }
+            return source
         }
         return panel
     }
@@ -194,8 +192,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private func publicationBookmarkDetails(_ location: ReaderLocation) -> (chapter: String?, page: Int?) {
-        let native = session as? ReaderEPUBSession
-        return (native?.chapterTitle(for: location), native?.pageNumber(for: location))
+        (session.chapterTitle(for: location), session.pageNumber(for: location))
     }
 
     private var spreadChapterTitle: String? {
@@ -325,13 +322,6 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
             }
         }
         #endif
-        .overlay(alignment: .bottom) {
-            if isTabActive, session is ReaderWebSession, session.selectedLocation != nil, saveReaderNoteExcerpt != nil {
-                Button("Add to Note", systemImage: "note.text") { saveExcerpt() }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.bottom, 12)
-            }
-        }
     }
 
     private var footerOptionsInset: CGFloat {
@@ -384,18 +374,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
 
     #if os(macOS)
     private var ebookPaperColors: (paper: Color, ink: Color) {
-        if session is ReaderWebSession {
-            if session.fixed { return (Color(nsColor: .textBackgroundColor), Color(nsColor: .textColor)) }
-            switch appearance.theme {
-            case .light: return (.white, Color(white: 0.086))
-            case .paper:
-                return (Color(red: 247 / 255, green: 243 / 255, blue: 235 / 255),
-                        Color(red: 38 / 255, green: 34 / 255, blue: 30 / 255))
-            case .dark:
-                return (Color(red: 25 / 255, green: 26 / 255, blue: 30 / 255), Color(white: 0.933))
-            }
-        }
-        let theme = (session as? ReaderEPUBSession)?.layout?.configuration.appearance.theme ?? appearance.theme
+        let theme = session.layout?.configuration.appearance.theme ?? appearance.theme
         return (Color(cgColor: ReaderEPUBTypography.background(theme)),
                 Color(cgColor: ReaderEPUBTypography.foreground(theme)))
     }
@@ -527,12 +506,12 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var bookmarkToolbar: ReaderBookToolbar? {
-        guard var toolbar = bookToolbar, let native = session as? ReaderEPUBSession else { return bookToolbar }
-        toolbar.isBookmarked = bookmarkPanel?.bookmarks.contains { native.showsBookmark($0.location) } == true
+        guard var toolbar = bookToolbar else { return nil }
+        toolbar.isBookmarked = bookmarkPanel?.bookmarks.contains { session.showsBookmark($0.location) } == true
         if let onAddBookmark {
             let addAtReadingPosition = toolbar.addBookmark
             toolbar.addBookmark = {
-                if let location = native.visiblePanBookmarkLocation() { onAddBookmark(location) }
+                if let location = session.visiblePanBookmarkLocation() { onAddBookmark(location) }
                 else { addAtReadingPosition() }
             }
         }
@@ -686,7 +665,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                             didNavigate()
                         } label: {
                             if usesPublicationNavigator {
-                                ReaderPublicationRow(page: printPages ? nil : (session as? ReaderEPUBSession)?.pageNumber(for: entry)) {
+                                ReaderPublicationRow(page: printPages ? nil : session.pageNumber(for: entry)) {
                                     Text(entry.label).fontWeight(entry.depth == 0 ? .semibold : .regular)
                                 }
                                 .foregroundStyle(selected ? Color.accentColor : Color.primary)
@@ -760,7 +739,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
                         Task { if await session.goToAnchor(mark.location, recordsReading: true) != nil { didNavigate() } }
                     }) {
                         if usesPublicationNavigator {
-                            ReaderPublicationRow(page: (session as? ReaderEPUBSession)?.pageNumber(for: mark.location), date: mark.createdAt) {
+                            ReaderPublicationRow(page: session.pageNumber(for: mark.location), date: mark.createdAt) {
                                 ReaderBookMarkLabel(mark: mark, showsColor: true)
                             }
                         } else {
@@ -792,7 +771,7 @@ struct ReaderReflowBookView<Session: ReaderReflowSession>: View {
     }
 
     private var excerptSelectionAction: ReaderAction<Void>? {
-        guard isTabActive, saveReaderNoteExcerpt != nil, session is ReaderEPUBSession else { return nil }
+        guard isTabActive, saveReaderNoteExcerpt != nil else { return nil }
         return ReaderAction(owner: commandOwner) { _ in saveExcerpt() }
     }
 
@@ -859,894 +838,5 @@ private struct ReaderDictionaryView: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ viewController: UIReferenceLibraryViewController, context: Context) {}
-}
-#endif
-
-@MainActor
-@Observable
-final class ReaderWebSession: NSObject, ReaderReflowSession, WKNavigationDelegate, WKScriptMessageHandler {
-    let speechID = UUID()
-    var toggleReadingControls: (() -> Void)?
-
-    typealias OutlineItem = ReaderReflowOutlineItem
-    typealias SearchItem = ReaderReflowSearchItem
-    typealias Progress = ReaderReflowProgress
-
-    private struct Entry: Decodable {
-        let id: Int?
-        let label: String?
-        let href: String?
-        let subitems: [Entry]?
-    }
-
-    private struct Match: Decodable {
-        struct Excerpt: Decodable {
-            let pre: String?
-            let match: String?
-            let post: String?
-        }
-
-        let cfi: String
-        let excerpt: Excerpt
-    }
-
-    private struct SearchResult: Decodable {
-        let subitems: [Match]?
-        let cfi: String?
-        let excerpt: Match.Excerpt?
-    }
-
-    private struct CitationText: Decodable {
-        let text: String
-        let index: Int
-    }
-
-    private struct Message: Decodable {
-        let event: String
-        let toc: [Entry]?
-        let pages: [Entry]?
-        let location: ReaderLocation?
-        let progress: Progress?
-        let reading: Bool?
-        let restored: Bool?
-        let canGoBack: Bool?
-        let canGoForward: Bool?
-        let previousPositionPage: Int?
-        let nextPositionPage: Int?
-        let fixed: Bool?
-        let horizontalOverflow: Bool?
-        let message: String?
-        let url: URL?
-        let title: String?
-        let author: String?
-        let language: String?
-        let cover: String?
-        let direction: String?
-        let sweep: String?
-        let searchUnits: Int?
-        let progressStarts: [Double?]?
-        let progressTitles: [String?]?
-        let progressPrintPages: [String?]?
-        let progressChapterIDs: [Int?]?
-        let fixedPositionGroups: [[Int]]?
-    }
-
-    private(set) var browser: WKWebView?
-    private(set) var outline: [OutlineItem] = []
-    private(set) var pages: [OutlineItem] = []
-    private(set) var progress: Progress?
-    private var progressStarts: [Double?] = []
-    private var progressTitles: [String?] = []
-    private var progressPrintPages: [String?] = []
-    private var progressChapterIDs: [Int?] = []
-    private var previousPositionPage: Int?
-    private var nextPositionPage: Int?
-    private var fixedPositionGroups: [[Int]] = []
-    private(set) var canGoBack = false
-    private(set) var canGoForward = false
-    private(set) var matches: [SearchItem] = []
-    private var isSearchingWeb = false
-    private var searchNavigation: UUID?
-    var searching: Bool { isSearchingWeb || searchNavigation != nil }
-    let textIndex = ReaderSearchSession()
-    private(set) var searchNavigationError: String?
-    private(set) var ready = false
-    private(set) var fixed = false
-    private(set) var horizontalOverflow = false
-    var acceptsPageArrows = true
-    private(set) var error: String?
-    private(set) var markError: String?
-    private(set) var positionError: String?
-    let appearanceStore: ReaderWebAppearanceStore
-    private(set) var speechError: String?
-    private(set) var selectedLocation: ReaderLocation?
-    private(set) var marks: [ReaderTextMark] = []
-    private(set) var hasLoadedMarks = false
-    private var markReloadID = UUID()
-    private var book: ReaderBook?
-    private var initialPosition: ReaderLocation?
-    private var appearance = ReaderWebAppearance()
-    private var narrationSelector: String?
-    #if os(iOS)
-    private var pageTurnTask: Task<Void, Never>?
-    private var pageTurnGeneration = UUID()
-    private weak var pageCurl: ReaderWebPageCurl?
-    #endif
-    private var updateLocation: ((ReaderLocation, Bool, Bool) -> Void)?
-    private var didRestorePosition: (() -> Void)?
-    private var openExternal: ((URL) -> Void)?
-    private let library: ReaderLibrary
-    private let readingLease: ReaderReadingLease?
-    private let readOnly: Bool
-
-    init(library: ReaderLibrary = .shared, readingLease: ReaderReadingLease? = nil, readOnly: Bool = false) {
-        self.library = library
-        self.appearanceStore = ReaderWebAppearanceStore(library: library)
-        self.readingLease = readingLease
-        self.readOnly = readOnly
-    }
-
-    private var edition: ReaderDerivedEPUB?
-
-    var canGoToPreviousPage: Bool { true }
-    var canGoToNextPage: Bool { true }
-
-    @ViewBuilder
-    func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> some View {
-        if let browser {
-            Group {
-                #if os(macOS)
-                ReaderWebPlatformView(view: browser)
-                    .modifier(ReaderPageArrowKeys(enabled: acceptsArrows,
-                                                  spaceTurnsRight: fixed || pageMode ? progress?.rightToLeft != true : nil,
-                                                  turn: turnWithArrow))
-                    .background {
-                        ReaderTrackpadPageInput(enabled: acceptsArrows && (fixed ? !horizontalOverflow : pageMode),
-                                                canTurn: { self.selectedLocation == nil }, turn: turnWithTrackpad)
-                    }
-                #else
-                let spaceTurnsPage = UIDevice.current.userInterfaceIdiom == .pad && (fixed || pageMode)
-                ReaderWebPlatformView(view: browser, turn: acceptsArrows ? { right in self.turnWithArrow(right) } : nil,
-                                      spaceTurnsRight: spaceTurnsPage ? progress?.rightToLeft != true : nil)
-                #endif
-            }
-        }
-    }
-
-    func deactivate() {
-        cancelIndexedSearchNavigation()
-        guard let browser else { return }
-        #if os(macOS)
-        if let responder = browser.window?.firstResponder as? NSView, responder.isDescendant(of: browser) {
-            _ = browser.window?.makeFirstResponder(nil)
-        }
-        #else
-        cancelPageTurn()
-        browser.endEditing(true)
-        #endif
-    }
-
-    func exportNotes(title: String) async throws -> ReaderMarkdownNotes {
-        guard let browser else { throw CancellationError() }
-        let document = try await ReaderMarkdownNotes(title: title, marks: marks, browser: browser,
-                                                      revision: edition?.file.fingerprint ?? book?.id ?? "")
-        guard self.browser === browser else { throw CancellationError() }
-        return document
-    }
-
-    func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB? = nil, initialPosition: ReaderLocation? = nil,
-              appearance: ReaderWebAppearance = .init(),
-              location: @escaping (ReaderLocation, Bool, Bool) -> Void,
-              restored: (() -> Void)? = nil,
-              external: @escaping (URL) -> Void) {
-        guard browser == nil else { return }
-        guard let configuration = ReaderWebResources.configuration(file: file, size: edition?.file.bytes ?? book.bytes, readingLease: readingLease) else {
-            error = String(localized: "The bundled book renderer is unavailable.")
-            return
-        }
-        self.book = book
-        self.initialPosition = initialPosition
-        self.edition = edition
-        self.appearance = appearance
-        error = nil
-        updateLocation = location
-        didRestorePosition = restored
-        openExternal = external
-        configuration.userContentController.add(self, name: "reader")
-        let view = WKWebView(frame: .zero, configuration: configuration)
-        view.navigationDelegate = self
-        browser = view
-        view.load(URLRequest(url: ReaderWebResources.page))
-    }
-
-    func stop() {
-        stopReading()
-        textIndex.stop()
-        isSearchingWeb = false
-        searchNavigation = nil
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        toggleReadingControls = nil
-        browser?.configuration.userContentController.removeScriptMessageHandler(forName: "reader")
-        browser?.stopLoading()
-        browser = nil
-        ready = false
-        horizontalOverflow = false
-        outline = []
-        pages = []
-        progress = nil
-        canGoBack = false
-        canGoForward = false
-        marks = []
-        hasLoadedMarks = false
-        selectedLocation = nil
-        narrationSelector = nil
-        progressStarts = []
-        progressTitles = []
-        progressPrintPages = []
-        progressChapterIDs = []
-        previousPositionPage = nil
-        nextPositionPage = nil
-        fixedPositionGroups = []
-        updateLocation = nil
-        didRestorePosition = nil
-        openExternal = nil
-        initialPosition = nil
-    }
-
-    var showsTwoPages: Bool {
-        guard ready else { return false }
-        if fixed, let ebookPosition, case .pages(let pages, _) = ebookPosition.label {
-            return pages.lowerBound != pages.upperBound
-        }
-        return progress?.spread == true
-    }
-
-    var ebookFooter: ReaderEbookFooterPosition? {
-        guard let position = ebookPosition else { return nil }
-        var footer = ReaderEbookFooterPosition(placeholder: position.description,
-                                              previousPage: previousPositionPage, nextPage: nextPositionPage)
-        if case .pages(let range, let count) = position.label {
-            let pages = Array(range)
-            let ordered = progress?.rightToLeft == true ? Array(pages.reversed()) : pages
-            footer.pages = ordered.enumerated().map { ordinal, page in
-                let center = (CGFloat(ordinal) + 0.5) / CGFloat(ordered.count)
-                return .init(number: page + 1, center: center)
-            }
-            footer.count = count
-            let end = range.upperBound
-            if progressChapterIDs.indices.contains(end), let chapter = progressChapterIDs[end] {
-                let next = progressChapterIDs.indices.dropFirst(end + 1).first { progressChapterIDs[$0] != chapter }
-                footer.pagesRemaining = (next ?? count) - end - 1
-            }
-        }
-        return footer
-    }
-
-    var ebookPosition: ReaderEbookPosition? {
-        guard ready, let progress, let section = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
-            return nil
-        }
-        if fixed { return fixedEbookPosition(at: section, count: count) }
-        guard let fraction = progress.fraction, fraction.isFinite, !progressStarts.isEmpty else { return nil }
-        return .init(fraction: fraction, label: .section(title: progress.chapter, index: section, count: count),
-                     authoredPage: progress.page)
-    }
-
-    func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
-        guard ready, let count = progress?.sectionCount, count > 0 else { return nil }
-        if fixed, let index = ReaderEbookPosition.fixedPage(at: fraction, count: count) {
-            return fixedEbookPosition(at: index, count: count)
-        }
-        guard let index = ReaderEbookPosition.webSection(at: fraction, starts: progressStarts), index < count else { return nil }
-        let title = progressTitles.indices.contains(index) ? progressTitles[index] : nil
-        let page = progressPrintPages.indices.contains(index) ? progressPrintPages[index] : nil
-        return .init(fraction: min(1, max(0, fraction)), label: .section(title: title, index: index, count: count),
-                     authoredPage: page)
-    }
-
-    private func fixedEbookPosition(at section: Int, count: Int) -> ReaderEbookPosition {
-        let pages: ClosedRange<Int>
-        if progress?.singleFixedPage != true, fixedPositionGroups.indices.contains(section),
-           let start = fixedPositionGroups[section].first, let end = fixedPositionGroups[section].last {
-            pages = start...end
-        } else {
-            pages = section...section
-        }
-        var position = ReaderEbookPosition.fixedPosition(pages, count: count)
-        let title = progressTitles.indices.contains(section) ? progressTitles[section] : nil
-        position.chapterTitle = title ?? String(localized: "Section \(section + 1) of \(count)")
-        return position
-    }
-
-    func seekEbookPosition(_ fraction: Double) {
-        guard fraction.isFinite, let position = previewEbookPosition(fraction) else { return }
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        switch position.label {
-        case .pages(let group, _):
-            guard let section = progress?.sectionIndex, !group.contains(section) else { return }
-            invoke("await window.reader.navigate('page-index', value)", ["value": group.lowerBound])
-        case .section:
-            invoke("await window.reader.navigate('fraction', value)", ["value": min(1, max(0, fraction))])
-        }
-    }
-
-    func navigate(_ direction: String, _ value: String = "") {
-        #if os(iOS)
-        if direction != "previous" && direction != "next" { cancelPageTurn() }
-        #endif
-        invoke("await window.reader.navigate(direction, value)", ["direction": direction, "value": value])
-    }
-
-    @discardableResult
-    func goToAnchor(_ location: ReaderLocation, recordsReading: Bool = true) async -> ReaderLocation? {
-        await openSavedLocation(location, recordsReading: recordsReading, allowsApproximation: false)
-    }
-
-    func resumeReading(at location: ReaderLocation) async -> ReaderLocation? {
-        await openSavedLocation(location, recordsReading: false, allowsApproximation: true)
-    }
-
-    private func openSavedLocation(_ location: ReaderLocation, recordsReading: Bool,
-                                   allowsApproximation: Bool) async -> ReaderLocation? {
-        guard ready, let browser else { return nil }
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        do {
-            let anchor = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
-            let result = try await browser.callAsyncJavaScript(
-                "return await window.reader.goToAnchor(anchor, reading, allowsApproximation)",
-                arguments: ["anchor": anchor, "reading": recordsReading, "allowsApproximation": allowsApproximation],
-                in: nil, contentWorld: .page)
-            guard !Task.isCancelled, self.browser === browser else { return nil }
-            if result is Bool { return nil }
-            if let response = result as? [String: Any], response["approximate"] as? Bool == true {
-                positionError = String(localized: "Opened near the saved reading position. Its original anchor was kept.")
-                return nil
-            }
-            if let result, JSONSerialization.isValidJSONObject(result) {
-                let data = try JSONSerialization.data(withJSONObject: result)
-                return try JSONDecoder().decode(ReaderLocation.self, from: data)
-            }
-            positionError = String(localized: "This saved position could not be located. Its original anchor was kept.")
-        } catch {
-            if !Task.isCancelled, self.browser === browser { positionError = error.localizedDescription }
-        }
-        return nil
-    }
-
-    func clearPositionError() { positionError = nil }
-
-    func turnWithArrow(_ right: Bool) {
-        guard selectedLocation == nil else { return }
-        turnFromEdge(right)
-    }
-
-    func turnFromEdge(_ right: Bool) {
-        guard ready, acceptsPageArrows else { return }
-        invoke("await window.reader.turnWithArrow(right)", ["right": right])
-    }
-
-    #if os(macOS)
-    func turnWithTrackpad(_ right: Bool) {
-        guard ready, acceptsPageArrows else { return }
-        invoke("await window.reader.turnWithTrackpad(right)", ["right": right])
-    }
-    #endif
-
-    #if os(iOS)
-    func cancelPageTurn() {
-        pageTurnGeneration = UUID()
-        pageTurnTask?.cancel()
-        pageTurnTask = nil
-        pageCurl?.finish()
-    }
-
-    private func queuePageTurn(direction: String, sweep: ReaderWebPageCurl.Sweep) {
-        guard let browser, ready, direction == "next" || direction == "previous" else { return }
-        let previous = pageTurnTask
-        let generation = pageTurnGeneration
-        pageCurl?.finish()
-        pageTurnTask = Task { [weak self, weak browser] in
-            await previous?.value
-            guard let self, let browser, self.browser === browser,
-                  generation == pageTurnGeneration, !Task.isCancelled else { return }
-            await turnPage(browser, direction: direction, sweep: sweep, generation: generation)
-        }
-    }
-
-    private func turnPage(_ browser: WKWebView, direction: String, sweep: ReaderWebPageCurl.Sweep, generation: UUID) async {
-        pageCurl?.finish()
-        let size = browser.bounds.size
-        let reducedMotion = UIAccessibility.isReduceMotionEnabled
-        let old = reducedMotion ? nil : await ReaderWebPageCurl.snapshot(of: browser, afterUpdate: false)
-        guard generation == pageTurnGeneration, !Task.isCancelled else { return }
-        let cover = size == browser.bounds.size ? old.flatMap { ReaderWebPageCurl(image: $0, covering: browser) } : nil
-        pageCurl = cover
-        var animating = false
-        defer { if !animating { cover?.finish() } }
-        do {
-            let result = try await browser.callAsyncJavaScript(
-                "return await window.reader.commitPageTurn(direction, animated)",
-                arguments: ["direction": direction, "animated": cover != nil], in: nil, contentWorld: .page)
-            guard result as? Bool == true, let cover, generation == pageTurnGeneration,
-                  let target = await ReaderWebPageCurl.snapshot(of: browser, afterUpdate: true),
-                  generation == pageTurnGeneration else { return }
-            let paper: UIColor = switch appearance.theme {
-            case .light: .white
-            case .paper: UIColor(red: 0.97, green: 0.95, blue: 0.92, alpha: 1)
-            case .dark: UIColor(red: 0.10, green: 0.10, blue: 0.12, alpha: 1)
-            }
-            cover.reveal(target, sweep: sweep, paper: paper)
-            animating = true
-        } catch {
-            if generation == pageTurnGeneration { self.error = error.localizedDescription }
-        }
-    }
-    #endif
-
-    func applyAppearance(_ settings: ReaderWebAppearance) {
-        guard let book, appearance != settings else { return }
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        do {
-            let options = try JSONSerialization.jsonObject(with: JSONEncoder().encode(settings))
-            appearance = settings
-            invoke("await window.reader.style(options)", ["options": options])
-        } catch {
-            appearanceStore.error = error.localizedDescription
-            return
-        }
-        if !readOnly { appearanceStore.save(settings, for: book.generation) }
-    }
-
-    func resetMagnification() {
-        guard ready, fixed else { return }
-        invoke("window.reader.resetMagnification()", [:])
-    }
-
-    func readAloud(selection: String? = nil) {
-        guard ready, let browser, let revision = edition?.file.fingerprint ?? book?.id,
-              selection == nil || selectedLocation?.selector == selection else { return }
-        let selector = selection ?? selectedLocation?.selector ?? narrationSelector
-        let selectionOnly = selection != nil
-        speechError = nil
-        let source = ReaderWebSpeech { [weak self, weak browser] index in
-            guard let self, let browser, self.browser === browser else { throw CancellationError() }
-            let value = try await browser.callAsyncJavaScript("return await window.reader.speechChapter(anchor, selectionOnly, index, revision)",
-                arguments: ["anchor": selector as Any? ?? NSNull(), "selectionOnly": selectionOnly,
-                            "index": index as Any? ?? NSNull(), "revision": revision], in: nil, contentWorld: .page)
-            try Task.checkCancellation()
-            guard self.browser === browser else { throw CancellationError() }
-            guard let value, !(value is NSNull) else { return nil }
-            guard JSONSerialization.isValidJSONObject(value) else { throw ReaderFailure.invalidFormat }
-            return try JSONDecoder().decode(ReaderWebSpeech.Chapter.self, from: JSONSerialization.data(withJSONObject: value))
-        }
-        do {
-            try SpeechSynthesizer.shared.read(source.stream(), for: speechID, onEmpty: { [weak self] in
-                self?.speechError = String(localized: "There is no readable text at this position.")
-            }, onInterrupted: { [weak self] in
-                self?.speechError = String(localized: "Reading was interrupted. Choose a position and start reading again.")
-            })
-        } catch { speechError = error.localizedDescription }
-    }
-
-    func stopReading() {
-        SpeechSynthesizer.shared.stopReading(for: speechID)
-    }
-
-    func clearSpeechError() { speechError = nil }
-
-    func search(_ query: String) {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        matches.removeAll()
-        searchNavigation = nil
-        invoke("window.reader.clearIndexedSearch()", [:])
-        if textIndex.unitCount > 0 && textIndex.error == nil {
-            isSearchingWeb = false
-            invoke("void window.reader.search('')", [:])
-            textIndex.search(trimmed)
-        } else {
-            textIndex.clearMatches()
-            isSearchingWeb = !trimmed.isEmpty
-            invoke("void window.reader.search(query)", ["query": trimmed])
-        }
-    }
-
-    func cancelSearch() {
-        textIndex.cancel()
-        cancelIndexedSearchNavigation()
-        if isSearchingWeb {
-            isSearchingWeb = false
-            invoke("void window.reader.search('')", [:])
-        }
-    }
-
-    private func cancelIndexedSearchNavigation() {
-        guard let request = searchNavigation else { return }
-        searchNavigation = nil
-        invoke("window.reader.cancelIndexedSearchHit(request)", ["request": request.uuidString])
-    }
-
-    func openSearchHit(_ hit: ReaderSearchHit) {
-        guard let browser else { return }
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        let request = UUID()
-        searchNavigation = request
-        Task { [weak self, weak browser] in
-            guard let self, let browser, self.browser === browser, searchNavigation == request else { return }
-            let result = try? await browser.callAsyncJavaScript(
-                "return await window.reader.goToIndexedSearchHit(unit, passage, offset, length, match, request)",
-                arguments: ["unit": hit.unit, "passage": hit.passage, "offset": hit.range.location,
-                            "length": hit.range.length, "match": hit.match, "request": request.uuidString], in: nil, contentWorld: .page)
-            guard self.browser === browser, searchNavigation == request else { return }
-            searchNavigation = nil
-            if result as? String != "superseded", result as? Bool != true {
-                searchNavigationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
-            }
-        }
-    }
-
-    func clearSearchNavigationError() { searchNavigationError = nil }
-
-    private func indexSearchText(in book: ReaderBook, units: Int) {
-        guard units > 0, let browser else { return }
-        let corpus = ReaderSearchDocument(bookID: book.id, fingerprint: edition?.file.fingerprint ?? book.id, format: edition == nil ? book.format : .epub,
-                                          generation: book.generation.number)
-        textIndex.open(.init(document: corpus, unitCount: units, library: library) { [weak browser] unit in
-            guard let browser else { throw CancellationError() }
-            var chapter: [String] = []
-            var done = false
-            while !done {
-                try Task.checkCancellation()
-                let value = try await browser.callAsyncJavaScript(
-                    "return await window.reader.searchChapterBatch(unit, start)",
-                    arguments: ["unit": unit, "start": chapter.count], in: nil, contentWorld: .page)
-                guard let payload = value as? [String: Any], let passages = payload["passages"] as? [String],
-                      let complete = payload["done"] as? Bool, complete || !passages.isEmpty else {
-                    throw ReaderFailure.invalidFormat
-                }
-                chapter.append(contentsOf: passages)
-                done = complete
-            }
-            return chapter
-        })
-    }
-
-    func clearMarkError() { markError = nil }
-
-    func addTextMark(color: ReaderTextMark.Color) {
-        guard let book, let selectedLocation else { return }
-        saveTextMark(ReaderTextMark(bookID: book.id, location: selectedLocation, color: color))
-    }
-
-    func saveTextMark(_ mark: ReaderTextMark) {
-        guard let book, book.id == mark.bookID else { return }
-        var scoped = mark
-        scoped.libraryGeneration = book.libraryGeneration
-        updateTextMarks { try await self.library.saveTextMark(scoped) }
-    }
-
-    func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) {
-        guard let scope = book?.generation else { return }
-        updateTextMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color) }
-    }
-
-    func removeTextMark(_ mark: ReaderTextMark) {
-        updateTextMarks { try await self.library.deleteTextMark(mark.id) }
-    }
-
-    func removeTextMarks(_ ids: Set<String>) async throws {
-        guard !readOnly, ready else { throw ReaderFailure.missingBook }
-        let activeBrowser = browser
-        try await library.deleteTextMarks(ids.intersection(marks.map(\.id)))
-        if browser === activeBrowser { await reloadMarks() }
-        ReaderCloudController.shared.requestSync()
-    }
-
-    func relocateTextMark(_ mark: ReaderTextMark) {
-        guard let book, let selectedLocation, book.id == mark.bookID else { return }
-        updateTextMarks {
-            try await self.library.relocateTextMark(mark.id, in: book.generation, to: selectedLocation)
-        }
-    }
-
-    func reloadMarks() async {
-        guard !readOnly, ready, let book, let browser else { return }
-        let ticket = UUID()
-        markReloadID = ticket
-        do {
-            let updated = try await library.textMarks(for: book.generation).sorted { $0.id < $1.id }
-            guard self.browser === browser, ready, ticket == markReloadID, !Task.isCancelled else { return }
-            hasLoadedMarks = true
-            guard updated != marks else { return }
-            marks = updated
-            let data = try JSONEncoder().encode(updated)
-            let json = try JSONSerialization.jsonObject(with: data)
-            invoke("await window.reader.setMarks(marks)", ["marks": json])
-        } catch {
-            if self.browser === browser, ticket == markReloadID { markError = error.localizedDescription }
-        }
-    }
-
-    private func updateTextMarks(_ action: @escaping @MainActor () async throws -> Void) {
-        guard !readOnly else { return }
-        Task {
-            do {
-                try await action()
-                await reloadMarks()
-                ReaderCloudController.shared.requestSync()
-            } catch { markError = error.localizedDescription }
-        }
-    }
-
-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.frameInfo.isMainFrame,
-              message.frameInfo.request.url?.scheme == "synoreader",
-              message.frameInfo.request.url?.host == "reader",
-              let body = message.body as? String, body.utf8.count < 2 * 1024 * 1024,
-              let data = body.data(using: .utf8)
-        else { return }
-        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           json["event"] as? String == "search" {
-            receiveSearch(json["result"])
-            return
-        }
-        guard let event = try? JSONDecoder().decode(Message.self, from: data) else { return }
-        switch event.event {
-        case "ready":
-            if let book {
-                var position: [String: Any] = [:]
-                if let location = initialPosition ?? book.location, let data = try? JSONEncoder().encode(location),
-                   let encoded = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    position = encoded
-                }
-                var parameters: [String: Any] = ["format": (edition == nil ? book.format : .epub).rawValue, "size": edition?.file.bytes ?? book.bytes,
-                                                 "position": position, "revision": edition?.file.fingerprint ?? book.id,
-                                                 "needsCover": !readOnly && edition == nil && book.coverPreview == nil]
-                #if os(iOS)
-                parameters["pageCurl"] = UIDevice.current.userInterfaceIdiom == .pad
-                parameters["spaceTurnsPage"] = UIDevice.current.userInterfaceIdiom == .pad
-                #elseif os(macOS)
-                parameters["spaceTurnsPage"] = true
-                #endif
-                if let data = try? JSONEncoder().encode(appearance),
-                   let options = try? JSONSerialization.jsonObject(with: data) {
-                    parameters["appearance"] = options
-                }
-                invoke("await window.reader.openBook(parameters)", ["parameters": parameters])
-            }
-        case "opened":
-            outline = flatten(event.toc ?? [])
-            pages = flatten(event.pages ?? [])
-            progress = event.progress
-            progressStarts = event.progressStarts ?? []
-            progressTitles = event.progressTitles ?? []
-            progressPrintPages = event.progressPrintPages ?? []
-            progressChapterIDs = event.progressChapterIDs ?? []
-            fixedPositionGroups = event.fixedPositionGroups ?? []
-            fixed = event.fixed ?? false
-            ready = true
-            narrationSelector = event.location?.selector
-            if !readOnly, let book, let units = event.searchUnits { indexSearchText(in: book, units: units) }
-            if let location = event.location { updateLocation?(location, false, false) }
-            if event.restored == true { didRestorePosition?() }
-            if !readOnly { Task { await reloadMarks() } }
-        case "selection":
-            selectedLocation = event.location
-        case "horizontal-overflow":
-            horizontalOverflow = event.horizontalOverflow == true
-        case "location":
-            progress = event.progress
-            if let location = event.location {
-                narrationSelector = location.selector
-                let reading = event.reading == true
-                let finished = reading && location.reachedPublicationEnd == true
-                updateLocation?(location, finished, reading)
-            }
-        case "history":
-            canGoBack = event.canGoBack ?? false
-            canGoForward = event.canGoForward ?? false
-            previousPositionPage = event.previousPositionPage
-            nextPositionPage = event.nextPositionPage
-        case "reading-tap":
-            toggleReadingControls?()
-        case "page-arrow":
-            if let direction = event.direction, direction == "right" || direction == "left" {
-                turnWithArrow(direction == "right")
-            }
-        #if os(iOS)
-        case "page-turn":
-            if let direction = event.direction, let sweep = event.sweep.flatMap(ReaderWebPageCurl.Sweep.init(rawValue:)) {
-                queuePageTurn(direction: direction, sweep: sweep)
-            }
-        #endif
-        case "external":
-            if let url = event.url, ReaderExternalLink.isWebURL(url) {
-                openExternal?(url)
-            }
-        case "preview":
-            guard !readOnly, edition == nil else { return }
-            if let book {
-                let metadata = ReaderPublicationMetadata(title: event.title, author: event.author,
-                                                         language: event.language, encodedCover: event.cover)
-                Task {
-                    do {
-                        try await library.updatePublicationPreview(
-                            book.id, metadata: metadata,
-                            expectedGeneration: book.generation.number)
-                        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                        ReaderCloudController.shared.requestSync()
-                    } catch { self.error = error.localizedDescription }
-                }
-            }
-        case "error":
-            error = event.message ?? String(localized: "The book could not be displayed.")
-        default: break
-        }
-    }
-
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = action.request.url else { return .cancel }
-        if action.targetFrame?.isMainFrame == true {
-            return url.scheme == "synoreader" && url.host == "reader" && url.path == "/index.html" ? .allow : .cancel
-        }
-        return url.scheme == "blob" || url.absoluteString == "about:blank" ? .allow : .cancel
-    }
-
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
-        self.error = error.localizedDescription
-    }
-
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-        stopReading()
-        textIndex.cancel()
-        isSearchingWeb = false
-        searchNavigation = nil
-        error = String(localized: "The book renderer closed unexpectedly. Reopen the book to continue.")
-    }
-
-    func selectionText(_ selector: String) async -> String? {
-        guard let browser else { return nil }
-        let value = try? await browser.callAsyncJavaScript("return await window.reader.selectionText(selector)",
-            arguments: ["selector": selector], in: nil, contentWorld: .page)
-        guard self.browser === browser else { return nil }
-        return value as? String
-    }
-
-    func aiSelectionPassage() async -> ReaderAITextPassage? {
-        guard let location = selectedLocation, let browser,
-              let passage = try? await captureCitation(location, in: browser),
-              selectedLocation == location else { return nil }
-        return passage
-    }
-
-    func excerptPassage(for mark: ReaderTextMark) async throws -> ReaderAITextPassage? {
-        guard let book, let browser, mark.bookID == book.id, (mark.libraryGeneration ?? 0) == book.generation.number else { return nil }
-        return try await captureCitation(mark.location, in: browser)
-    }
-
-    private func captureCitation(_ location: ReaderLocation, in browser: WKWebView) async throws -> ReaderAITextPassage? {
-        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
-        guard let cited = try await citationText(location, arguments: ["anchor": json], in: browser) else { return nil }
-        let label = String(localized: "Section \(cited.index + 1)")
-        let target = ReaderAICitationTarget(label: label, anchor: .web(location), text: cited.text)
-        return target.isValid ? .init(text: cited.text, citation: target) : nil
-    }
-
-    private func citationText(_ location: ReaderLocation, arguments: [String: Any], in browser: WKWebView) async throws -> CitationText? {
-        guard ready, location.publicationRevision == (edition?.file.fingerprint ?? book?.id) else { return nil }
-        let value = try await browser.callAsyncJavaScript("return await window.reader.citationText(anchor)",
-                                                           arguments: arguments, in: nil, contentWorld: .page)
-        guard !Task.isCancelled, self.browser === browser, let value, JSONSerialization.isValidJSONObject(value) else { return nil }
-        let data = try JSONSerialization.data(withJSONObject: value)
-        let cited = try JSONDecoder().decode(CitationText.self, from: data)
-        return (0..<1_000_000).contains(cited.index) && cited.text.utf8.count <= 32_768 ? cited : nil
-    }
-
-    func openAICitation(_ target: ReaderAICitationTarget) async -> Bool {
-        guard ready, target.isValid, case .web(let location) = target.anchor, let browser else { return false }
-        #if os(iOS)
-        cancelPageTurn()
-        #endif
-        do {
-            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(location))
-            guard let cited = try await citationText(location, arguments: ["anchor": json], in: browser),
-                  target.matches(cited.text) else { return false }
-            let opened = try await browser.callAsyncJavaScript("return await window.reader.goToCitation(anchor, text)",
-                arguments: ["anchor": json, "text": cited.text], in: nil, contentWorld: .page)
-            return !Task.isCancelled && self.browser === browser && (opened as? Bool == true)
-        } catch {
-            return false
-        }
-    }
-
-    private func invoke(_ script: String, _ arguments: [String: Any]) {
-        guard let browser else { return }
-        Task { [weak self] in
-            do {
-                _ = try await browser.callAsyncJavaScript(script, arguments: arguments, in: nil, contentWorld: .page)
-            } catch {
-                if self?.browser === browser { self?.error = error.localizedDescription }
-            }
-        }
-    }
-
-    private func flatten(_ entries: [Entry]) -> [OutlineItem] {
-        var result: [OutlineItem] = []
-        func append(_ entries: [Entry], depth: Int) {
-            guard depth < 40 else { return }
-            for entry in entries {
-                let label = entry.label?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let href = entry.href.flatMap { $0.isEmpty ? nil : $0 }
-                if label?.isEmpty == false || href != nil {
-                    result.append(OutlineItem(id: result.count, label: label.flatMap { $0.isEmpty ? nil : $0 } ?? String(localized: "Section"),
-                                              href: href, progressID: entry.id, depth: depth))
-                    append(entry.subitems ?? [], depth: depth + 1)
-                } else {
-                    append(entry.subitems ?? [], depth: depth)
-                }
-            }
-        }
-        append(entries, depth: 0)
-        return result
-    }
-
-    private func receiveSearch(_ value: Any?) {
-        if value as? String == "done" {
-            isSearchingWeb = false
-            return
-        }
-        guard isSearchingWeb, let value, JSONSerialization.isValidJSONObject(value),
-              let data = try? JSONSerialization.data(withJSONObject: value),
-              let result = try? JSONDecoder().decode(SearchResult.self, from: data)
-        else { return }
-        let items: [Match]
-        if let nested = result.subitems {
-            items = nested
-        } else if let cfi = result.cfi, let excerpt = result.excerpt {
-            items = [Match(cfi: cfi, excerpt: excerpt)]
-        } else {
-            return
-        }
-        var existing = Set(matches.map(\.id))
-        for item in items where matches.count < 500 && existing.insert(item.cfi).inserted {
-            matches.append(SearchItem(
-                cfi: item.cfi, text: [item.excerpt.pre, item.excerpt.match, item.excerpt.post].compactMap { $0 }.joined()))
-        }
-    }
-}
-
-#if os(macOS)
-private struct ReaderWebPlatformView: NSViewRepresentable {
-    let view: WKWebView
-
-    func makeNSView(context: Context) -> WKWebView { view }
-    func updateNSView(_ view: WKWebView, context: Context) {}
-}
-#else
-private struct ReaderWebPlatformView: UIViewRepresentable {
-    let view: WKWebView
-    let turn: ((Bool) -> Void)?
-    let spaceTurnsRight: Bool?
-
-    func makeUIView(context: Context) -> ReaderPageKeySurface {
-        if UIDevice.current.userInterfaceIdiom == .pad {
-            view.scrollView.contentInsetAdjustmentBehavior = .never
-        }
-        return ReaderPageKeySurface(view)
-    }
-
-    func updateUIView(_ surface: ReaderPageKeySurface, context: Context) {
-        surface.configure(turn, spaceTurnsRight: spaceTurnsRight)
-    }
-    static func dismantleUIView(_ surface: ReaderPageKeySurface, coordinator: Void) { surface.configure(nil) }
 }
 #endif

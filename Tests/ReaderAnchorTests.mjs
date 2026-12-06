@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { excerptSlice, findQuoteOffsets, selectionExcerpt, validPagePoint } from '../Applications/Synomancer/Reader/ReaderRuntime.bundle/reader-anchors.js'
+import { excerptSlice, findQuoteOffsets, selectionExcerpt, validPagePoint } from './Fixtures/LegacyWebReader/ReaderRuntime.bundle/reader-anchors.js'
 
 const edge = 'a'.repeat(199) + '😀正文'
 assert.equal(excerptSlice(edge, 0, 200), 'a'.repeat(199))
@@ -46,7 +46,7 @@ assert.equal(validPagePoint({ x: NaN, y: Infinity }), false)
 assert.equal(validPagePoint({ x: 0.8 }), false)
 console.log('Reader quote matching, UTF-16 offsets and page points passed')
 
-const { chapterMappings } = await import('../Applications/Synomancer/Reader/ReaderRuntime.bundle/reader-anchors.js')
+const { chapterMappings } = await import('./Fixtures/LegacyWebReader/ReaderRuntime.bundle/reader-anchors.js')
 const mapped = chapterMappings({
     sections: [{ id: 0 }, { id: 1 }, { id: 2 }],
     splitTOCHref: href => [Number(href)],

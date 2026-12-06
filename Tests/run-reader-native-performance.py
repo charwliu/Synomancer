@@ -36,7 +36,6 @@ def build(repo, worktree, scratch, source_packages):
     page.write_text(source.replace(marker, marker.replace("page?.draw(in: context)",
         "if let page {\n                page.draw(in: context)\n"
         "                ReaderNativePerformance.didDraw(page)\n            }")))
-    (reader / "ReaderRuntime.bundle").rename(scratch / "excluded-ReaderRuntime.bundle")
     derived = scratch / "DerivedData"
     log = scratch / "build.log"
     command = [

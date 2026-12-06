@@ -3,7 +3,6 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
-import WebKit
 
 @MainActor
 final class ReaderWebPageCurl: UIImageView {
@@ -27,15 +26,6 @@ final class ReaderWebPageCurl: UIImageView {
     private var displayLink: CADisplayLink?
     private var startedAt: CFTimeInterval?
     private var progress: Double = 0
-
-    static func snapshot(of browser: WKWebView, afterUpdate: Bool) async -> UIImage? {
-        guard browser.window != nil, !browser.bounds.isEmpty else { return nil }
-        let options = WKSnapshotConfiguration()
-        options.rect = browser.bounds
-        options.snapshotWidth = NSNumber(value: min(600, Double(browser.bounds.width)))
-        options.afterScreenUpdates = afterUpdate
-        return try? await browser.takeSnapshot(configuration: options)
-    }
 
     init?(image: UIImage, covering surface: UIView) {
         guard let pixels = image.cgImage else { return nil }

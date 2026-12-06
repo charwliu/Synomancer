@@ -5,9 +5,10 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 build_dir=".build/ReaderLibraryTests"
 reader_dir="Applications/Synomancer/Reader"
+legacy_fixture="Tests/Fixtures/LegacyWebReader"
 app="$build_dir/ReaderLibraryTests.app/Contents"
 mkdir -p "$app/MacOS" "$app/Resources"
-/usr/bin/ditto "$reader_dir/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
+/usr/bin/ditto "$legacy_fixture/ReaderRuntime.bundle" "$app/Resources/ReaderRuntime.bundle"
 /usr/bin/ditto "$reader_dir/ReaderChineseLexicon.bundle" "$app/Resources/ReaderChineseLexicon.bundle"
 /usr/bin/ditto "$reader_dir/ReaderMathFonts.bundle" "$app/Resources/ReaderMathFonts.bundle"
 /usr/bin/ditto "$reader_dir/ReaderCodeSyntax.bundle" "$app/Resources/ReaderCodeSyntax.bundle"
@@ -32,7 +33,7 @@ sources=(
     ReaderPDFAnnotations ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageLabels ReaderPDFPageLayout ReaderPDFPrinting
     ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTaggedSelection ReaderPDFTextLayer ReaderPDFTranslation ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor
-    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWebResources ReaderWordSelection
+    ReaderPublicationValidation ReaderSearch ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWordSelection
     ReaderWebSpeech
     ReaderEPUBContinuousSpine ReaderPageCurlMesh ReaderPageTurnScene
 )
@@ -42,6 +43,7 @@ for source in "${sources[@]}"; do
 done
 
 xcrun swiftc -j 4 -swift-version 6 -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache" \
+    "$legacy_fixture/ReaderWebResources.swift" \
     Tests/ReaderLibraryTests.swift Tests/ReaderCloudAssetJournalTests.swift Tests/ReaderPageCurlMeshTests.swift \
     Applications/Synomancer/Services/AssistantMessageContent.swift \
     Applications/Synomancer/Services/SpeechReadingStream.swift \

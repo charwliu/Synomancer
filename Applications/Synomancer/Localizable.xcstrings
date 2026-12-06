@@ -6764,6 +6764,16 @@
         }
       }
     },
+    "The fixed layout on page %lld is unsupported." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "当前阅读器无法显示第 %lld 页的固定版式。"
+          }
+        }
+      }
+    },
     "The reviewed text is no longer available in that version. Check coverage again." : {
 
     },

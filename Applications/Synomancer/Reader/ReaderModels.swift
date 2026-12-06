@@ -640,6 +640,7 @@ enum ReaderFailure: LocalizedError {
     case unsupportedKindleVersion
     case unsupportedKindleEncoding
     case unsupportedKindleCompression
+    case unsupportedFixedLayout(page: Int)
     case protectedBook
     case oversizedBook
     case insufficientStorage
@@ -702,6 +703,8 @@ enum ReaderFailure: LocalizedError {
             String(localized: "This Kindle book uses an unsupported text encoding.")
         case .unsupportedKindleCompression:
             String(localized: "This Kindle book uses an unsupported compression method.")
+        case .unsupportedFixedLayout(let page):
+            String(localized: "The fixed layout on page \(page) is unsupported.")
         case .protectedBook:
             String(localized: "This book is protected by DRM. Choose a DRM-free copy.")
         case .oversizedBook:

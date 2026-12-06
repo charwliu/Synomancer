@@ -35,7 +35,6 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     @State private var readingLease: ReaderReadingLease?
-    @State private var nativeReflow = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -50,15 +49,8 @@ struct ReaderBookView: View {
                     .id(book.generation)
                 } else {
                     let editionID = edition?.id
-                    Group {
-                        if nativeReflow {
-                            reflow(file: file, book: book, editionID: editionID,
-                                   session: ReaderEPUBSession(library: library, readingLease: readingLease))
-                        } else {
-                            reflow(file: file, book: book, editionID: editionID,
-                                   session: ReaderWebSession(library: library, readingLease: readingLease))
-                        }
-                    }.id(editionID ?? book.generation.key)
+                    reflow(file: file, book: book, editionID: editionID)
+                        .id(editionID ?? book.generation.key)
                 }
             } else if loadedRevision == cloud.libraryRevision, let catalogPreview {
                 catalogReader(catalogPreview)
@@ -152,13 +144,14 @@ struct ReaderBookView: View {
         }
     }
 
-    private func reflow<Session: ReaderReflowSession>(file: URL, book: ReaderBook, editionID: String?, session: Session) -> some View {
+    private func reflow(file: URL, book: ReaderBook, editionID: String?) -> some View {
         let previewMarks: [ReaderTextMark]
         if let catalogPreview, catalogPreview.book.generation == book.generation {
             previewMarks = catalogPreview.marks
         } else {
             previewMarks = []
         }
+        let session = ReaderEPUBSession(library: library, readingLease: readingLease)
         return ReaderReflowBookView(file: file, book: book, jump: jump, session: session, edition: edition,
                              sidebarSection: $reflowSidebar, previewMarks: previewMarks,
                              initialPosition: initialLocation, onLocation: { location, end, read in
@@ -277,14 +270,13 @@ struct ReaderBookView: View {
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
-            } supportsNativeReflow: { file, format in
-                await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            } validatePublication: { file, format in
+                try await ReaderEPUBSession.validateNative(file: file, format: format)
             } beforeOpening: { [positionWriter, bookID] in
                 if keepOpen { await positionWriter.flush(bookID: bookID) }
             }
             guard isCurrentLoad() else { return }
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
-                nativeReflow = prepared.nativeReflow
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
             }
@@ -323,7 +315,6 @@ struct ReaderBookView: View {
         reflowSidebar = nil
         loadedRevision = nil
         readingLease = nil
-        nativeReflow = false
         bookmarks = []
         switchingEdition = false
         editionError = nil

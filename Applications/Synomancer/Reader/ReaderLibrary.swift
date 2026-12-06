@@ -297,12 +297,11 @@ actor ReaderLibrary {
         let file: URL
         let edition: ReaderDerivedEPUB?
         let lease: ReaderReadingLease
-        let nativeReflow: Bool
     }
 
     func prepareReading(_ bookID: String,
                         resolveFile: @Sendable (ReaderBook, ReaderDerivedEPUB?) async throws -> URL,
-                        supportsNativeReflow: @Sendable (URL, ReaderFormat) async -> Bool,
+                        validatePublication: @Sendable (URL, ReaderFormat) async throws -> Void,
                         beforeOpening: @Sendable () async -> Void = {}) async throws -> PreparedReading {
         let partition = partitionRevision
         func checkPreparation() throws {
@@ -335,8 +334,14 @@ actor ReaderLibrary {
             // A failed download for an obsolete edition must not hide the newly selected edition.
             guard try sameEdition(target, activeBook()) else { continue }
             let file = try download.get()
-            let native = await supportsNativeReflow(file, edition == nil ? target.format : .epub)
-            try checkPreparation()
+            let validation: Result<Void, Error>
+            do {
+                try await validatePublication(file, edition == nil ? target.format : .epub)
+                validation = .success(())
+            } catch { validation = .failure(error) }
+            // Validation may finish after a switch, including when the old file is unsupported.
+            guard try sameEdition(target, activeBook()) else { continue }
+            try validation.get()
             await beforeOpening()
             try checkPreparation()
             // Parsing the publication and flushing the previous view both suspend. Read the latest
@@ -344,7 +349,7 @@ actor ReaderLibrary {
             guard let state = try readingState(for: bookID) else { throw ReaderFailure.missingBook }
             guard sameEdition(target, state.book) else { continue }
             return PreparedReading(book: state.book, bookmarks: state.bookmarks, file: file,
-                                   edition: edition, lease: lease, nativeReflow: native)
+                                   edition: edition, lease: lease)
         }
     }
 

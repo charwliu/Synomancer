@@ -13180,8 +13180,7 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let prepared = try await library.prepareReading(book.id, resolveFile: { target, _ in
             try await library.file(for: target)
-        }, supportsNativeReflow: { file, format in await ReaderEPUBSession.canOpenNative(file: file, format: format) })
-        precondition(prepared.nativeReflow)
+        }, validatePublication: { file, format in try await ReaderEPUBSession.validateNative(file: file, format: format) })
         let point = ReaderPagePoint(x: 0.4, y: 0.55)
         let position = ReaderLocation(resource: "0", spineID: package.spine[0].fixedLocationID,
                                       selectorVersion: 1, publicationRevision: book.id, pagePoint: point)
@@ -13238,6 +13237,17 @@ struct ReaderLibraryTests {
             markup: "<html><body><p>Text with no fixed viewport</p></body></html>", resolution: nil)
         let unknownNative = await ReaderEPUBSession.canOpenNative(file: unknown, format: .mobi)
         precondition(!unknownNative, "A fixed text page needs authored dimensions")
+        let unsupportedBook = try await library.importBook(from: unknown)
+        do {
+            _ = try await library.prepareReading(unsupportedBook.id) { target, _ in
+                try await library.file(for: target)
+            } validatePublication: { file, format in
+                try await ReaderEPUBSession.validateNative(file: file, format: format)
+            }
+            preconditionFailure("An unsupported fixed layout passed native preparation")
+        } catch ReaderFailure.unsupportedFixedLayout(page: 1) {}
+        let catalog = try await library.readingPreview(for: unsupportedBook.id)
+        precondition(catalog?.book.id == unsupportedBook.id && catalog?.book.location == nil)
         print("Native fixed MOBI6 preserved byte-offset links, canvas sizes, SVG, page art, RTL spreads, page numbers and saved positions")
     }
 
@@ -18314,20 +18324,19 @@ struct ReaderLibraryTests {
             let whileWaiting = try await peer.readingPreview(for: target.id)
             precondition(whileWaiting?.bookmarks == [existingBookmark] && whileWaiting?.marks == preview.marks)
             return try await peer.installCloudFile(file, for: target)
-        } supportsNativeReflow: { downloaded, format in
+        } validatePublication: { downloaded, format in
             precondition(format == .epub && downloaded != file)
             do {
                 _ = try await peer.applyCloudCatalogPage(incoming, account: "opening", checkpoint: Data([2]))
             } catch {
                 preconditionFailure("Could not deliver the newer position: \(error)")
             }
-            return true
         }
         precondition(prepared.book.primaryPosition?.location == latest && Set(prepared.bookmarks.map(\.id))
                      == [existingBookmark.id, bookmark.id])
         let afterOpening = try await peer.readingPreview(for: book.id)
         precondition(afterOpening?.marks == [updatedNote])
-        precondition(prepared.edition == nil && prepared.nativeReflow)
+        precondition(prepared.edition == nil)
         let receivedPublication = try ReaderEPUBPackage(file: prepared.file)
         let receivedChapter = try receivedPublication.chapter(at: 1)
         precondition(ReaderEPUBAnchor.resolve(prepared.book.location!, in: receivedChapter, revision: book.id) == 4..<4)
@@ -18335,10 +18344,9 @@ struct ReaderLibraryTests {
         do {
             _ = try await peer.prepareReading(book.id) { target, _ in
                 try await peer.file(for: target)
-            } supportsNativeReflow: { _, _ in
+            } validatePublication: { _, _ in
                 do { try await peer.setRemoved(true, for: book.id) }
                 catch { preconditionFailure("Could not remove the overdue opening: \(error)") }
-                return true
             }
             preconditionFailure("A book removed during preparation was opened")
         } catch ReaderFailure.missingBook {}
@@ -18365,9 +18373,9 @@ struct ReaderLibraryTests {
             precondition(snapshot.localBooks.isEmpty)
         }
         print("Cloud-only EPUB, AZW3 and MOBI exposed scoped bookmarks and notes without opening the original")
-        print("Reader opening used the latest CloudKit catalog position and bookmark after probing the downloaded EPUB")
-        if let converter = ProcessInfo.processInfo.environment["SYNOMANCER_READER_EBOOK_CONVERT"] {
-            let kindleURL = try kindleFixture(file, converter: converter)
+        print("Reader opening used the latest CloudKit catalog position and bookmark after validating the downloaded EPUB")
+        do {
+            let kindleURL = try makeFixedKindle(in: root, hybrid: false)
             let kindle = try await origin.importBook(from: kindleURL)
             let edition = try await origin.importDerivedEPUB(from: file, converter: "Opening fixture", for: kindle)
             let selected = try await origin.readingState(for: kindle.id)!.book
@@ -18377,20 +18385,19 @@ struct ReaderLibraryTests {
                     return try await origin.file(for: chosen)
                 }
                 return try await origin.file(for: target)
-            } supportsNativeReflow: { _, format in
+            } validatePublication: { _, format in
                 if format == .epub {
                     do { try await origin.selectEdition(nil, for: selected) }
                     catch { preconditionFailure("Could not change the edition during opening: \(error)") }
-                    return false
+                    throw ReaderFailure.unsupportedFixedLayout(page: 1)
                 }
                 precondition(format == .azw3)
-                return true
             }
-            precondition(prepared.book.epubRevisionID == nil && prepared.edition == nil && prepared.nativeReflow)
+            precondition(prepared.book.epubRevisionID == nil && prepared.edition == nil)
             let openingBytes = try Data(contentsOf: prepared.file)
             let originalBytes = try Data(contentsOf: kindleURL)
             precondition(openingBytes == originalBytes)
-            print("Reader opening followed an AZW3 edition change during renderer selection")
+            print("Reader opening followed an AZW3 edition change after the superseded rendition failed validation")
         }
     }
 

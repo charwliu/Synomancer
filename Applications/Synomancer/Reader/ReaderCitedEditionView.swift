@@ -15,7 +15,6 @@ struct ReaderCitedEditionView: View {
     private enum Content {
         case pdf(ReaderCitedPDFView, ReaderReadingLease)
         case reflow(URL, ReaderEPUBSession, ReaderReadingLease)
-        case web(URL, ReaderWebSession)
     }
 
     let presentation: ReaderCitedEditionPresentation
@@ -49,13 +48,7 @@ struct ReaderCitedEditionView: View {
                 if let content {
                     switch content {
                     case .pdf(let view, _): view
-                    case .reflow(let file, let session, let lease):
-                        let fallback: (() -> Void)? = if case .web = presentation.reference.target.anchor {
-                            { openLegacyRenderer(file, replacing: session, lease: lease) }
-                        } else { nil }
-                        ReaderCitedReflowView(presentation: presentation, file: file, session: session,
-                                               legacyFallback: fallback, passageVerified: { verifiedSpeechID = session.speechID })
-                    case .web(let file, let session):
+                    case .reflow(let file, let session, _):
                         ReaderCitedReflowView(presentation: presentation, file: file, session: session,
                                                passageVerified: { verifiedSpeechID = session.speechID })
                     }
@@ -91,8 +84,6 @@ struct ReaderCitedEditionView: View {
         Group {
             switch content {
             case .reflow(_, let session, _) where verifiedSpeechID == session.speechID:
-                ReaderReflowSpeechMenu(session: session)
-            case .web(_, let session) where verifiedSpeechID == session.speechID:
                 ReaderReflowSpeechMenu(session: session)
             default:
                 EmptyView()
@@ -130,25 +121,22 @@ struct ReaderCitedEditionView: View {
                                                   pages: pages, target: presentation.reference.target)
                 content = .pdf(view, lease)
             } else {
+                let format: ReaderFormat = if case .epub = edition.content { .epub } else { edition.book.format }
+                try await ReaderEPUBSession.validateNative(file: file, format: format)
+                try Task.checkCancellation()
+                guard cloud.libraryRevision == presentation.account else { throw ReaderFailure.cloudAccountChanged }
                 content = .reflow(file, ReaderEPUBSession(library: library, readingLease: lease, readOnly: true), lease)
             }
         } catch {
             if !Task.isCancelled { self.error = error.localizedDescription }
         }
     }
-
-    private func openLegacyRenderer(_ file: URL, replacing session: ReaderEPUBSession, lease: ReaderReadingLease) {
-        guard case .reflow(_, let current, _) = content, current === session,
-              presentation.account == ReaderCloudController.shared.libraryRevision else { return }
-        content = .web(file, ReaderWebSession(library: presentation.library, readingLease: lease, readOnly: true))
-    }
 }
 
-private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
+private struct ReaderCitedReflowView: View {
     let presentation: ReaderCitedEditionPresentation
     let file: URL
-    let session: Session
-    var legacyFallback: (() -> Void)? = nil
+    let session: ReaderEPUBSession
     let passageVerified: () -> Void
     @State private var verified = false
     @State private var validationFailed = false
@@ -191,18 +179,10 @@ private struct ReaderCitedReflowView<Session: ReaderReflowSession>: View {
                 guard session.ready else { return }
                 let opened = await session.openAICitation(presentation.reference.target)
                 guard !Task.isCancelled else { return }
-                if !opened, let legacyFallback {
-                    legacyFallback()
-                    return
-                }
                 verified = opened
                 validationFailed = !opened
                 session.acceptsPageArrows = opened
                 if opened { passageVerified() }
-            }
-            .task(id: session.error) {
-                guard !Task.isCancelled, !verified, session.error != nil else { return }
-                legacyFallback?()
             }
             .modifier(ReaderReflowSpeechAlerts(session: session, active: verified))
             .onDisappear { session.stop() }
