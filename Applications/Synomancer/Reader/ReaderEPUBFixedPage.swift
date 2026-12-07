@@ -910,7 +910,9 @@ struct ReaderEPUBFixedPage {
                          maskContent: (root: ReaderEPUBChapter.Element, viewport: CGSize)? = nil) -> Bool {
         guard let size = maskContent?.viewport ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
         let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata",
-                                               "text", "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
+                                               "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
+            .union(ReaderEPUBMarkup.svgTextRoots).union(ReaderEPUBMarkup.svgFlowBlocks)
+            .union(ReaderEPUBMarkup.svgFlowSpans).union(ReaderEPUBMarkup.svgFlowRegions)
             .union(ReaderEPUBSVGGradients.elementNames)
         let children = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
         let gradients = ReaderEPUBSVGGradients(chapter: chapter, css: css, children: children, resources: svgResources)
@@ -925,12 +927,14 @@ struct ReaderEPUBFixedPage {
         let clipTextReferences = Set(elements.compactMap { element -> [Int]? in
             guard element.name == "use", chapter.element(at: Array(element.path.dropLast()))?.name == "clippath",
                   let target = svgFragment(element).flatMap(chapter.element(withFragment:)),
-                  target.name == "text", target.svgDefinitionRange != nil else { return nil }
+                  ReaderEPUBMarkup.svgTextRoots.contains(target.name), target.svgDefinitionRange != nil else { return nil }
             return target.path
         })
         var svgStyles: [[Int]: [String: String]] = [:]
         var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
+        var legacyFlowPaths = Set<[Int]>()
+        var flowGeometryPaths = Set<[Int]>()
         var clipDefinitions = Set<[Int]>()
         var clipTextPaths = Set<[Int]>()
         var maskDefinitions = Set<[Int]>()
@@ -944,10 +948,22 @@ struct ReaderEPUBFixedPage {
                 filterDefinitions.insert(element.path)
                 return true
             }
-            let clipText = isSVG && (clipTextPaths.contains(parent) || (element.name == "text"
+            let textRoot = ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+            let clipText = isSVG && (clipTextPaths.contains(parent) || (textRoot
                 && (clipDefinitions.contains(parent) || (clipTextReferences.contains(element.path) && !maskDefinitions.contains(parent)))))
             if isSVG {
                 guard svgElements.contains(element.name) else { return false }
+                let flow = element.name == "flowroot" || legacyFlowPaths.contains(parent)
+                let region = ReaderEPUBMarkup.svgFlowRegions.contains(element.name)
+                let flowGeometry = region || flowGeometryPaths.contains(parent)
+                if flow { legacyFlowPaths.insert(element.path) }
+                if flowGeometry {
+                    guard flow, region || svgShapeNames.contains(element.name)
+                            || ["g", "use", "title", "desc", "metadata"].contains(element.name) else { return false }
+                    flowGeometryPaths.insert(element.path)
+                } else if ReaderEPUBMarkup.svgFlowBlocks.contains(element.name) || ReaderEPUBMarkup.svgFlowSpans.contains(element.name) {
+                    guard flow else { return false }
+                }
                 if element.name == "path", let data = element.attributes["d"], path(data) == nil { return false }
                 let inherited = svgStyles[parent] ?? (maskContent == nil ? [:]
                     : ReaderEPUBSVGMasks.inheritedPaint(for: element, in: scope, keys: svgInheritedStyles))
@@ -963,7 +979,7 @@ struct ReaderEPUBFixedPage {
                     clipDefinitions.insert(element.path)
                     return true
                 }
-                if clipDefinitions.contains(parent), element.name != "text" {
+                if clipDefinitions.contains(parent), !textRoot {
                     return svgShapeNames.contains(element.name) || ["use", "title", "desc", "metadata"].contains(element.name)
                 }
                 svgStyles[element.path] = properties.filter { svgCarriedStyles.contains($0.key) }
@@ -996,8 +1012,8 @@ struct ReaderEPUBFixedPage {
                         return false
                     }
                 }
-                if svgShapeNames.contains(element.name) || element.name == "use" ||
-                    (!clipText && (element.name == "text" || svgTextPaths.contains(parent))) {
+                if !flowGeometry, svgShapeNames.contains(element.name) || element.name == "use" ||
+                    (!clipText && (textRoot || svgTextPaths.contains(parent))) {
                     guard gradients.supportsPaint(properties["fill"]),
                           gradients.supportsPaint(properties["stroke"]),
                           patterns.supportsPaint(properties["fill"], viewport: viewport, inheritedKeys: svgInheritedStyles),
@@ -1010,10 +1026,10 @@ struct ReaderEPUBFixedPage {
                                                 viewport: viewBox(definition.element)?.size ?? dimensions) { return false }
                     }
                 }
-                if element.name == "text" || svgTextPaths.contains(parent) {
-                    if element.name != "text", let clip = properties["clip-path"], clip != "none" { return false }
-                    if !clipText, element.name != "text", ReaderEPUBSVGMasks.usesMask(properties) { return false }
-                    if !clipText, element.name != "text", filters.applies(properties["filter"]) { return false }
+                if !flowGeometry, textRoot || svgTextPaths.contains(parent) {
+                    if !textRoot, let clip = properties["clip-path"], clip != "none" { return false }
+                    if !clipText, !textRoot, ReaderEPUBSVGMasks.usesMask(properties) { return false }
+                    if !clipText, !textRoot, filters.applies(properties["filter"]) { return false }
                     guard supportsSVGText(element, properties: properties, geometryOnly: clipText) else { return false }
                     svgTextPaths.insert(element.path)
                     if clipText { clipTextPaths.insert(element.path) }
@@ -1119,8 +1135,10 @@ struct ReaderEPUBFixedPage {
     }
 
     static func supportsSVGText(_ element: ReaderEPUBChapter.Element, properties: [String: String], geometryOnly: Bool) -> Bool {
-        guard ["text", "tspan", "textpath", "a"].contains(element.name),
-              element.name == "text" || ((properties["transform"] == nil || properties["transform"] == "none")
+        let textRoot = ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+        guard textRoot || ["tspan", "textpath", "a"].contains(element.name) || ReaderEPUBMarkup.svgFlowBlocks.contains(element.name)
+                || ReaderEPUBMarkup.svgFlowSpans.contains(element.name),
+              textRoot || ((properties["transform"] == nil || properties["transform"] == "none")
                                        && properties["display"] != "none" && properties["visibility"] != "hidden"
                                        && properties["visibility"] != "collapse"),
               svgCoordinates.allSatisfy({ key in
@@ -1183,7 +1201,8 @@ struct ReaderEPUBFixedPage {
         let element = if let fragment = reference.fragment { document.element(withFragment: fragment) }
             else { document.elements.first }
         guard let element, element.namespace == ReaderEPUBMarkup.svgNamespace,
-              svgShapeNames.contains(element.name) || ["svg", "symbol", "g", "a", "image", "text", "use"].contains(element.name),
+              svgShapeNames.contains(element.name) || ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+                || ["svg", "symbol", "g", "a", "image", "use"].contains(element.name),
               scope != nil || !use.path.starts(with: element.path) else { return nil }
         return UseTarget(reference: reference, element: element, scope: scope)
     }
@@ -2439,7 +2458,7 @@ struct ReaderEPUBFixedPage {
                     resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint, instance: clone)
                 return try finish(content, in: position)
             }
-            if element.name == "text" {
+            if ReaderEPUBMarkup.svgTextRoots.contains(element.name) {
                 let typography = instance.map {
                     ReaderEPUBTypography.SVGInstance.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables)
                 }
@@ -2842,7 +2861,7 @@ struct ReaderEPUBFixedPage {
                 try Task.checkCancellation()
                 for child in children[parent.path, default: []] {
                     let range = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
-                    guard !range.isEmpty else { continue }
+                    guard !range.isEmpty || ReaderEPUBMarkup.svgFlowBlocks.contains(child.name) else { continue }
                     let inherited = style.filter { svgInheritedStyles.contains($0.key) }
                     let declarations = css.svgDeclarations(for: child, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
                     let values = svgProperties(child, css: declarations, inherited: inherited)
@@ -2874,7 +2893,13 @@ struct ReaderEPUBFixedPage {
                !nodes.contains(where: { $0.0.name == "textpath" }) {
                 let font = text.attribute(.init(kCTFontAttributeName as String), at: styledRange.lowerBound, effectiveRange: nil)
                 let em = font.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                shape = try shapeFlow(style, view: box, em: em, mode: mode)
+                if element.name == "flowroot" {
+                    let areas = try legacyFlowAreas(for: element, style: style, view: box, em: em,
+                                                    instanceRoot: instanceRoot, instanceVariables: instanceVariables)
+                    shape = ShapeFlow(areas: areas, alignment: FlowAlignment(style, mode: mode))
+                } else {
+                    shape = try shapeFlow(style, view: box, em: em, mode: mode)
+                }
                 if shape == nil, let value = style["inline-size"] {
                     wrapping = InlineWrap(value, style: style, mode: mode, viewport: box.size, em: em)
                 }
@@ -3144,6 +3169,7 @@ struct ReaderEPUBFixedPage {
             let alignmentEnd: Int
             var origin: CGPoint? = nil
             var justificationWidth: CGFloat? = nil
+            var alignment: FlowAlignment? = nil
         }
 
         private struct OverflowMarker {
@@ -3153,9 +3179,27 @@ struct ReaderEPUBFixedPage {
 
         private struct ShapeFlow {
             let areas: [CGPath]
+            let alignment: FlowAlignment
+        }
+
+        private struct FlowAlignment {
             let anchor: CGFloat
             let rightToLeft: Bool
             let justifies: Bool
+
+            init(_ style: [String: String], mode: ReaderEPUBWritingMode) {
+                let rtl = mode == .horizontal && style["direction"] == "rtl"
+                let alignment = style["text-align"]
+                rightToLeft = rtl
+                justifies = alignment == "justify"
+                anchor = switch alignment {
+                case "center": 0.5
+                case "left": 0
+                case "right": 1
+                case "end": rtl ? 0 : 1
+                default: rtl ? 1 : 0
+                }
+            }
         }
 
         private struct FlowContour {
@@ -3260,15 +3304,84 @@ struct ReaderEPUBFixedPage {
                 }
             }
             if !exclusions.isEmpty { areas = areas.map { $0.subtracting(exclusions) } }
-            let alignment = style["text-align"]
-            let anchor: CGFloat = switch alignment {
-            case "center": 0.5
-            case "left": 0
-            case "right": 1
-            case "end": rtl ? 0 : 1
-            default: rtl ? 1 : 0
+            return ShapeFlow(areas: areas, alignment: FlowAlignment(style, mode: mode))
+        }
+
+        private func legacyFlowAreas(for element: ReaderEPUBChapter.Element, style: [String: String], view: CGRect,
+                                     em: CGFloat, instanceRoot: [Int]?, instanceVariables: ReaderEPUBCSS.Variables) throws -> [CGPath] {
+            let ownScope = ReaderEPUBSVGResources.Scope(chapter: chapter, css: css, children: children)
+            let pageViewport = chapter.fixedPageSize ?? view.size
+            typealias Element = ReaderEPUBChapter.Element
+            typealias Scope = ReaderEPUBSVGResources.Scope
+            typealias Instance = (root: [Int]?, variables: ReaderEPUBCSS.Variables)
+            let instance = (instanceRoot, instanceVariables)
+
+            func properties(_ node: Element, in scope: Scope, inherited: [String: String], instance: Instance)
+                -> (style: [String: String], cssTransform: Bool) {
+                let declarations = scope.css.svgDeclarations(for: node, instanceRoot: instance.root, instanceVariables: instance.variables)
+                return (svgProperties(node, css: declarations, inherited: inherited), declarations["transform"] != nil)
             }
-            return ShapeFlow(areas: areas, anchor: anchor, rightToLeft: rtl, justifies: alignment == "justify")
+            func outline(_ node: Element, in scope: Scope, inherited: [String: String], instance: Instance,
+                         visited: Set<ReaderEPUBReference>) throws -> CGPath? {
+                try Task.checkCancellation()
+                let (style, cssTransform) = properties(node, in: scope, inherited: inherited, instance: instance)
+                let path = svgShape(node, viewport: view.size, attributes: style)
+                guard let map = svgTransform(node, style: style, view: view, em: em, cssTransform: cssTransform,
+                                             shape: path, pageViewport: pageViewport) else { return nil }
+                if let path {
+                    let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                    return ReaderEPUBSVGClips.map(path.normalized(using: rule), through: map)
+                }
+                let childStyle = style.filter { svgInheritedStyles.contains($0.key) }
+                if node.name == "use" {
+                    guard visited.count < 32,
+                          let target = useTarget(style["href"], from: node, in: scope.chapter, resources: svgResources),
+                          !visited.contains(target.reference) else { return nil }
+                    let targetScope = target.scope ?? scope
+                    let variables = scope.css.computedVariables(for: node, instanceRoot: instance.root, instanceVariables: instance.variables)
+                    let translation = CGAffineTransform(translationX: length(style["x"], relative: view.width, em: em) ?? 0,
+                                                        y: length(style["y"], relative: view.height, em: em) ?? 0)
+                    let region = try outline(target.element, in: targetScope, inherited: childStyle,
+                                             instance: (target.element.path, variables), visited: visited.union([target.reference]))
+                    return region.map { ReaderEPUBSVGClips.map($0, through: translation.concatenating(map)) }
+                }
+                guard node.name == "g" || node.name == "flowregionexclude" else { return nil }
+                var union: CGPath = CGMutablePath()
+                for child in scope.children[node.path, default: []] {
+                    if let shape = try outline(child, in: scope, inherited: childStyle, instance: instance, visited: visited) {
+                        union = union.union(shape)
+                    }
+                }
+                return ReaderEPUBSVGClips.map(union, through: map)
+            }
+
+            let nodes = children[element.path, default: []]
+            let inherited = style.filter { svgInheritedStyles.contains($0.key) }
+            var commonExclusion: CGPath = CGMutablePath()
+            for node in nodes where node.name == "flowregionexclude" {
+                if let shape = try outline(node, in: ownScope, inherited: inherited, instance: instance, visited: []) {
+                    commonExclusion = commonExclusion.union(shape)
+                }
+            }
+            var areas: [CGPath] = []
+            for region in nodes where region.name == "flowregion" {
+                try Task.checkCancellation()
+                let (regionStyle, cssTransform) = properties(region, in: ownScope, inherited: inherited, instance: instance)
+                guard let map = svgTransform(region, style: regionStyle, view: view, em: em,
+                                             cssTransform: cssTransform, pageViewport: pageViewport) else { continue }
+                let childStyle = regionStyle.filter { svgInheritedStyles.contains($0.key) }
+                var include: [CGPath] = []
+                var exclude = commonExclusion
+                for node in children[region.path, default: []] {
+                    guard let shape = try outline(node, in: ownScope, inherited: childStyle,
+                                                  instance: instance, visited: []), !shape.isEmpty else { continue }
+                    let path = ReaderEPUBSVGClips.map(shape, through: map)
+                    if node.name == "flowregionexclude" { exclude = exclude.union(path) }
+                    else { include.append(path) }
+                }
+                areas += exclude.isEmpty ? include : include.map { $0.subtracting(exclude) }
+            }
+            return areas
         }
 
         private typealias LineBreaker = (Int, CGFloat, Bool) throws -> (line: LineRange, next: Int)?
@@ -3405,12 +3518,15 @@ struct ReaderEPUBFixedPage {
 
         private static func shapeLines(_ hardLines: [Range<Int>], shape: ShapeFlow, axes: CGAffineTransform,
                                        mode: ReaderEPUBWritingMode, typesetter: CTTypesetter,
-                                       text: NSAttributedString, source: NSString) throws -> [LineRange] {
+                                       text: NSAttributedString, source: NSString,
+                                       paragraphAlignments: [Int: FlowAlignment], regionBreaks: [Int]) throws -> [LineRange] {
             let vertical = mode != .horizontal
             let reverse = mode == .verticalLeftToRight
             let advance: CGFloat = reverse ? -1 : 1
             var paragraph = 0
             var offset = hardLines[0].lowerBound
+            var nextRegionBreak = regionBreaks.startIndex
+            var alignment = shape.alignment
             var nextLine = try lineBreaker(for: hardLines[0], typesetter: typesetter, text: text, source: source, vertical: vertical)
             var result: [LineRange] = []
             // Very large authored transforms can leave long stretches that contain no available text line.
@@ -3424,9 +3540,14 @@ struct ReaderEPUBFixedPage {
                 var start = reverse ? bounds.maxY : bounds.minY
                 var lastEmpty: CGFloat?
                 while paragraph < hardLines.count, remainingBands > 0 {
+                    if nextRegionBreak < regionBreaks.endIndex, offset >= regionBreaks[nextRegionBreak] {
+                        nextRegionBreak += 1
+                        break
+                    }
                     remainingBands -= 1
                     try Task.checkCancellation()
                     let hardLine = hardLines[paragraph]
+                    if let override = paragraphAlignments[hardLine.lowerBound] { alignment = override }
                     func fitBand(at begin: CGFloat) throws -> (lines: [LineRange], end: Int, height: CGFloat)? {
                         var metrics = lineMetrics(nil, at: offset..<offset, in: text, vertical: vertical)
                         while true {
@@ -3436,7 +3557,7 @@ struct ReaderEPUBFixedPage {
                             guard !hardLine.isEmpty else { return ([], offset, height) }
                             let band = CGRect(x: bounds.minX, y: min(begin, far), width: bounds.width, height: height)
                             let spans = contour.spans(in: band)
-                            let ordered = shape.rightToLeft ? Array(spans.reversed()) : spans
+                            let ordered = alignment.rightToLeft ? Array(spans.reversed()) : spans
                             var actual = metrics
                             var next = offset
                             var lines: [LineRange] = []
@@ -3449,8 +3570,9 @@ struct ReaderEPUBFixedPage {
                                 let measure = lineMetrics(line, at: row.drawing, in: text, vertical: vertical)
                                 actual.above = max(actual.above, measure.above)
                                 actual.below = max(actual.below, measure.below)
-                                row.origin = CGPoint(x: span.lowerBound + width * shape.anchor, y: begin + advance * metrics.above)
-                                if shape.justifies, !vertical, fitted.next < hardLine.upperBound { row.justificationWidth = width }
+                                row.origin = CGPoint(x: span.lowerBound + width * alignment.anchor, y: begin + advance * metrics.above)
+                                row.alignment = alignment
+                                if alignment.justifies, !vertical, fitted.next < hardLine.upperBound { row.justificationWidth = width }
                                 lines.append(row)
                                 next = fitted.next
                             }
@@ -3655,8 +3777,16 @@ struct ReaderEPUBFixedPage {
             let layoutSource = text.string as NSString
             let lines: [LineRange]
             if let shape {
+                var alignments: [Int: FlowAlignment] = [:]
+                var regionBreaks: [Int] = []
+                for (node, bounds, style) in nodes where ReaderEPUBMarkup.svgFlowBlocks.contains(node.name) {
+                    let span = layoutRange(bounds)
+                    if node.name == "flowregionbreak" { regionBreaks.append(span.upperBound) }
+                    else if !span.isEmpty { alignments[span.lowerBound] = FlowAlignment(style, mode: mode) }
+                }
                 lines = try Self.shapeLines(hardLines, shape: shape, axes: axes, mode: mode, typesetter: typesetter,
-                                            text: text, source: layoutSource)
+                                            text: text, source: layoutSource, paragraphAlignments: alignments,
+                                            regionBreaks: regionBreaks.sorted())
             } else if let wrapping {
                 lines = try hardLines.flatMap {
                     try Self.wrappedLines($0, width: wrapping.width, typesetter: typesetter,
@@ -3864,9 +3994,10 @@ struct ReaderEPUBFixedPage {
                     } else {
                         cursor.x = trailing
                     }
-                    anchorDirection = shape?.rightToLeft ?? wrapping?.rightToLeft ?? entry.rightToLeft
+                    let flow = lines[text.lineIndex].alignment
+                    anchorDirection = flow?.rightToLeft ?? wrapping?.rightToLeft ?? entry.rightToLeft
                     let alignment = wrapping?.anchor ?? entry.anchor
-                    anchor = shape?.anchor ?? (anchorDirection ? 1 - alignment : alignment)
+                    anchor = flow?.anchor ?? (anchorDirection ? 1 - alignment : alignment)
                     lineStart = text.pivot
                     lengthShift = text.shift
                     if !automaticallyWrapped {

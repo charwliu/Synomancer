@@ -3,6 +3,10 @@ import libxml2
 
 final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
     static let svgNamespace = "http://www.w3.org/2000/svg"
+    static let svgTextRoots: Set<String> = ["text", "flowroot"]
+    static let svgFlowBlocks: Set<String> = ["flowdiv", "flowpara", "flowregionbreak"]
+    static let svgFlowSpans: Set<String> = ["flowspan", "flowline"]
+    static let svgFlowRegions: Set<String> = ["flowregion", "flowregionexclude"]
 
     final class Node {
         enum Content {

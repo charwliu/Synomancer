@@ -6591,6 +6591,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGEllipsis(in: root)
         try await checkNativeEPUBSVGShapeFlow(in: root)
+        try await checkNativeEPUBLegacySVGFlow(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -13034,6 +13035,149 @@ struct ReaderLibraryTests {
             precondition(!blue(in: 128..<210), "Paint must leave the hole and the shape subtraction blank")
         }
         print("Native SVG flowed through transformed book-local shapes, holes, exclusions and vertical columns")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBLegacySVGFlow(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:svg="http://www.w3.org/2000/svg"
+             xmlns:xlink="http://www.w3.org/1999/xlink" version="1.2" viewBox="0 0 530 310">
+          <style>flowPara.centered { text-align: center; } flowSpan.emphasis { fill: #224ba5; }</style>
+          <defs>
+            <g id="column" transform="translate(4 3)"><rect width="174" height="103"/></g>
+            <flowRoot id="label" font-family="Menlo" font-size="20">
+              <flowRegion><rect width="87" height="56" fill="#ff00ff"/></flowRegion>
+              <flowRegionExclude><rect width="12" height="56"/></flowRegionExclude>
+              <flowPara>STAMP</flowPara>
+            </flowRoot>
+          </defs>
+          <rect width="530" height="310" fill="#fff6df"/>
+          <rect x="29" y="25" width="200" height="185" fill="none" stroke="#b09e6b"/>
+          <rect x="283" y="35" width="174" height="103" fill="none" stroke="#b09e6b"/>
+          <rect x="114" y="25" width="27" height="27" fill="#ecdfb7"/>
+          <svg:flowRoot id="story" xml:space="preserve" transform="translate(29 25)"
+                        font-family="Menlo" font-size="20" line-height="28px" fill="#222">
+            <svg:flowRegion>
+              <svg:rect width="200" height="185" fill="#ff00ff"/>
+              <svg:flowRegionExclude><svg:rect x="85" y="-1" width="27" height="28"/></svg:flowRegionExclude>
+            </svg:flowRegion>
+            <svg:flowRegion transform="translate(1 1)">
+              <svg:use xlink:href="#column" x="249" y="6"/>
+            </svg:flowRegion>
+            <svg:flowDiv>
+              <svg:flowPara><svg:flowSpan id="left" fill="#bd202b">AA BB</svg:flowSpan> <svg:flowSpan id="right" class="emphasis">CC DD</svg:flowSpan></svg:flowPara>
+              <svg:flowPara id="center" class="centered">CENTER</svg:flowPara>
+              <svg:flowPara/>
+              <svg:flowPara><svg:flowLine><svg:flowSpan id="firstLine">F1</svg:flowSpan></svg:flowLine><svg:flowSpan id="secondLine">F2</svg:flowSpan></svg:flowPara>
+              <svg:flowRegionBreak/>
+              <svg:flowPara id="next">NEXT</svg:flowPara>
+              <svg:flowPara id="later">LATER</svg:flowPara>
+            </svg:flowDiv>
+          </svg:flowRoot>
+          <use href="#label" x="282" y="179" fill="#bd202b"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native legacy SVG flowed text", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let plain = chapter.text.string as NSString
+        func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        func letters(_ value: String, in id: String) -> Range<Int> {
+            Range(plain.range(of: value, options: [], range: NSRange(source(id))))!
+        }
+        precondition(plain.substring(with: NSRange(source("story"))) == "AA BB CC DD\nCENTER\n\nF1\nF2\nNEXT\nLATER")
+        precondition(chapter.searchPassages() == ["AA BB CC DD", "CENTER", "F1\nF2", "NEXT", "LATER"])
+        precondition(chapter.svgDefinitionText.string.contains("STAMP"))
+        let sought = letters("CC", in: "right")
+        let selector = chapter.selector(for: sought)!
+        precondition(chapter.logicalRange(for: selector) == sought)
+        precondition(chapter.text.sourcePoint(at: sought.lowerBound, affinity: .after)?.path
+                     == chapter.element(withFragment: "right")!.path + [1])
+        var anchor: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 645, height: 400), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 530
+            func extent(_ range: Range<Int>) -> CGRect {
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                precondition(!rect.isNull, "Missing bounds for \(plain.substring(with: NSRange(range)))")
+                return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
+                              width: rect.width / scale, height: rect.height / scale)
+            }
+            func close(_ actual: CGFloat, _ expected: CGFloat, _ label: String) {
+                precondition(abs(actual - expected) < 1, "\(label): expected \(expected), got \(actual)")
+            }
+            let left = extent(source("left"))
+            let right = extent(sought)
+            let center = extent(source("center"))
+            let first = extent(letters("F1", in: "firstLine"))
+            let second = extent(letters("F2", in: "secondLine"))
+            let next = extent(source("next"))
+            close(left.minX, 29, "First region starts at the flowRoot transform")
+            close(right.minX, 141, "Local exclusion splits the line")
+            close(right.midY, left.midY, "Inline span retains its line")
+            close(center.midX, 129, "Paragraph alignment")
+            close(center.midY - left.midY, 28, "Paragraph break")
+            close(first.midY - center.midY, 56, "An explicit empty paragraph uses a line")
+            close(second.midY - first.midY, 28, "FlowLine forces a break")
+            close(next.minX, 283, "Region break enters the transformed use region")
+            close(next.midY - left.midY, 10, "Explicit region break resets the band origin")
+            close(extent(source("later")).midY - next.midY, 28, "The next paragraph stays in the new region")
+
+            let firstC = sought.lowerBound..<(sought.lowerBound + 1)
+            let cell = layout.selectionRects(for: firstC, onPage: 0).first!
+            let point = CGPoint(x: cell.midX, y: cell.midY)
+            precondition(layout.sourceCharacter(at: point, onPage: 0) == firstC)
+            let location = layout.fixedTextPoint(for: firstC.lowerBound, onPage: 0)!
+            if let anchor { precondition(abs(location.x - anchor.x) < 0.001 && abs(location.y - anchor.y) < 0.001) }
+            anchor = location
+            precondition(layout.sourceCharacter(at: CGPoint(x: page.minX + 125 * scale, y: cell.midY), onPage: 0) == nil)
+
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas)
+            let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            func hasColor(x: Range<Int>, y: Range<Int>, color: (UInt8, UInt8, UInt8) -> Bool) -> Bool {
+                y.contains { row in
+                    x.contains { column in
+                        let i = Int(page.minY + CGFloat(row) * scale) * canvas.bytesPerRow
+                            + Int(page.minX + CGFloat(column) * scale) * 4
+                        return color(bytes[i], bytes[i + 1], bytes[i + 2])
+                    }
+                }
+            }
+            precondition(hasColor(x: 29..<90, y: 28..<53) { $0 > 150 && $1 < 55 && $2 < 65 })
+            precondition(hasColor(x: 142..<203, y: 28..<53) { $0 < 55 && $1 < 110 && $2 > 144 })
+            precondition(hasColor(x: 294..<356, y: 181..<208) { $0 > 150 && $1 < 55 && $2 < 65 })
+            precondition(!hasColor(x: 282..<293, y: 181..<208) { $0 > 150 && $1 < 55 && $2 < 65 })
+            precondition(!hasColor(x: 30..<225, y: 26..<205) { $0 > 240 && $1 < 20 && $2 > 240 })
+        }
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Artwork</title><meta name="viewport" content="width=550,height=360"/></head>
+        <body><img src="art/old.svg" alt="Book plate" style="position:absolute;left:10px;top:10px;width:530px;height:310px"/>
+        <p style="position:absolute;left:12px;top:315px">Printed caption</p></body></html>
+        """
+        let embedded = try makeEPUB(in: root, name: "Legacy SVG inside XHTML", chapterMarkup: html,
+                                    fixedLayout: true, svgImages: ["art/old.svg": svg])
+        try await ReaderEPUBSession.validateNative(file: embedded, format: .epub)
+        let embeddedBook = try ReaderEPUBPackage(file: embedded)
+        let embeddedChapter = try embeddedBook.chapter(at: 0)
+        precondition(embeddedChapter.searchPassages() == ["Printed caption"])
+        let embeddedLayout = try ReaderEPUBLayout(package: embeddedBook, chapter: embeddedChapter,
+            configuration: .init(viewport: .init(width: 550, height: 360), appearance: .init(fixedZoom: .actualSize)))
+        let paper = embeddedLayout.fixedPageBounds(onPage: 0)!
+        let bitmap = FormulaBitmap.make(size: embeddedLayout.pages[0].size)
+        embeddedLayout.draw(page: 0, in: bitmap)
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        let inlineInk = (38..<63).contains { row in
+            (151..<214).contains { column in
+                let i = Int(paper.minY + CGFloat(row)) * bitmap.bytesPerRow + Int(paper.minX + CGFloat(column)) * 4
+                return pixels[i] < 55 && pixels[i + 1] < 110 && pixels[i + 2] > 144
+            }
+        }
+        precondition(inlineInk && embeddedLayout.sourceCharacter(at: .init(x: paper.minX + 155, y: paper.minY + 52), onPage: 0) == nil)
+        print("Legacy SVG preserved text, paragraphs, original anchors, exclusions and authored region breaks")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {

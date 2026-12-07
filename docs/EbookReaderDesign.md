@@ -266,6 +266,8 @@ SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支�
 
 固定版式 SVG 的 `shape-inside` 可用圆、椭圆、多边形和 SVG 图形指定排版区域。图形可位于本页或 EPUB 书包内，按声明顺序接续正文。每行按形状内的可用区间折行，绕开路径镂空和 `shape-subtract` 排除区，并应用 `shape-padding` 和 `shape-margin`。横排遵循实际文字方向，竖排支持两种列推进方向。绘制、链接和选字使用同一裁剪路径，全文搜索和朗读继续使用原文。 [SVG 2 候选推荐规范的形状排版](https://www.w3.org/TR/2018/CR-SVG2-20180807/text.html#ShapeInsideProperty)
 
+旧版 Inkscape 的 `flowRoot` 使用同一套原生形状排版。阅读器按顺序处理 `flowRegion` 的轮廓以及局部和全局排除区，保留 `flowPara` 段落、空段落、`flowSpan` 行内样式，以及 `flowLine` 和 `flowRegionBreak` 指定的换行与换区。区域轮廓沿用 Inkscape 的排版用途。选字、搜索和书内定位以原 SVG 的节点与字偏移为准。 [SVG 1.2 流式文字草案](https://www.w3.org/TR/2004/WD-SVG12-20041027/flow.html) · [Inkscape 旧版流式文字实现](https://sources.debian.org/src/inkscape/0.47.0-2/src/sp-flowtext.cpp)
+
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
 
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)

@@ -532,7 +532,8 @@ struct ReaderEPUBTypography {
     }
 
     private static let paragraphNames: Set<String> = ["body", "p", "div", "aside", "li", "dt", "dd", "td", "th", "pre",
-        "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article"]
+        "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article",
+        "flowroot", "flowdiv", "flowpara", "flowregionbreak"]
 
     private static func paragraphStyle(for element: ReaderEPUBChapter.Element, in styles: [[Int]: Style],
                                        chapter: ReaderEPUBChapter) -> Style? {
@@ -772,7 +773,7 @@ struct ReaderEPUBTypography {
             default: break
             }
         }
-        if svg, element.name != "text", inherited.svgBaseline.inText { style.mode = inherited.mode }
+        if svg, !ReaderEPUBMarkup.svgTextRoots.contains(element.name), inherited.svgBaseline.inText { style.mode = inherited.mode }
         if svg, let authoredSize = values["font-size"],
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
             style.size = size
@@ -820,10 +821,11 @@ struct ReaderEPUBTypography {
             if ["auto", "initial", "revert", "revert-layer"].contains(value) { style.svgBaseline.dominant = nil }
             else if let baseline = SVGBaseline(value) { style.svgBaseline.dominant = baseline }
         }
-        guard element.name == "text" || inherited.svgBaseline.inText else { return }
+        let root = ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+        guard root || inherited.svgBaseline.inText else { return }
         style.svgBaseline.inText = true
         let changesDominant = authoredDominant.map { SVGBaseline($0) != nil || ["initial", "revert", "revert-layer"].contains($0) } ?? false
-        if element.name == "text" || changesDominant { style.svgBaseline.alignment = nil }
+        if root || changesDominant { style.svgBaseline.alignment = nil }
         if let value = property("alignment-baseline"), value != "inherit" {
             style.svgBaseline.alignment = value == "auto" ? nil : SVGBaseline(value)
         }

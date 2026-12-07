@@ -159,6 +159,7 @@ struct ReaderEPUBTextBuilder {
     private var paragraphStart: Int?
     private var pendingSpace: [ReaderEPUBText.Source] = []
     private var mayAddSpace = false
+    private var pendingFlowLine = false
 
     mutating func append(_ value: String, at path: [Int], preservingWhitespace: Bool, sourceOffset: Int = 0) throws {
         let units = value.utf16
@@ -195,6 +196,10 @@ struct ReaderEPUBTextBuilder {
     }
 
     mutating func appendSVG(_ value: String, at path: [Int], mode: SVGWhitespace, onPath: Bool) throws {
+        if pendingFlowLine, !value.isEmpty, mode.preservesSpaces || !value.allSatisfy(\.isWhitespace) {
+            pendingFlowLine = false
+            breakLine()
+        }
         if mode == .normal || mode == .noWrap || (onPath && mode == .preLine) {
             try append(value, at: path, preservingWhitespace: false)
             return
@@ -243,6 +248,17 @@ struct ReaderEPUBTextBuilder {
         mayAddSpace = false
     }
 
+    mutating func finishFlowLine() {
+        pendingSpace.removeAll(keepingCapacity: true)
+        pendingFlowLine = true
+    }
+
+    mutating func appendEmptyFlowParagraph() {
+        finishParagraph()
+        text += "\n"
+        length += 1
+    }
+
     /// Gives a rendered non-text element a single selectable source boundary on each side.
     mutating func appendAtomic(_ value: String, from start: ReaderEPUBPoint, to end: ReaderEPUBPoint) -> Range<Int> {
         emitSpace()
@@ -258,6 +274,7 @@ struct ReaderEPUBTextBuilder {
 
     mutating func finishParagraph() {
         pendingSpace.removeAll(keepingCapacity: true)
+        pendingFlowLine = false
         mayAddSpace = false
         guard let paragraphStart else { return }
         if paragraphStart < length { paragraphs.append(paragraphStart..<length) }

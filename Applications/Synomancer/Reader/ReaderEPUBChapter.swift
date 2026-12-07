@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 6
+    static let searchTextVersion = 7
 
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
@@ -337,6 +337,8 @@ struct ReaderEPUBChapterBuilder {
         var inSVGText = false
         var inSVGTextPath = false
         var inSVGDefinitions = false
+        var inSVGFlow = false
+        var inSVGFlowRegion = false
         var fixedMarkup = false
     }
 
@@ -368,7 +370,7 @@ struct ReaderEPUBChapterBuilder {
         let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
         try visit(root, path: [], inherited: context)
         guard fixedMarkup,
-              elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && $0.name == "text" }),
+              elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) }),
               !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: {
                   $0.attributes["xml:space"] != nil || $0.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
                       || $0.attributes["white-space"] != nil
@@ -391,7 +393,9 @@ struct ReaderEPUBChapterBuilder {
             if mode != .normal { modes[element.path] = mode }
         }
         guard elements.contains(where: {
-            $0.namespace == ReaderEPUBMarkup.svgNamespace && ["text", "tspan", "textpath", "a"].contains($0.name)
+            $0.namespace == ReaderEPUBMarkup.svgNamespace
+                && (["tspan", "textpath", "a"].contains($0.name) || ReaderEPUBMarkup.svgTextRoots.contains($0.name)
+                    || ReaderEPUBMarkup.svgFlowBlocks.contains($0.name) || ReaderEPUBMarkup.svgFlowSpans.contains($0.name))
                 && modes[$0.path] != nil
         }) else { return }
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
@@ -485,10 +489,12 @@ struct ReaderEPUBChapterBuilder {
                 && !Self.nonGraphicSVGChildren.contains(child.name.lowercased())
                 && matchesSVGConditions(child, supportsEmbeddedMarkup: supportsEmbeddedMarkup)
         } : nil
-        let svgText = isSVG && name == "text"
+        let svgText = isSVG && ReaderEPUBMarkup.svgTextRoots.contains(name)
         if inherited.inSVGText, ["title", "desc", "metadata"].contains(name) { return }
         var context = inherited
         context.inSVG = isSVG && !embedsMarkup
+        context.inSVGFlow = isSVG && inherited.fixedMarkup && (inherited.inSVGFlow || name == "flowroot")
+        context.inSVGFlowRegion = context.inSVGFlow && (inherited.inSVGFlowRegion || ReaderEPUBMarkup.svgFlowRegions.contains(name))
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
         context.inSVGTextPath = context.inSVGText && (inherited.inSVGTextPath || name == "textpath")
         context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "symbol" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern" || name == "marker"
@@ -498,8 +504,9 @@ struct ReaderEPUBChapterBuilder {
         context.preservingWhitespace = whitespaceMode(of: node, inherited: inherited.preservingWhitespace)
         let math = name == "math" && (node.namespace == nil || node.namespace == "http://www.w3.org/1998/Math/MathML")
         let formulaImage = name == "img" && node.attributes["role"]?.split(whereSeparator: \.isWhitespace).contains("math") == true
-        let block = Self.isBlock(name) || svgText || embedsMarkup || (math && node.attributes["display"] == "block")
-        if svgText && context.inSVGDefinitions { svgDefinitionText.finishParagraph() }
+        let flowBlock = context.inSVGFlow && !context.inSVGFlowRegion && ReaderEPUBMarkup.svgFlowBlocks.contains(name)
+        let block = Self.isBlock(name) || svgText || flowBlock || embedsMarkup || (math && node.attributes["display"] == "block")
+        if (svgText || flowBlock) && context.inSVGDefinitions { svgDefinitionText.finishParagraph() }
         if block && !context.inSVGDefinitions { text.finishParagraph() }
         let start = text.length
         let definitionStart = svgDefinitionText.length
@@ -556,7 +563,8 @@ struct ReaderEPUBChapterBuilder {
                     // CFI counts only element siblings. Character data lies between two even steps.
                     previousChunkLength += value.utf16.count
                     // A switch's direct character data is outside its selected artwork.
-                    guard !switchesArtwork else { continue }
+                    guard !switchesArtwork, !context.inSVGFlowRegion else { continue }
+                    if context.inSVGFlow, ["flowroot", "flowdiv"].contains(name), value.allSatisfy(\.isWhitespace) { continue }
                     let sourcePath = path + [childIndex * 2 + 1]
                     if context.inSVGText, context.fixedMarkup {
                         let mode = svgWhitespace[path] ?? .normal
@@ -573,11 +581,25 @@ struct ReaderEPUBChapterBuilder {
                 }
             }
         }
+        if context.inSVGFlow, !context.inSVGFlowRegion {
+            if name == "flowline" {
+                if context.inSVGDefinitions { svgDefinitionText.finishFlowLine() }
+                else { text.finishFlowLine() }
+            } else if name == "flowpara" {
+                if context.inSVGDefinitions, definitionStart == svgDefinitionText.length {
+                    svgDefinitionText.appendEmptyFlowParagraph()
+                } else if !context.inSVGDefinitions, start == text.length {
+                    text.appendEmptyFlowParagraph()
+                }
+            }
+        }
         elements[elementIndex].range = text.contentRange(from: start)
         if context.inSVGDefinitions {
             let range = svgDefinitionText.contentRange(from: definitionStart)
-            if !range.isEmpty { elements[elementIndex].svgDefinitionRange = range }
-            if svgText { svgDefinitionText.finishParagraph() }
+            if !range.isEmpty || (context.inSVGFlow && name == "flowregionbreak") {
+                elements[elementIndex].svgDefinitionRange = range
+            }
+            if svgText || flowBlock { svgDefinitionText.finishParagraph() }
         } else if block { text.finishParagraph() }
     }
 

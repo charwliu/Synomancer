@@ -69,17 +69,18 @@ final class ReaderEPUBSVGClips {
         guard Self.isGeometry(element) else { return false }
         // The chapter preflight already checks elements from the reading document.
         if scope.chapter.reference.path == page.chapter.reference.path { return true }
-        if element.name != "text" {
+        if !ReaderEPUBMarkup.svgTextRoots.contains(element.name) {
             if element.name != "path" || style["d"] == nil { return true }
             return ReaderEPUBFixedPage.svgShape(element, viewport: CGSize(width: 1, height: 1), attributes: style) != nil
         }
         func supportsText(_ node: Element, style: [String: String]) -> Bool {
             guard ReaderEPUBFixedPage.supportsSVGText(node, properties: style, geometryOnly: true),
-                  node.name == "text" || style["clip-path"].map({ $0 == "none" }) != false,
+                  ReaderEPUBMarkup.svgTextRoots.contains(node.name) || style["clip-path"].map({ $0 == "none" }) != false,
                   node.name != "textpath" || ReaderEPUBFixedPage.supportsSVGTextPath(style, in: scope.chapter, css: scope.css),
                   ReaderEPUBWritingMode.supportsCSS(in: style) else { return false }
             return scope.children[node.path, default: []].allSatisfy { child in
-                Self.descriptive(child) || supportsText(child, style: scope.properties(of: child, instanceRoot: instanceRoot,
+                Self.descriptive(child) || (node.name == "flowroot" && ReaderEPUBMarkup.svgFlowRegions.contains(child.name))
+                    || supportsText(child, style: scope.properties(of: child, instanceRoot: instanceRoot,
                                                                                        instanceVariables: instanceVariables))
             }
         }
@@ -149,7 +150,7 @@ final class ReaderEPUBSVGClips {
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "collapse" else { return nil }
         let outline: CGPath
         var raw: CGPath
-        if geometry.name == "text" {
+        if ReaderEPUBMarkup.svgTextRoots.contains(geometry.name) {
             var values = shapeStyle
             for key in Self.inheritedKeys {
                 values[key] = Self.cascaded(key, in: [shapeStyle, style, inherited])
@@ -282,7 +283,7 @@ final class ReaderEPUBSVGClips {
 
     private static func isGeometry(_ element: Element) -> Bool {
         element.namespace == ReaderEPUBMarkup.svgNamespace
-            && (element.name == "text" || ReaderEPUBFixedPage.svgShapeNames.contains(element.name))
+            && (ReaderEPUBMarkup.svgTextRoots.contains(element.name) || ReaderEPUBFixedPage.svgShapeNames.contains(element.name))
     }
 
     private static func descriptive(_ element: Element) -> Bool {
