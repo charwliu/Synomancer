@@ -154,6 +154,8 @@ struct ReaderEPUBTypography {
         var underline = false
         var link = false
         var disablesFontKerning = false
+        var ligatureFeatures: [String: Int] = [:]
+        var fontFeatures: [String: Int] = [:]
         var letterSpacing: CGFloat?
         var wordSpacing: CGFloat = 0
         var lineHeight: CGFloat?
@@ -172,6 +174,11 @@ struct ReaderEPUBTypography {
         var svgOrientation = SVGTextOrientation.mixed
         var svgWhitespace = ReaderEPUBTextBuilder.SVGWhitespace.normal
         var svgWrapPolicy: SVGWrapPolicy = []
+
+        func suppressesKerning(in mode: ReaderEPUBWritingMode) -> Bool {
+            let tag = mode == .horizontal ? "kern" : "vkrn"
+            return fontFeatures[tag].map { $0 == 0 } ?? disablesFontKerning
+        }
     }
 
     private struct StyledElement {
@@ -366,7 +373,7 @@ struct ReaderEPUBTypography {
                 }
                 let target = definitionRange == nil ? output : definitionOutput
                 let range = NSRange(definitionRange ?? element.range)
-                if parent.disablesFontKerning || parent.letterSpacing != nil {
+                if parent.suppressesKerning(in: parentMode) || parent.letterSpacing != nil {
                     for key in [Self.kernAttribute, Self.trackingAttribute] where attributes[key] == nil {
                         target.removeAttribute(key, range: range)
                     }
@@ -514,6 +521,7 @@ struct ReaderEPUBTypography {
         let bold: Bool
         let italic: Bool
         let useEmbeddedFonts: Bool
+        let features: [String: Int]
     }
 
     private struct EmbeddedFonts {
@@ -537,10 +545,12 @@ struct ReaderEPUBTypography {
                     let available = load(reference)
                     guard !available.isEmpty else { continue }
                     let fonts = available.map { CTFontCreateWithFontDescriptor($0, key.size, nil) }
-                    return fonts.first { font in
+                    let font = fonts.first { font in
                         let traits = CTFontGetSymbolicTraits(font)
                         return traits.contains(.boldTrait) == face.bold && traits.contains(.italicTrait) == face.italic
                     } ?? fonts[0]
+                    let features = face.features.merging(key.features) { _, authored in authored }
+                    return ReaderEPUBTypography.settingFeatures(features, on: font)
                 }
             }
             return nil
@@ -764,7 +774,8 @@ struct ReaderEPUBTypography {
         var values = declarations
         if svg {
             let properties = element.attributes.filter {
-                ["font-family", "font-size", "font-style", "font-weight", "font-kerning", "direction", "letter-spacing", "word-spacing",
+                ["font-family", "font-size", "font-style", "font-weight", "font-kerning", "font-feature-settings",
+                 "font-variant-ligatures", "direction", "letter-spacing", "word-spacing",
                  "writing-mode", "text-orientation", "glyph-orientation-vertical", "text-decoration",
                  "fill", "fill-opacity", "color", "pointer-events", "visibility"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
@@ -982,6 +993,14 @@ struct ReaderEPUBTypography {
         case "auto", "normal", "initial": style.disablesFontKerning = false
         default: break
         }
+        if let value = declarations["font-variant-ligatures"],
+           let features = ReaderEPUBCSS.fontFeatures(value, property: "font-variant-ligatures") {
+            style.ligatureFeatures = features
+        }
+        if let value = declarations["font-feature-settings"],
+           let features = ReaderEPUBCSS.fontFeatures(value, property: "font-feature-settings") {
+            style.fontFeatures = features
+        }
         if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
             style.underline = decoration.lowercased().split(whereSeparator: \.isWhitespace).contains("underline")
         }
@@ -1039,7 +1058,8 @@ struct ReaderEPUBTypography {
             }
         }
         let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic,
-                          useEmbeddedFonts: appearance.font == .publication && !style.monospace)
+                          useEmbeddedFonts: appearance.font == .publication && !style.monospace,
+                          features: style.ligatureFeatures.merging(style.fontFeatures) { _, lowLevel in lowLevel })
         let font = fonts[key] ?? makeFont(key, embedded: &embedded)
         fonts[key] = font
         return font
@@ -1075,7 +1095,7 @@ struct ReaderEPUBTypography {
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
         ]
-        if style.disablesFontKerning {
+        if style.suppressesKerning(in: mode) {
             // A zero kern suppresses font pairs while tracking still supplies authored spacing.
             attributes[kernAttribute] = 0
             if let spacing { attributes[trackingAttribute] = spacing }
@@ -1132,8 +1152,20 @@ struct ReaderEPUBTypography {
         var traits: CTFontSymbolicTraits = []
         if key.bold { traits.insert(.boldTrait) }
         if key.italic { traits.insert(.italicTrait) }
-        if traits.isEmpty { return font }
-        return CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits) ?? font
+        if !traits.isEmpty {
+            font = CTFontCreateCopyWithSymbolicTraits(font, 0, nil, traits, traits) ?? font
+        }
+        return settingFeatures(key.features, on: font)
+    }
+
+    private static func settingFeatures(_ features: [String: Int], on font: CTFont) -> CTFont {
+        guard !features.isEmpty else { return font }
+        let settings: [[String: Any]] = features.sorted { $0.key < $1.key }.map { tag, value in
+            [kCTFontOpenTypeFeatureTag as String: tag, kCTFontOpenTypeFeatureValue as String: value]
+        }
+        let descriptor = CTFontDescriptorCreateWithAttributes(
+            [kCTFontFeatureSettingsAttribute as String: settings] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
     }
 
     private static func paragraph(_ style: Style, appearance: ReaderWebAppearance) -> CTParagraphStyle {

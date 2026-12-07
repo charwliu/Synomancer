@@ -6634,6 +6634,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGWhitespace(in: root)
         try checkNativeEPUBWordSpacing(in: root)
         try checkNativeEPUBFontKerning(in: root)
+        try checkNativeEPUBFontFeatures(in: root)
         try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGEllipsis(in: root)
         try await checkNativeEPUBSVGShapeFlow(in: root)
@@ -10257,6 +10258,7 @@ struct ReaderLibraryTests {
                 <item id="regular" href="fonts/regular%20face.ttf" media-type="font/ttf"/>
                 <item id="bold" href="fonts/bold.ttc" media-type="font/collection"/>
                 <item id="italic" href="fonts/italic.ttc" media-type="font/collection"/>
+                <item id="ligatures" href="fonts/ligatures.ttc" media-type="font/collection"/>
               </manifest><spine><itemref idref="chapter"/><itemref idref="svg" properties="rendition:layout-pre-paginated"/></spine>
             </package>
             """, to: "OPS/book.opf")
@@ -10277,6 +10279,9 @@ struct ReaderLibraryTests {
               <style>.prolog { fill: darkgreen }</style>
               <?xml-stylesheet href="styles/print.css"?>
               <a href="#caption"><text id="caption" class="prolog" x="16" y="45">Authored  caption</text></a>
+              <text id="faceDefault" x="16" y="70" font-family="Authored Ligatures">fi</text>
+              <text id="faceOverride" x="48" y="70" font-family="Authored Ligatures"
+                    style="font-variant-ligatures: common-ligatures">fi</text>
             </svg>
             <?xml-stylesheet href="styles/print.css"?>
             """, to: "OPS/chapter.svg")
@@ -10296,6 +10301,7 @@ struct ReaderLibraryTests {
             @font-face { font-family: 'Novel, Body'; src: url(https://example.invalid/x.ttf), url('../../fonts/broken.ttf'), url('../../fonts/regular%20face.ttf') format('truetype'); }
             @font-face { font-family: 'Novel, Body'; font-weight: 700; src: url('../../fonts/bold.ttc'); }
             @font-face { font-family: 'Novel, Body'; font-style: italic; src: url('../../fonts/italic.ttc'); }
+            @font-face { font-family: 'Authored Ligatures'; src: url('../../fonts/ligatures.ttc'); font-feature-settings: 'liga' off; }
             body { font-family: Georgia; font-size: 20px; }
             """, to: "OPS/styles/nested/font; faces.css")
         try write("body, .prolog { font-family: monospace !important; font-size: 40px !important; fill: red !important; }",
@@ -10325,10 +10331,13 @@ struct ReaderLibraryTests {
         try regular.write(to: source.appending(path: "OPS/fonts/regular face.ttf"))
         try store(bold, at: "OPS/fonts/bold.ttc", key: idpfKey, count: 1040)
         try store(italic, at: "OPS/fonts/italic.ttc", key: adobeKey, count: 1024)
+        try FileManager.default.copyItem(at: installed.appending(path: "Helvetica.ttc"),
+                                         to: source.appending(path: "OPS/fonts/ligatures.ttc"))
         let file = root.appending(path: "Embedded Font Test.epub")
         try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "META-INF/encryption.xml", "OPS/book.opf",
             "OPS/styles/book.css", "OPS/styles/nested/font; faces.css", "OPS/styles/print.css", "OPS/chapter.xhtml", "OPS/chapter.svg",
-            "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc"])
+            "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc",
+            "OPS/fonts/ligatures.ttc"])
 
         let book = try ReaderEPUBPackage(file: file)
         let chapter = try book.chapter(at: 0)
@@ -10344,7 +10353,7 @@ struct ReaderLibraryTests {
         }
         let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
         let css = ReaderEPUBCSS(chapter: chapter, publication: book)
-        precondition(css.fontFaces.count == 3)
+        precondition(css.fontFaces.count == 4)
         func fonts() throws -> [CTFont] {
             let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             return ["regular", "bold", "italic"].map { id in
@@ -10383,11 +10392,16 @@ struct ReaderLibraryTests {
         let svgCSS = ReaderEPUBCSS(chapter: svg, publication: book)
         let caption = svg.element(withFragment: "caption")!
         let svgStyle = svgCSS.svgDeclarations(for: caption)
-        precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 3)
+        precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 4)
         precondition(svgStyle["font-size"] == "18px" && svgStyle["fill"] == "darkgreen")
         let svgTypography = try ReaderEPUBTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
         let svgFont = svgTypography.attributed.attribute(fontAttribute, at: caption.range.lowerBound, effectiveRange: nil) as! CTFont
         precondition(CTFontCopyFamilyName(svgFont) as String == "Monaco" && CTFontGetSize(svgFont) == 18)
+        for (id, expected) in [("faceDefault", 2), ("faceOverride", 1)] {
+            let range = svg.element(withFragment: id)!.range
+            let run = svgTypography.attributed.attributedSubstring(from: NSRange(range))
+            precondition(CTLineGetGlyphCount(CTLineCreateWithAttributedString(run)) == expected)
+        }
         let svgLayout = try layout(book, svg)
         let glyph = svgLayout.selectionRects(for: caption.range.lowerBound..<(caption.range.lowerBound + 1), onPage: 0).first!
         let hit = svgLayout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)!
@@ -14452,6 +14466,66 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG honored font kerning independently of authored tracking and word spacing")
+    }
+
+    private static func checkNativeEPUBFontFeatures(in root: URL) throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 460" font-family="Helvetica" font-size="45">
+          <style>
+            .split { font-variant-ligatures: no-common-ligatures; }
+            .digits { font-feature-settings: 'pnum'; font-feature-settings: 'too-long'; }
+          </style>
+          <text id="normal" x="18" y="55">fi</text>
+          <g class="split">
+            <text id="inherited" x="18" y="110">fi</text>
+            <text x="18" y="165"><tspan id="reset" style="font-variant-ligatures: normal">fi</tspan></text>
+            <text id="override" x="18" y="220" style="font-feature-settings: 'liga' off, 'liga' on">fi</text>
+          </g>
+          <text id="variable" x="18" y="275" style="--off: 'liga' 0; font-feature-settings: var(--off)">fi</text>
+          <text id="tabular" x="18" y="330">101</text>
+          <text id="proportional" class="digits" x="18" y="385">101</text>
+          <text id="required" x="220" y="440" font-family="Geeza Pro"
+                style="font-variant-ligatures: none">لا</text>
+        </svg>
+        """
+        for standalone in [true, false] {
+            let markup = standalone ? svg : """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head>
+                <meta name="viewport" content="width=320,height=460"/></head>
+                <body>\(svg)<p id="xhtml" style="font-family: Helvetica; font-variant-ligatures: none">fi</p></body></html>
+                """
+            let file = try makeEPUB(in: root, name: "OpenType features \(standalone)", chapterMarkup: markup,
+                                    fixedLayout: true, svgChapter: standalone)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            let appearance = ReaderWebAppearance(fixedZoom: .actualSize)
+            let css = ReaderEPUBCSS(chapter: chapter, publication: book)
+            let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
+            let expectedGlyphs = [("normal", 1), ("inherited", 2), ("reset", 1), ("override", 1),
+                                  ("variable", 2), ("required", 1), ("xhtml", 2)]
+            for (id, count) in expectedGlyphs
+                where standalone == false || id != "xhtml" {
+                let range = chapter.element(withFragment: id)!.range
+                let run = typography.attributed.attributedSubstring(from: NSRange(range))
+                precondition(CTLineGetGlyphCount(CTLineCreateWithAttributedString(run)) == count, id)
+            }
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 320, height: 460), appearance: appearance))
+            func span(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                let cells = layout.selectionRects(for: range, onPage: 0)
+                precondition(!cells.isEmpty, "Missing drawn range for \(id)")
+                precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range,
+                             "Incorrect source range for \(id)")
+                let last = (range.upperBound - 1)..<range.upperBound
+                let glyph = layout.selectionRects(for: last, onPage: 0).first!
+                precondition(layout.sourceCharacter(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0) == last,
+                             "Incorrect hit for \(id)")
+                return cells.reduce(CGRect.null) { $0.union($1) }
+            }
+            precondition(span("tabular").width - span("proportional").width > 10)
+        }
+        print("Native fixed EPUB honored inherited OpenType ligatures, glyph variants and source geometry")
     }
 
     @MainActor

@@ -8,6 +8,7 @@ struct ReaderEPUBCSS {
         let bold: Bool
         let italic: Bool
         let sources: [ReaderEPUBReference]
+        let features: [String: Int]
     }
 
     private struct Declaration {
@@ -112,7 +113,8 @@ struct ReaderEPUBCSS {
         let order: Int
     }
 
-    private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning", "direction",
+    private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning",
+        "font-feature-settings", "font-variant-ligatures", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
         "line-height", "letter-spacing", "word-spacing", "text-align", "vertical-align", "baseline-source",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
@@ -548,6 +550,8 @@ struct ReaderEPUBCSS {
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
             if key == "image-rendering", value.map(ReaderEPUBImageSampling.accepts) != true { value = "unset" }
             if key == "pointer-events", value.map(Self.validPointerEvents) != true { value = "unset" }
+            if Self.fontFeatureProperties.contains(key),
+               value.map({ Self.validFontFeatures($0, property: key) }) != true { value = "unset" }
             if ["object-fit", "object-position"].contains(key),
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
             if key == "z-index", value.map(Self.validZIndex) != true { value = "auto" }
@@ -582,8 +586,53 @@ struct ReaderEPUBCSS {
         }.filter { !$0.isEmpty }
     }
 
+    private static let fontFeatureProperties: Set<String> = ["font-feature-settings", "font-variant-ligatures"]
+    private static let ligatureTags = [
+        "common-ligatures": ["liga", "clig"], "discretionary-ligatures": ["dlig"],
+        "historical-ligatures": ["hlig"], "contextual": ["calt"]
+    ]
+
+    static func fontFeatures(_ source: String, property: String) -> [String: Int]? {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyword = value.lowercased()
+        if keyword == "normal" || keyword == "initial" { return [:] }
+        if property == "font-variant-ligatures" {
+            if keyword == "none" {
+                return Dictionary(uniqueKeysWithValues: ligatureTags.values.joined().map { ($0, 0) })
+            }
+            var features: [String: Int] = [:]
+            for word in words(in: value[...]) {
+                let token = word.lowercased()
+                let disabled = token.hasPrefix("no-")
+                let name = disabled ? String(token.dropFirst(3)) : token
+                guard let tags = ligatureTags[name], tags.allSatisfy({ features[$0] == nil }) else { return nil }
+                for tag in tags { features[tag] = disabled ? 0 : 1 }
+            }
+            return features.isEmpty ? nil : features
+        }
+        var features: [String: Int] = [:]
+        for component in components(value[...], separatedBy: ",") {
+            let item = component.drop(while: \.isWhitespace)
+            guard let (tag, remainder) = quotedCSSString(item), tag.utf8.count == 4,
+                  tag.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
+            let setting = remainder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            switch setting {
+            case "", "on": features[tag] = 1
+            case "off": features[tag] = 0
+            default:
+                guard let index = Int(setting), index >= 0 else { return nil }
+                features[tag] = index
+            }
+        }
+        return features
+    }
+
+    private static func validFontFeatures(_ value: String, property: String) -> Bool {
+        ["inherit", "unset", "revert", "revert-layer"].contains(value.lowercased()) || fontFeatures(value, property: property) != nil
+    }
+
     private static func fontFace(_ source: Substring, path: String, publication: (any ReaderReflowPublication)?) -> FontFace? {
-        let declarations = parse(source, path: path, allowing: ["font-family", "font-style", "font-weight", "src"])
+        let declarations = parse(source, path: path, allowing: ["font-family", "font-style", "font-weight", "src", "font-feature-settings"])
         guard let name = declarations["font-family"]?.value, let family = families(name).first,
               let src = declarations["src"]?.value else { return nil }
         let sources = components(src[...], separatedBy: ",").prefix(16).compactMap { component -> ReaderEPUBReference? in
@@ -593,8 +642,9 @@ struct ReaderEPUBCSS {
         guard !sources.isEmpty else { return nil }
         let weight = declarations["font-weight"]?.value.lowercased() ?? "normal"
         let slant = declarations["font-style"]?.value.lowercased() ?? "normal"
+        let features = declarations["font-feature-settings"].flatMap { fontFeatures($0.value, property: "font-feature-settings") } ?? [:]
         return FontFace(family: family, bold: weight == "bold" || (Int(weight) ?? 400) >= 600,
-                        italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources)
+                        italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources, features: features)
     }
 
     private static func reference(_ url: String, from path: String, publication: (any ReaderReflowPublication)?) -> ReaderEPUBReference? {
@@ -792,19 +842,20 @@ struct ReaderEPUBCSS {
             guard let function = filterFunction(in: value[...]), function.name == "path", function.rest.isEmpty else { return nil }
             argument = function.arguments
         }
-        guard let data = quotedSVGPathData(argument), ReaderEPUBFixedPage.path(data) != nil else { return nil }
+        let quoted = argument.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderEPUBFixedPage.supportsPathDataSize(quoted),
+              let (data, rest) = quotedCSSString(quoted[...]), rest.isEmpty,
+              ReaderEPUBFixedPage.path(data) != nil else { return nil }
         return data
     }
 
-    private static func quotedSVGPathData(_ value: Substring) -> String? {
-        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard ReaderEPUBFixedPage.supportsPathDataSize(value), let quote = value.unicodeScalars.first,
-              quote == "\"" || quote == "'" else { return nil }
+    private static func quotedCSSString(_ value: Substring) -> (String, String)? {
+        guard let quote = value.unicodeScalars.first, quote == "\"" || quote == "'" else { return nil }
         var rest = value.unicodeScalars.dropFirst()
         var data = String.UnicodeScalarView()
         let newlines: Set<Unicode.Scalar> = ["\n", "\r", "\u{c}"]
         while let scalar = rest.popFirst() {
-            if scalar == quote { return rest.isEmpty ? String(data) : nil }
+            if scalar == quote { return (String(data), String(rest)) }
             if newlines.contains(scalar) { return nil }
             guard scalar == "\\" else {
                 data.append(scalar)
@@ -970,6 +1021,7 @@ struct ReaderEPUBCSS {
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
             if property == "image-rendering", !usesVariables, !ReaderEPUBImageSampling.accepts(value) { continue }
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
+            if fontFeatureProperties.contains(property), !usesVariables, !validFontFeatures(value, property: property) { continue }
             if ["object-fit", "object-position"].contains(property), !usesVariables,
                !validObjectPlacement(value, property: property) { continue }
             if property == "z-index", !usesVariables, !validZIndex(value) { continue }
