@@ -6670,6 +6670,7 @@ struct ReaderLibraryTests {
         try await checkNativeSVGEffectImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
+        try await checkNativeFixedSVGViewportBookmarks(in: root)
         try await checkNativeEPUBRepeatedFixedTargets(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -21519,6 +21520,99 @@ struct ReaderLibraryTests {
             precondition(ReaderEPUBAnchor.resolve(tableBookmark, in: trailing, revision: book.id) == reading)
         }
         print("Native fixed Kindle used original dimensions, page images, authored spreads, shaped text and verified source positions")
+    }
+
+    @MainActor
+    private static func checkNativeFixedSVGViewportBookmarks(in root: URL) async throws {
+        let file = try makeEPUB(in: root, name: "Native fixed SVG viewport bookmarks", chapterMarkup: """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800">
+              <title>Accessible title</title>
+              <desc>Text for accessibility that has no drawn glyphs.</desc>
+              <rect x="45" y="55" width="350" height="440" fill="darkgreen"/>
+              <text id="caption" x="70" y="155" font-size="24">Visible caption on the paper.</text>
+            </svg>
+            """, fixedLayout: true, coverInSpine: true, svgChapter: true)
+        let library = ReaderLibrary(root: root.appending(path: "Native fixed SVG bookmark library"))
+        let book = try await library.importBook(from: file)
+        let package = try ReaderEPUBPackage(file: file)
+        let svg = try package.chapter(at: 0)
+        let point = ReaderPagePoint(x: 0.31, y: 0.72)
+        let viewport = CGSize(width: 360, height: 340)
+        let appearance = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
+        let sheet = try ReaderEPUBLayout(package: package, chapter: svg, configuration: .init(viewport: viewport, appearance: appearance))
+        precondition(svg.text.string.hasPrefix("Accessible title") && sheet.fixedTextPoint(for: 0, onPage: 0) == nil)
+        var legacy = ReaderEPUBAnchor.location(in: svg, range: 0..<0, revision: book.id,
+                                               spineID: package.spine[0].resource.id, sectionCount: 2)!
+        legacy.pagePoint = point
+        let bookmark = ReaderBookmark(bookID: book.id, location: legacy, title: "Existing fixed viewport bookmark")
+        try await library.addBookmark(bookmark)
+
+        let cover = try package.chapter(at: 1)
+        let origin = ReaderLocation(resource: cover.reference.path, spineID: package.spine[1].fixedLocationID,
+                                    publicationRevision: book.id, pagePoint: .init(x: 0.5, y: 0.5))
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        var writes: [ReaderLocation] = []
+        session.setViewport(viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: origin, appearance: appearance,
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        let presentation = session.presentation
+        var obsolete = legacy
+        obsolete.publicationRevision = "another-edition"
+        var altered = legacy
+        altered.selector = "epubcfi(/6/2!/200/1:0)"
+        var selection = ReaderEPUBAnchor.location(in: svg, range: 0..<"Accessible title".utf16.count, revision: book.id,
+                                                  spineID: package.spine[0].resource.id, sectionCount: 2)!
+        selection.pagePoint = point
+        for invalid in [obsolete, altered, selection] {
+            let result = await session.goToAnchor(invalid, recordsReading: true)
+            precondition(result == nil && session.presentation == presentation && writes.isEmpty && !session.canGoBack)
+            session.clearPositionError()
+        }
+        let jump = Task { await session.goToAnchor(bookmark.location, recordsReading: true) }
+        defer { jump.cancel() }
+        for _ in 0..<200 where session.presentation == presentation && session.positionError == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard session.presentation != presentation, session.layout?.chapter.spineIndex == 0,
+              session.fixedPagePoint == point else {
+            throw ReaderFailure.storage("A fixed SVG viewport bookmark resolved to metadata that has no drawn glyph.")
+        }
+        let page = session.layout!.fixedPageBounds(onPage: 0)!
+        session.showReadingViewport(page, for: presentation)
+        session.showReadingViewport(CGRect(x: page.minX, y: page.minY, width: 10, height: 10), for: session.presentation)
+        precondition(writes.isEmpty && !session.canGoBack)
+        session.showReadingViewport(page, for: session.presentation)
+        let jumped = await jump.value
+        precondition(jumped?.spineID == package.spine[0].fixedLocationID && jumped?.pagePoint == point)
+        precondition(writes.count == 1 && session.canGoBack && session.positionError == nil)
+        let retained = try await library.readingState(for: book.id)?.bookmarks
+        precondition(retained == [bookmark])
+
+        let glyph = svg.element(withFragment: "caption")!.range.lowerBound
+        var caret = ReaderEPUBAnchor.location(in: svg, range: glyph..<glyph, revision: book.id,
+                                              spineID: package.spine[0].resource.id, sectionCount: 2)!
+        caret.pagePoint = point
+        for saved in [nil, legacy, caret] {
+            let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { reopened.stop() }
+            var published: ReaderLocation?
+            var confirmed = false
+            reopened.setViewport(viewport)
+            await reopened.open(file: file, book: book, edition: nil, initialPosition: saved, appearance: appearance,
+                                location: { value, _, _ in published = value }, restored: { confirmed = true }, external: { _ in })
+            if saved == caret {
+                precondition(reopened.fixedPagePoint == sheet.fixedTextPoint(for: glyph, onPage: 0))
+                precondition(published?.selector == caret.selector)
+            } else {
+                precondition(reopened.fixedPagePoint == (saved == nil ? .init(x: 0.5, y: 0.5) : point))
+                precondition(published?.spineID == package.spine[0].fixedLocationID && published?.selector == nil)
+            }
+            precondition(!confirmed)
+            reopened.showReadingViewport(page, for: reopened.presentation)
+            precondition(confirmed == (saved != nil))
+        }
+        print("Native SVG viewport bookmarks skipped undrawn metadata, confirmed the same-edition point onscreen, and preserved real text anchors")
     }
 
     @MainActor

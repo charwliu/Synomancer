@@ -9,6 +9,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var offset = 0
         var point: ReaderPagePoint?
         var pointsToText = false
+        var fixedViewportFallback: ReaderPagePoint?
     }
 
     private struct ConfirmedJump {
@@ -407,6 +408,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let plan = spreadPlan(for: chapter)
             let (next, spread) = try layout(for: chapter, package: package, plan: plan)
             let opens = !ready
+            let address = presentationAddress(address, in: next)
             install(next, spread: spread, at: address)
             if opens {
                 ready = true
@@ -920,6 +922,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         resolved.offset = min(destination.offset, chapter.text.length)
         let currentPlan = spreadPlan(for: chapter)
         let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan)
+        resolved = presentationAddress(resolved, in: next)
         if let fixedFragment {
             if let point = next.fixedGraphicPoint(for: fixedFragment) {
                 resolved = Address(section: destination.section, point: point)
@@ -1520,10 +1523,24 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard section(for: location) == chapter.spineIndex else { return nil }
             return Address(section: chapter.spineIndex, point: point)
         }
-        return ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision).map { range in
-            // A fixed text anchor follows the resolved glyph in the current layout.
-            Address(section: chapter.spineIndex, offset: range.lowerBound, pointsToText: true)
+        guard let range = ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision) else { return nil }
+        // Older fixed-page positions can combine a verified caret in SVG metadata and a saved page point.
+        let fallback: ReaderPagePoint? = if let point, range.isEmpty, location.publicationRevision == revision,
+            location.resource == chapter.reference.path, location.progression != nil, location.sectionProgression != nil,
+            ReaderEPUBAnchor.resolve(location, in: chapter, revision: revision, requiringExactAnchor: true) == range {
+            point
+        } else { nil }
+        return Address(section: chapter.spineIndex, offset: range.lowerBound, pointsToText: true, fixedViewportFallback: fallback)
+    }
+
+    private func presentationAddress(_ address: Address, in layout: ReaderEPUBLayout) -> Address {
+        guard let fallback = address.fixedViewportFallback else { return address }
+        if layout.fixedTextPoint(for: address.offset, onPage: 0) == nil {
+            return Address(section: address.section, point: fallback)
         }
+        var textAddress = address
+        textAddress.fixedViewportFallback = nil
+        return textAddress
     }
 
     private func approximateReadingSource(_ position: ReaderLocation?, in chapter: ReaderEPUBChapter?, sectionCount: Int)
@@ -1555,7 +1572,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             && (continuousWritingMode == nil || continuousAtEnd)
             && showsLinearEnd(package.spine.lastIndex(where: \.isLinear), focusedSection: address.section, in: fixedViewport)
         var location: ReaderLocation?
-        if chapter.isFixedPage, chapter.text.length == 0 || (address.point != nil && !address.pointsToText) {
+        if chapter.isFixedPage, chapter.text.length == 0 || (!address.pointsToText
+            && (address.point != nil || layout.fixedTextPoint(for: address.offset, onPage: pageIndex) == nil)) {
             location = fixedPointLocation(on: chapter, point: point ?? ReaderPagePoint(x: 0.5, y: 0.5),
                                           in: package, atEnd: atEnd)
         } else {
