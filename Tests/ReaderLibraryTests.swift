@@ -6574,6 +6574,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedVerticalTables(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
+        try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
@@ -11188,6 +11189,118 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedFlex(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=720,height=640"/>
+        <style>
+        .panel { position:absolute; display:flex; }
+        .swatch { background:#0000ff; }
+        #grow { left:20px; top:20px; width:360px; height:80px; --basis:80px; gap:12px; align-items:center; }
+        #grow > a { height:40px; }
+        #one { order:2; flex:1 1 var(--basis); max-width:90px; }
+        #two { flex:2 1 var(--basis); }
+        #three { order:1; flex:none; width:80px; }
+        #overlay { position:absolute; right:4px; top:4px; width:12px; height:12px; background:blue; }
+        #shrink { left:20px; top:130px; width:240px; height:40px; gap:10px; }
+        #shrink > a { width:140px; }
+        #min { min-width:125px; }
+        #wrap { left:20px; top:200px; width:260px; height:140px; flex-flow:row wrap-reverse; gap:10px 20px;
+                align-content:space-between; justify-content:space-between; }
+        #wrap > a { flex:0 0 100px; height:30px; }
+        #column { left:340px; top:130px; width:120px; height:220px; flex-direction:column-reverse; gap:10px; }
+        #column > a { height:50px; }
+        #margin { width:40px; margin-inline-start:auto; }
+        #end { width:50px; align-self:flex-end; }
+        #rtl { left:490px; top:20px; width:180px; height:100px; direction:rtl; gap:10px; }
+        #rtl > a { width:60px; height:30px; }
+        #vertical { left:500px; top:170px; width:160px; height:180px; writing-mode:vertical-rl; flex-flow:row wrap;
+                    align-content:flex-start; gap:10px; }
+        #vertical > a { width:40px; height:80px; flex:none; }
+        #nested { left:20px; top:400px; width:360px; flex-direction:column; gap:10px; }
+        #inner { display:flex; height:55px; align-items:center; gap:16px; font:20px serif; }
+        #late { order:2; }
+        #next { display:block; width:45px; height:25px; }
+        #fixed { position:fixed; right:20px; bottom:20px; width:18px; height:18px; background:blue; }
+        </style></head><body>
+          <div id="grow" class="panel">
+            <a class="swatch" id="one" href="#one"></a><a class="swatch" id="two" href="#two"></a>
+            <a class="swatch" id="three" href="#three"></a><a id="overlay" href="#overlay"></a>
+          </div>
+          <div id="shrink" class="panel"><a class="swatch" id="min" href="#min"></a><a class="swatch" id="narrow" href="#narrow"></a></div>
+          <div id="wrap" class="panel"><a class="swatch" id="wrap1" href="#wrap1"></a><a class="swatch" id="wrap2" href="#wrap2"></a>
+            <a class="swatch" id="wrap3" href="#wrap3"></a></div>
+          <div id="column" class="panel"><a class="swatch" id="margin" href="#margin"></a><a class="swatch" id="end" href="#end"></a></div>
+          <div id="rtl" class="panel"><a class="swatch" id="rtl1" href="#rtl1"></a><a class="swatch" id="rtl2" href="#rtl2"></a></div>
+          <div id="vertical" class="panel"><a class="swatch" id="vertical1" href="#vertical1"></a><a class="swatch" id="vertical2" href="#vertical2"></a>
+            <a class="swatch" id="vertical3" href="#vertical3"></a></div>
+          <div id="nested" class="panel"><div id="inner"><a id="late" href="#next">Alpha label</a> Bridge text <span id="early">Beta label</span></div>
+            <a id="next" class="swatch" href="#next"></a><a id="fixed" href="#fixed"></a>
+          </div>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML flex", chapterMarkup: markup, fixedLayout: true)
+        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(canOpen, "Fixed XHTML flex did not enter the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let alpha = chapter.element(withFragment: "late")!.range
+        let beta = chapter.element(withFragment: "early")!.range
+        precondition(alpha.upperBound < beta.lowerBound, "Visual ordering must keep source offsets intact")
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 590, height: 535), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 720
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, id: String? = nil) {
+                let p = point(x, y), byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let rgb = (0..<3).map { pixels[byte + $0] }
+                precondition(rgb == (id == nil ? [255, 255, 255] : [0, 0, 255]),
+                             "Unexpected flex item pixel at \(x), \(y): \(rgb), wanted \(id ?? "empty")")
+                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Flex link at \(x), \(y) did not follow the artwork")
+            }
+            check(182, 60, id: "two")
+            check(191, 60)
+            check(230, 60, id: "three")
+            check(283, 60)
+            check(294, 60, id: "one")
+            check(294, 34)
+            check(370, 30, id: "overlay")
+            check(142, 150, id: "min")
+            check(150, 150)
+            check(160, 150, id: "narrow")
+            check(60, 325, id: "wrap1")
+            check(150, 325)
+            check(200, 325, id: "wrap2")
+            check(60, 215, id: "wrap3")
+            check(435, 320, id: "margin")
+            check(395, 320)
+            check(435, 255, id: "end")
+            check(435, 295)
+            check(650, 35, id: "rtl1")
+            check(605, 35)
+            check(566, 35, id: "rtl2")
+            check(640, 200, id: "vertical1")
+            check(640, 280, id: "vertical2")
+            check(590, 200, id: "vertical3")
+            check(35, 475, id: "next")
+            check(692, 611, id: "fixed")
+            let movedAlpha = layout.selectionRects(for: alpha, onPage: 0).first
+            let movedBeta = layout.selectionRects(for: beta, onPage: 0).first
+            precondition(movedAlpha != nil && movedBeta != nil && movedAlpha!.minX > movedBeta!.maxX,
+                         "Flex order changed the source or failed to move its text geometry")
+            let bridge = (chapter.text.string as NSString).range(of: "Bridge text")
+            precondition(bridge.location != NSNotFound && !layout.selectionRects(for: bridge.location..<NSMaxRange(bridge), onPage: 0).isEmpty)
+        }
+        print("Fixed XHTML flex preserved sizing, wrapping, axes, authored artwork, text offsets and link hits at both zoom levels")
+    }
+
     private static func checkNativeEPUBFixedPositionedBoxes(in root: URL) async throws {
         let html = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Fixed position reference</title>

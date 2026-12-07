@@ -136,6 +136,7 @@ struct ReaderEPUBCSS {
         "inline-size", "block-size", "shape-inside", "shape-subtract", "shape-padding", "shape-margin", "white-space",
         "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy",
         "border-collapse", "border-spacing", "caption-side"])
+        .union(ReaderEPUBFlexLayout.properties)
         .union(ReaderEPUBBoxBorder.properties)
         .union(ReaderEPUBBoxCorners.properties)
 
@@ -901,6 +902,9 @@ struct ReaderEPUBCSS {
     }
 
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
+        if ReaderEPUBFlexLayout.shorthands.contains(property) {
+            return ReaderEPUBFlexLayout.abbreviation(property, value: value, pending: mayUseVariables(value))
+        }
         switch property {
         case "inset":
             let sides = ["top", "right", "bottom", "left"]
@@ -938,6 +942,9 @@ struct ReaderEPUBCSS {
             case "-webkit-transform": "transform"
             case "-webkit-transform-origin": "transform-origin"
             case "-webkit-box-shadow": "box-shadow"
+            case let prefixed where prefixed.hasPrefix("-webkit-")
+                && ReaderEPUBFlexLayout.properties.contains(String(prefixed.dropFirst("-webkit-".count))):
+                String(prefixed.dropFirst("-webkit-".count))
             case let standard: standard
             }
             guard custom || properties.contains(property) else { continue }
@@ -967,7 +974,8 @@ struct ReaderEPUBCSS {
                !validCompositingValue(value, property: property) { continue }
             if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset"
-                || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property))
+                || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property)
+                || ReaderEPUBFlexLayout.shorthands.contains(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
                                               shorthand: pending ? property : nil)
