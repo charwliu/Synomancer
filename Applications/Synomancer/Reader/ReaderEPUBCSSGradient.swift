@@ -46,6 +46,134 @@ struct ReaderEPUBCSSGradient {
 
     private enum StopColor {
         case current, value(CGColor)
+        case perceptual(ReaderEPUBCSSColor.Perceptual)
+    }
+
+    private enum Hue: String {
+        case shorter, longer, increasing, decreasing
+
+        func adjust(_ first: inout Double, _ last: inout Double) {
+            let difference = last - first
+            switch self {
+            case .shorter:
+                if difference > 0.5 { first += 1 }
+                if difference < -0.5 { last += 1 }
+            case .longer:
+                if 0 <= difference, difference < 0.5 { first += 1 }
+                if -0.5 < difference, difference < 0 { last += 1 }
+            case .increasing:
+                if difference < 0 { last += 1 }
+            case .decreasing:
+                if difference > 0 { first += 1 }
+            }
+        }
+    }
+
+    private enum Interpolation {
+        case srgb, linearSRGB, p3, linearP3, oklab, oklch(Hue)
+
+        init?(_ name: String, hue: Hue?) {
+            if name == "oklch" { self = .oklch(hue ?? .shorter); return }
+            guard hue == nil else { return nil }
+            switch name {
+            case "srgb": self = .srgb
+            case "srgb-linear": self = .linearSRGB
+            case "display-p3": self = .p3
+            case "display-p3-linear": self = .linearP3
+            case "oklab": self = .oklab
+            default: return nil
+            }
+        }
+
+        var outputSpace: CGColorSpace {
+            switch self {
+            case .srgb: return CGColorSpace(name: CGColorSpace.sRGB)!
+            case .linearSRGB: return CGColorSpace(name: CGColorSpace.linearSRGB)!
+            case .linearP3: return CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+            case .p3, .oklab, .oklch: return CGColorSpace(name: CGColorSpace.displayP3)!
+            }
+        }
+
+        var inputSpace: CGColorSpace {
+            switch self {
+            case .srgb: return CGColorSpace(name: CGColorSpace.extendedSRGB)!
+            case .linearSRGB, .oklab, .oklch: return CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+            case .p3: return CGColorSpace(name: CGColorSpace.extendedDisplayP3)!
+            case .linearP3: return outputSpace
+            }
+        }
+
+        private var hue: Hue? {
+            if case .oklch(let method) = self { return method }
+            return nil
+        }
+
+        var perceptual: Bool {
+            switch self {
+            case .oklab, .oklch: return true
+            default: return false
+            }
+        }
+
+        func components(_ stop: StopColor, currentColor: CGColor, space: CGColorSpace) -> SIMD4<Double> {
+            let source: CGColor
+            switch stop {
+            case .current: source = currentColor
+            case .value(let value): source = value
+            case .perceptual(let value):
+                if perceptual { return value.components(polar: hue != nil) }
+                guard let color = value.cgColor else { return .zero }
+                source = color
+            }
+            guard let values = source.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+                  values.count == 4 else { return .zero }
+            var axes = SIMD3<Double>(values[0], values[1], values[2])
+            if perceptual {
+                axes = ReaderEPUBCSSColor.Perceptual.lab(fromLinearSRGB: axes)
+                if hue != nil { axes = ReaderEPUBCSSColor.Perceptual.lch(fromLab: axes) }
+            }
+            return SIMD4(axes.x, axes.y, axes.z, values[3])
+        }
+
+        func premultiplied(_ a: SIMD4<Double>, _ b: SIMD4<Double>) -> (SIMD4<Double>, SIMD4<Double>) {
+            var first = a, last = b
+            for index in 0..<4 {
+                if first[index].isNaN { first[index] = last[index].isNaN ? 0 : last[index] }
+                if last[index].isNaN { last[index] = first[index] }
+            }
+            if let hue {
+                var startAngle = first.z, endAngle = last.z
+                hue.adjust(&startAngle, &endAngle)
+                return (SIMD4(first.x * first.w, first.y * first.w, startAngle, first.w),
+                        SIMD4(last.x * last.w, last.y * last.w, endAngle, last.w))
+            }
+            return (SIMD4(first.x * first.w, first.y * first.w, first.z * first.w, first.w),
+                    SIMD4(last.x * last.w, last.y * last.w, last.z * last.w, last.w))
+        }
+
+        func encoded(_ sample: SIMD4<Double>) -> SIMD4<Double> {
+            let alpha = sample.w
+            guard alpha > 0 else { return .zero }
+            if !perceptual {
+                return SIMD4(min(alpha, max(0, sample.x)), min(alpha, max(0, sample.y)),
+                             min(alpha, max(0, sample.z)), alpha)
+            }
+            var values = SIMD3(sample.x, sample.y, sample.z) / alpha
+            if hue != nil {
+                values.z = sample.z
+                values = ReaderEPUBCSSColor.Perceptual.lab(fromLCH: values)
+            }
+            let rgb = ReaderEPUBCSSColor.Perceptual.linearSRGB(fromLab: values)
+            // Convert D65 linear sRGB to D65 linear Display P3 before applying its transfer curve.
+            let p3 = SIMD3(0.822461969 * rgb.x + 0.177538031 * rgb.y,
+                           0.033194199 * rgb.x + 0.966805801 * rgb.y,
+                           0.017082631 * rgb.x + 0.072397441 * rgb.y + 0.910519929 * rgb.z)
+            func gamma(_ component: Double) -> Double {
+                let component = min(1, max(0, component))
+                return component <= 0.0031308 ? 12.92 * component : 1.055 * pow(component, 1 / 2.4) - 0.055
+            }
+            return SIMD4(gamma(p3.x) * alpha, gamma(p3.y) * alpha, gamma(p3.z) * alpha, alpha)
+        }
     }
 
     private struct Stop {
@@ -56,7 +184,7 @@ struct ReaderEPUBCSSGradient {
 
     private let shape: Shape
     private let repeats: Bool
-    private let linearRGB: Bool
+    private let interpolation: Interpolation
     private let stops: [Stop]
 
     /// Returns the first gradient function and the remaining shorthand tokens.
@@ -85,11 +213,19 @@ struct ReaderEPUBCSSGradient {
         let initial = ReaderEPUBCSS.words(in: parts[0]).map { $0.lowercased() }
         let hasPrelude = initial.first.flatMap(color) == nil
         var prelude = hasPrelude ? initial : []
-        var linearRGB = false
+        var interpolation = Interpolation.srgb
         if let space = prelude.firstIndex(of: "in") {
-            guard space + 1 < prelude.count, ["srgb", "srgb-linear"].contains(prelude[space + 1]) else { return nil }
-            linearRGB = prelude[space + 1] == "srgb-linear"
-            prelude.removeSubrange(space...space + 1)
+            guard space + 1 < prelude.count else { return nil }
+            var end = space + 1
+            var hue: Hue?
+            if end + 1 < prelude.count, let method = Hue(rawValue: prelude[end + 1]) {
+                guard end + 2 < prelude.count, prelude[end + 2] == "hue" else { return nil }
+                hue = method
+                end += 2
+            }
+            guard let method = Interpolation(prelude[space + 1], hue: hue) else { return nil }
+            interpolation = method
+            prelude.removeSubrange(space...end)
         }
         guard let shape = shape(kind, prelude) else { return nil }
         if hasPrelude { parts.removeFirst() }
@@ -109,7 +245,7 @@ struct ReaderEPUBCSSGradient {
             }
         }
         guard stops.count >= 2, stops.last?.hint == nil else { return nil }
-        return Self(shape: shape, repeats: repeats, linearRGB: linearRGB, stops: stops)
+        return Self(shape: shape, repeats: repeats, interpolation: interpolation, stops: stops)
     }
 
     private static func shape(_ kind: Kind, _ tokens: [String]) -> Shape? {
@@ -162,33 +298,56 @@ struct ReaderEPUBCSSGradient {
 
     private static func color(_ source: String) -> StopColor? {
         if ReaderEPUBCSSColor.isCurrent(source) { return .current }
+        if let color = ReaderEPUBCSSColor.perceptual(source) { return .perceptual(color) }
         return ReaderEPUBCSSColor.resolve(source).map(StopColor.value)
     }
 
     private final class Ramp {
         struct Point {
             var position: Double
-            let premultiplied: SIMD4<Double>
+            let components: SIMD4<Double>
             var exponent = 1.0
         }
 
         let points: [Point]
         let repeats: Bool
         let period: Double
+        private let interpolation: Interpolation
+        private let pairs: [(SIMD4<Double>, SIMD4<Double>)]
 
-        init(points: [Point], repeats: Bool) {
+        init(points: [Point], repeats: Bool, interpolation: Interpolation) {
             self.points = points
             self.repeats = repeats
+            self.interpolation = interpolation
             period = points.last!.position - points.first!.position
+            pairs = zip(points, points.dropFirst()).map { interpolation.premultiplied($0.components, $1.components) }
         }
 
         var average: SIMD4<Double> {
             var total = SIMD4<Double>.zero
-            for (a, b) in zip(points, points.dropFirst()) {
+            for index in pairs.indices {
+                let a = points[index], b = points[index + 1]
                 let weight = period > 0 ? (b.position - a.position) / period : 1 / Double(points.count - 1)
-                total += (a.premultiplied + b.premultiplied) * (weight / 2)
+                for step in 0..<8 {
+                    total += segment(index, fraction: (Double(step) + 0.5) / 8) * (weight / 8)
+                }
             }
             return total
+        }
+
+        private func segment(_ index: Int, fraction: Double) -> SIMD4<Double> {
+            let (a, b) = pairs[index]
+            let exponent = points[index].exponent
+            let t = if exponent == 0 { 1.0 }
+                else if exponent.isInfinite { 0.0 }
+                else if exponent == 1 { fraction }
+                else { pow(fraction, exponent) }
+            return interpolation.encoded(a + (b - a) * t)
+        }
+
+        func endpoint(_ index: Int) -> SIMD4<Double> {
+            let value = points[index].components
+            return interpolation.encoded(interpolation.premultiplied(value, value).0)
         }
 
         func sample(at position: Double) -> SIMD4<Double> {
@@ -205,15 +364,11 @@ struct ReaderEPUBCSSGradient {
                 if points[index].position <= position { low = index + 1 } else { high = index }
             }
             guard low > 0, low < points.count else {
-                return low == 0 ? points[0].premultiplied : points[points.count - 1].premultiplied
+                return endpoint(low == 0 ? 0 : points.count - 1)
             }
             let a = points[low - 1]
             let b = points[low]
-            var t = (position - a.position) / (b.position - a.position)
-            if a.exponent == 0 { t = 1 }
-            else if a.exponent.isInfinite { t = 0 }
-            else if a.exponent != 1 { t = pow(t, a.exponent) }
-            return a.premultiplied + (b.premultiplied - a.premultiplied) * t
+            return segment(low - 1, fraction: (position - a.position) / (b.position - a.position))
         }
 
         // Core Graphics takes unassociated color components for a shading function.
@@ -252,7 +407,7 @@ struct ReaderEPUBCSSGradient {
         }
     }
 
-    private func ramp(distance: CGFloat, em: CGFloat, currentColor: CGColor, space: CGColorSpace) -> Ramp {
+    private func ramp(distance: CGFloat, em: CGFloat, currentColor: CGColor) -> Ramp {
         var offsets = stops.map { $0.position?.position(distance: distance, em: em) }
         offsets[0] = offsets[0] ?? 0
         offsets[offsets.count - 1] = offsets[offsets.count - 1] ?? 1
@@ -269,27 +424,23 @@ struct ReaderEPUBCSSGradient {
             }
             last = index
         }
+        let space = interpolation.inputSpace
         let points = stops.enumerated().map { index, stop -> Ramp.Point in
-            let source = switch stop.color {
-            case .current: currentColor
-            case .value(let value): value
-            }
-            let color = source.converted(to: space, intent: .defaultIntent, options: nil)?.components ?? [0, 0, 0, 1]
+            let color = interpolation.components(stop.color, currentColor: currentColor, space: space)
             let t = offsets[index]!
-            var point = Ramp.Point(position: t, premultiplied: SIMD4(color[0] * color[3], color[1] * color[3],
-                                                                      color[2] * color[3], color[3]))
+            var point = Ramp.Point(position: t, components: color)
             if let hint = stop.hint, index + 1 < offsets.count, let next = offsets[index + 1], next > t {
                 let h = (hint.position(distance: distance, em: em) - t) / (next - t)
                 point.exponent = h <= 0 ? 0 : h >= 1 ? .infinity : log(0.5) / log(h)
             }
             return point
         }
-        return Ramp(points: points, repeats: repeats)
+        return Ramp(points: points, repeats: repeats, interpolation: interpolation)
     }
 
     func draw(in context: CGContext, rect: CGRect, em: CGFloat, currentColor: CGColor, pixelLimit: Int) {
-        guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite, !Task.isCancelled,
-              let space = CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB) else { return }
+        guard !rect.isEmpty, rect.width.isFinite, rect.height.isFinite, !Task.isCancelled else { return }
+        let space = interpolation.outputSpace
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
@@ -319,7 +470,7 @@ struct ReaderEPUBCSSGradient {
             }
             let distance = abs(rect.width * direction.x) + abs(rect.height * direction.y)
             guard distance > 0 else { return }
-            let ramp = ramp(distance: distance, em: em, currentColor: currentColor, space: space)
+            let ramp = ramp(distance: distance, em: em, currentColor: currentColor)
             let deviceDistance = distance * hypot(direction.x * device.a + direction.y * device.c,
                                                    direction.x * device.b + direction.y * device.d)
             if repeats && ramp.period * deviceDistance < 0.5 { paint(ramp.average); return }
@@ -333,9 +484,9 @@ struct ReaderEPUBCSSGradient {
         case let .radial(ending, circle, center):
             let focus = origin(center)
             let radii = Self.radii(ending, circle: circle, center: focus, box: rect, em: em)
-            let ramp = ramp(distance: radii.width > 0 ? radii.width : 1, em: em, currentColor: currentColor, space: space)
+            let ramp = ramp(distance: radii.width > 0 ? radii.width : 1, em: em, currentColor: currentColor)
             if radii.height == 0 || (radii.width == 0 && circle) {
-                paint(repeats ? ramp.average : ramp.points.last!.premultiplied)
+                paint(repeats ? ramp.average : ramp.endpoint(ramp.points.count - 1))
                 return
             }
             let rx = max(radii.width, 1e-6)
@@ -351,7 +502,7 @@ struct ReaderEPUBCSSGradient {
             context.scaleBy(x: rx, y: ry)
             context.drawShading(shading)
         case let .conic(angle, center):
-            let ramp = ramp(distance: 1, em: em, currentColor: currentColor, space: space)
+            let ramp = ramp(distance: 1, em: em, currentColor: currentColor)
             let focus = origin(center)
             let radius = hypot(max(abs(rect.minX - focus.x), abs(rect.maxX - focus.x)),
                                max(abs(rect.minY - focus.y), abs(rect.maxY - focus.y)))

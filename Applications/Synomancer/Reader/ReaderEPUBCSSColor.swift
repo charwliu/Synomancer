@@ -27,6 +27,8 @@ enum ReaderEPUBCSSColor {
                   let r = component(parts.channels[1]), let g = component(parts.channels[2]),
                   let b = component(parts.channels[3]) else { return nil }
             return CGColor(colorSpace: space, components: [r, g, b, parts.alpha])
+        case "oklab", "oklch":
+            return perceptual(value)?.cgColor
         default:
             return nil
         }
@@ -37,7 +39,7 @@ enum ReaderEPUBCSSColor {
         let alpha: CGFloat
         let legacy: Bool
 
-        init?(_ body: Substring, allowsCommas: Bool, count: Int) {
+        init?(_ body: Substring, allowsCommas: Bool, count: Int, preserveMissingAlpha: Bool = false) {
             let commaFields = ReaderEPUBCSS.components(body, separatedBy: ",")
             if commaFields.count > 1 {
                 guard allowsCommas, (count...count + 1).contains(commaFields.count) else { return nil }
@@ -52,11 +54,17 @@ enum ReaderEPUBCSSColor {
                 guard (1...2).contains(slashFields.count) else { return nil }
                 let fields = ReaderEPUBCSS.words(in: slashFields[0])
                 guard fields.count == count else { return nil }
-                let opacity = slashFields.count == 2
-                    ? component(slashFields[1].trimmingCharacters(in: .whitespacesAndNewlines)[...]) : 1
-                guard let opacity else { return nil }
+                let opacity: CGFloat
+                if slashFields.count == 2 {
+                    let token = slashFields[1].trimmingCharacters(in: .whitespacesAndNewlines)[...]
+                    if preserveMissingAlpha, token == "none" { opacity = .nan }
+                    else {
+                        guard let parsed = component(token) else { return nil }
+                        opacity = unit(parsed)
+                    }
+                } else { opacity = 1 }
                 channels = fields
-                alpha = unit(opacity)
+                alpha = opacity
                 legacy = false
             }
         }
@@ -106,12 +114,92 @@ enum ReaderEPUBCSSColor {
         return turns - floor(turns)
     }
 
-    private static func component(_ token: Substring, numberScale: CGFloat = 1) -> CGFloat? {
+    private static func component(_ token: Substring, numberScale: CGFloat = 1, percentageScale: CGFloat = 1) -> CGFloat? {
         if token == "none" { return 0 }
         if let amount = ReaderEPUBCSSMeasurement(String(token), dimension: .number) {
             return amount.resolve(relative: 1, em: 0) / numberScale
         }
-        return ReaderEPUBCSSMeasurement(String(token), dimension: .percentage)?.resolve(relative: 1, em: 0)
+        return ReaderEPUBCSSMeasurement(String(token), dimension: .percentage).map {
+            $0.resolve(relative: 1, em: 0) * percentageScale
+        }
+    }
+
+    struct Perceptual {
+        let channels: SIMD4<Double>
+        let polar: Bool
+
+        func components(polar requested: Bool) -> SIMD4<Double> {
+            if polar == requested { return channels }
+            let converted: SIMD3<Double>
+            if requested {
+                converted = Self.lch(fromLab: Self.present(channels))
+            } else {
+                converted = Self.lab(fromLCH: Self.present(channels))
+            }
+            return SIMD4(channels.x, converted.y, converted.z, channels.w)
+        }
+
+        var cgColor: CGColor? {
+            let coordinates = Self.present(channels)
+            let rgb = Self.linearSRGB(fromLab: polar ? Self.lab(fromLCH: coordinates) : coordinates)
+            return CGColor(colorSpace: spaces["srgb-linear"]!, components: [rgb.x, rgb.y, rgb.z,
+                                                                            channels.w.isNaN ? 0 : channels.w])
+        }
+
+        private static func present(_ value: SIMD4<Double>) -> SIMD3<Double> {
+            SIMD3(value.x.isNaN ? 0 : value.x, value.y.isNaN ? 0 : value.y, value.z.isNaN ? 0 : value.z)
+        }
+
+        // Oklab matrices for linear sRGB, with the D65 white point.
+        static func lab(fromLinearSRGB rgb: SIMD3<Double>) -> SIMD3<Double> {
+            let l = cbrt(0.4122214708 * rgb.x + 0.5363325363 * rgb.y + 0.0514459929 * rgb.z)
+            let m = cbrt(0.2119034982 * rgb.x + 0.6806995451 * rgb.y + 0.1073969566 * rgb.z)
+            let s = cbrt(0.0883024619 * rgb.x + 0.2817188376 * rgb.y + 0.6299787005 * rgb.z)
+            return SIMD3(0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+                         1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+                         0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s)
+        }
+
+        static func linearSRGB(fromLab lab: SIMD3<Double>) -> SIMD3<Double> {
+            let l = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z
+            let m = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z
+            let s = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z
+            let a = l * l * l, b = m * m * m, c = s * s * s
+            return SIMD3(4.0767416621 * a - 3.3077115913 * b + 0.2309699292 * c,
+                         -1.2684380046 * a + 2.6097574011 * b - 0.3413193965 * c,
+                         -0.0041960863 * a - 0.7034186147 * b + 1.7076147010 * c)
+        }
+
+        static func lch(fromLab lab: SIMD3<Double>) -> SIMD3<Double> {
+            let chroma = hypot(lab.y, lab.z)
+            let turns = atan2(lab.z, lab.y) / (2 * .pi)
+            return SIMD3(lab.x, chroma, chroma <= 0.000004 ? .nan : turns - floor(turns))
+        }
+
+        static func lab(fromLCH lch: SIMD3<Double>) -> SIMD3<Double> {
+            let angle = lch.z * 2 * .pi
+            return SIMD3(lch.x, lch.y * cos(angle), lch.y * sin(angle))
+        }
+    }
+
+    static func perceptual(_ source: String) -> Perceptual? {
+        guard source.utf8.count <= 4096 else { return nil }
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard let open = value.firstIndex(of: "("), value.last == ")" else { return nil }
+        let name = value[..<open]
+        guard name == "oklab" || name == "oklch",
+              let args = Arguments(value[value.index(after: open)..<value.index(before: value.endIndex)],
+                                   allowsCommas: false, count: 3, preserveMissingAlpha: true) else { return nil }
+        func parsed(_ token: Substring, scale: CGFloat = 1) -> CGFloat? {
+            token == "none" ? .nan : component(token, percentageScale: scale)
+        }
+        let polar = name == "oklch"
+        guard let lightness = parsed(args.channels[0]), let second = parsed(args.channels[1], scale: 0.4),
+              let third = polar ? (args.channels[2] == "none" ? .nan : hueTurns(args.channels[2]))
+                  : parsed(args.channels[2], scale: 0.4) else { return nil }
+        let light = lightness.isNaN ? lightness : unit(lightness)
+        let axis = polar && !second.isNaN ? max(0, second) : second
+        return Perceptual(channels: SIMD4(light, axis, third, args.alpha), polar: polar)
     }
 
     private static func unit(_ value: CGFloat) -> CGFloat { min(1, max(0, value)) }

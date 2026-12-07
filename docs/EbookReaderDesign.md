@@ -416,7 +416,7 @@ CSS 位图、渐变图像和独立 SVG 图片默认用透明度作为覆盖率�
 
 引用整个 SVG 文件作蒙版时，阅读器在独立视口内按文件自身的样式和 `preserveAspectRatio` 绘制。尺寸使用固有宽高及比例，缺少固有宽高时由 `viewBox` 比例和定位框决定。读取沿用书包内的静态 SVG 图片规则，图片中的文字、链接和脚本留在资源内部，外部图像和样式表引用不会加载。指向 `mask` 元素的片段地址沿用 SVG 蒙版规则。 [SVG 固有尺寸](https://www.w3.org/TR/SVG2/coords.html#IntrinsicSizing) · [SVG 静态资源模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes)
 
-CSS 渐变蒙版支持线性、径向、锥形及其重复形式，可与位图、独立 SVG 图片和 SVG `mask` 叠加。渐变使用实际蒙版图块的尺寸，支持隐式色标位置、同色双位置、过渡提示，以及预乘透明度的 sRGB 与线性 sRGB 插值。线性与径向通过 Core Graphics 着色，锥形在受蒙版像素预算约束的缓冲区内按角度采样。默认使用 sRGB。其他 CSS 插值空间仍待覆盖。 [CSS 渐变规则](https://www.w3.org/TR/css-images-3/#gradients) · [锥形渐变](https://www.w3.org/TR/css-images-4/#conic-gradients)
+CSS 渐变蒙版支持线性、径向、锥形及其重复形式，可与位图、独立 SVG 图片和 SVG `mask` 叠加。渐变使用实际图块尺寸，支持隐式色标位置、同色双位置和过渡提示。固定版式背景和蒙版共用插值与透明度计算，支持显式 sRGB、线性 sRGB、Display P3、线性 Display P3、Oklab 和 OkLCh。OkLCh 支持较短、较长、递增和递减的色相路径，色相独立于预乘透明度计算。Oklab 和 OkLCh 色标可在相邻色标之间补齐缺失分量。线性与径向通过 Core Graphics 着色，锥形在受像素预算约束的缓冲区内按角度采样。未指定插值空间时沿用 sRGB。 [CSS 渐变](https://www.w3.org/TR/css-images-4/#gradients) · [CSS 颜色插值](https://www.w3.org/TR/css-color-4/#interpolation)
 
 跨文件蒙版回归核对适页和原尺寸的透明度、线性亮度、嵌套裁剪、字形镂空、链接与书签位置，并验证同名定义、无效及循环引用和静态资源的文件范围。Mac 绘图回归与双端 Release 构建通过。iPad 模拟器从书库打开样书并核对截图，点击蒙版覆盖的图形到达第 2 页。
 

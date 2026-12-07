@@ -6636,6 +6636,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMaskLayers(in: root)
         try await checkNativeEPUBCSSBitmapMasks(in: root)
         try await checkNativeEPUBCSSGradientMasks(in: root)
+        try await checkNativeEPUBCSSGradientColorSpaces(in: root)
         try await checkNativeEPUBCSSSVGImageMasks(in: root)
         try await checkNativeEPUBSVGExternalMasks(in: root)
         try await checkNativeEPUBSVGNestedViewports(in: root)
@@ -17993,7 +17994,10 @@ struct ReaderLibraryTests {
              [(25, 50, 223), (65, 50, 255), (87, 50, 32)]),
             ("mask:linear-gradient(to top right, transparent, white)", [(25, 75, 191), (75, 25, 64)]),
             ("mask:linear-gradient(90deg in srgb-linear, black, white) luminance", [(50, 50, 67)]),
-            ("mask:linear-gradient(90deg, #000 10px, #fff, #000 90px) luminance", [(30, 50, 128), (50, 50, 0), (70, 50, 128)])
+            ("mask:linear-gradient(90deg, #000 10px, #fff, #000 90px) luminance", [(30, 50, 128), (50, 50, 0), (70, 50, 128)]),
+            ("mask:linear-gradient(90deg in oklab, black, white) luminance", [(50, 50, 155)]),
+            ("mask:linear-gradient(in display-p3-linear to right, black, white) luminance", [(50, 50, 67)]),
+            ("mask:radial-gradient(circle 50px at center in oklab, transparent, white)", [(75, 50, 125)])
         ]
         let stylesheet = cases.enumerated().map { index, example in ".mask\(index) { \(example.declaration); }" }.joined(separator: "\n")
         let tiles = cases.indices.map { index in
@@ -18003,18 +18007,18 @@ struct ReaderLibraryTests {
             """
         }.joined()
         let svg = """
-        <svg xmlns="http://www.w3.org/2000/svg" width="650" height="420">
+        <svg xmlns="http://www.w3.org/2000/svg" width="650" height="540">
           <style>@import 'styles/masks.css';</style>
           <defs><mask id="left" maskContentUnits="objectBoundingBox">
             <rect width=".5" height="1" fill="white" opacity=".5"/>
           </mask></defs>
           \(tiles)
-          <rect id="target" x="20" y="383" width="20" height="20" fill="blue"/>
+          <rect id="target" x="20" y="503" width="20" height="20" fill="blue"/>
         </svg>
         """
         let html = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head>
-          <title>Gradient mask XHTML</title><meta name="viewport" content="width=650,height=420"/>
+          <title>Gradient mask XHTML</title><meta name="viewport" content="width=650,height=540"/>
         </head><body style="margin:0;color:white">
           <div style="position:absolute;left:80px;top:40px;width:200px;height:100px;background-color:red;
                mask:linear-gradient(to right,black,currentColor) luminance"/>
@@ -18056,6 +18060,72 @@ struct ReaderLibraryTests {
             }
         }
         print("Fixed CSS gradient masks preserved premultiplied stops, hints, repetition, color spaces, clipping and SVG layers")
+    }
+
+    private static func checkNativeEPUBCSSGradientColorSpaces(in root: URL) async throws {
+        let cases = [
+            ("linear-gradient(in display-p3 to right, color(display-p3 .8 .2 .1), color(display-p3 .2 .6 .5))",
+             "color(display-p3 .5 .4 .3)", 50, 40),
+            ("linear-gradient(to right in display-p3-linear, color(display-p3-linear .8 .2 .1), color(display-p3-linear .2 .6 .5))",
+             "color(display-p3-linear .5 .4 .3)", 50, 40),
+            ("linear-gradient(90deg in oklab, oklab(.45 .06 -.02), oklab(.72 .02 .04))",
+             "oklab(.585 .04 .01)", 50, 40),
+            ("linear-gradient(90deg in oklab, oklab(none .1 -.04), oklab(.65 none .08))",
+             "oklab(.65 .1 .02)", 50, 40),
+            ("linear-gradient(90deg in oklch shorter hue, oklch(.64 .12 30), oklch(.64 .12 310))",
+             "oklch(.64 .12 350)", 50, 40),
+            ("linear-gradient(90deg in oklch longer hue, oklch(.64 .12 30), oklch(.64 .12 310))",
+             "oklch(.64 .12 170)", 50, 40),
+            ("radial-gradient(circle 50px at center in oklch decreasing hue, oklch(.64 .12 30), oklch(.64 .12 310))",
+             "oklch(.64 .12 350)", 75, 40),
+            ("conic-gradient(in oklch increasing hue from 0deg at center, oklch(.64 .12 30) 0deg, oklch(.64 .12 310) 180deg)",
+             "oklch(.64 .12 170)", 75, 40),
+            ("linear-gradient(90deg in oklch, oklch(.64 .12 0 / 0), oklch(.64 .12 120))",
+             "oklch(.64 .12 60 / .5)", 50, 40),
+            ("linear-gradient(90deg in oklch, oklch(.64 .12 none / none), oklch(.64 .12 250 / .7))",
+             "oklch(.64 .12 250 / .7)", 50, 40)
+        ]
+        let panels = cases.enumerated().map { index, example in
+            let x = 15 + (index % 2) * 245
+            let y = 12 + (index / 2) * 90
+            return """
+            <div style="position:absolute;left:\(x)px;top:\(y)px;width:100px;height:80px;background-image:\(example.0)"></div>
+            <div style="position:absolute;left:\(x + 114)px;top:\(y)px;width:100px;height:80px;background-color:\(example.1)"></div>
+            """
+        }.joined()
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>CSS gradient interpolation</title>
+          <meta name="viewport" content="width=500,height=495"/></head>
+          <body style="margin:0">\(panels)<p style="position:absolute;top:451px;left:15px">Color interpolation reference</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS gradient colors", chapterMarkup: html, fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 455, height: 425), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 500
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func rgb(_ x: Int, _ y: Int) -> [Int] {
+                let row = Int(page.minY + (CGFloat(y) + 0.5) * scale)
+                let column = Int(page.minX + (CGFloat(x) + 0.5) * scale)
+                return (0..<3).map { Int(bytes[row * bitmap.bytesPerRow + column * 4 + $0]) }
+            }
+            for (index, example) in cases.enumerated() {
+                let x = 15 + (index % 2) * 245 + example.2
+                let y = 12 + (index / 2) * 90 + example.3
+                let sampled = rgb(x, y), reference = rgb(x + 114, y)
+                precondition(reference != [255, 255, 255] && zip(sampled, reference).allSatisfy { abs($0 - $1) <= 8 },
+                             "Color interpolation case \(index) at \(zoom): \(sampled), reference \(reference)")
+            }
+        }
+        print("Native CSS gradients matched wide-gamut swatches, Oklab color, OkLCh hue paths, missing components and premultiplied alpha")
     }
 
     private static func checkNativeEPUBCSSSVGImageMasks(in root: URL) async throws {
