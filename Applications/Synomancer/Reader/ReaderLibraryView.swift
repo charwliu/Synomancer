@@ -1511,6 +1511,5 @@ struct ReaderLibraryView: View {
 }
 
 extension Notification.Name {
-    static let readerLibraryChanged = Self("Synomancer.readerLibraryChanged")
     static let readerPDFEditsChanged = Self("Synomancer.readerPDFEditsChanged")
 }

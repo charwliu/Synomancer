@@ -209,6 +209,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var spreadPlansCache: (viewport: CGSize, columns: ReaderWebAppearance.Columns,
                                                         plans: [Int: ReaderEPUBSpread])?
     @ObservationIgnored private var imageProbe: (section: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var coverProbe: Task<Void, Never>?
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
         self.library = library
@@ -422,11 +423,24 @@ final class ReaderEPUBSession: ReaderReflowSession {
             self.chapter = chapter
             rebuild()
             if !readOnly {
+                if edition == nil, book.coverPreview == nil, let epub = package as? ReaderEPUBPackage, epub.cover != nil {
+                    recoverCover(in: epub, for: book.generation)
+                }
                 openIndex(package, book: book, format: format)
                 await reloadMarks()
             }
         } catch {
             if !Task.isCancelled, id == sessionID { self.error = error.localizedDescription }
+        }
+    }
+
+    private func recoverCover(in publication: ReaderEPUBPackage, for scope: ReaderBookGeneration) {
+        coverProbe = Task(priority: .utility) { [library, readingLease] in
+            defer { withExtendedLifetime(readingLease) {} }
+            guard let preview = await ReaderEPUBImport.coverPreview(in: publication), !Task.isCancelled,
+                  (try? await library.saveMissingEPUBCover(preview, for: scope)) == true else { return }
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            ReaderCloudController.shared.requestSync()
         }
     }
 
@@ -492,6 +506,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionTask = nil
         imageProbe?.task.cancel()
         imageProbe = nil
+        coverProbe?.cancel()
+        coverProbe = nil
         companionChapter = nil
         clearContinuousLayouts()
         continuousSpine = nil

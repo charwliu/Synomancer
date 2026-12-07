@@ -6569,6 +6569,7 @@ struct ReaderLibraryTests {
         let duplicate = try await library.importBook(from: valid)
         precondition(duplicate.id == book.id && duplicate.title == "My Title" && duplicate.author == "My Author")
         precondition(duplicate.originalTitle == book.title && duplicate.originalAuthor == book.author && duplicate.coverPreview == cover)
+        try await checkNativeEPUBSVGCover(in: root)
 
         let missingSection = try makeEPUB(in: root, name: "Missing Chapter", omitChapter: true)
         let protected = try makeEPUB(in: root, name: "Protected", algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc")
@@ -23655,6 +23656,88 @@ struct ReaderLibraryTests {
         precondition(ReaderEPUBReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
         precondition(ReaderEPUBReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
         print("Native EPUB 2 and 3 archive, spine, NCX, navigation, path and resource checks passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGCover(in root: URL) async throws {
+        func fixture(_ name: String, artwork: String) throws -> URL {
+            _ = try makeEPUB(in: root, name: name, svgImages: ["cover.svg": artwork])
+            let source = root.appending(path: name)
+            let opf = source.appending(path: "book.opf")
+            try String(contentsOf: opf, encoding: .utf8)
+                .replacingOccurrences(of: #" properties="cover-image""#, with: "")
+                .replacingOccurrences(of: #"<item id="vector0" "#, with: #"<item id="vector0" properties="cover-image" "#)
+                .write(to: opf, atomically: true, encoding: .utf8)
+            let file = root.appending(path: "\(name) with SVG cover.epub")
+            try zipEPUB(file, source: source,
+                        entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "chapter.xhtml", "cover.png", "cover.svg"])
+            return file
+        }
+        let artwork = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 1200">
+              <rect width="600" height="450" fill="#df251c"/>
+              <rect y="680" width="600" height="520" fill="#264add"/>
+            </svg>
+            """
+        let file = try fixture("Native vector artwork", artwork: artwork)
+        let libraryRoot = root.appending(path: "Native cover library")
+        let library = ReaderLibrary(root: libraryRoot)
+        let book = try await library.importBook(from: file)
+        guard let preview = book.coverPreview, ReaderPublicationMetadata.isDisplayableCover(preview),
+              let imageSource = CGImageSourceCreateWithData(preview as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(imageSource, 0, nil) else {
+            preconditionFailure("SVG cover did not reach the catalog")
+        }
+        precondition(image.width == 144 && image.height == 288)
+        func pixel(_ y: Int) -> [UInt8] {
+            let sample = image.cropping(to: CGRect(x: 72, y: y, width: 1, height: 1))!
+            let canvas = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                                   space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            canvas.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return Array(UnsafeBufferPointer(start: canvas.data!.assumingMemoryBound(to: UInt8.self), count: 3))
+        }
+        precondition(pixel(40)[0] > 190 && pixel(40)[1] < 80 && pixel(40)[2] < 80)
+        precondition(pixel(133).allSatisfy { $0 > 240 })
+        precondition(pixel(220)[0] < 80 && pixel(220)[1] < 120 && pixel(220)[2] > 190)
+
+        var legacy = book
+        legacy.coverPreview = nil
+        let database = try ReaderDatabase(url: libraryRoot.appending(path: "Library.sqlite"))
+        try database.save(legacy, kind: .book, id: legacy.id)
+        try await library.updateMetadata(book.id, title: "My catalog title", author: "My catalog author")
+        let wrongGeneration = ReaderBookGeneration(bookID: book.id, number: book.generation.number + 1)
+        let inserted = try await library.saveMissingEPUBCover(preview, for: wrongGeneration)
+        precondition(!inserted)
+
+        let lease = try await library.acquireReadingLease(for: book.generation)
+        let session = ReaderEPUBSession(library: library, readingLease: lease)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 540, height: 460))
+        let storedFile = try await library.file(for: book)
+        await session.open(file: storedFile, book: legacy, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.ready)
+        var restored = try await library.readingState(for: book.id)?.book
+        for _ in 0..<150 where restored?.coverPreview == nil {
+            try await Task.sleep(for: .milliseconds(10))
+            restored = try await library.readingState(for: book.id)?.book
+        }
+        precondition(restored?.coverPreview == preview && restored?.title == "My catalog title" &&
+                     restored?.author == "My catalog author")
+        let changes = try await library.pendingCloudChanges()
+        let catalog = changes.first(where: { $0.kind == .book && $0.id == book.id })!
+        let queued = try JSONDecoder().decode(ReaderBook.self, from: catalog.payload!)
+        precondition(queued.coverPreview == preview)
+        let peer = ReaderLibrary(root: root.appending(path: "Native cover peer"))
+        _ = try await peer.applyCloudCatalogPage([.init(change: catalog, systemFields: Data())],
+                                                account: "svg-cover", checkpoint: Data([1]))
+        let received = try await peer.snapshot()
+        precondition(received.localBooks.isEmpty && received.books.first?.coverPreview == preview)
+
+        let damaged = try fixture("Damaged vector artwork", artwork: "<svg><rect")
+        let noCover = try await library.importBook(from: damaged)
+        precondition(noCover.coverPreview == nil)
+        print("EPUB SVG covers retained geometry and background and reached the catalog and sync through import and reopening")
     }
 
     @MainActor

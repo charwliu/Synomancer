@@ -291,6 +291,20 @@ actor ReaderLibrary {
         return ReadingPreview(book: state.book, bookmarks: state.bookmarks, marks: marks)
     }
 
+    func saveMissingEPUBCover(_ preview: Data, for scope: ReaderBookGeneration) throws -> Bool {
+        try Task.checkCancellation()
+        guard ReaderPublicationMetadata.isDisplayableCover(preview) else { return false }
+        let database = try store()
+        return try database.transaction {
+            guard var book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+                  book.generation == scope, book.removedAt == nil, book.format == .epub, book.coverPreview == nil
+            else { return false }
+            book.coverPreview = preview
+            try database.save(book, kind: .book, id: book.id)
+            return true
+        }
+    }
+
     struct PreparedReading: Sendable {
         let book: ReaderBook
         let bookmarks: [ReaderBookmark]
@@ -3612,4 +3626,8 @@ actor ReaderLibrary {
         if header.range(of: Data("%PDF-".utf8)) != nil { return .pdf }
         throw ReaderFailure.invalidFormat
     }
+}
+
+extension Notification.Name {
+    static let readerLibraryChanged = Self("Synomancer.readerLibraryChanged")
 }

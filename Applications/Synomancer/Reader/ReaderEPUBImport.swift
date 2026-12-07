@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 enum ReaderEPUBImport {
@@ -12,9 +13,7 @@ enum ReaderEPUBImport {
                 guard package.contentResource(for: item) != nil else { throw ReaderEPUBError.invalidPackage }
             }
             _ = try package.chapter(at: package.spine.firstIndex(where: \.isLinear) ?? 0)
-            let cover = package.cover.flatMap { reference in
-                (try? package.data(for: reference, limit: 8 * 1024 * 1024)).flatMap(ReaderPublicationMetadata.makeCoverPreview)
-            }
+            let cover = await coverPreview(in: package)
             try Task.checkCancellation()
             return ReaderPublicationMetadata(title: package.title, author: package.authors.joined(separator: ", "),
                                              language: package.language, coverPreview: cover)
@@ -25,5 +24,17 @@ enum ReaderEPUBImport {
         } catch ReaderEPUBError.resourceLimit {
             throw ReaderFailure.publicationResourceLimit
         }
+    }
+
+    @concurrent
+    static func coverPreview(in package: ReaderEPUBPackage) async -> Data? {
+        guard !Task.isCancelled, let reference = package.cover else { return nil }
+        if package.isSVGImage(reference) {
+            return ReaderEPUBSVGImages(publication: package).preview(reference,
+                fitting: ReaderPublicationMetadata.maximumCoverSize, background: CGColor(gray: 1, alpha: 1))
+                .flatMap(ReaderPublicationMetadata.encodeCoverPreview)
+        }
+        return (try? package.data(for: reference, limit: 8 * 1024 * 1024))
+            .flatMap(ReaderPublicationMetadata.makeCoverPreview)
     }
 }

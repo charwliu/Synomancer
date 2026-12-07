@@ -126,15 +126,20 @@ final class ReaderEPUBSVGImages {
         sampling.draw(image, in: rect, context: context)
     }
 
-    func preview(_ reference: ReaderEPUBReference) -> CGImage? {
-        guard let size = size(of: reference), max(size.width, size.height) > 0 else { return nil }
-        let scale = 2048 / max(size.width, size.height)
-        guard scale.isFinite else { return nil }
-        let width = max(1, Int(ceil(size.width * scale)))
-        let height = max(1, Int(ceil(size.height * scale)))
+    func preview(_ reference: ReaderEPUBReference, fitting limit: CGSize = CGSize(width: 2048, height: 2048),
+                 background: CGColor? = nil) -> CGImage? {
+        guard let size = size(of: reference), size.width > 0, size.height > 0 else { return nil }
+        let scale = min(limit.width / size.width, limit.height / size.height)
+        guard scale.isFinite, scale > 0 else { return nil }
+        let width = max(1, Int(min(limit.width, ceil(size.width * scale))))
+        let height = max(1, Int(min(limit.height, ceil(size.height * scale))))
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
               let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                      space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        if let background {
+            bitmap.setFillColor(background)
+            bitmap.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
         bitmap.translateBy(x: 0, y: CGFloat(height))
         bitmap.scaleBy(x: scale, y: -scale)
         guard draw(reference, in: CGRect(origin: .zero, size: size), context: bitmap, svgImageElement: false),

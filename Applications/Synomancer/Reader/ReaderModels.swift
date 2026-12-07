@@ -230,6 +230,7 @@ struct ReaderPositionBasis: Equatable, Sendable {
 
 struct ReaderPublicationMetadata: Sendable {
     static let maximumCoverBytes = 48 * 1024
+    static let maximumCoverSize = CGSize(width: 144, height: 320)
 
     static func isDisplayableCover(_ data: Data) -> Bool {
         guard data.count <= maximumCoverBytes, let source = CGImageSourceCreateWithData(data as CFData, nil),
@@ -237,7 +238,7 @@ struct ReaderPublicationMetadata: Sendable {
               let dimensions = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = dimensions[kCGImagePropertyPixelWidth] as? Int,
               let height = dimensions[kCGImagePropertyPixelHeight] as? Int else { return false }
-        return (1...144).contains(width) && (1...320).contains(height)
+        return (1...Int(maximumCoverSize.width)).contains(width) && (1...Int(maximumCoverSize.height)).contains(height)
     }
 
     static func makeCoverPreview(_ data: Data) -> Data? {
@@ -250,9 +251,9 @@ struct ReaderPublicationMetadata: Sendable {
               rawWidth * rawHeight <= 32_000_000 else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let swapsAxes = (5...8).contains(orientation)
-        let width = Double(swapsAxes ? rawHeight : rawWidth)
-        let height = Double(swapsAxes ? rawWidth : rawHeight)
-        let scale = min(144 / width, 320 / height)
+        let width = CGFloat(swapsAxes ? rawHeight : rawWidth)
+        let height = CGFloat(swapsAxes ? rawWidth : rawHeight)
+        let scale = min(maximumCoverSize.width / width, maximumCoverSize.height / height)
         let targetWidth = max(1, Int((scale * width).rounded()))
         let targetHeight = max(1, Int((scale * height).rounded()))
         let options = [
@@ -269,6 +270,12 @@ struct ReaderPublicationMetadata: Sendable {
         canvas.fill(bounds)
         canvas.draw(image, in: bounds)
         guard let cover = canvas.makeImage() else { return nil }
+        return encodeCoverPreview(cover)
+    }
+
+    static func encodeCoverPreview(_ cover: CGImage) -> Data? {
+        guard (1...Int(maximumCoverSize.width)).contains(cover.width),
+              (1...Int(maximumCoverSize.height)).contains(cover.height) else { return nil }
         let buffer = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
