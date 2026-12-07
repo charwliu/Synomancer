@@ -123,7 +123,7 @@ struct ReaderEPUBGridLayout {
             let corresponding = result.count >= 2 ? result.count - 2 : 0
             let candidate = result[corresponding]
             let kind = Line(candidate)
-            if case .named = kind { result.append(candidate) } else { result.append("auto") }
+            if case .named(_, nil) = kind { result.append(candidate) } else { result.append("auto") }
         }
         return Dictionary(uniqueKeysWithValues: zip(keys, result))
     }
@@ -341,37 +341,61 @@ struct ReaderEPUBGridLayout {
     }
 
     enum Line {
-        case auto, index(Int), named(String, Int), span(Int)
+        case auto, index(Int), named(String, Int?), span(Int, String?)
 
         init(_ value: String?) {
             let words = (value ?? "").split(whereSeparator: \.isWhitespace)
-            if words.first == "span" {
-                let count = words.dropFirst().compactMap { Int($0) }.first ?? 1
-                self = .span(max(1, min(count, ReaderEPUBGridLayout.trackLimit)))
-            } else if let number = words.first.flatMap({ Int($0) }), words.count == 1, number != 0 {
-                self = .index(max(-ReaderEPUBGridLayout.trackLimit, min(number, ReaderEPUBGridLayout.trackLimit)))
-            } else if let name = words.first(where: { Int($0) == nil }), name != "auto",
-                      !["inherit", "initial", "unset", "revert", "revert-layer"].contains(name) {
-                let index = words.compactMap { Int($0) }.first ?? 1
-                self = .named(String(name), index)
+            let values = words.filter { $0.lowercased() != "span" }
+            let spans = words.count != values.count
+            let numbers = values.compactMap { Int($0) }
+            let names = values.filter { Int($0) == nil }
+            guard !values.isEmpty, words.count - values.count <= 1, numbers.count <= 1, names.count <= 1,
+                  names.first.map({ !["auto", "inherit", "initial", "unset", "revert", "revert-layer"].contains($0.lowercased()) }) != false,
+                  numbers.first != 0 else { self = .auto; return }
+            // The outer explicit line can be one greater than the maximum track count.
+            let limit = 2 * ReaderEPUBGridLayout.trackLimit + 1
+            let number = numbers.first.map { max(-limit, min(limit, $0)) }
+            let name = names.first.map(String.init)
+            if spans, number.map({ $0 > 0 }) != false {
+                self = .span(number ?? 1, name)
+            } else if !spans, let name {
+                self = .named(name, number)
+            } else if !spans, let number {
+                self = .index(number)
             } else { self = .auto }
         }
 
         func resolve(in names: [String: [Int]], explicit: Int, start: Bool) -> Int? {
             switch self {
             case .index(let number): return number > 0 ? number - 1 : explicit + 1 + number
-            case .named(let name, let index):
-                let edge = name + (start ? "-start" : "-end")
-                let matches = names[edge] ?? names[name] ?? []
-                guard index != 0 else { return nil }
-                let offset = index > 0 ? index - 1 : matches.count + index
-                return matches.indices.contains(offset) ? matches[offset] : nil
+            case .named(let name, let ordinal):
+                if ordinal == nil, let edge = names[name + (start ? "-start" : "-end")]?.first { return edge }
+                let matches = names[name] ?? []
+                let index = ordinal ?? 1
+                if index > 0 {
+                    return index <= matches.count ? matches[index - 1] : explicit + index - matches.count
+                }
+                return -index <= matches.count ? matches[matches.count + index] : index + matches.count
             default: return nil
             }
         }
 
-        var count: Int? {
-            if case .span(let count) = self { return count }
+        func spannedLine(from anchor: Int, towardStart: Bool, in names: [String: [Int]], explicit: Int) -> Int? {
+            guard case .span(let count, let name) = self else { return nil }
+            guard let name else { return anchor + (towardStart ? -count : count) }
+            let candidates = names[name] ?? []
+            if towardStart {
+                let matches = candidates.prefix { $0 < anchor }
+                if count <= matches.count { return matches[matches.count - count] }
+                return min(anchor, 0) - (count - matches.count)
+            }
+            let matches = candidates.drop { $0 <= anchor }
+            if count <= matches.count { return matches[matches.startIndex + count - 1] }
+            return max(anchor, explicit) + (count - matches.count)
+        }
+
+        var autoSpan: Int? {
+            if case .span(let count, let name) = self { return name == nil ? count : 1 }
             return nil
         }
     }
@@ -381,18 +405,27 @@ struct ReaderEPUBGridLayout {
         var count = 1
 
         init(_ first: Line, _ last: Line, explicit: Int, names: [String: [Int]]) {
+            let lines = Self.lines(first, last, explicit: explicit, names: names)
+            if let a = lines.start, let b = lines.end {
+                start = a
+                count = b - a
+            } else if let a = lines.start {
+                start = a
+            } else if let b = lines.end {
+                start = b - 1
+            } else { count = first.autoSpan ?? last.autoSpan ?? 1 }
+        }
+
+        static func lines(_ first: Line, _ last: Line, explicit: Int, names: [String: [Int]]) -> (start: Int?, end: Int?) {
             let a = first.resolve(in: names, explicit: explicit, start: true)
             let b = last.resolve(in: names, explicit: explicit, start: false)
             if let a, let b {
-                start = min(a, b)
-                count = max(1, abs(b - a))
-            } else if let a {
-                start = a
-                count = last.count ?? 1
-            } else if let b {
-                count = first.count ?? 1
-                start = b - count
-            } else { count = first.count ?? last.count ?? 1 }
+                // Equal explicit boundaries still cover the adjacent track, as in existing book layouts.
+                return (min(a, b), a == b ? a + 1 : max(a, b))
+            }
+            if let a { return (a, last.spannedLine(from: a, towardStart: false, in: names, explicit: explicit)) }
+            if let b { return (first.spannedLine(from: b, towardStart: true, in: names, explicit: explicit), b) }
+            return (nil, nil)
         }
     }
 
@@ -558,6 +591,23 @@ struct ReaderEPUBGridLayout {
             let first = range.lowerBound - start
             let last = range.upperBound - start - 1
             return (offsets[first], offsets[last] + sizes[last] - offsets[first])
+        }
+
+        func positionedBounds(_ first: Line, _ last: Line, explicit: Int, names: [String: [Int]],
+                              paddingEdges: ClosedRange<CGFloat>) -> (origin: CGFloat, size: CGFloat) {
+            let lines = AxisPlacement.lines(first, last, explicit: explicit, names: names)
+            func edge(_ line: Int?, leading: Bool) -> CGFloat? {
+                guard let line else { return nil }
+                let index = line - start
+                guard (0...sizes.count).contains(index) else { return nil }
+                // Across a gutter, the start edge belongs to the following track and the end edge to the previous track.
+                if index == 0 { return offsets.first ?? 0 }
+                if leading, index < offsets.count { return offsets[index] }
+                return offsets[index - 1] + sizes[index - 1]
+            }
+            let a = edge(lines.start, leading: true) ?? paddingEdges.lowerBound
+            let b = edge(lines.end, leading: false) ?? paddingEdges.upperBound
+            return (a, max(0, b - a))
         }
     }
 

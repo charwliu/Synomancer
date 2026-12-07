@@ -2071,7 +2071,7 @@ struct ReaderEPUBFixedPage {
             let needsUsedHeight = (establishesFixedBlock && (requiredHeight == nil || table != nil || cellBlockSize != nil))
                 || (fixed && bottom != nil && top == nil && requiredHeight == nil)
                 || ((flexContainer || gridContainer) && requiredHeight == nil && ["hidden", "clip"].contains(style["overflow"] ?? ""))
-                || (gridContainer && relative && requiredHeight == nil)
+                || (gridContainer && (absolute || relative) && requiredHeight == nil)
             let measurement = if !measureOnly, verticalTable || fitsVerticalText || needsUsedHeight {
                 try box(element, flow: flow, containing: containing, clip: inheritedClip, link: inherited,
                         resources: resources, parentOpacity: parentOpacity, cellBlockSize: cellBlockSize,
@@ -2181,7 +2181,7 @@ struct ReaderEPUBFixedPage {
                 contents = result.paint
             } else if gridContainer, let result = try gridBox(element, style: style, frame: contentFrame,
                     widthDefinite: !fitsVerticalText, heightDefinite: requiredHeight != nil || fillsPage || vertical,
-                    containing: nextContaining, fixedBlock: nextFixedBlock, clip: drawingClip,
+                    containing: nextContaining, ownsContaining: establishesContainingBlock, fixedBlock: nextFixedBlock, clip: drawingClip,
                     link: link, resources: resources, mode: mode, em: em, opacity: opacity, measureOnly: measureOnly,
                     reportsInlineBaseline: reportsInlineBaseline, repeatAxes: allocation?.gridRepeatAxes) {
                 used = result.flowSize
@@ -2434,7 +2434,8 @@ struct ReaderEPUBFixedPage {
                     ? currentColor : ReaderEPUBCSSColor.resolve(style["background-color"])
                 if let fill, fill.alpha > 0 {
                     let bounds = backgroundBox.rect(for: backgrounds.colorClip)
-                    let colorLink = contents.isEmpty && backgrounds.layers.isEmpty ? link : nil
+                    let positionedLink = style["position"]?.lowercased() == "absolute" && element.link != nil
+                    let colorLink = backgrounds.layers.isEmpty && (contents.isEmpty || positionedLink) ? link : nil
                     var layer = Layer(content: .fill(fill, bounds), clip: clip, link: colorLink)
                     layer.pointerRegion = .paths(fill: CGPath(rect: bounds, transform: nil), rule: .winding)
                     decoration = [layer]
@@ -3320,7 +3321,7 @@ struct ReaderEPUBFixedPage {
         }
 
         private func gridBox(_ owner: ReaderEPUBChapter.Element, style: [String: String], frame: CGRect,
-                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, fixedBlock: FixedBlock,
+                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, ownsContaining: Bool, fixedBlock: FixedBlock,
                              clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
                              mode: ReaderEPUBWritingMode, em: CGFloat, opacity: CGFloat, measureOnly: Bool,
                              reportsInlineBaseline: Bool, repeatAxes: GridRepeatAxes?) throws -> BoxLayout? {
@@ -3435,24 +3436,15 @@ struct ReaderEPUBFixedPage {
             }
             if measureOnly { return .init(flowSize: extent, paint: [], boxSize: extent, baselines: baselines) }
             let staticFrame = CGRect(origin: frame.origin, size: extent)
-            let ownsContaining = ["relative", "absolute", "fixed"].contains(style["position"] ?? "")
-                || ReaderEPUBFixedPage.transformValue(style) != nil || filters.applies(style["filter"])
+            let padding = axes.logical(containing, in: logicalSize, at: frame.origin)
             for element in plan.positioned {
                 let declarations = css.svgDeclarations(for: element)
-                let item = GridPlan.placement(declarations, columns: plan.columns, rows: plan.rows)
                 var childContaining = containing
-                if ownsContaining, declarations["position"] == "absolute",
-                   item.columns.start != nil || item.rows.start != nil {
-                    func positionedBounds(_ axis: Grid.Axis, tracks: Range<Int>, placement: Grid.AxisPlacement,
-                                          defaultOrigin: CGFloat, defaultSize: CGFloat) -> (origin: CGFloat, size: CGFloat) {
-                        guard let start = placement.start, start >= tracks.lowerBound,
-                              start + placement.count <= tracks.upperBound else { return (defaultOrigin, defaultSize) }
-                        return axis.bounds(start..<start + placement.count)
-                    }
-                    let column = positionedBounds(columns, tracks: placed.columns, placement: item.columns, defaultOrigin: 0,
-                                                  defaultSize: logicalSize.width)
-                    let row = positionedBounds(rows, tracks: placed.rows, placement: item.rows, defaultOrigin: 0,
-                                               defaultSize: logicalSize.height)
+                if ownsContaining, declarations["position"]?.lowercased() == "absolute" {
+                    let column = columns.positionedBounds(.init(declarations["grid-column-start"]), .init(declarations["grid-column-end"]),
+                        explicit: plan.columns.count, names: plan.columns.names, paddingEdges: padding.minX...padding.maxX)
+                    let row = rows.positionedBounds(.init(declarations["grid-row-start"]), .init(declarations["grid-row-end"]),
+                        explicit: plan.rows.count, names: plan.rows.names, paddingEdges: padding.minY...padding.maxY)
                     childContaining = axes.physical(CGRect(x: column.origin, y: row.origin, width: column.size, height: row.size),
                                                     in: logicalSize, at: frame.origin)
                 }

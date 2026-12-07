@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedGrid(in: root)
+        try await checkNativeEPUBPositionedGrid(in: root)
         try await checkNativeEPUBFixedInlineGrid(in: root)
         try await checkNativeEPUBFixedGridRepetition(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
@@ -12142,6 +12143,101 @@ struct ReaderLibraryTests {
                          "Auto rows did not reserve block space")
         }
         print("Fixed XHTML grid painted area spans, tracks, RTL and vertical axes, dense placement, and original glyph and link hits")
+    }
+
+    private static func checkNativeEPUBPositionedGrid(in root: URL) async throws {
+        let names = ["first": [0], "band": [2, 3], "end": [3]]
+        let forward = ReaderEPUBGridLayout.AxisPlacement(.init("first"), .init("span 2 band"), explicit: 3, names: names)
+        precondition(forward.start == 0 && forward.count == 3)
+        let backward = ReaderEPUBGridLayout.AxisPlacement(.init("band 2 span"), .init("end"), explicit: 3, names: names)
+        precondition(backward.start == -1 && backward.count == 4)
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=690,height=545"/>
+        <style>
+        body { margin:0; }
+        .panel { position:absolute; display:grid; top:27px; left:30px; width:220px; height:145px;
+                 padding:14px 31px 18px 20px; border:4px solid #ddd; gap:8px 12px;
+                 grid-template-columns:[first] 40px [middle] 50px [band] 60px [end band];
+                 grid-template-rows:26px 24px 28px 24px; }
+        .panel > a { display:block; position:absolute; inset:0; }
+        #wide { grid-column:middle / auto; grid-row:1 / 2; left:10px; right:25%; top:3px; bottom:4px;
+                background:#147825; color:white; font:12px serif; }
+        #missing { grid-column:-999 / band; grid-row:2 / 3; background:#473ca0; }
+        #named { grid-column:first / span 2 band; grid-row:3 / 4; background:#bb6011; }
+        #equal { grid-column:band 1 / band 1; grid-row:4 / 5; background:#bb2266; }
+        #unanchored { grid-column:span band / auto; grid-row:auto / 1; background:#006600; }
+        #rtl, #vertical-lr { left:365px; width:200px; direction:rtl; }
+        #reversed { grid-column:middle / auto; grid-row:auto / 2; inset:5px 9px 2px 7px; background:#0a6099; }
+        #vertical-rl, #vertical-lr { top:250px; height:125px; }
+        #vertical-rl { writing-mode:vertical-rl; }
+        #vertical-lr { writing-mode:vertical-lr; }
+        #rightward, #leftward { grid-column:2 / auto; grid-row:auto / 2; inset:6px 9px 8px 4px; background:#80a017; }
+        #natural { top:432px; height:auto; padding:9px 13px 21px 17px; border-width:3px; grid-template-rows:32px; }
+        #bottom { top:auto; height:10px; background:#6d109a; }
+        </style></head><body>
+        <section class="panel">
+          <a id="wide" href="#wide">Grid margin caption</a>
+          <a id="missing" href="#missing"></a><a id="named" href="#named"></a>
+          <a id="equal" href="#equal"></a><a id="unanchored" href="#unanchored"></a>
+        </section>
+        <section id="rtl" class="panel"><a id="reversed" href="#reversed"></a></section>
+        <section id="vertical-rl" class="panel"><a id="rightward" href="#rightward"></a></section>
+        <section id="vertical-lr" class="panel"><a id="leftward" href="#leftward"></a></section>
+        <section id="natural" class="panel"><a id="bottom" href="#bottom"></a></section>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML positioned grid", chapterMarkup: markup, fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let caption = chapter.element(withFragment: "wide")!.range
+        precondition(chapter.selector(for: caption).flatMap(chapter.logicalRange(for:)) == caption)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 610, height: 480), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 690
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [UInt8], _ id: String? = nil) {
+                let p = point(x, y)
+                let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == rgb, "Positioned grid pixel \(x), \(y) was \(actual), expected \(rgb)")
+                let link = id.map { ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: p, onPage: 0) == link, "Positioned grid link at \(x), \(y) did not follow artwork")
+            }
+            let white: [UInt8] = [255, 255, 255]
+            check(111, 63, white)
+            check(248, 63, [20, 120, 37], "wide")
+            check(261, 63, white)
+            check(39, 92, [71, 60, 160], "missing")
+            check(151, 92, [71, 60, 160], "missing")
+            check(161, 92, white)
+            check(216, 124, [187, 96, 17], "named")
+            check(234, 124, white)
+            check(163, 158, white)
+            check(223, 158, [187, 34, 102], "equal")
+            check(234, 158, white)
+            check(300, 39, [0, 102, 0], "unanchored")
+            check(382, 55, [10, 96, 153], "reversed")
+            check(534, 55, white)
+            check(294, 393, [128, 160, 23], "rightward")
+            check(248, 393, white)
+            check(380, 315, [128, 160, 23], "leftward")
+            check(380, 344, white)
+            check(250, 492, [109, 16, 154], "bottom")
+            check(250, 484, white)
+            let text = layout.selectionRects(for: caption, onPage: 0).first!
+            precondition(layout.hit(at: .init(x: text.midX, y: text.midY), onPage: 0)
+                .map { caption.contains($0.logicalOffset) } == true)
+        }
+        print("Fixed XHTML positioned grid preserved independent padding and track edges, named spans, directional geometry, links and text")
     }
 
     private static func checkNativeEPUBFixedFlex(in root: URL) async throws {

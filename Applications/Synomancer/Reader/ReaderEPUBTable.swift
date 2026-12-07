@@ -161,6 +161,17 @@ struct ReaderEPUBTableAxes {
                       width: vertical ? rect.height : rect.width, height: vertical ? rect.width : rect.height)
     }
 
+    func logical(_ rect: CGRect, in logicalSize: CGSize, at origin: CGPoint) -> CGRect {
+        let x = rect.minX - origin.x
+        let y = rect.minY - origin.y
+        let size = transpose(rect.size)
+        let inline = vertical ? y : x
+        let block = vertical ? x : y
+        return CGRect(x: rightToLeft ? logicalSize.width - inline - size.width : inline,
+                      y: mode == .verticalRightToLeft ? logicalSize.height - block - size.height : block,
+                      width: size.width, height: size.height)
+    }
+
     func logical(_ side: ReaderEPUBBoxBorder.Side) -> Edge {
         switch (mode, side) {
         case (.horizontal, .left), (.verticalLeftToRight, .top), (.verticalRightToLeft, .top):
