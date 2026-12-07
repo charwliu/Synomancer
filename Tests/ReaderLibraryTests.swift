@@ -6604,6 +6604,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGPointerEvents(in: root)
         try await checkNativeEPUBSVGShapeRadii(in: root)
+        try await checkNativeEPUBSVGGeometryMath(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
         try await checkNativeEPUBSVGGradients(in: root)
@@ -14472,6 +14473,75 @@ struct ReaderLibraryTests {
         print("Native SVG used the same shape radii for drawing, clipping and links at both fixed zoom levels")
     }
 
+    private static func checkNativeEPUBSVGGeometryMath(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <style>
+            #panel {
+              --left: calc(50% - 100px);
+              x: var(--left); y: calc(10% + 4px);
+              width: min(20%, 120px); height: clamp(30px, 15%, 60px); rx: max(10px, 2.5%);
+            }
+            #dial { cx: calc(10% + 60px); cy: calc(50% + 20px); r: min(5%, 30px); }
+            #nested { x: calc(60% + 40px); y: calc(10% + 4px); width: calc(25% - 30px); height: calc(25% + 30px); }
+          </style>
+          <defs>
+            <rect id="aperture" width="calc(10% - 10px)" height="calc(10% + 4px)"/>
+            <clipPath id="cutout"><use href="#aperture" x="calc(50% - 100px)" y="calc(50% + 10px)"/></clipPath>
+          </defs>
+          <g fill="blue">
+            <a href="#panel"><rect id="panel"/></a>
+            <a href="#dial"><circle id="dial"/></a>
+            <a href="#reveal"><rect id="reveal" x="170" y="155" width="120" height="130" clip-path="url(#cutout)"/></a>
+            <a href="#repeat"><use id="repeat" href="#aperture" x="calc(50% + 10px)" y="calc(50% + 10px)"/></a>
+            <svg id="nested" viewBox="0 0 100 100">
+              <a href="#tile"><rect id="tile" x="calc(20% + 5px)" y="calc(25% + 5px)" width="20" height="20"/></a>
+            </svg>
+          </g>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG geometry mathematics", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, link id: String? = nil) {
+                let point = CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+                let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let rgb = (0..<3).map { pixels[byte + $0] }
+                let expected: [UInt8] = id == nil ? [255, 255, 255] : [0, 0, 255]
+                precondition(rgb == expected, "Wrong calculated SVG shape pixel at \(x), \(y): \(rgb)")
+                let link: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Wrong SVG link at \(x), \(y)")
+            }
+            check(202, 42)
+            check(240, 86, link: "panel")
+            check(315, 60, link: "panel")
+            check(325, 60)
+            check(240, 98)
+            check(140, 200, link: "dial")
+            check(148, 200)
+            check(240, 215, link: "reveal")
+            check(190, 215)
+            check(260, 215)
+            check(345, 215, link: "repeat")
+            check(365, 215)
+            check(440, 86, link: "tile")
+            check(425, 86)
+            check(460, 86)
+        }
+        print("Native SVG used calculated geometry for painting, clips, local references and links at both fixed zoom levels")
+    }
+
     private static func checkNativeEPUBSVGStrokes(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
@@ -17746,7 +17816,9 @@ struct ReaderLibraryTests {
           <defs>
             <linearGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>
             <mask id="luminance" maskUnits="userSpaceOnUse" x="20" y="20" width="160" height="95">
-              <rect x="20" y="20" width="160" height="50" fill="url(#fade)"/>
+              <svg width="calc(25% + 10px)" height="calc(20% - 10px)">
+                <rect x="20" y="20" width="160" height="50" fill="url(#fade)"/>
+              </svg>
               <rect x="20" y="70" width="80" height="45" fill="red" opacity=".5"/>
               <rect x="100" y="70" width="80" height="45" fill="#00ff00"/>
             </mask>
@@ -17845,7 +17917,7 @@ struct ReaderLibraryTests {
         for (name, definitions, paint) in [
             ("CSS image set", "", "style=\"mask-image:image-set(url(cover.png) 1x)\""),
             ("cycle", "<mask id=\"m\"><g mask=\"url(#m)\"><rect width=\"50\" height=\"50\"/></g></mask>", "mask=\"url(#m)\""),
-            ("unsupported viewport size", "<mask id=\"m\"><svg width=\"calc(100% - 1px)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
+            ("invalid viewport size", "<mask id=\"m\"><svg width=\"calc(100% + purple)\"><rect width=\"1\" height=\"1\"/></svg></mask>",
              "mask=\"url(#m)\"")
         ] {
             let source = """

@@ -348,6 +348,8 @@ Mac 适页和原尺寸回归核对了移动后的裁剪链接、不同参考盒�
 
 固定页的 SVG 矢量图形由 Core Graphics 绘制。`path` 的椭圆弧按端点、半径、旋转与弧长和扫向标记计算，支持相对坐标、紧凑标记及半径修正。矢量路径的填充、描边、书内链接热区和图形书签使用同一份变换后的几何。[SVG 路径规范](https://www.w3.org/TR/SVG2/paths.html#PathDataEllipticalArcCommands)
 
+固定书页内的 SVG 图元、嵌套视口、嵌入内容和 `use` 定位可用 `calc()`、`min()`、`max()` 和 `clamp()` 计算尺寸。百分比按 SVG 视口的宽、高或归一化对角线解析。绘制、裁剪和书内链接使用相同的计算结果。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html) · [CSS 数学函数](https://www.w3.org/TR/css-values-4/#math)
+
 SVG 图形按继承后的 `shape-rendering` 提示绘制填充和描边。`crispEdges` 和 `optimizeSpeed` 关闭这些路径边缘的抗锯齿，`geometricPrecision` 开启抗锯齿，`auto` 沿用系统绘制设置。提示在绘制时作用于各图形，书页坐标、书内链接热区和文字选区沿用原版几何。 [SVG 图形渲染提示](https://www.w3.org/TR/SVG2/painting.html#ShapeRendering)
 
 固定页按 SVG 的绘制顺序和元素计算后的 `pointer-events` 确定书内链接、图片预览和指针取字的目标。`none` 允许点按穿过装饰，其他模式可按填充、描边或图形包围盒响应，使用同一几何变换和裁剪。未绘制的路径也可按作者指定的模式作为热区，透明度独立用于绘制，`visibility` 只限制要求可见的命中模式。文字按字格命中，禁止指针交互的可见文字仍可从原文搜索或用书内位置找回。 [SVG 点击区域规范](https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty)

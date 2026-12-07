@@ -231,8 +231,8 @@ final class ReaderEPUBSVGClips {
             try clip(&result, to: style["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                      pageViewport: pageViewport, rightToLeft: hostDirection, textGeometry: textGeometry)
             let translation = CGAffineTransform(
-                translationX: ReaderEPUBFixedPage.length(style["x"], relative: view.width) ?? 0,
-                y: ReaderEPUBFixedPage.length(style["y"], relative: view.height) ?? 0)
+                translationX: ReaderEPUBFixedPage.svgGeometryLength(style["x"], relative: view.width) ?? 0,
+                y: ReaderEPUBFixedPage.svgGeometryLength(style["y"], relative: view.height) ?? 0)
             map = translation.concatenating(map)
         }
         return (Self.map(result, through: map), Self.map(raw, through: map).boundingBoxOfPath)

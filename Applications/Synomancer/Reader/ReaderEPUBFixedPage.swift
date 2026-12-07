@@ -1398,6 +1398,13 @@ struct ReaderEPUBFixedPage {
         return result.isFinite && abs(result) <= 32_768 ? result : nil
     }
 
+    static func svgGeometryLength(_ source: String?, relative: CGFloat, em: CGFloat = 16) -> CGFloat? {
+        if let scalar = length(source, relative: relative, em: em) { return scalar }
+        guard let source, let measurement = ReaderEPUBCSSMeasurement(source) else { return nil }
+        let resolved = measurement.resolve(relative: relative, em: em)
+        return abs(resolved) <= 32_768 ? resolved : nil
+    }
+
     private static func numbers(_ source: String) -> [CGFloat] {
         source.split(whereSeparator: { $0.isWhitespace || $0 == "," }).compactMap { length(String($0)) }
     }
@@ -1438,7 +1445,7 @@ struct ReaderEPUBFixedPage {
     private static func nestedViewport(_ properties: [String: String], in parent: CGSize) -> CGRect? {
         func coordinate(_ key: String, relative: CGFloat, fallback: CGFloat) -> CGFloat? {
             guard let value = properties[key], !["auto", "initial", "unset"].contains(value) else { return fallback }
-            return length(value, relative: relative)
+            return svgGeometryLength(value, relative: relative)
         }
         guard let x = coordinate("x", relative: parent.width, fallback: 0),
               let y = coordinate("y", relative: parent.height, fallback: 0),
@@ -2762,8 +2769,8 @@ struct ReaderEPUBFixedPage {
                 guard let target = useTarget(style["href"], from: element, in: textLayout.chapter,
                                              resources: textLayout.svgResources),
                       resourceChain.count < 32, !resourceChain.contains(target.reference) else { return [] }
-                let position = CGAffineTransform(translationX: length(style["x"], relative: viewport.width) ?? 0,
-                                                 y: length(style["y"], relative: viewport.height) ?? 0).concatenating(map)
+                let position = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
+                                                 y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0).concatenating(map)
                 let composer = if let scope = target.scope { try resources.resourceComposer(scope) } else { self }
                 let variables = css.computedVariables(for: element, instanceRoot: instance?.root,
                                                       instanceVariables: instance?.variables ?? [:])
@@ -2854,10 +2861,10 @@ struct ReaderEPUBFixedPage {
                 guard !staticResource else { return [] }
                 let determinant = map.a * map.d - map.b * map.c
                 guard determinant.isFinite, determinant != 0 else { return [] }
-                let width = length(style["width"], relative: viewport.width)
-                let height = length(style["height"], relative: viewport.height)
-                let origin = CGPoint(x: length(style["x"], relative: viewport.width) ?? 0,
-                                     y: length(style["y"], relative: viewport.height) ?? 0)
+                let width = svgGeometryLength(style["width"], relative: viewport.width)
+                let height = svgGeometryLength(style["height"], relative: viewport.height)
+                let origin = CGPoint(x: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
+                                     y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0)
                 guard let ref = element.image, let natural = resources.imageSize(ref) else {
                     let rect = CGRect(origin: origin, size: CGSize(width: width ?? 0, height: height ?? 0))
                     guard rect.width > 0, rect.height > 0 else { return [] }
@@ -3742,8 +3749,8 @@ struct ReaderEPUBFixedPage {
                           !visited.contains(target.reference) else { return nil }
                     let targetScope = target.scope ?? scope
                     let variables = scope.css.computedVariables(for: node, instanceRoot: instance.root, instanceVariables: instance.variables)
-                    let translation = CGAffineTransform(translationX: length(style["x"], relative: view.width, em: em) ?? 0,
-                                                        y: length(style["y"], relative: view.height, em: em) ?? 0)
+                    let translation = CGAffineTransform(translationX: svgGeometryLength(style["x"], relative: view.width, em: em) ?? 0,
+                                                        y: svgGeometryLength(style["y"], relative: view.height, em: em) ?? 0)
                     let region = try outline(target.element, in: targetScope, inherited: childStyle,
                                              instance: (target.element.path, variables), visited: visited.union([target.reference]))
                     return region.map { ReaderEPUBSVGClips.map($0, through: translation.concatenating(map)) }
@@ -4766,14 +4773,14 @@ struct ReaderEPUBFixedPage {
     static func svgShape(_ element: ReaderEPUBChapter.Element, viewport: CGSize,
                          attributes: [String: String]? = nil, markers: ReaderEPUBSVGMarkers.Path? = nil) -> CGPath? {
         let attributes = attributes ?? element.attributes
-        func x(_ key: String) -> CGFloat { length(attributes[key], relative: viewport.width) ?? 0 }
-        func y(_ key: String) -> CGFloat { length(attributes[key], relative: viewport.height) ?? 0 }
+        func x(_ key: String) -> CGFloat { svgGeometryLength(attributes[key], relative: viewport.width) ?? 0 }
+        func y(_ key: String) -> CGFloat { svgGeometryLength(attributes[key], relative: viewport.height) ?? 0 }
         let origin = CGPoint(x: x("x"), y: y("y"))
         let size = CGSize(width: max(0, x("width")), height: max(0, y("height")))
         let rect = CGRect(origin: origin, size: size)
         func radii() -> (x: CGFloat, y: CGFloat) {
-            let rx = length(attributes["rx"], relative: viewport.width).flatMap { $0 >= 0 ? $0 : nil }
-            let ry = length(attributes["ry"], relative: viewport.height).flatMap { $0 >= 0 ? $0 : nil }
+            let rx = svgGeometryLength(attributes["rx"], relative: viewport.width).flatMap { $0 >= 0 ? $0 : nil }
+            let ry = svgGeometryLength(attributes["ry"], relative: viewport.height).flatMap { $0 >= 0 ? $0 : nil }
             return (rx ?? ry ?? 0, ry ?? rx ?? 0)
         }
         let vector: CGPath?
@@ -4790,7 +4797,7 @@ struct ReaderEPUBFixedPage {
                 vector = CGPath(roundedRect: rect, cornerWidth: rx, cornerHeight: ry, transform: nil)
             }
         case "circle", "ellipse":
-            let radius = length(attributes["r"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 0
+            let radius = svgGeometryLength(attributes["r"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 0
             let resolvedRadii = element.name == "circle" ? (x: radius, y: radius) : radii()
             guard resolvedRadii.x > 0, resolvedRadii.y > 0 else { return CGMutablePath() }
             let ellipse = CGRect(x: x("cx") - resolvedRadii.x, y: y("cy") - resolvedRadii.y,
@@ -4847,10 +4854,10 @@ struct ReaderEPUBFixedPage {
     }
 
     private static func foreignViewport(_ style: [String: String], viewport: CGSize, em: CGFloat) -> CGRect {
-        CGRect(x: length(style["x"], relative: viewport.width, em: em) ?? 0,
-               y: length(style["y"], relative: viewport.height, em: em) ?? 0,
-               width: max(0, length(style["width"], relative: viewport.width, em: em) ?? 0),
-               height: max(0, length(style["height"], relative: viewport.height, em: em) ?? 0))
+        CGRect(x: svgGeometryLength(style["x"], relative: viewport.width, em: em) ?? 0,
+               y: svgGeometryLength(style["y"], relative: viewport.height, em: em) ?? 0,
+               width: max(0, svgGeometryLength(style["width"], relative: viewport.width, em: em) ?? 0),
+               height: max(0, svgGeometryLength(style["height"], relative: viewport.height, em: em) ?? 0))
     }
 
     private static func transformValue(_ style: [String: String]) -> String? {
