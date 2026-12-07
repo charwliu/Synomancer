@@ -67,10 +67,14 @@ struct ReaderEPUBReadingSurface: View {
 
     private var usesUIKitPageKeys: Bool {
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .pad && (pageMode || (session.fixed && session.continuousWritingMode == nil))
+        UIDevice.current.userInterfaceIdiom == .pad && (pageMode || usesFixedPageViewport)
         #else
         false
         #endif
+    }
+
+    private var usesFixedPageViewport: Bool {
+        session.fixed && (pageMode || session.continuousWritingMode == nil || session.isReadingPanels)
     }
 
     private var spaceTurnsRight: Bool? {
@@ -87,7 +91,12 @@ struct ReaderEPUBReadingSurface: View {
         GeometryReader { geometry in
             Group {
                 if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
-                    if session.fixed && (pageMode || session.continuousWritingMode == nil) {
+                    if session.isReadingPanels, layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
+                        let viewport = CGRect(origin: offset, size: geometry.size)
+                        page(layout, index: session.pageIndex, crop: viewport, joinsSpread: true)
+                            .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
+                            .simultaneousGesture(fixedMagnifyGesture(in: geometry.size) { viewport })
+                    } else if usesFixedPageViewport {
                         fixedPage(layout, viewport: geometry.size)
                     } else if pageMode {
                         ZStack(alignment: .topLeading) {
@@ -135,7 +144,7 @@ struct ReaderEPUBReadingSurface: View {
         .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
             guard acceptsArrows, let positionWriter,
                   event.object as? ReaderReadingPositionWriter === positionWriter else { return }
-            if session.fixed && (pageMode || session.continuousWritingMode == nil) {
+            if usesFixedPageViewport {
                 finishFixedPan(in: fixedVisible)
                 fixedScrollPhase = .idle
             } else if !pageMode {
@@ -251,8 +260,8 @@ struct ReaderEPUBReadingSurface: View {
         }
         .background {
             ReaderTrackpadPageInput(enabled: acceptsArrows && transitionScene(viewport: surfaceSize) == nil
-                                    && session.continuousWritingMode == nil
-                                    && (session.fixed ? fixedFitsHorizontally : pageMode),
+                                    && (session.continuousWritingMode == nil || session.isReadingPanels)
+                                    && (session.fixed ? fixedFitsHorizontally || session.isReadingPanels : pageMode),
                                     canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
         }
         #endif
@@ -328,7 +337,7 @@ struct ReaderEPUBReadingSurface: View {
                 session.readAloudFromContext(at: offset, on: layout)
             }
         }
-        if acceptsArrows, !continuous, session.fixed ? fixedFitsHorizontally : pageMode {
+        if acceptsArrows, !continuous, session.fixed ? fixedFitsHorizontally || session.isReadingPanels : pageMode {
             page.onSwipe = { session.turnWithArrow($0) }
         }
         if pageMode, !joinsSpread, !session.fixed, layout.pages[index].table == nil, session.curlsPages {
@@ -401,7 +410,7 @@ struct ReaderEPUBReadingSurface: View {
         let address = pageAddress(in: layout, index: session.pageIndex)
         guard let frame = pageFrames[address] else { return }
         var visible = CGRect(origin: CGPoint(x: -frame.minX, y: -frame.minY), size: surfaceSize)
-        if let mode = session.continuousWritingMode, !pageMode {
+        if let mode = session.continuousWritingMode, !pageMode, !usesFixedPageViewport {
             visible = visible.intersection(layout.continuousFrame(onPage: address.page, mode: mode))
         }
         let tableOffset = tableOffset(for: address, in: layout)
@@ -1197,26 +1206,29 @@ struct ReaderEPUBReadingSurface: View {
         #endif
         guard acceptsArrows, let layout = session.layout,
               viewport.width > 0, viewport.height > 0, layout.pages.indices.contains(session.pageIndex),
-              pageMode || (session.fixed && session.continuousWritingMode == nil) else { return nil }
+              pageMode || usesFixedPageViewport else { return nil }
         if let table = layout.pages[session.pageIndex].table, table.needsScroll { return nil }
+        let offset = session.isReadingPanels ? session.fixedPanOffset() : nil
         return transitionScene(layout, spread: session.fixedSpread, index: session.pageIndex, viewport: viewport,
-                               identity: session.presentation, requireWholePage: true)
+                               identity: session.presentation, requireWholePage: offset == nil, viewportOffset: offset)
     }
 
     private func transitionDestination(right: Bool, viewport: CGSize) async -> ReaderPageTurnDestination? {
         guard let preview = try? await session.previewPageTurn(right: right),
               let scene = transitionScene(preview.layout, spread: preview.spread, index: preview.index, viewport: viewport,
-                                          identity: session.presentation, requireWholePage: false) else { return nil }
+                                          identity: session.presentation, requireWholePage: false,
+                                          viewportOffset: preview.viewportOffset) else { return nil }
         return ReaderPageTurnDestination(scene: scene, commit: { session.commitPageTurn(preview) })
     }
 
     private func transitionScene(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, index: Int, viewport: CGSize,
-                                 identity: UUID, requireWholePage: Bool) -> ReaderPageTurnScene? {
+                                 identity: UUID, requireWholePage: Bool, viewportOffset: CGPoint? = nil) -> ReaderPageTurnScene? {
         let placements = Self.pagePlacements(layout, spread: spread, index: index)
         let canvas = placements.canvas
         guard !requireWholePage || (canvas.width <= viewport.width + 0.5 && canvas.height <= viewport.height + 0.5) else { return nil }
         let paperColor = ReaderEPUBTypography.background(layout.configuration.appearance.theme)
-        let padding = max(0, (viewport.width - canvas.width) / 2)
+        let canvasOrigin = if let viewportOffset { CGPoint(x: -viewportOffset.x, y: -viewportOffset.y) }
+            else { CGPoint(x: max(0, (viewport.width - canvas.width) / 2), y: 0) }
         let viewportBounds = CGRect(origin: .zero, size: viewport)
         struct Sheet {
             let placement: PagePlacement
@@ -1228,7 +1240,8 @@ struct ReaderEPUBReadingSurface: View {
         var paperBounds = CGRect.null
         let sheets = placements.pages.map { page in
             let size = page.layout.pages[page.index].size
-            let origin = CGPoint(x: padding + page.center.x - size.width / 2, y: page.center.y - size.height / 2)
+            let origin = CGPoint(x: canvasOrigin.x + page.center.x - size.width / 2,
+                                 y: canvasOrigin.y + page.center.y - size.height / 2)
             paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)
                 ?? CGRect(origin: .zero, size: size)).offsetBy(dx: origin.x, dy: origin.y))
             let isCurrent = session.layout === page.layout && session.pageIndex == page.index
@@ -1246,7 +1259,7 @@ struct ReaderEPUBReadingSurface: View {
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: paper, paperColor: paperColor,
                                    background: background) { context in
             context.setFillColor(paperColor)
-            context.fill(CGRect(origin: CGPoint(x: padding, y: 0), size: canvas))
+            context.fill(CGRect(origin: canvasOrigin, size: canvas))
             for sheet in sheets {
                 context.saveGState()
                 context.translateBy(x: sheet.origin.x, y: sheet.origin.y)
@@ -1351,13 +1364,17 @@ struct ReaderEPUBReadingSurface: View {
             if magnifying { clearFixedPan() }
         }
         .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
-        .simultaneousGesture(MagnifyGesture().updating($magnification) { value, state, _ in
+        .simultaneousGesture(fixedMagnifyGesture(in: viewport) { fixedVisible })
+    }
+
+    private func fixedMagnifyGesture(in viewport: CGSize, visible: @escaping () -> CGRect) -> some Gesture {
+        MagnifyGesture().updating($magnification) { value, state, _ in
             state = value
         }.onEnded { value in
             guard acceptsArrows else { return }
             let target = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
-            session.magnifyFixedPage(by: value.magnification, at: target, in: fixedVisible)
-        })
+            session.magnifyFixedPage(by: value.magnification, at: target, in: visible())
+        }
     }
 
     private func clearFixedPan() {
@@ -1377,7 +1394,7 @@ struct ReaderEPUBReadingSurface: View {
     #if os(iOS)
     private func fixedCurlScene(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, index: Int,
                                 viewport: CGSize) -> ReaderEPUBFixedPageCurl.Scene? {
-        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, !reduceMotion,
+        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, !reduceMotion, !session.isReadingPanels,
               let scene = transitionScene(layout, spread: spread, index: index, viewport: viewport,
                                           identity: session.presentation, requireWholePage: true) else { return nil }
         return .init(sections: spread?.plan.sections ?? [layout.chapter.spineIndex],

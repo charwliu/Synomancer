@@ -457,6 +457,7 @@ struct ReaderReflowBookView: View {
         })
         return ReaderWebAppearanceView(appearance: settings, fixed: session.fixed,
                                        showsFixedSpreads: session.supportsFixedSpreads,
+                                       readingPanels: session.isReadingPanels,
                                        resetMagnification: session.resetMagnification)
     }
 

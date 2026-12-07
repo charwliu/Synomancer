@@ -21073,10 +21073,13 @@ struct ReaderLibraryTests {
             <li><a href="chapter-2.xhtml#xywh=percent:100,0,5,5">Unavailable panel</a></li></ol></nav>
             <nav epub:type="page-list"><ol><li><a href="chapter-2.xhtml#\(pixels)">42</a></li></ol></nav>
             <nav epub:type="region-based"><ol><li><a href="chapter-2.xhtml#\(percent)"></a></li>
-            <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a></li></ol></nav>
+            <li><a href="chapter-2.xhtml#xywh=pixel:9999,20,10,20">Damaged panel</a></li>
+            <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a></li>
+            <li><a href="cover.png#\(raster)">Raster sequence panel</a></li></ol></nav>
             """
         let file = try makeEPUB(in: root, name: "Fixed EPUB panel regions", chapterMarkup: opening,
-                                additionalChapters: [second], navigationLists: nav, fixedLayout: true, coverInSpine: true)
+                                additionalChapters: [second], navigationLists: nav, pageDirection: "rtl",
+                                fixedLayout: true, coverInSpine: true)
         let library = ReaderLibrary(root: root.appending(path: "EPUB regions library"))
         let book = try await library.importBook(from: file)
         let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
@@ -21093,15 +21096,16 @@ struct ReaderLibraryTests {
         let link = initialLayout.graphicalLink(at: CGPoint(x: page.minX + 100, y: page.minY + 80), onPage: 0)!
         let panels = session.outline.filter { $0.label == "Panel 1" || $0.label == "Orange panel" }
         precondition(panels.count == 2 && panels.allSatisfy { $0.depth == 1 })
-        func present(_ action: () -> Void, region expected: CGRect?, verifyPartial: Bool = false) async throws {
+        func present(_ action: () -> Void, region expected: CGRect?, verifyPartial: Bool = false, line: UInt = #line) async throws {
             let initial = session.presentation
             let count = writes.count
+            let couldGoBack = session.canGoBack
             action()
             for _ in 0..<150 where session.presentation == initial { try await Task.sleep(for: .milliseconds(10)) }
             guard let layout = session.layout, session.presentation != initial, let pan = session.fixedPanOffset() else {
                 preconditionFailure("The fixed region did not reach the reading surface")
             }
-            precondition(layout.configuration.focusedRegion == expected && writes.count == count)
+            precondition(layout.configuration.focusedRegion == expected && writes.count == count, line: line)
             let visible = CGRect(origin: pan, size: viewport)
             if let expected {
                 precondition(layout.showsFixedRegion(expected, onPage: session.pageIndex, in: visible))
@@ -21109,7 +21113,7 @@ struct ReaderLibraryTests {
                     let part = CGRect(x: visible.midX - 1, y: visible.midY - 1, width: 2, height: 2)
                     session.showReadingViewport(part, for: session.presentation)
                     try await Task.sleep(for: .milliseconds(30))
-                    precondition(writes.count == count && !session.canGoBack)
+                    precondition(writes.count == count && session.canGoBack == couldGoBack)
                 }
             }
             session.showReadingViewport(visible, for: session.presentation)
@@ -21120,7 +21124,7 @@ struct ReaderLibraryTests {
             }
         }
         try await present({ session.tapLink(link, on: initialLayout, point: nil) }, region: region, verifyPartial: true)
-        precondition(session.presentation != openPresentation && session.progress?.chapterID == panels[0].id)
+        precondition(session.presentation != openPresentation && session.progress?.chapterID == panels[0].id && !session.isReadingPanels)
         precondition(session.layout?.fixedPageBounds(onPage: 0)?.size == CGSize(width: 2000, height: 1600))
         try await present({ session.navigate("back", "") }, region: nil)
         precondition(session.layout?.chapter.spineIndex == 0 && session.layout?.fixedPageBounds(onPage: 0)?.size == viewport)
@@ -21149,6 +21153,48 @@ struct ReaderLibraryTests {
         session.magnifyFixedPage(by: 0.8, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2), in: rasterViewport)
         precondition(session.layout?.configuration.focusedRegion == nil)
         precondition(abs(session.layout!.fixedPageBounds(onPage: 0)!.width - 0.8 * fittedWidth) < 1)
+
+        session.resetMagnification()
+        let start = session.outline.first { $0.label == "Start" }!.href!
+        try await present({ session.navigate("location", start) }, region: nil)
+        try await present({ session.navigate("location", panels[0].href!) }, region: region)
+        precondition(session.isReadingPanels && session.progress?.rightToLeft == true)
+        precondition(!session.canGoToPreviousPage && session.canGoToNextPage)
+        let panelHistoryAvailable = session.canGoBack
+        let panelPresentation = session.presentation
+        let beforePreview = writes.count
+        let preview = try await session.previewPageTurn(right: false)!
+        precondition(preview.layout.configuration.focusedRegion == clipped && preview.viewportOffset != nil)
+        precondition(writes.count == beforePreview && session.presentation == panelPresentation)
+        precondition(session.commitPageTurn(preview))
+        let cancelledPresentation = session.presentation
+        precondition(!session.commitPageTurn(preview))
+        session.deactivate()
+        session.showReadingViewport(CGRect(origin: .zero, size: viewport), for: cancelledPresentation)
+        precondition(writes.count == beforePreview && session.progress?.chapterID == panels[0].id)
+        let retry = try await session.previewPageTurn(right: false)!
+        try await present({ precondition(session.commitPageTurn(retry)) }, region: clipped, verifyPartial: true)
+        precondition(session.progress?.chapterID == panels[1].id && session.canGoBack == panelHistoryAvailable)
+        try await present({ session.turnWithArrow(true) }, region: region)
+        try await present({ session.turnWithArrow(false) }, region: clipped)
+        try await present({ session.navigate("next", "") }, region: rasterRegion)
+        let last = session.outline.first { $0.label == "Raster sequence panel" }!
+        precondition(session.progress?.chapterID == last.id && !session.canGoToNextPage)
+        precondition(session.layout?.chapter.imagePage?.path == "cover.png")
+        let lastPresentation = session.presentation
+        session.turnWithArrow(false)
+        precondition(session.presentation == lastPresentation && session.canGoBack == panelHistoryAvailable)
+        try await present({ session.navigate("back", "") }, region: nil)
+        precondition(!session.isReadingPanels && session.layout?.chapter.spineIndex == 0)
+        try await present({ session.navigate("forward", "") }, region: rasterRegion)
+        precondition(session.isReadingPanels && session.progress?.chapterID == last.id)
+        session.resetMagnification()
+        precondition(!session.isReadingPanels && session.layout?.configuration.focusedRegion == nil)
+        let ordinaryTurnStart = writes.count
+        session.navigate("next", "")
+        for _ in 0..<150 where writes.count == ordinaryTurnStart { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.layout?.chapter.reference.path == "chapter-2.xhtml" && writes.count == ordinaryTurnStart + 1)
+        print("EPUB panel reading followed authored order, RTL input, viewport confirmation, cancellation and return to page reading")
         print("Fixed EPUB regions parsed pixel and percentage links, fit the target, and confirmed navigation and history")
     }
 

@@ -11,6 +11,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var pointsToText = false
         var fixedViewportFallback: ReaderPagePoint?
         var region: CGRect?
+        var panelID: Int?
     }
 
     private struct ConfirmedJump {
@@ -257,8 +258,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
     var canGoBack: Bool { history.canMove(.back) }
     var canGoForward: Bool { history.canMove(.forward) }
     var readingOffset: Int? { address?.offset }
-    var canGoToPreviousPage: Bool { pageIndex > 0 || neighbor(forward: false) != nil }
-    var canGoToNextPage: Bool { pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil }
+    var isReadingPanels: Bool { address?.panelID != nil }
+    var canGoToPreviousPage: Bool {
+        if isReadingPanels { return canTurnPanel(forward: false) }
+        return pageIndex > 0 || neighbor(forward: false) != nil
+    }
+    var canGoToNextPage: Bool {
+        if isReadingPanels { return canTurnPanel(forward: true) }
+        return pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil
+    }
     var fixedPagePoint: ReaderPagePoint? {
         guard let address, fixed else { return nil }
         return address.point ?? layout?.fixedTextPoint(for: address.offset, onPage: pageIndex)
@@ -418,8 +426,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
         companionTask?.cancel()
         do {
-            let plan = spreadPlan(for: chapter, region: address.region)
-            let (next, spread) = try layout(for: chapter, package: package, plan: plan, region: address.region)
+            let plan = spreadPlan(for: chapter, region: address.region, panelID: address.panelID)
+            let (next, spread) = try layout(for: chapter, package: package, plan: plan,
+                                            region: address.region, panelID: address.panelID)
             let opens = !ready
             let address = presentationAddress(address, in: next)
             install(next, spread: spread, at: address)
@@ -502,8 +511,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         clearSelection()
     }
 
-    private func spreadPlan(for chapter: ReaderEPUBChapter, region: CGRect? = nil) -> ReaderEPUBSpread? {
-        chapter.isFixedPage && region == nil ? spreadPlan(at: chapter.spineIndex) : nil
+    private func spreadPlan(for chapter: ReaderEPUBChapter, region: CGRect? = nil, panelID: Int? = nil) -> ReaderEPUBSpread? {
+        chapter.isFixedPage && region == nil && panelID == nil ? spreadPlan(at: chapter.spineIndex) : nil
     }
 
     private var usesContinuousLayout: Bool {
@@ -534,10 +543,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
                         plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil,
-                        region: CGRect? = nil)
+                        region: CGRect? = nil, panelID: Int? = nil)
         throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
         var settings = layoutConfiguration
-        if !usesContinuousLayout { settings.focusedRegion = region }
+        if !usesContinuousLayout || panelID != nil { settings.focusedRegion = region }
         if let fixedFragment, fixedFragment.id == nil {
             settings.fixedAnchorPaths[chapter.spineIndex, default: []].insert(fixedFragment.path)
         }
@@ -712,6 +721,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
         guard ready, let layout else { return }
+        if isReadingPanels {
+            guard canTurnPanel(forward: advance) else { return }
+            let source = presentation
+            enqueue { session, token, restoration in
+                guard let preview = try await session.preparePanelTurn(forward: advance, source: source),
+                      session.navigationID == token, session.restorationID == restoration,
+                      let target = session.installPanelTurn(preview) else { return }
+                await session.confirmPanelTurn(target, token: token, restoration: restoration)
+            }
+            return
+        }
         if let next = nextPage(in: layout, forward: advance) {
             cancelNavigation()
             pageTurnRight = right
@@ -732,6 +752,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let spread: ReaderEPUBFixedSpread?
         let index: Int
         fileprivate let offset: Int
+        fileprivate var panelID: Int?
+
+        var viewportOffset: CGPoint? {
+            guard panelID != nil, let region = layout.configuration.focusedRegion else { return nil }
+            return layout.imagePanOffset(for: ReaderEPUBPageRegion.center(of: region), onPage: index,
+                                         viewport: layout.configuration.viewport)
+        }
     }
 
     func previewPageTurn(right: Bool) async throws -> PageTurnPreview? {
@@ -739,6 +766,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
               let layout, let package else { return nil }
         let source = presentation
         let advancing = right != (progress?.rightToLeft == true)
+        if isReadingPanels { return try await preparePanelTurn(forward: advancing, source: source) }
         if let index = nextPage(in: layout, forward: advancing) {
             return PageTurnPreview(source: source, layout: layout, spread: fixedSpread, index: index,
                                    offset: layout.logicalRange(onPage: index)?.lowerBound ?? 0)
@@ -763,6 +791,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
         guard ready, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               presentation == preview.source else { return false }
+        if preview.panelID != nil {
+            guard pendingJumpOrigin == nil else { return false }
+            cancelNavigation()
+            guard let target = installPanelTurn(preview) else { return false }
+            let token = navigationID
+            let restoration = restorationID
+            navigationTask = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    if navigationID == token, restorationID == restoration { restorePendingJumpOrigin() }
+                }
+                await confirmPanelTurn(target, token: token, restoration: restoration)
+            }
+            return true
+        }
         cancelNavigation()
         companionTask?.cancel()
         pageTurnRight = nil
@@ -779,6 +822,65 @@ final class ReaderEPUBSession: ReaderReflowSession {
             publish(reading: true)
         }
         return true
+    }
+
+    private func nextPanel(after index: Int, forward: Bool) -> Int? {
+        let step = forward ? 1 : -1
+        let candidates = stride(from: index + step, to: forward ? regionsEntries.count : -1, by: step)
+        return candidates.first { regionsEntries[$0].section != nil && regionsEntries[$0].target != nil }
+    }
+
+    private func canTurnPanel(forward: Bool) -> Bool {
+        guard pendingJumpOrigin == nil, let panelID = address?.panelID,
+              let index = regionsEntries.firstIndex(where: { $0.item.id == panelID }) else { return false }
+        return nextPanel(after: index, forward: forward) != nil
+    }
+
+    private func preparePanelTurn(forward: Bool, source: UUID) async throws -> PageTurnPreview? {
+        guard pendingJumpOrigin == nil, let package, let panelID = address?.panelID,
+              var index = regionsEntries.firstIndex(where: { $0.item.id == panelID }) else { return nil }
+        while let next = nextPanel(after: index, forward: forward) {
+            index = next
+            let entry = regionsEntries[index]
+            guard let section = entry.section, let target = entry.target else { continue }
+            do {
+                let chapter = try await chapter(for: section)
+                try Task.checkCancellation()
+                guard presentation == source else { return nil }
+                guard let region = try pageRegion(for: target, in: chapter) else { continue }
+                let (layout, _) = try layout(for: chapter, package: package, plan: nil, region: region, panelID: entry.item.id)
+                try Task.checkCancellation()
+                guard layout.fixedPageBounds(onPage: 0) != nil else { continue }
+                return PageTurnPreview(source: source, layout: layout, spread: nil, index: 0, offset: 0, panelID: entry.item.id)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                try Task.checkCancellation()
+                guard presentation == source else { return nil }
+            }
+        }
+        return nil
+    }
+
+    private func installPanelTurn(_ preview: PageTurnPreview) -> Address? {
+        guard pendingJumpOrigin == nil, presentation == preview.source, let id = preview.panelID,
+              let region = preview.layout.configuration.focusedRegion else { return nil }
+        let destination = Address(section: preview.layout.chapter.spineIndex, point: ReaderEPUBPageRegion.center(of: region),
+                                  region: region, panelID: id)
+        rememberJumpOrigin()
+        companionTask?.cancel()
+        companionChapter = nil
+        zoomFocus = nil
+        clearSelection()
+        install(preview.layout, spread: nil, at: destination)
+        publish(reading: false, notifyingLocation: false)
+        return destination
+    }
+
+    private func confirmPanelTurn(_ target: Address, token: UUID, restoration: UUID) async {
+        guard await awaitPositionRestoration(at: target, id: restoration),
+              !Task.isCancelled, navigationID == token, restorationID == restoration, address == target else { return }
+        publish(reading: true)
     }
 
     func interactWithContinuousPage(_ page: ReaderEPUBLayout, index: Int) {
@@ -935,7 +1037,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let loaded { chapter = loaded }
         else { chapter = try await self.chapter(for: destination.section) }
         if preservingSelection, chapter.isFixedPage { throw CancellationError() }
-        let desired = spreadPlan(for: chapter, region: destination.region)
+        let desired = spreadPlan(for: chapter, region: destination.region, panelID: destination.panelID)
         if let partner = desired?.sections.first(where: { $0 != chapter.spineIndex }), retainedChapter(for: partner) == nil {
             let loaded = try? await self.chapter(for: partner)
             try Task.checkCancellation()
@@ -946,9 +1048,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard navigationID == token, restoration == nil || restoration == restorationID else { throw CancellationError() }
         var resolved = destination
         resolved.offset = min(destination.offset, chapter.text.length)
-        let currentPlan = spreadPlan(for: chapter, region: destination.region)
+        let currentPlan = spreadPlan(for: chapter, region: destination.region, panelID: destination.panelID)
         let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan, fixedFragment: fixedFragment,
-                                        region: destination.region)
+                                        region: destination.region, panelID: destination.panelID)
         resolved = presentationAddress(resolved, in: next)
         if let fixedFragment {
             if let point = next.fixedGraphicPoint(for: fixedFragment) {
@@ -976,10 +1078,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         if restoration == nil {
             pendingJumpOrigin = nil
-        } else if pendingJumpOrigin == nil, let address, let layout {
-            pendingJumpOrigin = JumpOrigin(address: address, layout: layout, spread: fixedSpread,
-                                           configuration: layoutConfiguration, pageIndex: pageIndex,
-                                           zoomFocus: zoomFocus, continuousAtEnd: continuousAtEnd)
+        } else {
+            rememberJumpOrigin()
         }
         if !preservingSelection { clearSelection() }
         companionTask?.cancel()
@@ -1003,6 +1103,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return ConfirmedJump(origin: origin, destination: destination)
     }
 
+    private func rememberJumpOrigin() {
+        guard pendingJumpOrigin == nil, let address, let layout else { return }
+        pendingJumpOrigin = JumpOrigin(address: address, layout: layout, spread: fixedSpread,
+                                       configuration: layoutConfiguration, pageIndex: pageIndex,
+                                       zoomFocus: zoomFocus, continuousAtEnd: continuousAtEnd)
+    }
+
     @discardableResult
     private func restorePendingJumpOrigin() -> Bool {
         guard let origin = pendingJumpOrigin, let package else { return false }
@@ -1010,10 +1117,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionTask?.cancel()
         let chapter = origin.layout.chapter
         let companion = origin.spread?.layouts.first { $0.key != origin.address.section }?.value.chapter
-        let plan = spreadPlan(for: chapter, region: origin.address.region)
+        let plan = spreadPlan(for: chapter, region: origin.address.region, panelID: origin.address.panelID)
         let sameLayout = origin.configuration == layoutConfiguration
         let restored = sameLayout ? nil : try? layout(for: chapter, package: package, plan: plan, companion: companion,
-                                                     region: origin.address.region)
+                                                     region: origin.address.region, panelID: origin.address.panelID)
         let (layout, spread) = restored ?? (origin.layout, origin.spread)
         companionChapter = companion
         zoomFocus = sameLayout ? origin.zoomFocus : nil
@@ -1322,7 +1429,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         case "back": moveInHistory(.back)
         case "forward": moveInHistory(.forward)
         case "location":
-            if let target = destinations[value] { open(target) }
+            if let target = destinations[value] {
+                let panelID = regionsEntries.first { $0.item.href == value }?.item.id
+                open(target, panelID: panelID)
+            }
         default: break
         }
     }
@@ -1367,7 +1477,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func open(_ target: ReaderEPUBReference, originatingSection: Int? = nil) {
+    private func pageRegion(for target: ReaderEPUBReference, in chapter: ReaderEPUBChapter) throws -> CGRect? {
+        guard chapter.isFixedPage, let package, let fragment = target.fragment, let parsed = ReaderEPUBPageRegion(fragment),
+              let size = try ReaderEPUBLayout.fixedDimensions(chapter, in: package, viewport: viewport) else { return nil }
+        return parsed.normalized(in: size)
+    }
+
+    private func open(_ target: ReaderEPUBReference, originatingSection: Int? = nil, panelID: Int? = nil) {
         if selectionTurning { cancelSpineSelection() }
         enqueue { session, token, restoration in
             guard restoration == session.restorationID else { return }
@@ -1381,10 +1497,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let destination: Address
             let fragment: ReaderEPUBChapter.Element?
             if let selector = target.fragment, selector.hasPrefix("xywh=") {
-                guard chapter.isFixedPage, let package = session.package, let parsed = ReaderEPUBPageRegion(selector),
-                      let size = try ReaderEPUBLayout.fixedDimensions(chapter, in: package, viewport: session.viewport),
-                      let region = parsed.normalized(in: size) else { session.showMissingPosition(); return }
-                destination = Address(section: index, point: ReaderEPUBPageRegion.center(of: region), region: region)
+                guard let region = try session.pageRegion(for: target, in: chapter) else { session.showMissingPosition(); return }
+                destination = Address(section: index, point: ReaderEPUBPageRegion.center(of: region), region: region, panelID: panelID)
                 fragment = nil
             } else {
                 guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
@@ -1610,7 +1724,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region
             }?.item
         }
-        let atEnd = pageIndex == layout.pages.count - 1
+        let hasFollowingPanel = address.panelID.flatMap { id in regionsEntries.firstIndex { $0.item.id == id } }
+            .flatMap { nextPanel(after: $0, forward: true) } != nil
+        let atEnd = !hasFollowingPanel && pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
             && (continuousWritingMode == nil || continuousAtEnd)
             && showsLinearEnd(package.spine.lastIndex(where: \.isLinear), focusedSection: address.section, in: fixedViewport)
@@ -1630,7 +1746,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
            let sections = continuousSpine?.linear {
             location?.progression = atEnd ? 1 : Double(number - 1) / Double(sections.count)
         }
-        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: panel?.id ?? entry?.id, page: page?.label,
+        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: address.panelID ?? panel?.id ?? entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
         if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
@@ -2238,6 +2354,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if settings.fixedZoom != appearance.fixedZoom {
             fixedMagnification = 1
             address?.region = nil
+            address?.panelID = nil
         }
         zoomFocus = nil
         appearance = settings
@@ -2248,9 +2365,14 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func resetMagnification() {
         guard fixed else { return }
+        if isReadingPanels, pendingJumpOrigin != nil {
+            cancelNavigation()
+            restorePendingJumpOrigin()
+        }
         retainVisibleFixedPanFocus()
         fixedMagnification = 1
         address?.region = nil
+        address?.panelID = nil
         zoomFocus = nil
         rebuild()
     }

@@ -4,6 +4,7 @@ struct ReaderWebAppearanceView: View {
     @Binding var appearance: ReaderWebAppearance
     let fixed: Bool
     let showsFixedSpreads: Bool
+    var readingPanels = false
     let resetMagnification: () -> Void
 
     var body: some View {
@@ -35,7 +36,8 @@ struct ReaderWebAppearanceView: View {
                     Text("Fit Width").tag(ReaderWebAppearance.FixedZoom.fitWidth)
                     Text("Actual Size").tag(ReaderWebAppearance.FixedZoom.actualSize)
                 }
-                Button("Reset Zoom", action: resetMagnification)
+                if readingPanels { Button("Exit Panel Reading", action: resetMagnification) }
+                else { Button("Reset Zoom", action: resetMagnification) }
             } else {
                 Picker("Theme", selection: $appearance.theme) {
                     Text("Light").tag(ReaderWebAppearance.Theme.light)
