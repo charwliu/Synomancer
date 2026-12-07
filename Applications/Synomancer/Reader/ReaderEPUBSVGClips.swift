@@ -273,7 +273,7 @@ final class ReaderEPUBSVGClips {
 
     private func affine(_ element: Element, style: [String: String], view: CGRect, in scope: Scope,
                         pageViewport: CGSize, shape: CGPath? = nil) -> CGAffineTransform? {
-        let declarations = style["transform"] == nil ? [:] : scope.css.declarations(for: element)
+        let declarations = style["transform"] == nil ? [:] : scope.css.svgDeclarations(for: element)
         let em = ReaderEPUBFixedPage.length(style["font-size"], relative: 16) ?? 16
         return ReaderEPUBFixedPage.svgTransform(element, style: style, view: view, em: em,
                                                 cssTransform: declarations["transform"] != nil, shape: shape, pageViewport: pageViewport)

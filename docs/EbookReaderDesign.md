@@ -248,6 +248,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 的块级元素、绝对定位元素、图片和整张表格可使用 CSS 二维平移、旋转、缩放、错切和矩阵。以元素实际布局盒计算百分比和变换原点，支持嵌套变换和旧书使用的 `-webkit-transform`。元素先按原文档流排版，再连同背景、文字、图片和裁剪一起变换。选区与链接命中使用绘制后的坐标，并保留原文位置。 [CSS 二维变换](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
 
+固定版式 XHTML 与 SVG 支持独立声明二维 `translate`、`rotate` 和 `scale`。阅读器在同一参考框和变换原点合成平移、旋转、缩放与既有 `transform` 列表。图形裁剪、链接热区、图形位置和文字选区沿用同一个合成结果。SVG 文字元素的 `rotate` 属性继续指定逐字字形角度。 [CSS 独立变换属性](https://www.w3.org/TR/css-transforms-2/#individual-transforms) · [组合顺序](https://www.w3.org/TR/css-transforms-2/#ctm)
+
 固定版式 XHTML 的独立布局盒按作者指定的边框、内边距和盒尺寸排版。四边可使用不同的线宽、颜色和线型，四角可用独立的水平和垂直半径。背景、溢出内容和图片按相应的边框盒、内边距盒或内容盒裁剪，裁掉的图片区域无法触发书内链接。 [CSS 边框与圆角](https://www.w3.org/TR/css-backgrounds-3/#corners)
 
 固定版式的 XHTML 插图和 SVG 图片遵循作者指定的 `object-fit` 与 `object-position`。支持拉伸填满、等比适配、等比铺满、使用原尺寸和只缩小。位置的百分比按布局盒与缩放后图片之间的可用空间计算，也可用关键字或边缘偏移。XHTML 图片按内容盒和圆角裁切。SVG 先计算 CSS 图片尺寸和位置，再按 `preserveAspectRatio` 和 `overflow` 绘制。图片预览入口、书内链接和图形书签使用实际可见区域。 [CSS 图片尺寸](https://www.w3.org/TR/css-images-3/#the-object-fit) · [SVG 图片放置](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)

@@ -4881,6 +4881,11 @@ struct ReaderEPUBFixedPage {
             case ("translatey", 1):
                 guard let y = distance(arguments[0], relative: reference.height) else { return nil }
                 step = .init(translationX: 0, y: y)
+            case ("translate3d", 3):
+                guard !arguments[2].contains("%"), distance(arguments[2], relative: 0) == 0,
+                      let x = distance(arguments[0], relative: reference.width),
+                      let y = distance(arguments[1], relative: reference.height) else { return nil }
+                step = .init(translationX: x, y: y)
             case ("scale", 1...2):
                 guard let x = number(arguments[0]), let y = number(arguments[arguments.count - 1]) else { return nil }
                 step = .init(scaleX: x, y: y)

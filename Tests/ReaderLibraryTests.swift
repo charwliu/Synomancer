@@ -6619,6 +6619,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGOpacity(in: root)
         try await checkNativeEPUBOpacityExpressions(in: root)
         try await checkNativeEPUBSVGCSSTransforms(in: root)
+        try await checkNativeEPUBIndividualTransforms(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGBlurEdges(in: root)
@@ -17149,6 +17150,109 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG CSS transforms matched viewport and object pivots, clipped geometry, text paths, selection and links")
+    }
+
+    private static func checkNativeEPUBIndividualTransforms(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" viewBox="0 0 600 400">
+          <style>
+            #moved {
+              --from: calc(40% + 70px);
+              scale: 200% 50% 100%;
+              translate: var(--from) calc(25% - 10px);
+              rotate: z 90deg;
+              transform-origin: 0 0;
+            }
+            #chip { translate: 40px; translate: invalid; }
+            #text { --angles: 0 -12 12 0; translate: 120px 0; rotate: 10deg 0 0 -1; }
+          </style>
+          <defs>
+            <clipPath id="slot"><rect y="30" width="15" height="20" style="translate: 20px 0 0px"/></clipPath>
+            <rect id="tile" width="45" height="35" fill="#008000"/>
+          </defs>
+          <a href="chapter-2.xhtml">
+            <rect id="moved" x="20" y="30" width="30" height="20" fill="red" transform="translate(10 0)" clip-path="url(#slot)"/>
+          </a>
+          <use id="chip" href="#tile" x="325" y="35" transform="translate(5 0)"/>
+          <rect x="462" y="40" width="40" height="35" fill="magenta" transform="translate(65)"
+                style="translate: 20px; transform: none"/>
+          <g style="translate: 10px">
+            <rect x="440" y="123" width="40" height="30" fill="blue" style="translate: inherit"/>
+          </g>
+          <text id="text" x="50" y="265" font-size="32" font-family="Menlo" rotate="var(--angles)">NOVA</text>
+          <text id="control" x="50" y="265" font-size="32" font-family="Menlo" rotate="0 -12 12 0"
+                transform="translate(120 70) rotate(-10)">NOVA</text>
+        </svg>
+        """
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=400"/></head>
+          <body style="margin:0">
+            <a href="chapter.svg#moved"
+               style="position:absolute;left:30px;top:40px;width:80px;height:40px;background:blue;
+                      translate:50% calc(400% - 10px);rotate:0 0 -2 .25turn;scale:1.5 100%;
+                      transform:translateX(10px);transform-origin:top left"></a>
+            <p style="position:absolute;left:160px;top:45px;margin:0;font-size:24px">Transformed destination</p>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS individual transforms", chapterMarkup: svg,
+                                additionalChapters: [xhtml], fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Individual 2D transforms should open through the native reader")
+        let book = try ReaderEPUBPackage(file: file)
+        let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], magenta: [UInt8] = [255, 0, 255]
+        let white: [UInt8] = [255, 255, 255], green: [UInt8] = [0, 128, 0]
+        for index in 0...1 {
+            let chapter = try book.chapter(at: index)
+            let target = index == 0 ? ReaderEPUBReference(path: "chapter-2.xhtml")
+                : ReaderEPUBReference(path: "chapter.svg", fragment: "moved")
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
+                let frame = layout.fixedPageBounds(onPage: 0)!
+                let scale = frame.width / 600
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                layout.draw(page: 0, in: bitmap)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                }
+                func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8]) {
+                    let sample = point(x, y)
+                    let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                    let actual = (0..<3).map { pixels[offset + $0] }
+                    precondition(actual == color, "Page \(index + 1) at \(x), \(y): \(actual), expected \(color)")
+                }
+                if index == 0 {
+                    check(290, 165, color: red)
+                    check(290, 200, color: white)
+                    check(45, 45, color: white)
+                    check(390, 46, color: green)
+                    check(500, 55, color: magenta)
+                    check(545, 55, color: white)
+                    check(465, 135, color: blue)
+                    check(455, 135, color: white)
+                    precondition(layout.graphicalLink(at: point(290, 165), onPage: 0) == .book(target))
+                    precondition(layout.graphicalLink(at: point(290, 200), onPage: 0) == nil)
+                    let graphic = layout.fixedGraphicPoint(for: chapter.element(withFragment: "moved")!)
+                    precondition(graphic.map { abs($0.x - 290 / 600) < 0.003 && abs($0.y - 165 / 400) < 0.003 } == true)
+                    let text = layout.selectionRects(for: chapter.element(withFragment: "text")!.range, onPage: 0)
+                    let control = layout.selectionRects(for: chapter.element(withFragment: "control")!.range, onPage: 0)
+                    precondition(!text.isEmpty && text.count == control.count)
+                    for (actual, expected) in zip(text, control) {
+                        precondition(abs(actual.minX - expected.minX) < 0.01 && abs(expected.minY - actual.minY - 70 * scale) < 0.01)
+                        precondition(abs(actual.width - expected.width) < 0.01 && abs(actual.height - expected.height) < 0.01)
+                    }
+                } else {
+                    check(90, 100, color: blue)
+                    check(43, 65, color: white)
+                    check(90, 180, color: white)
+                    precondition(layout.graphicalLink(at: point(90, 100), onPage: 0) == .book(target))
+                }
+            }
+        }
+        print("Native individual CSS transforms matched the authored order and preserved clipping, glyph rotations and links")
     }
 
     private static func checkNativeEPUBOpacityExpressions(in root: URL) async throws {

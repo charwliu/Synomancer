@@ -126,14 +126,15 @@ struct ReaderEPUBCSS {
         "d", "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect", "shape-rendering", "pointer-events",
-        "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
+        "transform", "transform-origin", "transform-box", "translate", "rotate", "scale",
+        "float", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
         "inline-size", "block-size", "shape-inside", "shape-subtract", "shape-padding", "shape-margin", "white-space",
-        "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
+        "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy",
         "border-collapse", "border-spacing", "caption-side"])
         .union(ReaderEPUBBoxBorder.properties)
         .union(ReaderEPUBBoxCorners.properties)
@@ -300,9 +301,28 @@ struct ReaderEPUBCSS {
 
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
                          instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
+        let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace
         let declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
-                                    includePresentationAttributes: element.namespace == ReaderEPUBMarkup.svgNamespace)
+                                    includePresentationAttributes: isSVG)
         var values = declarations.mapValues(\.value)
+        let transforms = Self.individualTransforms.compactMap { property -> String? in
+            guard let specified = values.removeValue(forKey: property),
+                  let value = nonInheritedValue(specified, for: property, at: element),
+                  !Self.transformKeywords.contains(value.lowercased()) else { return nil }
+            return Self.transformFunction(value, property: property)
+        }
+        if !transforms.isEmpty {
+            let base = values["transform"] ?? (isSVG ? element.attributes["transform"] : nil)
+            let list = base.flatMap { nonInheritedValue($0, for: "transform", at: element) }
+            let functions = list.flatMap { Self.transformKeywords.contains($0.lowercased()) ? nil : $0 }
+            values["transform"] = (transforms + (functions.map { [$0] } ?? [])).joined(separator: " ")
+        }
+        // In SVG markup, rotate assigns angles to individual glyphs.
+        if isSVG, let rotation = element.attributes["rotate"], Self.mayUseVariables(rotation) {
+            let variables = computedVariables(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables)
+            let expanded = Self.expandVariables(rotation) { variables[$0] }
+            values["rotate"] = expanded.flatMap { $0.isEmpty ? nil : $0 } ?? "0"
+        }
         if values["d"] == "inherit" {
             values["d"] = inheritedSVGPathData(for: element, instanceRoot: instanceRoot,
                                                instanceVariables: instanceVariables, instancePathData: instancePathData)
@@ -478,7 +498,8 @@ struct ReaderEPUBCSS {
         let local = cascaded(for: element, instanceRoot: instanceRoot)
         var output = local.filter { !Self.isCustomProperty($0.key) }
         if includePresentationAttributes {
-            for (property, value) in element.attributes where Self.properties.contains(property) && Self.mayUseVariables(value) {
+            for (property, value) in element.attributes where Self.properties.contains(property)
+                && !Self.individualTransforms.contains(property) && Self.mayUseVariables(value) {
                 let shorthand = property == "marker" || property == "mask" ? property : nil
                 for key in Self.expandShorthand(property, value: value).keys
                     where output[key] == nil && (shorthand == nil || element.attributes[key] == nil) {
@@ -505,7 +526,7 @@ struct ReaderEPUBCSS {
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
             if key == "z-index", value.map(Self.validZIndex) != true { value = "auto" }
             if key == "d" { value = value.flatMap(Self.svgPathDeclaration) ?? "" }
-            if value == nil, includePresentationAttributes,
+            if value == nil, includePresentationAttributes, !Self.individualTransforms.contains(key),
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
             }
@@ -810,6 +831,51 @@ struct ReaderEPUBCSS {
         Int(value) != nil || ["auto", "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
     }
 
+    // CSS composes these properties before the existing transform function list.
+    private static let individualTransforms = ["translate", "rotate", "scale"]
+    private static let transformKeywords: Set<String> = ["none", "inherit", "initial", "unset", "revert", "revert-layer"]
+
+    private static func transformFunction(_ value: String, property: String) -> String? {
+        guard value.utf8.count <= 16_384 else { return nil }
+        let parts = words(in: value[...])
+        switch property {
+        case "translate":
+            guard (1...3).contains(parts.count),
+                  parts.allSatisfy({ ReaderEPUBCSSMeasurement(String($0), allowsViewportUnits: true) != nil }),
+                  parts.count != 3 || !parts[2].contains("%") else { return nil }
+            let function = parts.count == 3 ? "translate3d" : "translate"
+            return "\(function)(\(parts.joined(separator: ", ")))"
+        case "rotate":
+            func angle(_ part: Substring) -> CGFloat? {
+                if Double(part) == 0 { return 0 }
+                return ReaderEPUBCSSMeasurement(String(part), dimension: .angle)?.resolve(relative: 0, em: 0)
+            }
+            func rotation(_ axis: ArraySlice<Substring>, by radians: CGFloat) -> String? {
+                if axis.isEmpty { return "rotate(\(radians)rad)" }
+                if axis.count == 1, let keyword = axis.first?.lowercased(), ["x", "y", "z"].contains(keyword) {
+                    return "rotate\(keyword)(\(radians)rad)"
+                }
+                let vector = axis.compactMap { ReaderEPUBCSSMeasurement(String($0), dimension: .number)?.resolve(relative: 0, em: 0) }
+                guard axis.count == 3, vector.count == 3 else { return nil }
+                if vector[0] == 0, vector[1] == 0 {
+                    let turn = vector[2] == 0 ? 0 : vector[2] < 0 ? -radians : radians
+                    return "rotate(\(turn)rad)"
+                }
+                return "rotate3d(\(vector[0]), \(vector[1]), \(vector[2]), \(radians)rad)"
+            }
+            guard [1, 2, 4].contains(parts.count) else { return nil }
+            return parts.last.flatMap(angle).flatMap { rotation(parts.dropLast(), by: $0) }
+                ?? parts.first.flatMap(angle).flatMap { rotation(parts.dropFirst(), by: $0) }
+        case "scale":
+            let values = parts.compactMap { ReaderEPUBCSSMeasurement.numberOrPercentage(String($0)) }
+            guard (1...3).contains(parts.count), values.count == parts.count else { return nil }
+            if values.count == 3, values[2] != 1 { return "scale3d(\(values[0]), \(values[1]), \(values[2]))" }
+            return "scale(\(values[0]), \(values[values.count == 1 ? 0 : 1]))"
+        default:
+            return nil
+        }
+    }
+
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
         case "mask":
@@ -856,6 +922,8 @@ struct ReaderEPUBCSS {
             if ["object-fit", "object-position"].contains(property), !usesVariables,
                !validObjectPlacement(value, property: property) { continue }
             if property == "z-index", !usesVariables, !validZIndex(value) { continue }
+            if individualTransforms.contains(property), !usesVariables,
+               !transformKeywords.contains(value.lowercased()), transformFunction(value, property: property) == nil { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }
