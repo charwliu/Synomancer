@@ -7,6 +7,8 @@ struct ReaderMarkdownMath {
         let source: String
         let display: Bool
         let expression: ReaderEPUBMathExpression?
+
+        var usesDisplayFractionSize: Bool { display || source.hasPrefix("$$") }
     }
 
     private struct Token {

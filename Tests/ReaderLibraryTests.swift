@@ -8303,6 +8303,7 @@ struct ReaderLibraryTests {
     @MainActor
     private static func checkMarkdownMath() async throws {
         checkBundledNoteMathFonts()
+        checkMarkdownFractionStyles()
         let list = [
             #"* **童年**：画出总线段的 $$\frac{1}{6}$$。"#,
             #"* **长胡子**：画出总线段的 $$\frac{1}{12}$$。"#,
@@ -8388,6 +8389,36 @@ struct ReaderLibraryTests {
         layout.draw(in: bitmap, baseline: CGPoint(x: 20, y: 65))
         precondition(layout.ascent + layout.descent > 44 && FormulaBitmap.hasInk(buffer: bitmap))
         print("Markdown LaTeX formulas preserved the original source, selection text, fallback and native geometry")
+    }
+
+    @MainActor
+    private static func checkMarkdownFractionStyles() {
+        let source = #"行内 $\tfrac{1}{2}$、$\frac{1}{2}$、$\dfrac{1}{2}$、$$\frac{1}{2}$$。"# + "\n\n"
+            + #"$$\frac{1}{2}$$"# + "\n\n" + #"$$\tfrac{1}{2}$$"#
+        let document = ReaderMarkdownDocument(source)
+        let fractions = document.blocks.flatMap(\.runs).compactMap(\.formula)
+        precondition(fractions.map(\.display) == [false, false, false, false, true, true])
+        precondition(fractions.compactMap { $0.expression?.linearText } == Array(repeating: "(1)/(2)", count: 6))
+        let fonts = ReaderNoteMathFonts.bundled
+        let baseFont = CTFontCreateWithName("Helvetica" as CFString, 17, nil)
+        let ink = CGColor(gray: 0, alpha: 1)
+        let layouts = fractions.map { formula in
+            ReaderEPUBMathLayout(formula.expression!, font: baseFont, color: ink,
+                                 display: formula.usesDisplayFractionSize) { text, style, size in
+                fonts.font(for: text, style: style, size: size, bold: false)
+            }
+        }
+        let heights = layouts.map { $0.ascent + $0.descent }
+        precondition(heights[0] < heights[1] && heights[1] < heights[2])
+        precondition(layouts[0].width < layouts[1].width && layouts[1].width < layouts[2].width)
+        precondition(heights[2] == heights[3] && layouts[2].width == layouts[3].width)
+        precondition(heights[2] == heights[4] && layouts[2].width == layouts[4].width)
+        precondition(heights[0] == heights[5] && layouts[0].width == layouts[5].width)
+        let automatic = ReaderEPUBMathExpression.fraction(.token("1", .text), .token("2", .text), rule: 1)
+        let mathML = ReaderEPUBMathLayout(automatic, font: baseFont, color: ink, display: false) { text, style, size in
+            fonts.font(for: text, style: style, size: size, bold: false)
+        }
+        precondition(mathML.width > layouts[1].width && mathML.ascent + mathML.descent > heights[1])
     }
 
     @MainActor

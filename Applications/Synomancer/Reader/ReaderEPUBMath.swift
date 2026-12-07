@@ -11,10 +11,11 @@ struct ReaderEPUBFormula: Sendable {
 
 indirect enum ReaderEPUBMathExpression: Sendable {
     enum TokenStyle: Equatable, Sendable { case text, identifier, bold, italic, operation }
+    enum FractionStyle: Sendable { case automatic, compact, standard, display }
 
     case token(String, TokenStyle)
     case group([Self])
-    case fraction(Self, Self, rule: CGFloat)
+    case fraction(Self, Self, rule: CGFloat, style: FractionStyle = .automatic)
     case radical(Self, index: Self?)
     case overline(Self)
     case fenced(Self, open: String, close: String)
@@ -32,7 +33,7 @@ indirect enum ReaderEPUBMathExpression: Sendable {
         switch self {
         case .token(let text, _): return text
         case .group(let children): return children.map(\.linearText).joined()
-        case let .fraction(numerator, denominator, _): return "(\(numerator.linearText))/(\(denominator.linearText))"
+        case let .fraction(numerator, denominator, _, _): return "(\(numerator.linearText))/(\(denominator.linearText))"
         case let .radical(content, index):
             return index.map { "root(\($0.linearText), \(content.linearText))" } ?? "sqrt(\(content.linearText))"
         case .overline(let content): return "overline(\(content.linearText))"
@@ -227,9 +228,15 @@ struct ReaderEPUBMathLayout {
             case let .token(text, style): return token(text, style: style, em: em)
             case .group(let nodes): return group(nodes.map { layout($0, em: em, display: display) })
             case .space(let width): return Box(width: em * width, ascent: 0, descent: 0, drawing: [])
-            case let .fraction(num, den, rule):
-                let size = display ? em * 0.94 : smaller
-                return fraction(layout(num, em: size), layout(den, em: size), em: em, rule: rule)
+            case let .fraction(num, den, rule, style):
+                let displaySize = em * 0.86
+                let (size, compact): (CGFloat, Bool) = switch style {
+                case .automatic: (display ? em * 0.94 : smaller, false)
+                case .compact: (max(em * 0.50, min(em, 4)), true)
+                case .standard: display ? (displaySize, false) : (max(em * 0.55, min(em, 4)), true)
+                case .display: (displaySize, false)
+                }
+                return fraction(layout(num, em: size), layout(den, em: size), em: em, rule: rule, compact: compact)
             case let .radical(content, degree):
                 return radical(layout(content, em: em), degree: degree.map { layout($0, em: smaller * 0.82) }, em: em)
             case .overline(let content):
@@ -296,11 +303,11 @@ struct ReaderEPUBMathLayout {
                        drawing: [.transform(base.drawing, transform)])
         }
 
-        private func fraction(_ num: Box, _ den: Box, em: CGFloat, rule: CGFloat) -> Box {
-            let width = max(num.width, den.width) + em * 0.25
+        private func fraction(_ num: Box, _ den: Box, em: CGFloat, rule: CGFloat, compact: Bool) -> Box {
+            let width = max(num.width, den.width) + em * (compact ? 0.18 : 0.25)
             let bar = -em * 0.25
-            let gap = em * 0.13
-            let thickness = rule * max(0.7, em * 0.055)
+            let gap = em * (compact ? 0.02 : 0.13)
+            let thickness = rule * (compact ? max(0.55, em * 0.04) : max(0.7, em * 0.055))
             let up = bar - thickness / 2 - gap - num.descent
             let down = bar + thickness / 2 + gap + den.ascent
             var drawing = [num.placed(x: (width - num.width) / 2, baseline: up),

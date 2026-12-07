@@ -88,8 +88,13 @@ enum ReaderLaTeXMath {
             let name = try command()
             switch name {
             case "frac", "dfrac", "tfrac":
+                let style: Expression.FractionStyle = switch name {
+                case "tfrac": .compact
+                case "dfrac": .display
+                default: .standard
+                }
                 let numerator = try argument()
-                return .fraction(numerator, try argument(), rule: 1)
+                return .fraction(numerator, try argument(), rule: 1, style: style)
             case "sqrt":
                 skipSpace()
                 var degree: Expression?

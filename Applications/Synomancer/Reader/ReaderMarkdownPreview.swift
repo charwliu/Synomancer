@@ -754,7 +754,8 @@ private struct ReaderMarkdownTextView {
                 }
                 if let formula = run.formula, let expression = formula.expression {
                     let native = font(size: size, weight: strong, code: false, italic: false)
-                    let attachment = mathAttachment(expression, font: native, bold: strong == .semibold, display: formula.display)
+                    let attachment = mathAttachment(expression, font: native, bold: strong == .semibold,
+                                                    displayFractions: formula.usesDisplayFractionSize)
                     result.addAttribute(.attachment, value: attachment, range: range)
                     if formula.display {
                         let display = paragraph.mutableCopy() as! NSMutableParagraphStyle
@@ -830,14 +831,15 @@ private struct ReaderMarkdownTextView {
     }
 
     private func mathAttachment(_ expression: ReaderEPUBMathExpression, font: PreviewFont, bold: Bool,
-                                display: Bool) -> NSTextAttachment {
+                                displayFractions: Bool) -> NSTextAttachment {
         let textFont = CTFontCreateWithName(font.fontName as CFString, font.pointSize, nil)
         let color = colorScheme == .dark ? PreviewColor.white : PreviewColor.black
         let fonts = useComputerModern ? ReaderNoteMathFonts.bundled : nil
         let tokenFont = fonts.map { faces -> ReaderEPUBMathLayout.TokenFont in
             { text, style, size in faces.font(for: text, style: style, size: size, bold: bold) }
         }
-        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor, display: display, tokenFont: tokenFont)
+        let layout = ReaderEPUBMathLayout(expression, font: textFont, color: color.cgColor,
+                                          display: displayFractions, tokenFont: tokenFont)
         let height = layout.ascent + layout.descent
         let scale = min(1, max(1, width - 38) / layout.width, 480 / height)
         let size = CGSize(width: ceil(layout.width * scale), height: ceil(height * scale))
