@@ -1,5 +1,6 @@
 import CoreText
 import ImageIO
+import UniformTypeIdentifiers
 import Foundation
 #if os(macOS)
 import AppKit
@@ -1011,7 +1012,8 @@ final class ReaderEPUBLayout {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
         func preview(_ reference: ReaderEPUBReference, description: String? = nil) -> ImagePreview {
-            let alt = description ?? chapter.elements.first { $0.image == reference }?.attributes["alt"] ?? ""
+            let attributes = chapter.elements.first { $0.image == reference }?.attributes
+            let alt = description ?? attributes?["alt"] ?? attributes?["aria-label"] ?? ""
             return ImagePreview(reference: reference, description: alt, package: package)
         }
         if let image = page.followingIllustration, image.placement.rect.contains(point) {
@@ -2686,7 +2688,18 @@ final class ReaderEPUBLayout {
                                          maxSize: Int) -> CGImage? {
         guard let source = try? imageSource(reference, in: package),
               reference.inlineImage == nil || rasterSize(of: source) != nil else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        return thumbnail(source, maxSize: maxSize)
+    }
+
+    static func isDecodableRasterImage(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) -> Bool {
+        guard reference.fragment == nil, let source = try? imageSource(reference, in: package),
+              let identifier = CGImageSourceGetType(source) as String?, UTType(identifier)?.conforms(to: .image) == true,
+              CGImageSourceGetStatus(source) == .statusComplete, rasterSize(of: source) != nil else { return false }
+        return thumbnail(source, maxSize: 1) != nil
+    }
+
+    private static func thumbnail(_ source: CGImageSource, maxSize: Int) -> CGImage? {
+        CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxSize

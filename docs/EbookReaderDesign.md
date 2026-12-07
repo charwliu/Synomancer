@@ -320,6 +320,8 @@ Mac 适页与原尺寸回归核对了嵌套实例、跨文件的同名渐变、�
 
 固定版式 SVG 的 `image` 和 XHTML 的 `img` 可以显示书包内独立的 SVG 图片。阅读器优先识别 EPUB 清单中的媒体类型，给图片分配独立视口，以原生路径绘制图形、文字、渐变和局部裁剪。SVG `image` 按父元素指定的对齐、裁切和变换放置，XHTML `img` 使用图片自身的视口比例设置。图片以静态资源绘制，内部文字、链接和外部资源不进入宿主书页的阅读顺序或点击流程。原有图片预览复用同一绘制过程。 [EPUB 媒体类型](https://www.w3.org/TR/epub-33/#sec-core-media-types) · [SVG 图片处理模式](https://www.w3.org/TR/SVG2/conform.html#processing-modes-for-svg-sub-resource-documents)
 
+固定版式书页的 XHTML `object` 可以显示书包内可解码的静态 SVG 或位图，沿用插图尺寸、裁剪、图片详情和书内链接。图片成功读取时，替代内容退出绘制和正文索引。图片缺失、损坏或类型无法显示时，使用书中原有的替代内容，保留原文锚点。远程资源和活动文档由原书的替代内容承接。 [HTML object 元素](https://html.spec.whatwg.org/multipage/iframe-embed-object.html#the-object-element)
+
 SVG 插图可以引用同一书包内的位图和其他 SVG，包括 `foreignObject` 中的 XHTML 图片和 CSS 背景图。相对路径按声明所在文件解析。内层图片沿用各自的尺寸、纵横比、裁剪和变换。同一子图可在多个位置独立绘制。缺失资源沿用原有替代内容规则，循环引用停止在重复的分支。书页与图片详情共用这套绘制逻辑。 [SVG 图片引用](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
 
 图像引用中的 `data:` 地址可携带 Base64 或百分号编码的图片字节。SVG 图片、XHTML 插图、CSS 背景与蒙版及 SVG 滤镜的图片输入复用原生图片读取。内嵌 SVG 拥有自己的视口和局部片段，内部图像也可直接使用数据地址。位图按实际格式和像素上限校验，内嵌 SVG 和位图的解码字节上限分别为 4 MiB 和 16 MiB。损坏或不支持的图片沿用宿主的替代内容。普通书内链接继续按原件的章节和锚点定位。 [EPUB 数据地址](https://www.w3.org/TR/epub-33/#sec-data-urls) · [RFC 2397](https://www.rfc-editor.org/rfc/rfc2397.html)

@@ -131,11 +131,26 @@ final class ReaderEPUBSVGResources {
     private let inlineImages = ReaderEPUBInlineImageCache()
     private let documents = NSCache<NSString, Entry>()
     private let images = NSCache<NSString, ImageEntry>()
+    private let objectRasters = NSCache<NSString, NSNumber>()
 
     init(publication: any ReaderReflowPublication) {
         self.publication = publication
         documents.countLimit = 32
         images.countLimit = 32
+        objectRasters.countLimit = 256
+    }
+
+    func supportsObjectImage(_ reference: ReaderEPUBReference) -> Bool {
+        if publication.isSVGImage(reference) {
+            if case .document = image(for: reference) { return true }
+            return false
+        }
+        guard !Task.isCancelled else { return false }
+        let key = reference.imageCacheKey as NSString
+        if let cached = objectRasters.object(forKey: key) { return cached.boolValue }
+        let available = ReaderEPUBLayout.isDecodableRasterImage(reference, in: publication)
+        if !Task.isCancelled { objectRasters.setObject(NSNumber(value: available), forKey: key) }
+        return available
     }
 
     func imageReference(_ url: String, from source: String) -> ReaderEPUBReference? {

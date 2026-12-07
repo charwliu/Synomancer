@@ -6649,6 +6649,7 @@ struct ReaderLibraryTests {
         try await checkNativeSVGImageViews(in: root)
         try await checkNativeSVGPathRecovery(in: root)
         try await checkNativeCSSSVGPathData(in: root)
+        try await checkNativeFixedObjectArtwork(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -22953,6 +22954,134 @@ struct ReaderLibraryTests {
             precondition(layout.visibleText(onPage: 0).contains("CSS SVG path sample"))
         }
         print("Native SVG CSS d shared computed geometry for shapes, external uses, clipping, text and links")
+    }
+
+    @MainActor
+    private static func checkNativeFixedObjectArtwork(in root: URL) async throws {
+        let sprites = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 60">
+          <view id="green" viewBox="100 0 100 60"/>
+          <rect width="100" height="60" fill="#ff0000"/>
+          <rect x="100" width="100" height="60" fill="#00ff00"/>
+        </svg>
+        """
+        let unsupported = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 60">
+          <defs><filter id="effect"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter></defs>
+          <rect width="80" height="60" filter="url(#effect)"/>
+        </svg>
+        """
+        let artwork = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=420"/></head>
+          <body style="background:#fff;font-size:19px">
+            <a href="chapter-2.xhtml"><object id="primary" data="art.svg#green" type="image/svg+xml" aria-label="Green illustration"
+                    width="108" height="64" style="position:absolute;left:30px;top:25px">
+              <p id="unused">Inactive SVG fallback</p><canvas></canvas>
+            </object></a>
+            <object id="raster" data="cover.png" type="image/png"
+                    width="108" height="64" style="position:absolute;left:166px;top:25px">
+              <p>Inactive bitmap fallback</p>
+            </object>
+            <object data="damaged.svg" type="image/svg+xml" style="position:absolute;left:300px;top:25px;width:200px">
+              <object id="nested" data="art.svg#green" type="image/svg+xml" width="108" height="64">
+                <p>Inactive nested fallback</p>
+              </object>
+            </object>
+            <object data="unsupported.svg" type="image/svg+xml" style="position:absolute;left:30px;top:117px;width:250px">
+              <p id="fallback">Supported fallback paragraph.</p>
+            </object>
+            <object data="https://example.invalid/diagram.svg" type="image/svg+xml"
+                    style="position:absolute;left:326px;top:117px;width:250px">
+              <p id="remote">Offline fallback paragraph.</p>
+            </object>
+            <object data="art.svg" type="application/pdf" style="position:absolute;left:30px;top:180px;width:250px">
+              <p id="unsupported-type">Static text for an unsupported type.</p>
+            </object>
+            <object data="missing.svg" style="position:absolute;left:326px;top:180px;width:250px">
+              <p id="missing">Missing artwork fallback.</p>
+            </object>
+            <svg xmlns="http://www.w3.org/2000/svg" width="130" height="80" viewBox="0 0 130 80"
+                 style="position:absolute;left:30px;top:260px">
+              <foreignObject width="130" height="80">
+                <div xmlns="http://www.w3.org/1999/xhtml">
+                  <object id="embedded" data="art.svg#green" width="100" height="60">
+                    <p>Inactive embedded fallback</p>
+                  </object>
+                </div>
+              </foreignObject>
+            </svg>
+            <p style="position:absolute;left:30px;top:354px;font-size:24px">Fixed object artwork sample</p>
+          </body>
+        </html>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=420"/></head>
+          <body><p>Object illustration destination</p></body></html>
+        """
+        let bitmapURL = root.appending(path: "Object artwork red.png")
+        let bitmap = FormulaBitmap.make(size: .init(width: 90, height: 54), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        bitmap.setFillColor(CGColor(colorSpace: bitmap.colorSpace!, components: [1, 0, 0, 1])!)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 90, height: 54))
+        let encoder = CGImageDestinationCreateWithURL(bitmapURL as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, bitmap.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+
+        let file = try makeEPUB(in: root, name: "Native fixed object artwork", chapterMarkup: artwork,
+                                additionalChapters: [destination], fixedLayout: true, coverImage: bitmapURL,
+                                svgImages: ["art.svg": sprites, "unsupported.svg": unsupported, "damaged.svg": "Not an image."])
+        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opens, "Inactive fallback or a broken optional object must not invalidate a fixed-layout book")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let reference = ReaderEPUBReference(path: "art.svg", fragment: "green")
+        for id in ["primary", "nested", "embedded"] {
+            precondition(chapter.element(withFragment: id)?.image == reference)
+        }
+        precondition(chapter.element(withFragment: "raster")?.image == .init(path: "cover.png"))
+        precondition(!chapter.text.string.contains("Inactive") && chapter.element(withFragment: "unused") == nil)
+        let fallback = chapter.element(withFragment: "fallback")!.range
+        let selector = chapter.selector(for: fallback)!
+        let reparsed = try book.chapter(at: 0)
+        precondition(reparsed.logicalRange(for: selector) == fallback)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 510, height: 357), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 600
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], destination: ReaderEPUBChapter.Link? = nil) {
+                let p = point(x, y)
+                let offset = Int(p.y) * context.bytesPerRow + Int(p.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == color, "Unexpected object pixel at \(x), \(y): \(actual), expected \(color)")
+                precondition(layout.graphicalLink(at: p, onPage: 0) == destination)
+            }
+            check(80, 57, color: [0, 255, 0], destination: link)
+            check(218, 57, color: [255, 0, 0])
+            check(350, 57, color: [0, 255, 0])
+            check(77, 287, color: [0, 255, 0])
+            let preview = layout.imagePreview(at: point(80, 57), onPage: 0)!
+            precondition(preview.reference == reference && preview.description == "Green illustration")
+            let image = await preview.load()
+            precondition(image != nil)
+            let target = layout.fixedGraphicPoint(for: chapter.element(withFragment: "primary")!)!
+            precondition(abs(target.x - 84.0 / 600) < 0.01 && abs(target.y - 57.0 / 420) < 0.01)
+            precondition(!layout.selectionRects(for: fallback, onPage: 0).isEmpty)
+            let visible = layout.visibleText(onPage: 0)
+            for text in ["Supported fallback paragraph.", "Offline fallback paragraph.", "Static text for an unsupported type.",
+                         "Missing artwork fallback.", "Fixed object artwork sample"] {
+                precondition(visible.contains(text), "Missing object content: \(text)")
+            }
+            precondition(!visible.contains("Inactive"))
+        }
+        print("Native fixed XHTML object artwork chose local images or original fallback content and preserved links, previews, and source anchors")
     }
 
     @MainActor

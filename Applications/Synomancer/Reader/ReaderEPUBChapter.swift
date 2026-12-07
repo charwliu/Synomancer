@@ -354,6 +354,7 @@ struct ReaderEPUBChapterBuilder {
     private var viewport: String?
     private var hasViewport = false
     private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
+    private var objectImages: ReaderEPUBSVGResources?
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
          preferredSVGLanguages: [String] = ReaderEPUBChapterBuilder.preferredSVGLanguages,
@@ -368,6 +369,8 @@ struct ReaderEPUBChapterBuilder {
                        stylesheetPublication: (any ReaderReflowPublication)? = nil,
                        sharedStyles: [ReaderEPUBChapter.Stylesheet] = []) throws {
         let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
+        let objectImages = fixedMarkup ? stylesheetPublication.map(ReaderEPUBSVGResources.init(publication:)) : nil
+        self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
         guard fixedMarkup,
               elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) }),
@@ -401,6 +404,7 @@ struct ReaderEPUBChapterBuilder {
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
                      preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
         svgWhitespace = modes
+        self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
     }
 
@@ -422,7 +426,7 @@ struct ReaderEPUBChapterBuilder {
     fileprivate static func isBlock(_ name: String) -> Bool { blocks.contains(name) }
     private static let ignored: Set<String> = [
         "applet", "audio", "base", "button", "embed", "form", "frame", "frameset", "iframe", "input",
-        "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
+        "noscript", "param", "rp", "script", "select", "template", "textarea", "video"
     ]
 
     private static let nonGraphicSVGChildren: Set<String> = ["defs", "desc", "metadata", "script", "style", "title", "view"]
@@ -530,11 +534,14 @@ struct ReaderEPUBChapterBuilder {
                 attributes["href"] = href
             }
         }
+        let artwork = name == "object" && !isSVG ? objectImage(for: node) : image(for: node)
         elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
                               attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
-                              image: image(for: node), auxiliaryText: auxiliaryText, range: start..<start))
+                              image: artwork, auxiliaryText: auxiliaryText, range: start..<start))
         guard includeSVGContent else { return }
+        // The children address the case where the embedded artwork cannot be displayed.
+        if name == "object", artwork != nil { return }
         if math || formulaImage {
             let formula = try readFormula(node, path: path, display: block, surroundingText: surroundingText)
             formulas.append(formula)
@@ -603,7 +610,7 @@ struct ReaderEPUBChapterBuilder {
         } else if block { text.finishParagraph() }
     }
 
-    private static let urlAttributes: Set<String> = ["action", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
+    private static let urlAttributes: Set<String> = ["action", "data", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
     private static let xlinkHref = "{http://www.w3.org/1999/xlink}href"
 
     private mutating func readFormula(_ node: ReaderEPUBMarkup.Node, path: [Int], display: Bool,
@@ -685,6 +692,17 @@ struct ReaderEPUBChapterBuilder {
         if let target = resolveReference(href) { return .book(target) }
         if let url = URL(string: href), ReaderExternalLink.isWebURL(url) { return .web(url) }
         return nil
+    }
+
+    private func objectImage(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBReference? {
+        guard let objectImages, let source = node.attributes["data"], !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let artwork = resolveImage(source), artwork.path != reference.path else { return nil }
+        if let type = node.attributes["type"]?.split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !type.isEmpty, type != "application/octet-stream", !type.hasPrefix("image/") {
+            return nil
+        }
+        return objectImages.supportsObjectImage(artwork) ? artwork : nil
     }
 
     private func image(for node: ReaderEPUBMarkup.Node) -> ReaderEPUBReference? {

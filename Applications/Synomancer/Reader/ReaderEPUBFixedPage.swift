@@ -899,7 +899,7 @@ struct ReaderEPUBFixedPage {
     }
 
     static func isGraphicFragment(_ element: ReaderEPUBChapter.Element) -> Bool {
-        if element.name == "img" { return true }
+        if element.name == "img" || (element.name == "object" && element.image != nil) { return true }
         guard element.namespace == ReaderEPUBMarkup.svgNamespace || element.name == "svg" else { return false }
         switch element.name {
         case "image", "use", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path": return true
@@ -972,7 +972,7 @@ struct ReaderEPUBFixedPage {
     }
 
     private static let fixedBoxes: Set<String> = ["address", "article", "aside", "blockquote", "caption", "dd", "div", "dl", "dt", "figcaption",
-        "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "html", "img", "li", "main", "nav", "ol", "p",
+        "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "html", "img", "li", "main", "nav", "object", "ol", "p",
         "pre", "section", "svg", "table", "td", "th", "ul", "body"]
 
     private static let tableDisplay = ["caption": "table-caption", "table": "table", "td": "table-cell", "th": "table-cell",
@@ -2340,7 +2340,7 @@ struct ReaderEPUBFixedPage {
         private func tableMediaExtent(in element: ReaderEPUBChapter.Element, vertical: Bool, resources: Resources) -> CGFloat {
             let style = css.declarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden", style["position"] != "absolute" else { return 0 }
-            if element.name == "img" || element.name == "svg" {
+            if element.image != nil || element.name == "img" || element.name == "svg" {
                 let side = vertical ? "height" : "width"
                 let crossSide = vertical ? "width" : "height"
                 let em = filterStyle(for: element).em
