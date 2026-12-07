@@ -156,10 +156,11 @@ final class ReaderEPUBSVGImages {
         var appearance = ReaderWebAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
+        let css = ReaderEPUBCSS(embeddedSVG: document.chapter, viewport: viewport)
         var references = Set<String>()
-        guard let typography = try? ReaderEPUBTypography(chapter: document.chapter, stylesheet: document.stylesheet,
+        guard let typography = try? ReaderEPUBTypography(chapter: document.chapter, stylesheet: css,
                                                           appearance: appearance),
-              let page = try? ReaderEPUBFixedPage(chapter: document.chapter, css: document.stylesheet,
+              let page = try? ReaderEPUBFixedPage(chapter: document.chapter, css: css,
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), svgView: document.view, layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,

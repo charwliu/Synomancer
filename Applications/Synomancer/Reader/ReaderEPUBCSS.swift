@@ -296,19 +296,32 @@ struct ReaderEPUBCSS {
         }
     }
 
-    init(chapter: ReaderEPUBChapter, publication: any ReaderReflowPublication) {
-        var loader = Stylesheets(publication: publication)
+    init(chapter: ReaderEPUBChapter, publication: any ReaderReflowPublication, viewport: CGSize? = nil) {
+        let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter))
+        var loader = Stylesheets(publication: publication, media: media)
         let sheets = loader.read(chapter)
-        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), publication: publication)
+        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), publication: publication, media: media)
     }
 
-    init(embeddedSVG chapter: ReaderEPUBChapter) {
-        var loader = Stylesheets(publication: nil)
+    init(embeddedSVG chapter: ReaderEPUBChapter, viewport: CGSize? = nil) {
+        let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter, embeddedSVG: true))
+        var loader = Stylesheets(publication: nil, media: media)
         let sheets = loader.read(chapter)
-        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path))
+        self.init(sources: sheets.map(\.css), chapter: chapter, paths: sheets.map(\.path), media: media)
     }
 
     init(sources: [String], chapter: ReaderEPUBChapter, paths: [String] = [], publication: (any ReaderReflowPublication)? = nil) {
+        self.init(sources: sources, chapter: chapter, paths: paths, publication: publication,
+                  media: Media(viewport: Self.authoredViewport(for: chapter)))
+    }
+
+    private static func authoredViewport(for chapter: ReaderEPUBChapter, embeddedSVG: Bool = false) -> CGSize? {
+        guard chapter.fixedMarkup else { return nil }
+        return ReaderEPUBFixedPage.dimensions(chapter, viewport: .init(width: 1024, height: 768), embeddedSVG: embeddedSVG)
+    }
+
+    private init(sources: [String], chapter: ReaderEPUBChapter, paths: [String], publication: (any ReaderReflowPublication)? = nil,
+                 media: Media) {
         self.chapter = chapter
         self.publication = publication
         var indexed: [String: [Rule]] = [:]
@@ -316,40 +329,49 @@ struct ReaderEPUBCSS {
         var order = 0
         for (index, source) in sources.enumerated() {
             let path = index < paths.count ? paths[index] : chapter.reference.path
-            let css = Self.withoutComments(source)
-            var remainder = css[...]
             var namespaces: [String: String] = [:]
             var beforeFirstRule = true
-            while order < 4096, let opening = Self.boundaries(in: remainder, for: ["{"]).first(where: { _ in true }) {
-                let selectors = remainder[..<opening]
-                remainder = remainder[remainder.index(after: opening)...]
-                guard let closing = Self.endOfBlock(remainder) else { break }
-                let declarations = remainder[..<closing]
-                remainder = remainder[remainder.index(after: closing)...]
-                // Statements before the first rule may declare prefixes local to this stylesheet.
-                var start = selectors.startIndex
-                for end in Self.boundaries(in: selectors, for: [";"], skippingBrackets: true) {
-                    if beforeFirstRule, let (prefix, uri) = Self.attributeNamespace(selectors[start..<end]) {
-                        namespaces[prefix] = uri
+            func readRules(_ source: Substring, depth: Int = 0) {
+                var remainder = source
+                while order < 4096, !Task.isCancelled,
+                      let opening = Self.boundaries(in: remainder, for: ["{"]).first(where: { _ in true }) {
+                    let selectors = remainder[..<opening]
+                    remainder = remainder[remainder.index(after: opening)...]
+                    guard let closing = Self.endOfBlock(remainder) else { break }
+                    let declarations = remainder[..<closing]
+                    remainder = remainder[remainder.index(after: closing)...]
+                    // Statements before the first rule may declare prefixes local to this stylesheet.
+                    var start = selectors.startIndex
+                    for end in Self.boundaries(in: selectors, for: [";"], skippingBrackets: true) {
+                        if depth == 0, beforeFirstRule, let (prefix, uri) = Self.attributeNamespace(selectors[start..<end]) {
+                            namespaces[prefix] = uri
+                        }
+                        start = selectors.index(after: end)
                     }
-                    start = selectors.index(after: end)
-                }
-                beforeFirstRule = false
-                let selectorList = selectors[start...].drop(while: Self.isCSSWhitespace)
-                if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
-                    if faces.count < 256, let face = Self.fontFace(declarations, path: path, publication: publication) { faces.append(face) }
-                    continue
-                }
-                guard !selectorList.hasPrefix("@") else { continue }
-                let values = Self.parse(declarations, path: path)
-                guard !values.isEmpty else { continue }
-                for part in Self.components(selectorList, separatedBy: ",", skippingBrackets: true) where order < 4096 {
-                    guard let selector = Selector(part, namespaces: namespaces), let last = selector.terms.last else { continue }
-                    let weight = selector.terms.reduce(0) { $0 + $1.specificity }
-                    indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, specificity: weight, order: order))
-                    order += 1
+                    beforeFirstRule = false
+                    let selectorList = selectors[start...].drop(while: Self.isCSSWhitespace)
+                    if selectorList.prefix(6).lowercased() == "@media", let next = selectorList.dropFirst(6).first,
+                       Self.isCSSWhitespace(next) || next == "(" {
+                        let query = String(selectorList.dropFirst(6))
+                        if depth < 16, media.matches(query) { readRules(declarations, depth: depth + 1) }
+                        continue
+                    }
+                    if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
+                        if faces.count < 256, let face = Self.fontFace(declarations, path: path, publication: publication) { faces.append(face) }
+                        continue
+                    }
+                    guard !selectorList.hasPrefix("@") else { continue }
+                    let values = Self.parse(declarations, path: path)
+                    guard !values.isEmpty else { continue }
+                    for part in Self.components(selectorList, separatedBy: ",", skippingBrackets: true) where order < 4096 {
+                        guard let selector = Selector(part, namespaces: namespaces), let last = selector.terms.last else { continue }
+                        let weight = selector.terms.reduce(0) { $0 + $1.specificity }
+                        indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, specificity: weight, order: order))
+                        order += 1
+                    }
                 }
             }
+            readRules(Self.withoutComments(source)[...])
         }
         self.indexed = indexed
         self.fontFaces = faces
@@ -359,8 +381,153 @@ struct ReaderEPUBCSS {
         variableCache = VariableCache()
     }
 
+    private struct Media {
+        let viewport: CGSize?
+
+        func matches(_ expression: String?) -> Bool {
+            guard let expression else { return true }
+            let query = expression.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            if query.isEmpty { return true }
+            return ReaderEPUBCSS.components(query[...], separatedBy: ",").contains { item in
+                evaluate(ReaderEPUBCSS.words(in: item)) == true
+            }
+        }
+
+        private func evaluate(_ words: [Substring]) -> Bool? {
+            guard let first = words.first else { return nil }
+            if first.hasPrefix("(") || (first == "not" && words.dropFirst().first?.hasPrefix("(") == true) {
+                return condition(words, depth: 0)
+            }
+            let qualified = first == "not" || first == "only"
+            let media = Array(words.dropFirst(qualified ? 1 : 0))
+            guard let type = media.first, type.allSatisfy(ReaderEPUBCSS.isIdentifierCharacter) else { return nil }
+            if media.count > 1, media[1] != "and" || media.count < 3 { return nil }
+            let applies = type == "all" || type == "screen"
+            let result = if !applies { Optional(false) }
+                         else if media.count == 1 { Optional(true) }
+                         else { condition(Array(media.dropFirst(2)), depth: 0, allowsOr: false) }
+            return first == "not" ? result.map { !$0 } : result
+        }
+
+        private func condition(_ words: [Substring], depth: Int, allowsOr: Bool = true) -> Bool? {
+            guard depth < 16, let first = words.first else { return nil }
+            if first == "not" {
+                guard words.count == 2 else { return nil }
+                return inParentheses(words[1], depth: depth).map { !$0 }
+            }
+            guard !words.count.isMultiple(of: 2) else { return nil }
+            if words.count == 1 { return inParentheses(first, depth: depth) }
+            let join = words[1]
+            guard join == "and" || join == "or" && allowsOr,
+                  stride(from: 1, to: words.count, by: 2).allSatisfy({ words[$0] == join }) else { return nil }
+            let decisive = join == "or"
+            var unknown = false
+            for index in stride(from: 0, to: words.count, by: 2) {
+                guard words[index].first == "(" else { return nil }
+                if let result = inParentheses(words[index], depth: depth) {
+                    if result == decisive { return result }
+                } else { unknown = true }
+            }
+            return unknown ? nil : !decisive
+        }
+
+        private func inParentheses(_ text: Substring, depth: Int) -> Bool? {
+            guard text.first == "(" else { return nil }
+            let rest = text.dropFirst()
+            guard let end = ReaderEPUBCSS.endOfFunction(rest), rest.index(after: end) == rest.endIndex else { return nil }
+            let inner = rest[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+            let words = ReaderEPUBCSS.words(in: inner[...])
+            if words.first?.hasPrefix("(") == true || words.first == "not" {
+                return condition(words, depth: depth + 1)
+            }
+            return feature(inner[...])
+        }
+
+        private func feature(_ text: Substring) -> Bool? {
+            let parts = ReaderEPUBCSS.components(text, separatedBy: ":")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if parts.count == 2 {
+                let name = parts[0]
+                let value = parts[1]
+                if name == "orientation", let viewport {
+                    guard value == "portrait" || value == "landscape" else { return nil }
+                    return (viewport.width > viewport.height) == (value == "landscape")
+                }
+                let hasBound = name.hasPrefix("min-") || name.hasPrefix("max-")
+                let key = hasBound ? String(name.dropFirst(4)) : name
+                guard let actual = measure(key), let expected = threshold(value, for: key) else { return nil }
+                if name.hasPrefix("min-") { return actual >= expected }
+                if name.hasPrefix("max-") { return actual <= expected }
+                return actual == expected
+            }
+            guard parts.count == 1 else { return nil }
+            if parts[0] == "orientation" { return viewport.map { _ in true } }
+            if let actual = measure(parts[0]) { return actual > 0 }
+            return range(text)
+        }
+
+        private func measure(_ name: String) -> CGFloat? {
+            guard let viewport, viewport.width.isFinite, viewport.height.isFinite,
+                  viewport.width > 0, viewport.height > 0 else { return nil }
+            switch name {
+            case "width": return viewport.width
+            case "height": return viewport.height
+            case "aspect-ratio": return viewport.width / viewport.height
+            default: return nil
+            }
+        }
+
+        private func threshold(_ input: String, for name: String) -> CGFloat? {
+            if name == "aspect-ratio" {
+                let parts = input.split(separator: "/", omittingEmptySubsequences: false)
+                guard parts.count <= 2, let first = parts.first,
+                      let width = Double(first.trimmingCharacters(in: .whitespaces)), width.isFinite, width >= 0 else { return nil }
+                if parts.count == 1 { return CGFloat(width) }
+                guard let height = Double(parts[1].trimmingCharacters(in: .whitespaces)), height.isFinite, height > 0 else { return nil }
+                return CGFloat(width / height)
+            }
+            guard !input.contains("%") else { return nil }
+            return ReaderEPUBCSSMeasurement(input, dimension: .length, allowsViewportUnits: true)?
+                .resolve(relative: 0, em: 16, viewport: viewport)
+        }
+
+        private func range(_ text: Substring) -> Bool? {
+            var values: [String] = []
+            var operators: [String] = []
+            var start = text.startIndex
+            for index in ReaderEPUBCSS.boundaries(in: text, for: ["<", ">", "="]) where index >= start {
+                guard operators.count < 2 else { return nil }
+                var end = text.index(after: index)
+                if text[index] != "=", end < text.endIndex, text[end] == "=" { text.formIndex(after: &end) }
+                values.append(text[start..<index].trimmingCharacters(in: .whitespacesAndNewlines))
+                operators.append(String(text[index..<end]))
+                start = end
+            }
+            values.append(text[start...].trimmingCharacters(in: .whitespacesAndNewlines))
+            guard !operators.isEmpty, let axis = values.firstIndex(where: { measure($0) != nil }),
+                  let actual = measure(values[axis]) else { return nil }
+            if operators.count == 2 {
+                guard axis == 1, operators[0].first == operators[1].first, operators[0] != "=" else { return nil }
+            }
+            let limits = values.enumerated().compactMap { index, value in index == axis ? actual : threshold(value, for: values[axis]) }
+            guard limits.count == values.count else { return nil }
+            return operators.enumerated().allSatisfy { index, op in
+                let left = limits[index]
+                let right = limits[index + 1]
+                switch op {
+                case "=": return left == right
+                case "<": return left < right
+                case ">": return left > right
+                case "<=": return left <= right
+                default: return left >= right
+                }
+            }
+        }
+    }
+
     private struct Stylesheets {
         let publication: (any ReaderReflowPublication)?
+        let media: Media
         private var sheets: [(css: String, path: String)] = []
         private var active: Set<String> = []
         private var remainingBytes = 2 * 1024 * 1024
@@ -368,15 +535,18 @@ struct ReaderEPUBCSS {
         private var available: Bool { remainingSheets > 0 && remainingBytes > 0 && !Task.isCancelled }
         private var sheetLimit: Int { min(remainingBytes, 512 * 1024) }
 
-        init(publication: (any ReaderReflowPublication)?) { self.publication = publication }
+        init(publication: (any ReaderReflowPublication)?, media: Media) {
+            self.publication = publication
+            self.media = media
+        }
 
         mutating func read(_ chapter: ReaderEPUBChapter) -> [(css: String, path: String)] {
             for sheet in chapter.stylesheets where available {
                 switch sheet {
-                case let .embedded(css, media) where ReaderEPUBCSS.isScreen(media):
+                case let .embedded(css, condition) where media.matches(condition):
                     remainingSheets -= 1
                     add(css, path: chapter.reference.path, depth: 0)
-                case let .resource(reference, media) where ReaderEPUBCSS.isScreen(media):
+                case let .resource(reference, condition) where media.matches(condition):
                     addResource(reference, depth: 0)
                 default: break
                 }
@@ -396,7 +566,7 @@ struct ReaderEPUBCSS {
             let size = css.utf8.count
             guard size <= sheetLimit else { return }
             remainingBytes -= size
-            let leading = ReaderEPUBCSS.imports(in: ReaderEPUBCSS.withoutComments(css))
+            let leading = ReaderEPUBCSS.imports(in: ReaderEPUBCSS.withoutComments(css), media: media)
             for item in leading.references where available {
                 if let reference = publication?.styleResource(item, from: path) { addResource(reference, depth: depth + 1) }
             }
@@ -404,7 +574,7 @@ struct ReaderEPUBCSS {
         }
     }
 
-    private static func imports(in css: String) -> (references: [String], body: String) {
+    private static func imports(in css: String, media: Media) -> (references: [String], body: String) {
         var text = css.drop(while: { $0.isWhitespace || $0 == "\u{feff}" })
         var references: [String] = []
         while true {
@@ -417,7 +587,7 @@ struct ReaderEPUBCSS {
             let statement = value[..<end]
             text = value[value.index(after: end)...].drop(while: \.isWhitespace)
             if keyword == "@import", references.count < 128, let address = address(in: statement, allowQuoted: true),
-               isScreen(String(address.rest).trimmingCharacters(in: .whitespacesAndNewlines)) {
+               media.matches(String(address.rest)) {
                 references.append(address.url)
             }
         }
@@ -444,14 +614,6 @@ struct ReaderEPUBCSS {
         }
         guard let address = address(in: resource), address.rest.allSatisfy(isCSSWhitespace) else { return nil }
         return (String(prefix), address.url)
-    }
-
-    private static func isScreen(_ media: String?) -> Bool {
-        guard let media, !media.isEmpty else { return true }
-        return media.lowercased().split(separator: ",").contains {
-            let type = $0.split(whereSeparator: \.isWhitespace)
-            return type == ["all"] || type == ["screen"] || type == ["only", "screen"] || type == ["only", "all"]
-        }
     }
 
     func declarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil) -> [String: String] {
@@ -1212,7 +1374,7 @@ struct ReaderEPUBCSS {
     static func words(in source: Substring) -> [Substring] {
         var start = source.startIndex
         var words: [Substring] = []
-        for index in boundaries(in: source, for: [" ", "\t", "\r", "\n", "\u{000C}"]) {
+        for index in boundaries(in: source, for: [" ", "\t", "\r", "\n", "\r\n", "\u{000C}"]) {
             if start < index { words.append(source[start..<index]) }
             start = source.index(after: index)
         }

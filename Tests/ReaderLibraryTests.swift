@@ -6649,6 +6649,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBCSSAttributeSelectors(in: root)
+        try await checkNativeEPUBCSSMediaQueries(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGImageSampling(in: root)
@@ -15886,6 +15887,103 @@ struct ReaderLibraryTests {
         let selector = textChapter.selector(for: caption.range)
         precondition(selector.flatMap(textChapter.logicalRange(for:)) == caption.range)
         print("Native CSS attribute selectors positioned SVG artwork and styled fixed XHTML with scoped prefixes and stable links")
+    }
+
+    private static func checkNativeEPUBCSSMediaQueries(in root: URL) throws {
+        let markup = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head>
+          <link rel="stylesheet" href="styles/view.css" media="only screen and (max-width: 25em)"/>
+          <style>
+            @import "styles/view.css" screen and (orientation: landscape);
+            p { font-size: 22px; }
+            @media print, (width: 275px) { p { font-size: 110px !important; } }
+            @media not (unknown-feature: 1) { p { font-size: 100px !important; } }
+            @media screen and (300px &lt;= width &lt;= 400px) {
+              @media (orientation: portrait) and (min-height: 500px) {
+                p { font-size: 14px; }
+              }
+            }
+            @media((aspect-ratio &gt;= 7 / 5) or (width &gt; 100em)) { p { font-size: 30px; } }
+          </style>
+          <style media="(orientation: portrait)">p { text-align: center; }</style>
+        </head><body><p id="probe">Responsive caption</p></body>
+        </html>
+        """#
+        let file = try makeEPUB(in: root, name: "Native EPUB media queries", chapterMarkup: markup,
+                                stylesheet: "p { letter-spacing: 1px; }", stylesheetPath: "styles/view.css")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let caption = chapter.element(withFragment: "probe")!
+        let locator = chapter.selector(for: caption.range)!
+        let cases: [(CGSize, String, String?, String?)] = [
+            (.init(width: 320, height: 600), "14px", "1px", "center"),
+            (.init(width: 400, height: 600), "14px", "1px", "center"),
+            (.init(width: 401, height: 600), "22px", nil, "center"),
+            (.init(width: 700, height: 500), "30px", "1px", nil),
+            (.init(width: 500, height: 500), "22px", nil, "center")
+        ]
+        var widths: [CGFloat] = []
+        for (viewport, font, spacing, alignment) in cases {
+            let css = ReaderEPUBCSS(chapter: chapter, publication: publication, viewport: viewport)
+            let style = css.declarations(for: caption)
+            precondition(style["font-size"] == font && style["letter-spacing"] == spacing && style["text-align"] == alignment,
+                         "Unexpected media styles at \(viewport): \(style)")
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(columns: .single)))
+            widths.append(layout.selectionRects(for: caption.range, onPage: 0).first!.width)
+            precondition(layout.chapter.logicalRange(for: locator) == caption.range)
+        }
+        precondition(widths[0] < widths[2] && widths[2] < widths[3])
+
+        let fixed = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 320">
+          <style>
+            rect { fill: #b23634; }
+            @media (orientation:portrait) { rect { fill: #176d46; width: 60px; } }
+            @media (orientation:landscape) { rect { fill: magenta; } }
+          </style>
+          <a href="chapter-2.xhtml#target"><rect x="10" y="12" width="110" height="35"/></a>
+          <image href="art.svg" x="20" y="80" width="60" height="100" preserveAspectRatio="none"/>
+          <image href="art.svg" x="120" y="80" width="100" height="60" preserveAspectRatio="none"/>
+        </svg>
+        """#
+        let image = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <style>@media (orientation: landscape) { rect { fill: #ac5927; } }</style>
+          <rect width="100" height="100" fill="#2963ad"/>
+        </svg>
+        """#
+        let target = #"<html><head><meta name="viewport" content="width=240,height=320"/></head><body><p id="target">Target</p></body></html>"#
+        let fixedFile = try makeEPUB(in: root, name: "Fixed EPUB media queries", chapterMarkup: fixed,
+                                     additionalChapters: [target], fixedLayout: true, svgChapter: true, svgImages: ["art.svg": image])
+        let fixedPublication = try ReaderEPUBPackage(file: fixedFile)
+        let fixedChapter = try fixedPublication.chapter(at: 0)
+        for viewport in [CGSize(width: 230, height: 360), CGSize(width: 700, height: 320)] {
+            let layout = try ReaderEPUBLayout(package: fixedPublication, chapter: fixedChapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .fitPage)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 240, y: page.minY + y * page.height / 320)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) < 8 },
+                             "Media query at \(x), \(y) using \(viewport): \(actual), expected \(expected)")
+            }
+            check(35, 26, [23, 109, 70])
+            check(100, 26, [255, 255, 255])
+            check(45, 125, [41, 99, 173])
+            check(170, 110, [172, 89, 39])
+            precondition(layout.graphicalLink(at: point(35, 26), onPage: 0) == .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+            precondition(layout.graphicalLink(at: point(100, 26), onPage: 0) == nil)
+        }
+        print("Native EPUB media queries reflowed text, preserved fixed paper geometry and selected independent SVG image styles")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

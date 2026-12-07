@@ -388,10 +388,11 @@ extension ReaderEPUBPackage {
             throw ReaderEPUBError.invalidPackage
         }
         let fixed = isFixedLayout(item, using: resource)
+        let fixedPageSize = fixed ? fixedViewportFallback(for: item) : nil
         try builder.read(root, publicationLanguage: language, fixedMarkup: fixed,
-                         stylesheetPublication: self)
+                         stylesheetPublication: self, fixedPageSize: fixedPageSize)
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
-                              fixedMarkup: fixed, fixedPageSize: fixed ? fixedViewportFallback(for: item) : nil,
+                              fixedMarkup: fixed, fixedPageSize: fixedPageSize,
                               cfiSource: .init {
             guard let data = try self.data(for: reference) else { throw ReaderEPUBError.invalidPackage }
             return try ReaderEPUBCFI.SourceText(ReaderEPUBMarkup.readChapter(data, mediaType: mediaType))
@@ -440,6 +441,7 @@ struct ReaderEPUBChapterBuilder {
 
     mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false,
                        stylesheetPublication: (any ReaderReflowPublication)? = nil,
+                       fixedPageSize: CGSize? = nil,
                        sharedStyles: [ReaderEPUBChapter.Stylesheet] = []) throws {
         let prologStylesheets: [ReaderEPUBChapter.Stylesheet] = root.name == "svg"
             ? root.prologStylesheets.compactMap { link in
@@ -463,7 +465,8 @@ struct ReaderEPUBChapterBuilder {
         // Stylesheet selectors depend on the complete tree, including sheets following the text.
         // Rebuild source spans only for documents whose SVG rules change whitespace handling.
         var preview = self
-        let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true, sharedStyles: sharedStyles)
+        let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true,
+                                     fixedPageSize: fixedPageSize, sharedStyles: sharedStyles)
         let css = if let stylesheetPublication { ReaderEPUBCSS(chapter: chapter, publication: stylesheetPublication) }
                   else { ReaderEPUBCSS(embeddedSVG: chapter) }
         var modes: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]

@@ -361,7 +361,9 @@ final class ReaderEPUBLayout {
         self.imageDimensions = imageDimensions
         self.openingLeaf = openingLeaf
         imageCache = previous?.imageCache ?? NSCache<NSString, CGImage>()
-        let css = ReaderEPUBCSS(chapter: chapter, publication: package)
+        let documentViewport = configuration.fixedDocumentViewport ?? size
+        let fixedSize = chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: documentViewport) : nil
+        let css = ReaderEPUBCSS(chapter: chapter, publication: package, viewport: fixedSize ?? size)
         var appearance = configuration.appearance
         if chapter.fixedMarkup {
             appearance.restorePublicationTypography()
@@ -371,8 +373,6 @@ final class ReaderEPUBLayout {
         writingMode = typography.writingMode
         let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
         let spanningSize = !chapter.fixedMarkup && writingMode == .horizontal && bounds.count == 2 ? bounds[0].union(bounds[1]).size : nil
-        let documentViewport = configuration.fixedDocumentViewport ?? size
-        let fixedSize = chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: documentViewport) : nil
         if let reference = chapter.imagePage {
             fixedAuthorSize = try Self.imageSize(reference, in: package)
         } else {
