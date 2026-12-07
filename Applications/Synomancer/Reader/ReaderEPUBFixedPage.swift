@@ -5860,13 +5860,15 @@ struct ReaderEPUBFixedPage {
                 CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
                 let font = attributes[kCTFontAttributeName] as! CTFont
                 let em = CTFontGetSize(font)
-                let fontAscent = CTFontGetAscent(font)
                 var verticalAdvances: [CGSize] = []
+                var verticalTranslations: [CGSize] = []
                 if native {
                     var glyphs = [CGGlyph](repeating: 0, count: count)
                     verticalAdvances = [CGSize](repeating: .zero, count: count)
+                    verticalTranslations = [CGSize](repeating: .zero, count: count)
                     CTRunGetGlyphs(run, CFRange(), &glyphs)
                     CTFontGetAdvancesForGlyphs(font, .vertical, &glyphs, &verticalAdvances, count)
+                    CTFontGetVerticalTranslationsForGlyphs(font, &glyphs, &verticalTranslations, count)
                 }
                 for glyph in 0..<count where range.contains(indices[glyph]) {
                     if glyph.isMultiple(of: 256) { try Task.checkCancellation() }
@@ -5874,9 +5876,8 @@ struct ReaderEPUBFixedPage {
                     let position = positions[glyph]
                     let advance = advances[glyph].width
                     guard position.x.isFinite, position.y.isFinite, advance.isFinite else { continue }
-                    // Vertical forms store their origins in the font's upright coordinate system.
-                    // Line carets and sideways runs still use the line's inline distance.
-                    let start = native ? -position.y - fontAscent : position.x
+                    // Undo the font's vertical glyph offset to recover the shaped inline origin.
+                    let start = native ? verticalTranslations[glyph].height - position.y : position.x
                     let top = native ? -em / 2 : -position.y - ascent
                     let height = native ? em : ascent + descent
                     let bounds = CGRect(x: min(start, start + advance), y: top, width: abs(advance), height: height)
@@ -5891,10 +5892,7 @@ struct ReaderEPUBFixedPage {
                 let end = index + 1 < starts.count ? starts[index + 1] : range.upperBound
                 let shape = shapes[start]!
                 var bounds = shape.bounds
-                if shape.nativeVertical, let carets = ReaderEPUBLayout.caretBounds(on: line, range: start..<end, width: bounds.width) {
-                    bounds.origin.x = carets.lowerBound
-                    bounds.size.width = carets.upperBound - carets.lowerBound
-                } else if measureAdvance {
+                if measureAdvance, !shape.nativeVertical, shape.runs.reduce(0, { $0 + $1.glyphs.count }) > 1 {
                     // A mark can sit outside the character's advance even though it uses the same cell.
                     func caret(_ offset: Int) -> CGFloat {
                         var secondary: CGFloat = 0

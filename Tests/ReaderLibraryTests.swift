@@ -6628,6 +6628,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
+        try checkNativeEPUBWordSpacing(in: root)
         try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGEllipsis(in: root)
         try await checkNativeEPUBSVGShapeFlow(in: root)
@@ -14133,6 +14134,91 @@ struct ReaderLibraryTests {
             precondition(!stroke.isNull && stroke.height > stroke.width)
         }
         print("Native SVG vertical text honoured orientation, authored coordinates, anchoring, path text, clips, outlines and source hits")
+    }
+
+    private static func checkNativeEPUBWordSpacing(in root: URL) throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" font-family="Menlo" font-size="20">
+          <style>.spaced { word-spacing: 0.8em; }</style>
+          <text id="base" x="40" y="36">A   B</text>
+          <text id="spaced" class="spaced" x="40" y="70">A   <tspan word-spacing="normal">B</tspan></text>
+          <text id="narrow" x="40" y="104" word-spacing="-5">A&#160;B</text>
+          <text x="40" y="138" class="spaced"><tspan id="reset" word-spacing="initial">A&#160;B</tspan></text>
+          <text id="absolute" x="40 65 120" y="172" class="spaced">A B</text>
+          <text id="wrapBase" x="40" y="206" style="inline-size: 43px">A B</text>
+          <text id="wrapWide" x="40" y="240" style="inline-size: 43px" class="spaced">A B</text>
+          <text id="verticalBase" x="352" y="32" writing-mode="vertical-rl">山 海</text>
+          <text id="verticalWide" x="405" y="32" writing-mode="vertical-rl" class="spaced">山 海</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "SVG authored word spacing", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let viewport = CGSize(width: 620, height: 500)
+        func gap(_ element: String, in chapter: ReaderEPUBChapter, layout: ReaderEPUBLayout, vertical: Bool = false) -> CGFloat {
+            let range = chapter.element(withFragment: element)!.range
+            let first = range.lowerBound..<(range.lowerBound + 1)
+            let last = (range.upperBound - 1)..<range.upperBound
+            let a = layout.selectionRects(for: first, onPage: 0).first!
+            let b = layout.selectionRects(for: last, onPage: 0).first!
+            precondition(chapter.selector(for: last).flatMap(chapter.logicalRange(for:)) == last)
+            precondition(layout.sourceCharacter(at: CGPoint(x: b.midX, y: b.midY), onPage: 0) == last)
+            return vertical ? b.minY - a.minY : b.maxX - a.maxX
+        }
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+            let paper = layout.fixedPageBounds(onPage: 0)!
+            let scale = paper.width / 480
+            let base = gap("base", in: chapter, layout: layout)
+            let spaced = gap("spaced", in: chapter, layout: layout)
+            precondition(abs((spaced - base) / scale - 16) < 0.6, "The surviving space uses the style of its source text")
+            precondition(abs((gap("narrow", in: chapter, layout: layout) - base) / scale + 5) < 0.6)
+            precondition(abs((gap("reset", in: chapter, layout: layout) - base) / scale) < 0.6)
+            precondition(abs(gap("absolute", in: chapter, layout: layout) / scale - 80) < 0.6)
+            precondition(abs(gap("wrapBase", in: chapter, layout: layout, vertical: true) / scale) < 0.6)
+            precondition(gap("wrapWide", in: chapter, layout: layout, vertical: true) / scale > 15)
+            let verticalBase = gap("verticalBase", in: chapter, layout: layout, vertical: true)
+            let verticalWide = gap("verticalWide", in: chapter, layout: layout, vertical: true)
+            precondition(abs((verticalWide - verticalBase) / scale - 16) < 0.6)
+        }
+
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=480,height=320" />
+            <link rel="stylesheet" type="text/css" href="layout.css" /></head>
+          <body><p id="base">A B</p><p id="spaced">A B</p></body>
+        </html>
+        """
+        let styles = "p { font-family: Menlo; font-size: 20px; letter-spacing: 1px; } #spaced { word-spacing: 10px; }"
+        for fixed in [false, true] {
+            let file = try makeEPUB(in: root, name: "XHTML word spacing \(fixed)", chapterMarkup: xhtml,
+                                    stylesheet: styles, fixedLayout: fixed)
+            let package = try ReaderEPUBPackage(file: file)
+            let chapter = try package.chapter(at: 0)
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: .init(textSize: 125)))
+            let scale = layout.fixedPageBounds(onPage: 0).map { $0.width / 480 } ?? 1.25
+            let size = layout.pages[0].size
+            let bitmap = FormulaBitmap.make(size: CGSize(width: size.width * 2, height: size.height * 2))
+            bitmap.scaleBy(x: 2, y: 2)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func rightmostInk(_ id: String) -> CGFloat {
+                let range = chapter.element(withFragment: id)!.range
+                let box = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                let rows = max(0, Int(box.minY * 2))..<min(bitmap.height, Int(ceil(box.maxY * 2)))
+                let last = (0..<bitmap.width).reversed().first { x in
+                    rows.contains { y in pixels[y * bitmap.bytesPerRow + x * 4] < 120 }
+                }!
+                return CGFloat(last) / 2
+            }
+            let delta = rightmostInk("spaced") - rightmostInk("base")
+            precondition(abs(delta / scale - 10) < 0.6, "Word spacing adds to the authored tracking")
+        }
+
+        print("Native EPUB word spacing honored collapsed and no-break spaces, tracking, SVG positions, wrapping and vertical text")
     }
 
     @MainActor

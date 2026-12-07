@@ -44,6 +44,7 @@ struct ReaderEPUBTypography {
     static let svgUprightGlyph = NSAttributedString.Key("SynomancerSVGUprightGlyph")
     private static let svgOrientation = NSAttributedString.Key("SynomancerSVGTextOrientation")
     private static let verticalVariants = try! NSRegularExpression(pattern: #"^[\p{vo=U}\p{vo=Tu}\p{vo=Tr}]"#)
+    private static let wordSpaces = CharacterSet(charactersIn: " \u{00a0}")
 
     private enum SVGTextOrientation: String {
         case mixed, upright, sideways
@@ -153,6 +154,7 @@ struct ReaderEPUBTypography {
         var underline = false
         var link = false
         var letterSpacing: CGFloat?
+        var wordSpacing: CGFloat = 0
         var lineHeight: CGFloat?
         var alignment: CTTextAlignment = .natural
         var direction: CTWritingDirection = .natural
@@ -246,6 +248,7 @@ struct ReaderEPUBTypography {
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
          publication: (any ReaderReflowPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0
+        let textScale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
@@ -372,6 +375,9 @@ struct ReaderEPUBTypography {
                 }
             }
         }
+        let wordSpacings = styles.compactMapValues { $0.wordSpacing == 0 ? nil : $0.wordSpacing }
+        try Self.applyWordSpacing(to: output, source: chapter.text, spacings: wordSpacings, scale: textScale)
+        try Self.applyWordSpacing(to: definitionOutput, source: chapter.svgDefinitionText, spacings: wordSpacings, scale: textScale)
         let verticalForms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
         var horizontalRanges: [Range<Int>] = []
         var hasVertical = false
@@ -447,11 +453,12 @@ struct ReaderEPUBTypography {
                 let declarations = stylesheet.svgDeclarations(for: root, instanceRoot: instanceRoot, instanceVariables: variables)
                 return ellipsis(for: resolve(root, declarations: declarations, inherited: hostStyle))
             }
-            let original = definition ? chapter.svgDefinitionText.string as NSString : source
-            let result = NSMutableAttributedString(string: original.substring(with: NSRange(range)))
+            let original = definition ? chapter.svgDefinitionText : chapter.text
+            let result = NSMutableAttributedString(string: (original.string as NSString).substring(with: NSRange(range)))
             if instanceChildren == nil {
                 instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
             }
+            var wordSpacings: [[Int]: CGFloat] = [:]
             func format(_ element: ReaderEPUBChapter.Element, inherited: Style, paragraph: Style?) throws {
                 try Task.checkCancellation()
                 let span = definition ? element.svgDefinitionRange ?? 0..<0 : element.range
@@ -459,6 +466,7 @@ struct ReaderEPUBTypography {
                 let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot, instanceVariables: variables)
                 var style = resolve(element, declarations: values, inherited: inherited)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
+                if style.wordSpacing != 0 { wordSpacings[element.path] = style.wordSpacing }
                 var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 if let paragraph {
                     attributes[.init(kCTParagraphStyleAttributeName as String)] = Self.paragraph(paragraph, appearance: appearance)
@@ -472,6 +480,7 @@ struct ReaderEPUBTypography {
                 }
             }
             try format(root, inherited: hostStyle, paragraph: nil)
+            try Self.applyWordSpacing(to: result, source: original, offset: range.lowerBound, spacings: wordSpacings, scale: textScale)
             Self.formatSVGVerticalForms(in: result)
             return result
         }
@@ -672,6 +681,25 @@ struct ReaderEPUBTypography {
         for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
+    private static func applyWordSpacing(to text: NSMutableAttributedString, source: ReaderEPUBText, offset: Int = 0,
+                                         spacings: [[Int]: CGFloat], scale: CGFloat) throws {
+        guard !spacings.isEmpty else { return }
+        let string = text.string as NSString
+        let kern = NSAttributedString.Key(kCTKernAttributeName as String)
+        var start = 0
+        while start < string.length {
+            try Task.checkCancellation()
+            let space = string.rangeOfCharacter(from: wordSpaces, range: NSRange(start..<string.length))
+            guard space.location != NSNotFound else { break }
+            start = NSMaxRange(space)
+            // A collapsed space can be emitted inside the next element while belonging to the preceding source text.
+            guard let point = source.sourcePoint(at: offset + space.location, affinity: .after),
+                  let spacing = spacings[Array(point.path.dropLast())] else { continue }
+            let tracking = (text.attribute(kern, at: space.location, effectiveRange: nil) as? CGFloat) ?? 0
+            text.addAttribute(kern, value: tracking + spacing * scale, range: space)
+        }
+    }
+
     static func svgWritingMode(in text: NSAttributedString, at offset: Int) -> ReaderEPUBWritingMode {
         guard (0..<text.length).contains(offset),
               let mode = text.attribute(localWritingMode, at: offset, effectiveRange: nil) as? String else { return .horizontal }
@@ -728,14 +756,14 @@ struct ReaderEPUBTypography {
         var values = declarations
         if svg {
             let properties = element.attributes.filter {
-                ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
+                ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing", "word-spacing",
                  "writing-mode", "text-orientation", "glyph-orientation-vertical", "text-decoration",
                  "fill", "fill-opacity", "color", "pointer-events", "visibility"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
             values = properties.merging(values) { _, new in new }
             style.svgPointerEvents = .resolve(values["pointer-events"], inheriting: inherited.svgPointerEvents)
             style.svgVisible = ReaderEPUBFixedPage.svgVisibility(values["visibility"], inheriting: inherited.svgVisible)
-            for key in ["font-size", "letter-spacing"] {
+            for key in ["font-size", "letter-spacing", "word-spacing"] {
                 if let value = values[key], Double(value) != nil { values[key] = value + "px" }
             }
             let orientation = values["text-orientation"]?.lowercased()
@@ -795,6 +823,12 @@ struct ReaderEPUBTypography {
         if svg, let authoredSize = values["font-size"],
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
             style.size = size
+        }
+        if let spacing = values["word-spacing"]?.lowercased() {
+            if spacing == "normal" || spacing == "initial" { style.wordSpacing = 0 }
+            else if !spacing.hasSuffix("%"), let points = length(spacing, em: style.size, rem: baseSize), abs(points) <= 32_768 {
+                style.wordSpacing = points
+            }
         }
         if fixed, let color = values["color"], ReaderEPUBCSSColor.resolve(color) != nil { style.color = color }
         return style
