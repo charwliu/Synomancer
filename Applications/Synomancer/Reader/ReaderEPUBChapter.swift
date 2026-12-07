@@ -78,12 +78,14 @@ struct ReaderEPUBChapter: Sendable {
     private let searchableBody: [Range<Int>]
     private let kindle: ReaderKF8Publication.Chapter?
     private let kindleText: ReaderKF8TextSource?
+    private let cfiSource: ReaderEPUBCFI.SourceText.Loader?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
                      text: ReaderEPUBText, svgDefinitionText: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
                      fixedPageSize: CGSize?,
-                     kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?) {
+                     kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?,
+                     cfiSource: ReaderEPUBCFI.SourceText.Loader?) {
         self.spineIndex = spineIndex
         self.packageSteps = packageSteps
         self.reference = reference
@@ -98,6 +100,7 @@ struct ReaderEPUBChapter: Sendable {
         self.fixedMarkup = fixedMarkup
         self.kindle = kindle
         self.kindleText = kindleText
+        self.cfiSource = cfiSource
         searchableBody = fixedMarkup ? Self.searchBodyRanges(in: text, elements: elements) : text.paragraphs
         let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         self.elementsByPath = elementsByPath
@@ -302,15 +305,21 @@ struct ReaderEPUBChapter: Sendable {
 
     func logicalPoint(for selector: String, affinity: ReaderEPUBAffinity) -> Int? {
         guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil, cfi.matchesPackage(packageSteps) else { return nil }
-        return logicalOffset(of: cfi.start, affinity: affinity)
+        return logicalOffset(of: cfi.start, affinity: affinity, source: assertionSource(for: cfi))
     }
 
     func logicalRange(for selector: String) -> Range<Int>? {
-        guard let cfi = ReaderEPUBCFI(selector), cfi.matchesPackage(packageSteps),
-              let start = logicalOffset(of: cfi.start, affinity: .after) else { return nil }
+        guard let cfi = ReaderEPUBCFI(selector), cfi.matchesPackage(packageSteps) else { return nil }
+        let source = assertionSource(for: cfi)
+        guard let start = logicalOffset(of: cfi.start, affinity: .after, source: source) else { return nil }
         guard let end = cfi.end else { return start..<start }
-        guard let finish = logicalOffset(of: end, affinity: .before), start < finish else { return nil }
+        guard let finish = logicalOffset(of: end, affinity: .before, source: source), start < finish else { return nil }
         return start..<finish
+    }
+
+    private func assertionSource(for cfi: ReaderEPUBCFI) -> ReaderEPUBCFI.SourceText? {
+        guard cfi.start.textAssertion != nil || cfi.end?.textAssertion != nil else { return nil }
+        return try? cfiSource?.source()
     }
 
     private func endpoint(_ point: ReaderEPUBPoint) -> ReaderEPUBCFI.Endpoint {
@@ -322,18 +331,31 @@ struct ReaderEPUBChapter: Sendable {
         return ReaderEPUBCFI.Endpoint(steps: steps, offset: point.offset)
     }
 
-    private func logicalOffset(of endpoint: ReaderEPUBCFI.Endpoint, affinity: ReaderEPUBAffinity) -> Int? {
+    private func logicalOffset(of endpoint: ReaderEPUBCFI.Endpoint, affinity: ReaderEPUBAffinity,
+                               source: ReaderEPUBCFI.SourceText? = nil) -> Int? {
         var path: [Int] = []
+        var matchesPath = true
         for step in endpoint.steps {
             path.append(step.index)
-            if let id = step.id, element(at: path)?.id != id { return nil }
+            if let id = step.id, element(at: path)?.id != id {
+                matchesPath = false
+                break
+            }
         }
+        let affinity = endpoint.affinity ?? affinity
+        func translated(_ point: ReaderEPUBPoint) -> Int? {
+            guard let offset = text.logicalOffset(of: point, affinity: affinity), text.isScalarBoundary(offset) else { return nil }
+            return offset
+        }
+        let point = ReaderEPUBPoint(path: path, offset: endpoint.offset ?? 0)
+        if let assertion = endpoint.textAssertion {
+            return source?.resolve(assertion, at: matchesPath ? point : nil, affinity: affinity, logicalOffset: translated)
+        }
+        guard matchesPath else { return nil }
         if path.last?.isMultiple(of: 2) == true, endpoint.offset == nil {
             return element(at: path)?.range.lowerBound
         }
-        guard let offset = text.logicalOffset(of: .init(path: path, offset: endpoint.offset ?? 0),
-                                              affinity: endpoint.affinity ?? affinity), text.isScalarBoundary(offset) else { return nil }
-        return offset
+        return translated(point)
     }
 }
 
@@ -350,12 +372,17 @@ extension ReaderEPUBPackage {
         if resource.mediaType.hasPrefix("image/"), resource.mediaType != "image/svg+xml" {
             return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: reference)
         }
-        let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
+        let mediaType = resource.mediaType
+        let root = try ReaderEPUBMarkup.readChapter(data, mediaType: mediaType)
         let fixed = isFixedLayout(item)
         try builder.read(root, publicationLanguage: language, fixedMarkup: fixed,
                          stylesheetPublication: self)
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
-                              fixedMarkup: fixed, fixedPageSize: fixed ? fixedViewportFallback(for: item) : nil)
+                              fixedMarkup: fixed, fixedPageSize: fixed ? fixedViewportFallback(for: item) : nil,
+                              cfiSource: .init {
+            guard let data = try self.data(for: reference) else { throw ReaderEPUBError.invalidPackage }
+            return try ReaderEPUBCFI.SourceText(ReaderEPUBMarkup.readChapter(data, mediaType: mediaType))
+        })
     }
 }
 
@@ -455,11 +482,12 @@ struct ReaderEPUBChapterBuilder {
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
                          fixedMarkup: Bool = false, fixedPageSize: CGSize? = nil, kindle: ReaderKF8Publication.Chapter? = nil,
                          kindleText: ReaderKF8TextSource? = nil, sharedStyles: [ReaderEPUBChapter.Stylesheet] = [],
-                         sharedViewport: String? = nil) -> ReaderEPUBChapter {
+                         sharedViewport: String? = nil,
+                         cfiSource: ReaderEPUBCFI.SourceText.Loader? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(),
                           svgDefinitionText: svgDefinitionText.finish(), elements: elements, formulas: formulas,
                           stylesheets: sharedStyles + stylesheets, imagePage: imagePage, viewport: viewport ?? sharedViewport, fixedMarkup: fixedMarkup,
-                          fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText)
+                          fixedPageSize: fixedPageSize, kindle: kindle, kindleText: kindleText, cfiSource: cfiSource)
     }
 
     private static let blocks: Set<String> = [

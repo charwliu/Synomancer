@@ -6709,6 +6709,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
         try checkNativeEPUBAnchors(in: root)
+        try await checkAuthoredEPUBCFIAssertions(in: root)
         try await checkNativeEPUBChapterPath(in: root)
         try await checkNativeEPUBEditionScope(in: root)
         try await checkNativeEPUBApproximateResume(in: root)
@@ -9294,6 +9295,102 @@ struct ReaderLibraryTests {
             throw ReaderFailure.storage("Only the successfully confirmed fixed-page bookmark should publish a reading position.")
         }
         print("WebKit edition scope verified renamed chapters, ambiguous resources, annotations, export and fixed-page bookmarks")
+    }
+
+    @MainActor
+    private static func checkAuthoredEPUBCFIAssertions(in root: URL) async throws {
+        let destination = "epubcfi(/6/4!/4/2[bridge]/1:1[Marker^, 🙂 ,destination])"
+        let rejected = "epubcfi(/6/4!/4/2[bridge]/1:1[Echo ,here.])"
+        let toc = """
+            <nav epub:type="toc"><ol><li><a href="book.opf#\(destination)">Destination</a></li>
+            <li><a href="book.opf#\(rejected)">Ambiguous destination</a></li></ol></nav>
+            <nav epub:type="page-list"><ol><li><a href="book.opf#\(destination)">14</a></li></ol></nav>
+            """
+        let opening = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Start</title></head>
+            <body><p><a href="book.opf#\(destination)">Read the destination</a></p></body></html>
+            """
+        let content = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Destination</title></head>
+            <body><p id="bridge">Marker,  <em>🙂</em>&#9;<span>destination 詞</span> tail.</p>
+            <p>Echo here.</p><p>Echo here.</p><p>Join</p><p>seam</p><p>Space   boundary</p>
+            <p>Entity &amp; value.</p><p><em>Cross</em><span>edge</span></p><p><em>Cross</em><span>edge</span></p></body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Authored CFI text assertions", chapterMarkup: opening,
+                                additionalChapters: [content], navigationLists: toc)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 1)
+        let text = chapter.text.string as NSString
+        let target = text.range(of: "destination 詞")
+        let range = target.location..<NSMaxRange(target)
+        let point = range.lowerBound..<range.lowerBound
+        let exact = "epubcfi(/6/4!/4/2[bridge]/4/1:0[Marker^, 🙂 ,destination;s=a])"
+        precondition(ReaderEPUBCFI(exact)?.selector == exact)
+        precondition(chapter.logicalRange(for: exact) == point)
+        precondition(chapter.logicalRange(for: destination) == point, "Recover a stale source offset across inline elements")
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/2[bridge]/4/1:0[Wrong ,destination])") == nil,
+                     "A valid structural address can still fail the assertion")
+        let staleID = "epubcfi(/6/4!/4/16[old]/1:0[,destination])"
+        precondition(chapter.logicalRange(for: staleID) == point)
+        precondition(chapter.logicalRange(for: destination.replacingOccurrences(of: "/6/4!", with: "/6/2!")) == nil)
+        precondition(chapter.logicalRange(for: rejected) == nil, "Two source matches cannot repair a stale address")
+        let secondEcho = NSMaxRange(text.range(of: "Echo ", options: .backwards))
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/6/1:5[Echo ,here.])") == secondEcho..<secondEcho)
+        let seam = text.range(of: "seam").location
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/8/1:0[Join,seam])") == seam..<seam,
+                     "Rendered block breaks are absent from the source assertion")
+        let space = chapter.text.logicalOffset(of: .init(path: [4, 12, 1], offset: 6), affinity: .after)!
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/12/1:0[Space , boundary])") == space..<space)
+        let entity = NSMaxRange(text.range(of: "Entity & "))
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/14/1:0[Entity & ,value.])") == entity..<entity)
+        let edge = text.range(of: "edge", options: .backwards).location
+        precondition(chapter.logicalRange(for: "epubcfi(/6/4!/4/18/3:0[Cross,edge])") == edge..<edge,
+                     "An empty character-data chunk can distinguish otherwise identical matches")
+        let assertedRange = "epubcfi(/6/4!/4/2[bridge],/1:1[Marker^, 🙂 ,destination],/1:2[詞, tail.])"
+        precondition(ReaderEPUBCFI(assertedRange)?.selector == assertedRange)
+        precondition(chapter.logicalRange(for: assertedRange) == range)
+        precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+
+        let library = ReaderLibrary(root: root.appending(path: "CFI assertions library"))
+        let book = try await library.importBook(from: file)
+        enum Entry: CaseIterable { case contents, printedPage, bodyLink }
+        for entry in Entry.allCases {
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(CGSize(width: 640, height: 540))
+            var writes: [ReaderLocation] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                               location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+            let initial = session.presentation
+            let initialWrites = writes.count
+            let outline = session.outline
+            precondition(session.ready && outline.count == 2 && session.pages.count == 1)
+            switch entry {
+            case .contents:
+                session.navigate("location", outline[1].href!)
+                for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+                precondition(session.positionError != nil && session.presentation == initial && writes.count == initialWrites)
+                session.clearPositionError()
+                session.navigate("location", outline[0].href!)
+            case .printedPage:
+                session.navigate("location", session.pages[0].href!)
+            case .bodyLink:
+                let opening = session.layout!
+                let link = opening.chapter.elements.compactMap(\.link).first!
+                session.tapLink(link, on: opening, point: nil)
+            }
+            for _ in 0..<150 where session.presentation == initial { try await Task.sleep(for: .milliseconds(10)) }
+            guard let layout = session.layout, layout.chapter.spineIndex == 1, session.presentation != initial else {
+                preconditionFailure("The corrected \(entry) target did not mount the second chapter")
+            }
+            precondition(writes.count == initialWrites)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where writes.count == initialWrites { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == initialWrites + 1)
+            precondition(writes.last?.selector.flatMap(chapter.logicalRange(for:)) == point)
+            precondition(session.progress?.chapterID == outline[0].id && session.progress?.pageID == session.pages[0].id)
+        }
+        print("Authored EPUB CFI assertions verified source text, recovered unique targets and preserved confirmed navigation")
     }
 
     private static func checkNativeEPUBAnchors(in root: URL) throws {
