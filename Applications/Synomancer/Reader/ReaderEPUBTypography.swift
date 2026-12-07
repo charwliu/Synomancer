@@ -153,6 +153,7 @@ struct ReaderEPUBTypography {
         var monospace = false
         var underline = false
         var link = false
+        var disablesFontKerning = false
         var letterSpacing: CGFloat?
         var wordSpacing: CGFloat = 0
         var lineHeight: CGFloat?
@@ -365,8 +366,10 @@ struct ReaderEPUBTypography {
                 }
                 let target = definitionRange == nil ? output : definitionOutput
                 let range = NSRange(definitionRange ?? element.range)
-                if item.style.letterSpacing == nil, parent.letterSpacing != nil, appearance.letterSpacing == .publication {
-                    target.removeAttribute(.init(kCTKernAttributeName as String), range: range)
+                if parent.disablesFontKerning || parent.letterSpacing != nil {
+                    for key in [Self.kernAttribute, Self.trackingAttribute] where attributes[key] == nil {
+                        target.removeAttribute(key, range: range)
+                    }
                 }
                 if definitionRange == nil, element.name == "foreignobject" {
                     target.removeAttribute(Self.svgPaint, range: range)
@@ -629,7 +632,7 @@ struct ReaderEPUBTypography {
         let font = text.attribute(.init(kCTFontAttributeName as String), at: 0, effectiveRange: nil) as! CTFont
         let em = CTFontGetSize(font)
         let full = NSRange(location: 0, length: text.length)
-        for key in [kCTKernAttributeName, kCTParagraphStyleAttributeName, kCTUnderlineStyleAttributeName,
+        for key in [kCTKernAttributeName, kCTTrackingAttributeName, kCTParagraphStyleAttributeName, kCTUnderlineStyleAttributeName,
                     kCTUnderlineColorAttributeName] {
             text.removeAttribute(.init(key as String), range: full)
         }
@@ -682,11 +685,13 @@ struct ReaderEPUBTypography {
         for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
+    private static let kernAttribute = NSAttributedString.Key(kCTKernAttributeName as String)
+    private static let trackingAttribute = NSAttributedString.Key(kCTTrackingAttributeName as String)
+
     private static func applyWordSpacing(to text: NSMutableAttributedString, source: ReaderEPUBText, offset: Int = 0,
                                          spacings: [[Int]: CGFloat], scale: CGFloat) throws {
         guard !spacings.isEmpty else { return }
         let string = text.string as NSString
-        let kern = NSAttributedString.Key(kCTKernAttributeName as String)
         var start = 0
         while start < string.length {
             try Task.checkCancellation()
@@ -696,8 +701,10 @@ struct ReaderEPUBTypography {
             // A collapsed space can be emitted inside the next element while belonging to the preceding source text.
             guard let point = source.sourcePoint(at: offset + space.location, affinity: .after),
                   let spacing = spacings[Array(point.path.dropLast())] else { continue }
-            let tracking = (text.attribute(kern, at: space.location, effectiveRange: nil) as? CGFloat) ?? 0
-            text.addAttribute(kern, value: tracking + spacing * scale, range: space)
+            let kern = text.attribute(kernAttribute, at: space.location, effectiveRange: nil) as? CGFloat
+            let key = kern == 0 ? trackingAttribute : kernAttribute
+            let existing = text.attribute(key, at: space.location, effectiveRange: nil) as? CGFloat ?? 0
+            text.addAttribute(key, value: existing + spacing * scale, range: space)
         }
     }
 
@@ -757,7 +764,7 @@ struct ReaderEPUBTypography {
         var values = declarations
         if svg {
             let properties = element.attributes.filter {
-                ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing", "word-spacing",
+                ["font-family", "font-size", "font-style", "font-weight", "font-kerning", "direction", "letter-spacing", "word-spacing",
                  "writing-mode", "text-orientation", "glyph-orientation-vertical", "text-decoration",
                  "fill", "fill-opacity", "color", "pointer-events", "visibility"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
@@ -970,6 +977,11 @@ struct ReaderEPUBTypography {
         case "normal": style.italic = false
         default: break
         }
+        switch declarations["font-kerning"]?.lowercased() {
+        case "none": style.disablesFontKerning = true
+        case "auto", "normal", "initial": style.disablesFontKerning = false
+        default: break
+        }
         if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
             style.underline = decoration.lowercased().split(whereSeparator: \.isWhitespace).contains("underline")
         }
@@ -1063,7 +1075,13 @@ struct ReaderEPUBTypography {
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
             .init(kCTUnderlineStyleAttributeName as String): style.underline ? CTUnderlineStyle.single.rawValue : 0
         ]
-        if let spacing { attributes[.init(kCTKernAttributeName as String)] = spacing }
+        if style.disablesFontKerning {
+            // A zero kern suppresses font pairs while tracking still supplies authored spacing.
+            attributes[kernAttribute] = 0
+            if let spacing { attributes[trackingAttribute] = spacing }
+        } else if let spacing {
+            attributes[kernAttribute] = spacing
+        }
         if let language = style.language { attributes[.init(kCTLanguageAttributeName as String)] = language }
         if style.svgFill != nil {
             var painting: [String: String] = [:]

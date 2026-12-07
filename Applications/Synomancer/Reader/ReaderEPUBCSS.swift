@@ -112,7 +112,7 @@ struct ReaderEPUBCSS {
         let order: Int
     }
 
-    private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "direction",
+    private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
         "line-height", "letter-spacing", "word-spacing", "text-align", "vertical-align", "baseline-source",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",

@@ -308,6 +308,8 @@ SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支�
 
 SVG 与 XHTML 的 `word-spacing` 按原文元素的样式为普通空格和不换行空格增减宽度，与字距叠加。词距和字距可使用 CSS 长度算式，`em` 按元素字号解析，`initial` 恢复默认间距。折叠空格沿用提供该空格的原文样式。词距参与横排和竖排的断行，并保留 SVG 指定的绝对字符坐标。竖排字形的选区按实际定位的字形计算。 [CSS 词距](https://www.w3.org/TR/css-text-3/#word-spacing-property) · [CSS 长度算式](https://www.w3.org/TR/css-values-4/#calc-func)
 
+`font-kerning: none` 关闭字体自带的字偶间距调整。`normal` 和 `auto` 恢复系统字体的调整。字距与词距仍可独立叠加，SVG 逐字指定的绝对坐标仍由原书决定。 [CSS 字偶距](https://www.w3.org/TR/css-fonts-4/#font-kerning-prop)
+
 固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
 
 书页声明 `text-overflow: ellipsis` 时，原生绘制在溢出行的阅读方向末端留出省略号的位置。横排依双向文字的实际显示顺序决定保留哪些字形，竖排使用纵向的省略号。省略号沿用文字元素的字体、填色和描边。选区仍对应绘制出的原文字，搜索和朗读使用完整原文。被省略字词的搜索结果和书内位置跳转到对应行的省略号。 [SVG 文字溢出规范](https://www.w3.org/TR/SVG2/text.html#TextOverflowProperty)

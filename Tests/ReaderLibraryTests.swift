@@ -6631,6 +6631,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
         try checkNativeEPUBWordSpacing(in: root)
+        try checkNativeEPUBFontKerning(in: root)
         try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGEllipsis(in: root)
         try await checkNativeEPUBSVGShapeFlow(in: root)
@@ -14194,7 +14195,8 @@ struct ReaderLibraryTests {
           <head><meta name="viewport" content="width=480,height=320" />
             <link rel="stylesheet" type="text/css" href="layout.css" /></head>
           <body><p id="base">A B</p><p id="spaced">A B</p><p id="plain">A B</p>
-            <p id="tracked">A B</p><p id="reset" class="tracked"><span>A B</span></p></body>
+            <p id="tracked">A B</p><p id="reset" class="tracked"><span>A B</span></p>
+            <p id="kerned" class="serif">AV</p><p id="unKerned" class="serif">AV</p></body>
         </html>
         """
         let styles = """
@@ -14203,6 +14205,8 @@ struct ReaderLibraryTests {
         #spaced { word-spacing: calc(1rem - 0.5em); }
         #tracked, .tracked { letter-spacing: calc(0.1em + 1px); }
         #reset span { letter-spacing: initial; }
+        .serif { font-family: Times New Roman; font-size: 32px; }
+        #unKerned { font-kerning: none; }
         """
         for fixed in [false, true] {
             let file = try makeEPUB(in: root, name: "XHTML word spacing \(fixed)", chapterMarkup: xhtml,
@@ -14230,9 +14234,68 @@ struct ReaderLibraryTests {
             precondition(abs(delta / scale - (fixed ? 6 : 8)) < 0.6, "Word spacing uses the reader's root font size")
             precondition(abs((rightmostInk("tracked") - rightmostInk("plain")) / scale - 6) < 0.6)
             precondition(abs((rightmostInk("reset") - rightmostInk("plain")) / scale) < 0.6)
+            precondition((rightmostInk("unKerned") - rightmostInk("kerned")) / scale > 1)
         }
 
         print("Native EPUB word spacing honored collapsed and no-break spaces, tracking, SVG positions, wrapping and vertical text")
+    }
+
+    private static func checkNativeEPUBFontKerning(in root: URL) throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 540" font-family="Times New Roman" font-size="60">
+          <style>.noKern { font-kerning: none; } .restore { font-kerning: normal; }</style>
+          <text id="pair" x="25" y="68">AV</text>
+          <g class="noKern">
+            <text id="inherited" x="25" y="142">AV</text>
+            <text id="restore" x="25" y="216"><tspan class="restore">AV</tspan></text>
+          </g>
+          <text id="track" x="25" y="290" rotate="0" font-kerning="none" letter-spacing="4px">AV</text>
+          <text id="words" x="25" y="364" font-kerning="none" letter-spacing="4px">AV AV</text>
+          <text id="spacedWords" x="25" y="438" font-kerning="none" letter-spacing="4px" word-spacing="7px">AV AV</text>
+          <text id="positioned" x="25 185" y="512" font-kerning="none" letter-spacing="4px">AV</text>
+        </svg>
+        """
+        for standalone in [true, false] {
+            let markup = standalone ? svg : """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head>
+                <meta name="viewport" content="width=480,height=540"/></head><body>\(svg)</body></html>
+                """
+            let file = try makeEPUB(in: root, name: "SVG font kerning \(standalone)", chapterMarkup: markup,
+                                    fixedLayout: true, svgChapter: standalone)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: .init(width: 520, height: 560), appearance: .init(fixedZoom: zoom)))
+                let scale = layout.fixedPageBounds(onPage: 0)!.width / 480
+                let pageSize = layout.pages[0].size
+                let bitmap = FormulaBitmap.make(size: CGSize(width: pageSize.width * 2, height: pageSize.height * 2))
+                bitmap.scaleBy(x: 2, y: 2)
+                layout.draw(page: 0, in: bitmap)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func gap(_ id: String) -> CGFloat {
+                    let span = chapter.element(withFragment: id)!.range
+                    let last = (span.upperBound - 1)..<span.upperBound
+                    let rect = layout.selectionRects(for: last, onPage: 0).first!
+                    precondition(layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0) == last)
+                    precondition(chapter.selector(for: last).flatMap(chapter.logicalRange(for:)) == last)
+                    let rows = max(0, Int(rect.minY * 2))..<min(bitmap.height, Int(ceil(rect.maxY * 2)))
+                    precondition((max(0, Int(rect.minX * 2))..<min(bitmap.width, Int(ceil(rect.maxX * 2)))).contains { x in
+                        rows.contains { y in pixels[y * bitmap.bytesPerRow + x * 4] < 120 }
+                    })
+                    let first = layout.selectionRects(for: span.lowerBound..<(span.lowerBound + 1), onPage: 0).first!
+                    return (rect.minX - first.minX) / scale
+                }
+                let normal = gap("pair")
+                let disabled = gap("inherited")
+                precondition(disabled - normal > 3, "CSS font-kerning:none must remove the font's AV pair adjustment")
+                precondition(abs(gap("restore") - normal) < 0.5, "An inline declaration restores default kerning")
+                precondition(abs(gap("track") - disabled - 4) < 0.5, "Letter spacing is additive with kerning disabled")
+                precondition(abs(gap("spacedWords") - gap("words") - 7) < 0.5, "Word spacing is additive with kerning disabled")
+                precondition(abs(gap("positioned") - 160) < 0.5, "Authored positions stay exact")
+            }
+        }
+        print("Native SVG honored font kerning independently of authored tracking and word spacing")
     }
 
     @MainActor

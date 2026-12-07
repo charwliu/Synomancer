@@ -1306,6 +1306,9 @@ final class ReaderEPUBLayout {
                 if let kern = attributes[kCTKernAttributeName] as? NSNumber {
                     style[.kern] = CGFloat(kern.doubleValue) * transform.a
                 }
+                if let tracking = attributes[kCTTrackingAttributeName] as? NSNumber {
+                    style[.init(kCTTrackingAttributeName as String)] = CGFloat(tracking.doubleValue) * transform.a
+                }
                 if let ligatures = attributes[kCTLigatureAttributeName] { style[.ligature] = ligatures }
                 query.addAttributes(style, range: NSRange(location: a - start, length: b - a))
                 styled += b - a
