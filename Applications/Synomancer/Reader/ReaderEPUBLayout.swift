@@ -1179,6 +1179,11 @@ final class ReaderEPUBLayout {
 
     func fixedRegion(for fragment: String) -> CGRect? {
         guard let fixedAuthorSize else { return nil }
+        if let id = ReaderEPUBPageRegion.svgElementID(fragment),
+           let element = chapter.element(withFragment: id), element.namespace == ReaderEPUBMarkup.svgNamespace,
+           let drawing = pages.first?.fixedDrawing, let bounds = drawing.page.graphicAnchors[element.path] {
+            return ReaderEPUBPageRegion.normalized(bounds, in: drawing.page.size)
+        }
         return ReaderEPUBPageRegion(fragment)?.normalized(in: fixedAuthorSize)
     }
 

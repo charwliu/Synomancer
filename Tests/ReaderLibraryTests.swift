@@ -21043,14 +21043,32 @@ struct ReaderLibraryTests {
         let percent = "xywh=percent:65,20,20,25"
         let pixels = "xywh=pixel:830,600,300,300"
         let raster = "xywh=percent:20,25,30,40"
+        let circle = "xyr=percent:50,50,20"
+        let triangle = "xyn=pixel:100,250,350,250,180,550"
+        let named = "id=translated-art"
         let region = ReaderEPUBPageRegion(percent)!.normalized(in: pageSize)!
         let clipped = ReaderEPUBPageRegion(pixels)!.normalized(in: pageSize)!
+        let circularRegion = CGRect(x: 0.3, y: 0.25, width: 0.4, height: 0.5)
+        let polygonalRegion = CGRect(x: 0.1, y: 0.3125, width: 0.25, height: 0.375)
+        let namedRegion = CGRect(x: 0.08, y: 0.53125, width: 0.22, height: 0.0625)
+        precondition(ReaderEPUBPageRegion(circle)?.normalized(in: pageSize) == circularRegion)
+        precondition(ReaderEPUBPageRegion("xyr=pixel:500,400,200")?.normalized(in: pageSize) == circularRegion)
+        precondition(ReaderEPUBPageRegion("xyr=1000,800,200")?.normalized(in: pageSize) ==
+                     CGRect(x: 0.8, y: 0.75, width: 0.2, height: 0.25))
+        precondition(ReaderEPUBPageRegion("xyr=1150,950,200")?.normalized(in: pageSize) == nil)
+        precondition(ReaderEPUBPageRegion(triangle)?.normalized(in: pageSize) == polygonalRegion)
+        precondition(ReaderEPUBPageRegion("xyn=percent:10,31.25,35,31.25,18,68.75")?.normalized(in: pageSize) == polygonalRegion)
+        precondition(ReaderEPUBPageRegion("xyn=900,950,1100,1100,1150,650")?.normalized(in: pageSize) == nil)
+        let clippedPolygon = ReaderEPUBPageRegion("xyn=900,400,1100,400,900,600")!.normalized(in: pageSize)!
+        precondition(abs(clippedPolygon.minX - 0.9) < 1e-6 && abs(clippedPolygon.maxX - 1) < 1e-6 &&
+                     abs(clippedPolygon.minY - 0.5) < 1e-6 && abs(clippedPolygon.maxY - 0.75) < 1e-6)
         precondition(region == CGRect(x: 0.65, y: 0.2, width: 0.2, height: 0.25))
         precondition(clipped == CGRect(x: 0.83, y: 0.75, width: 0.17, height: 0.25))
         precondition(ReaderEPUBPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize) == clipped)
         precondition(ReaderEPUBPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize) == nil)
         for malformed in ["xywh=1,2,3", "xywh=0,0,0,3", "xywh=-1,0,2,3", "xywh=percent:90,0,20,3",
-                          "xywh=other:0,0,2,3", "xywh=0,0,99999999999999999999999999999999,1"] {
+                          "xywh=other:0,0,2,3", "xywh=0,0,99999999999999999999999999999999,1",
+                          "xyr=0,0,0", "xyr=0,0,10,10", "xyn=0,0,10,10", "xyn=percent:0,0,101,0,10,10"] {
             precondition(ReaderEPUBPageRegion(malformed) == nil, malformed)
         }
         let opening = """
@@ -21064,17 +21082,25 @@ struct ReaderLibraryTests {
             <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="800">
             <rect x="650" y="160" width="200" height="200" fill="purple"/>
             <rect x="830" y="600" width="170" height="200" fill="orange"/>
+            <g transform="translate(100,400)">
+            <rect id="translated-art" x="-20" y="25" width="220" height="50" fill="green" opacity="0"/>
+            </g>
             </svg></body></html>
             """
         let nav = """
             <nav epub:type="toc"><ol><li><a href="chapter.xhtml">Start</a></li>
             <li><a href="chapter-2.xhtml#\(percent)">Purple panel</a></li>
             <li><a href="cover.png#\(raster)">Raster panel</a></li>
+            <li><a href="chapter-2.xhtml#\(circle)">Circular link</a></li>
+            <li><a href="chapter-2.xhtml#id=missing">Missing SVG region</a></li>
             <li><a href="chapter-2.xhtml#xywh=percent:100,0,5,5">Unavailable panel</a></li></ol></nav>
             <nav epub:type="page-list"><ol><li><a href="chapter-2.xhtml#\(pixels)">42</a></li></ol></nav>
             <nav epub:type="region-based"><ol><li><a href="chapter-2.xhtml#\(percent)"></a></li>
             <li><a href="chapter-2.xhtml#xywh=pixel:9999,20,10,20">Damaged panel</a></li>
             <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a></li>
+            <li><a href="chapter-2.xhtml#\(named)">Named SVG region</a></li>
+            <li><a href="chapter-2.xhtml#\(triangle)">Polygonal panel</a></li>
+            <li><a href="chapter-2.xhtml#\(circle)">Circular panel</a></li>
             <li><a href="cover.png#\(raster)">Raster sequence panel</a></li></ol></nav>
             """
         let file = try makeEPUB(in: root, name: "Fixed EPUB panel regions", chapterMarkup: opening,
@@ -21144,6 +21170,14 @@ struct ReaderLibraryTests {
         try await present({ session.navigate("location", panels[0].href!) }, region: region)
         session.resetMagnification()
         precondition(session.layout?.configuration.focusedRegion == nil)
+        try await present({ session.navigate("location", session.outline.first { $0.label == "Circular link" }!.href!) },
+                          region: circularRegion)
+        precondition(!session.isReadingPanels)
+        let circularPresentation = session.presentation
+        let circularWrites = writes.count
+        session.navigate("location", session.outline.first { $0.label == "Missing SVG region" }!.href!)
+        for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.positionError != nil && session.presentation == circularPresentation && writes.count == circularWrites)
         let rasterRegion = ReaderEPUBPageRegion(raster)!.normalized(in: pageSize)!
         try await present({ session.navigate("location", session.outline.first { $0.label == "Raster panel" }!.href!) },
                           region: rasterRegion)
@@ -21177,6 +21211,12 @@ struct ReaderLibraryTests {
         precondition(session.progress?.chapterID == panels[1].id && session.canGoBack == panelHistoryAvailable)
         try await present({ session.turnWithArrow(true) }, region: region)
         try await present({ session.turnWithArrow(false) }, region: clipped)
+        try await present({ session.navigate("next", "") }, region: namedRegion, verifyPartial: true)
+        precondition(session.progress?.chapterID == session.outline.first { $0.label == "Named SVG region" }?.id)
+        try await present({ session.navigate("next", "") }, region: polygonalRegion)
+        try await present({ session.navigate("next", "") }, region: circularRegion)
+        try await present({ session.navigate("previous", "") }, region: polygonalRegion)
+        try await present({ session.navigate("next", "") }, region: circularRegion)
         try await present({ session.navigate("next", "") }, region: rasterRegion)
         let last = session.outline.first { $0.label == "Raster sequence panel" }!
         precondition(session.progress?.chapterID == last.id && !session.canGoToNextPage)
@@ -21195,7 +21235,7 @@ struct ReaderLibraryTests {
         for _ in 0..<150 where writes.count == ordinaryTurnStart { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.layout?.chapter.reference.path == "chapter-2.xhtml" && writes.count == ordinaryTurnStart + 1)
         print("EPUB panel reading followed authored order, RTL input, viewport confirmation, cancellation and return to page reading")
-        print("Fixed EPUB regions parsed pixel and percentage links, fit the target, and confirmed navigation and history")
+        print("Fixed EPUB regions fit rectangles, circles, polygons and transformed SVG shapes with confirmed visibility and history")
     }
 
     @MainActor
@@ -21230,6 +21270,7 @@ struct ReaderLibraryTests {
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">
           <text x="30" y="66" font-size="30" id="caption">The same artwork is reused.</text>
           <a href="#panel"><rect x="75" y="110" width="125" height="65" fill="blue"/></a>
+          <a href="#id=panel"><rect x="220" y="110" width="125" height="65" fill="green"/></a>
           <g id="panel" transform="translate(365 210)"><rect width="90" height="70" fill="red"/></g>
           <rect data-target="clip" x="550" y="270" width="100" height="80" fill="purple"/>
           <g transform="translate(200 245) scale(2 1.5)"><rect data-target="body" width="30" height="40" fill="orange"/></g>
@@ -21308,7 +21349,12 @@ struct ReaderLibraryTests {
             for _ in 0..<150 where session.presentation == old { try await Task.sleep(for: .milliseconds(10)) }
             let layout = session.layout!
             precondition(session.presentation != old && layout.chapter.spineIndex == section)
-            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            let visible = if layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
+                CGRect(origin: offset, size: viewport)
+            } else {
+                CGRect(origin: .zero, size: layout.pages[session.pageIndex].size)
+            }
+            session.showReadingViewport(visible, for: session.presentation)
             for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
             precondition(writes.count == count + 1)
         }
@@ -21385,6 +21431,16 @@ struct ReaderLibraryTests {
                                  location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(clippedReopen.layout?.chapter.spineIndex == 2 && clippedReopen.fixedPagePoint == clipped
                      && clippedReopen.progress?.page == "13")
+
+        let sourcePage = session.layout!
+        let sourceBounds = sourcePage.fixedPageBounds(onPage: 0)!
+        let regionLink = sourcePage.graphicalLink(at: CGPoint(x: sourceBounds.minX + 270, y: sourceBounds.minY + 140), onPage: 0)!
+        try await arrive(2) { session.tapLink(regionLink, on: sourcePage, point: nil) }
+        let focused = session.layout!.configuration.focusedRegion!
+        precondition(focused == CGRect(x: 365.0 / 600, y: 210.0 / 400, width: 90.0 / 600, height: 70.0 / 400))
+        let fittedViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
+        precondition(session.layout!.showsFixedRegion(focused, onPage: session.pageIndex, in: fittedViewport))
+        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: focused))
 
         let htmlFile = try makeEPUB(in: root, name: "Unnamed fixed XHTML image", chapterMarkup: """
             <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>

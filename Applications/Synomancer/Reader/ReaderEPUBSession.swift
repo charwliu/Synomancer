@@ -1478,7 +1478,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func pageRegion(for target: ReaderEPUBReference, in chapter: ReaderEPUBChapter) throws -> CGRect? {
-        guard chapter.isFixedPage, let package, let fragment = target.fragment, let parsed = ReaderEPUBPageRegion(fragment),
+        guard chapter.isFixedPage, let package, let fragment = target.fragment else { return nil }
+        if ReaderEPUBPageRegion.svgElementID(fragment) != nil {
+            let (sizingLayout, _) = try layout(for: chapter, package: package, plan: nil)
+            return sizingLayout.fixedRegion(for: fragment)
+        }
+        guard let parsed = ReaderEPUBPageRegion(fragment),
               let size = try ReaderEPUBLayout.fixedDimensions(chapter, in: package, viewport: viewport) else { return nil }
         return parsed.normalized(in: size)
     }
@@ -1496,7 +1501,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard token == session.navigationID, restoration == session.restorationID else { return }
             let destination: Address
             let fragment: ReaderEPUBChapter.Element?
-            if let selector = target.fragment, selector.hasPrefix("xywh=") {
+            if chapter.isFixedPage, let selector = target.fragment, ReaderEPUBPageRegion.isSelector(selector) {
                 guard let region = try session.pageRegion(for: target, in: chapter) else { session.showMissingPosition(); return }
                 destination = Address(section: index, point: ReaderEPUBPageRegion.center(of: region), region: region, panelID: panelID)
                 fragment = nil
@@ -1858,7 +1863,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard let target = entry.target, entry.section == chapter.spineIndex else { continue }
             let element = chapter.navigationElement(for: target)
             let point: ReaderPagePoint
-            if let selector = target.fragment, let region = layout.fixedRegion(for: selector) {
+            if let selector = target.fragment, ReaderEPUBPageRegion.isSelector(selector) {
+                guard let region = layout.fixedRegion(for: selector) else { continue }
                 point = ReaderEPUBPageRegion.center(of: region)
                 hasGraphic = true
             } else if let element, let graphic = layout.fixedGraphicPoint(for: element) {
