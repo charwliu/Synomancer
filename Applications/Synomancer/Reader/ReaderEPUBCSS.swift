@@ -302,8 +302,13 @@ struct ReaderEPUBCSS {
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
                          instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
         let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace
-        let declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
+        var declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
                                     includePresentationAttributes: isSVG)
+        if declarations["clip-path"]?.value == "inherit" {
+            declarations["clip-path"] = inheritedClipDeclaration(for: element, instanceRoot: instanceRoot,
+                                                               instanceVariables: instanceVariables)
+                ?? Declaration(value: "none", important: false, path: chapter.reference.path)
+        }
         var values = declarations.mapValues(\.value)
         let transforms = Self.individualTransforms.compactMap { property -> String? in
             guard let specified = values.removeValue(forKey: property),
@@ -375,6 +380,19 @@ struct ReaderEPUBCSS {
             if rest.isEmpty { values["filter"] = tokens.joined(separator: " ") }
         }
         return values
+    }
+
+    private func inheritedClipDeclaration(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?,
+                                          instanceVariables: Variables) -> Declaration? {
+        var path = element.path
+        while !path.isEmpty, path != instanceRoot {
+            path.removeLast()
+            guard let parent = chapter.element(at: path) else { return nil }
+            let clip = resolved(for: parent, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
+                                includePresentationAttributes: parent.namespace == ReaderEPUBMarkup.svgNamespace)["clip-path"]
+            if clip?.value != "inherit" { return clip }
+        }
+        return nil
     }
 
     private func inheritedSVGPathData(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?,
@@ -498,6 +516,10 @@ struct ReaderEPUBCSS {
         let local = cascaded(for: element, instanceRoot: instanceRoot)
         var output = local.filter { !Self.isCustomProperty($0.key) }
         if includePresentationAttributes {
+            if output["clip-path"] == nil, let value = element.attributes["clip-path"], !Self.mayUseVariables(value) {
+                output["clip-path"] = Declaration(value: ReaderEPUBSVGClips.declarationValue(value) ?? "none",
+                                                  important: false, path: chapter.reference.path)
+            }
             for (property, value) in element.attributes where Self.properties.contains(property)
                 && !Self.individualTransforms.contains(property) && Self.mayUseVariables(value) {
                 let shorthand = property == "marker" || property == "mask" ? property : nil
@@ -525,6 +547,7 @@ struct ReaderEPUBCSS {
             if ["object-fit", "object-position"].contains(key),
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
             if key == "z-index", value.map(Self.validZIndex) != true { value = "auto" }
+            if key == "clip-path" { value = value.flatMap(ReaderEPUBSVGClips.declarationValue) ?? "none" }
             if key == "d" { value = value.flatMap(Self.svgPathDeclaration) ?? "" }
             if value == nil, includePresentationAttributes, !Self.individualTransforms.contains(key),
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
@@ -915,6 +938,10 @@ struct ReaderEPUBCSS {
             if property == "d", !usesVariables {
                 guard let pathData = svgPathDeclaration(value) else { continue }
                 value = pathData
+            }
+            if property == "clip-path", !usesVariables {
+                guard let clip = ReaderEPUBSVGClips.declarationValue(value) else { continue }
+                value = clip
             }
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }

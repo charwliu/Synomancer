@@ -18,6 +18,17 @@ final class ReaderEPUBSVGClips {
         self.resources = resources
     }
 
+    /// Validate a declaration before it can replace another candidate in the cascade.
+    static func declarationValue(_ source: String) -> String? {
+        let value = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch value.lowercased() {
+        case "inherit": return "inherit"
+        case "none", "initial", "unset", "revert", "revert-layer": return "none"
+        default:
+            return address(value) != nil || ReaderEPUBBasicClip(value) != nil ? value : nil
+        }
+    }
+
     func usesObjectBounds(_ value: String?) -> Bool {
         if let basic = value.flatMap(ReaderEPUBBasicClip.init) { return basic.usesObjectBounds }
         return definition(value, in: page).map { units(for: $0.element) == "objectBoundingBox" } ?? false
@@ -35,7 +46,7 @@ final class ReaderEPUBSVGClips {
     private func supports(_ value: String?, in scope: Scope, visited: Set<ReaderEPUBReference>) -> Bool {
         guard let value, value != "none" else { return true }
         if ReaderEPUBBasicClip(value) != nil { return true }
-        guard address(value) != nil else { return false }
+        guard Self.address(value) != nil else { return false }
         guard let (reference, scope, element) = definition(value, in: scope) else { return true }
         // Keep circular definitions on the compatibility route.
         guard !visited.contains(reference), visited.count < 64 else { return false }
@@ -223,14 +234,14 @@ final class ReaderEPUBSVGClips {
         return false
     }
 
-    private func address(_ value: String) -> String? {
+    private static func address(_ value: String) -> String? {
         guard let address = ReaderEPUBCSS.address(in: value[...]),
               address.rest.allSatisfy(\.isWhitespace) else { return nil }
         return address.url
     }
 
     private func definition(_ value: String?, in scope: Scope) -> (reference: ReaderEPUBReference, scope: Scope, element: Element)? {
-        guard let url = value.flatMap(address), let reference = ReaderEPUBReference(href: url, from: scope.chapter.reference.path),
+        guard let url = value.flatMap(Self.address), let reference = ReaderEPUBReference(href: url, from: scope.chapter.reference.path),
               let fragment = reference.fragment else { return nil }
         let target: Scope
         if reference.path == scope.chapter.reference.path {

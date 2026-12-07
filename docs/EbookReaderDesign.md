@@ -376,6 +376,8 @@ Mac 回归在适页和原尺寸下核对了重复单元的位置、位图与透�
 
 固定 SVG 图形和有独立布局盒的 XHTML 元素支持 CSS `clip-path` 的 `circle()`、`ellipse()`、`inset()`、`polygon()`、`path()`、`rect()`、`xywh()` 和 `shape()`。圆角可指定各角的水平及垂直半径，路径及多边形可使用不同的填充规则。百分比及常用长度单位按选定的参考框解析。固定 XHTML 使用排出的盒模型，SVG 使用填充边界、描边边界或最近 `viewBox` 的坐标。裁剪随元素变换并与父级裁剪取交集，绘制、点击、选区和图形定位共用结果。 [CSS 裁剪属性](https://www.w3.org/TR/css-masking-1/#the-clip-path) · [CSS 基本形状](https://www.w3.org/TR/css-shapes-1/#basic-shapes)
 
+裁剪声明先通过语法检查，再参与层叠。无效声明让有效的样式表、行内声明或 SVG 呈现属性继续生效，其相对路径仍按原声明所在文件解析。层叠选中的声明在变量代换后才失效时，采用初始值 `none`。SVG 的无效呈现属性也按无裁剪处理，书页仍可正常打开。显式 `inherit` 取父元素的计算值，在当前元素的参考框内绘制。 [CSS 语法错误处理](https://www.w3.org/TR/css-syntax-3/#error-handling) · [CSS 变量代换](https://www.w3.org/TR/css-variables-1/#invalid-variables)
+
 适页和原尺寸回归核对了圆角、非零 `viewBox`、描边边界、原文选区及完全裁掉的图形定位。iPad 模拟器从书库打开合成样书，点按镂空区域后留在第 1 页，点按有效图形后跳到第 2 页，并核对了 XHTML 的裁剪像素。
 
 `shape()` 支持移动、直线、水平线、垂直线、二次与三次贝塞尔曲线、平滑续接、椭圆弧和闭合，支持绝对位置及相对前一端点的位移。曲线控制点可相对参考框、曲线起点或终点，多个子路径可形成镂空。裁剪尺寸、位置、半径、路径坐标和弧的旋转角支持嵌套的 CSS 数学表达式。长度与百分比按裁剪参考框计算，同类型值的比值得到数值，角度在计算时统一为弧度。除 `calc()`、`min()`、`max()`、`clamp()` 外，还支持步进取整与取余、三角与反三角函数、幂与对数、平方根、向量长度、绝对值及符号。裁剪轮廓、文字选区和链接命中使用同一计算结果。 [CSS 参数化路径](https://www.w3.org/TR/css-shapes-1/#shape-function) · [CSS 数学表达式](https://www.w3.org/TR/css-values-4/#math)

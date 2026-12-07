@@ -16394,7 +16394,6 @@ struct ReaderLibraryTests {
             precondition(layout.firstVisibleOffset(onPage: 0, in: words).map { visible.contains($0) } == true)
         }
         for (name, definitions, value) in [
-            ("malformed CSS basic clip", "", "circle(-20%)"),
             ("cyclic SVG clip", "<clipPath id=\"crop\" clip-path=\"url(#crop)\"><rect width=\"30\" height=\"30\"/></clipPath>", "url(#crop)"),
             ("indirect SVG clip", "<g id=\"shape\"><rect width=\"20\" height=\"20\"/></g><clipPath id=\"crop\"><use href=\"#shape\"/></clipPath>", "url(#crop)")
         ] {
@@ -16581,7 +16580,8 @@ struct ReaderLibraryTests {
           <style>
             .ring { clip-path: shape(evenodd from hypot(6px, 8px) 10%,
               hline to round(down, 95%, 10px), vline by calc(50% + mod(-25%, 50%)), hline to abs(-10px), close,
-              move to 30% 30%, line by 40% 0, vline to 65%, hline to 30%, close); }
+              move to 30% 30%, line by 40% 0, vline to 65%, hline to 30%, close);
+              clip-path: ellipse(4px incorrect) !important; }
             .arc { clip-path: shape(from center 10%, arc to center 90% cw of 40% 25% rotate atan2(30vh, 0vw),
               arc to center 10% rotate asin(1) of 40% 25% small cw, close); }
             .curve { clip-path: shape(from 10px 40%, curve to 50% 10% with calc(5% * sin(pi / 2)) 10%, smooth to 90% 40%,
@@ -16589,16 +16589,26 @@ struct ReaderLibraryTests {
               smooth by -40% -45% with 0 50% from end, close); }
             .disc { clip-path: circle(min(calc(50% - 2px), 24px) at calc(100% - 25px) center); }
           </style>
-          <a href="chapter-2.xhtml#caption"><rect class="ring" x="30" y="30" width="100" height="95" fill="red"/></a>
+          <a href="chapter-2.xhtml#caption"><rect class="ring" x="30" y="30" width="100" height="95" fill="red"
+            clip-path="fill-box"/></a>
           <rect class="arc" x="160" y="30" width="100" height="100" fill="rgb(0 0 calc(255 * sign(50% - 10%)))"/>
           <rect class="curve" x="286" y="30" width="100" height="100" fill="#008000"/>
           <rect x="410" y="30" width="100" height="100" fill="#008000"
             clip-path="path('M10 40 Q5 10 50 10 T90 40 C90 90 70 85 50 85 S10 90 10 40 Z')"/>
-          <rect class="disc" x="30" y="154" width="100" height="65" fill="#ff8000"/>
+          <rect class="disc" x="30" y="154" width="100" height="65" fill="#ff8000"
+            style="clip-path:url(#missing) invalid !important"/>
           <rect x="160" y="154" width="100" height="65" fill="#008000"
             clip-path="inset(calc(2 * (4px + 2px)) calc(10% + 4px) 10% 0 round max(4px, 7%))"/>
           <rect x="286" y="154" width="100" height="65" fill="blue"
             clip-path="polygon(calc(25% + 2px) 0, 100% 50%, calc(1em + 8px) 100%)"/>
+          <a href="chapter-2.xhtml#caption"><rect x="410" y="154" width="100" height="65" fill="#008000"
+            clip-path="inset(0 75px 0 0)"
+            style="--bad-clip:12px; clip-path:inset(20px); clip-path:var(--bad-clip)"/></a>
+          <g clip-path="inset(0 0 0 25%)">
+            <rect x="160" y="235" width="80" height="30" fill="red"/>
+            <rect x="280" y="235" width="80" height="30" fill="blue" clip-path="inherit"/>
+          </g>
+          <rect x="410" y="235" width="100" height="30" fill="blue" clip-path="circle(2deg)"/>
           <text x="30" y="290" font-family="Menlo" font-size="26"
             clip-path="shape(from calc(1em + sqrt(36) * 1px) top, line to right top, vline to bottom, line to calc(1em + 6px) bottom, close)">XXVisible</text>
         </svg>
@@ -16607,9 +16617,10 @@ struct ReaderLibraryTests {
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=340"/></head>
           <body style="margin:0">
             <div style="position:absolute;left:40px;top:30px;width:170px;height:100px;padding:10px;background-color:blue;
-              clip-path:content-box shape(from calc(25% + pow(5, 1) * 1px) top, hline to right, vline to bottom, hline to calc(25% + 5px), close)"/>
+              clip-path:content-box shape(from calc(25% + pow(5, 1) * 1px) top, hline to right, vline to bottom, hline to calc(25% + 5px), close);
+              clip-path:shape(from 0 0, line by 1deg 2px) !important"/>
             <a id="caption" href="chapter.svg" style="position:absolute;left:30px;top:200px;display:block;width:300px;height:50px;
-              font-size:26px;font-family:Menlo;clip-path:inset(0 0 0 calc(1em + 6px))">XXVisible</a>
+              font-size:26px;font-family:Menlo;clip-path:inset(0 0 0 calc(1em + 6px));clip-path:unknown(10px) !important">XXVisible</a>
           </body>
         </html>
         """
@@ -16622,6 +16633,7 @@ struct ReaderLibraryTests {
         let red = [255, 0, 0]
         let blue = [0, 0, 255]
         let green = [0, 128, 0]
+        let destination = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "caption"))
         for index in 0...1 {
             let chapter = try publication.chapter(at: index)
             let hidden = (chapter.text.string as NSString).range(of: "XX")
@@ -16672,9 +16684,15 @@ struct ReaderLibraryTests {
                     check(188, 160, white)
                     check(315, 187, blue)
                     check(301, 187, white)
-                    precondition(layout.graphicalLink(at: point(45, 55), onPage: 0) ==
-                                 .book(.init(path: "chapter-2.xhtml", fragment: "caption")))
+                    check(490, 185, green)
+                    check(196, 249, white)
+                    check(220, 249, red)
+                    check(288, 249, white)
+                    check(329, 249, blue)
+                    check(485, 249, blue)
+                    precondition(layout.graphicalLink(at: point(45, 55), onPage: 0) == destination)
                     precondition(layout.graphicalLink(at: point(80, 75), onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: point(490, 185), onPage: 0) == destination)
                 } else {
                     check(106, 65, blue)
                     check(81, 65, white)
@@ -16684,19 +16702,20 @@ struct ReaderLibraryTests {
                 precondition(!layout.selectionRects(for: visible.location..<(visible.location + visible.length), onPage: 0).isEmpty)
             }
         }
-        for value in ["inset(calc(10%+ 3px))", "circle(calc(8px / 0))", "inset(calc(1px * 2%))",
+        for value in ["circle(-20%)", "inset(calc(10%+ 3px))", "circle(calc(8px / 0))", "inset(calc(1px * 2%))",
                       "inset(round(2px))", "circle(hypot(2px, 1deg))", "circle(sqrt(4px))", "inset(mod(1px, 2))",
                       "shape(from 0 0, arc to 10px 10px cw ccw of 5px)", "shape(from 0 0, curve by 10px 10px)",
                       "shape(from 0 0, line by 1deg 2px)"] {
+            precondition(ReaderEPUBSVGClips.declarationValue(value) == nil, "Accepted malformed clip \(value)")
             let malformed = try makeEPUB(in: root, name: UUID().uuidString, chapterMarkup: """
                 <svg xmlns="http://www.w3.org/2000/svg" width="40" height="40">
                   <rect width="40" height="40" clip-path="\(value)"/>
                 </svg>
                 """, fixedLayout: true, svgChapter: true)
             let supportsMalformed = await ReaderEPUBSession.canOpenNative(file: malformed, format: .epub)
-            precondition(!supportsMalformed, "Accepted malformed clip \(value)")
+            precondition(supportsMalformed, "An invalid clip made a readable page unavailable: \(value)")
         }
-        print("Native calculated clips matched responsive path commands, arithmetic, reference boxes, hit holes and original text selection")
+        print("Native calculated clips kept the CSS cascade, reference boxes, hit holes and original text selection")
     }
 
     private static func checkNativeEPUBCSSViewportClips(in root: URL) async throws {
@@ -16834,7 +16853,8 @@ struct ReaderLibraryTests {
             <clipPath id="limit"><rect width=".1" height="1"/></clipPath>
             <clipPath id="gate墨"><rect width="20" height="20"/></clipPath>
           </defs>
-          <a href="#destination"><rect id="window" class="crop" x="20" y="20" width="200" height="120" fill="red"/></a>
+          <a href="#destination"><rect id="window" class="crop" x="20" y="20" width="200" height="120" fill="red"
+            style="clip-path:polygon(broken) !important"/></a>
           <g id="group" transform="translate(260 20)" clip-path="url(second.svg#gate%E5%A2%A8)">
             <rect width="160" height="120" fill="#080"/>
           </g>
