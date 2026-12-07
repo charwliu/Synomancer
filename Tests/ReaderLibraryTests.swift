@@ -23799,7 +23799,53 @@ struct ReaderLibraryTests {
             }
             precondition(layout.continuousAnchorOffset(onPage: 0, in: trailingMargin) == nil)
         }
+
+        let artwork = try makeEPUB(in: root, name: "Continuous Fixed Paper", chapterMarkup: """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240">
+              <a href="#inset"><rect id="inset" x="220" y="110" width="100" height="70" fill="darkgreen"/></a>
+            </svg>
+            """, fixedLayout: true, coverInSpine: true, svgChapter: true)
+        let publication = try ReaderEPUBPackage(file: artwork)
+        for section in publication.spine.indices {
+            let chapter = try publication.chapter(at: section)
+            for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+                let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                    configuration: .init(viewport: viewport, appearance: .init(flow: .scrolled, fixedZoom: zoom)))
+                let paper = layout.fixedPageBounds(onPage: 0)!
+                let canvas = layout.pages[0].size
+                let anchor = ReaderPagePoint(x: 0.42, y: 0.56)
+                let point = CGPoint(x: paper.minX + anchor.x * paper.width, y: paper.minY + anchor.y * paper.height)
+                for mode in [ReaderEPUBWritingMode.horizontal, .verticalLeftToRight, .verticalRightToLeft] {
+                    let crop = layout.continuousFrame(onPage: 0, mode: mode)
+                    let expected: CGFloat
+                    // Keep the author's interior margins, and remove only the inset around the paper in the scroll axis.
+                    switch mode {
+                    case .horizontal:
+                        precondition(crop.width == canvas.width && crop.minX == 0)
+                        precondition(crop.minY == paper.minY && crop.height == paper.height)
+                        expected = anchor.y * paper.height
+                    case .verticalLeftToRight, .verticalRightToLeft:
+                        precondition(crop.height == canvas.height && crop.minY == 0)
+                        precondition(crop.minX == paper.minX && crop.width == paper.width)
+                        let fraction = mode == .verticalRightToLeft ? 1 - anchor.x : anchor.x
+                        expected = fraction * paper.width
+                    }
+                    let offset = layout.continuousLeadingOffset(forFixedPoint: anchor, onPage: 0, mode: mode)!
+                    precondition(abs(offset - expected) < 0.001)
+                    let exposure = CGRect(x: point.x - 2, y: point.y - 2, width: 4, height: 4).intersection(crop)
+                    guard let found = layout.visibleFixedPoint(onPage: 0, in: exposure) else {
+                        preconditionFailure("The same page point must be visible through the continuous crop")
+                    }
+                    precondition(abs(found.x - anchor.x) < 0.001 && abs(found.y - anchor.y) < 0.001)
+                    if section == 0 {
+                        precondition(layout.graphicalLink(at: point, onPage: 0) == .book(.init(path: chapter.reference.path,
+                                                                                            fragment: "inset")))
+                    }
+                }
+            }
+        }
         print("Continuous EPUB kept ordered neighboring chapters, trimmed page ends and restored the saved line in all writing modes")
+        print("Continuous fixed paper removed scroll-axis letterboxing and preserved link and locator geometry")
     }
 
     @MainActor

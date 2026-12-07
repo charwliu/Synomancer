@@ -655,6 +655,14 @@ final class ReaderEPUBLayout {
     func continuousFrame(onPage index: Int, mode: ReaderEPUBWritingMode) -> CGRect {
         let page = pages[index]
         let sheet = CGRect(origin: .zero, size: page.size)
+        if chapter.isFixedPage, let paper = fixedPageBounds(onPage: index) {
+            // The scroll stack needs the authored paper's extent, without the paged viewport's centering inset.
+            // Keep the cross-axis canvas so the paper stays centered and page-local coordinates stay usable.
+            if mode == .horizontal {
+                return CGRect(x: sheet.minX, y: paper.minY, width: sheet.width, height: paper.height)
+            }
+            return CGRect(x: paper.minX, y: sheet.minY, width: paper.width, height: sheet.height)
+        }
         guard index == pages.count - 1, page.fixedDrawing == nil, page.image == nil else { return sheet }
         var content = page.table?.frame ?? .null
         for column in page.columns {
