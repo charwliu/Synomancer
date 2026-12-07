@@ -97,41 +97,92 @@ struct ReaderEPUBPageView: View {
         }
     }
 
+    @ViewBuilder
     private func platformPage(size: CGSize) -> some View {
-        ReaderEPUBPlatformPage(page: self)
+        let surface = ReaderEPUBPlatformPage(page: self)
             .frame(width: size.width, height: size.height)
-            .accessibilityActions {
-                if let onTranslateSelection {
-                    Button("Translate Selection", action: onTranslateSelection)
-                }
-                if let onAddSelectionToNote {
-                    Button("Add to Note", action: onAddSelectionToNote)
-                }
-                if let onReadSelection {
-                    Button("Read Selection", action: onReadSelection)
-                }
-                if let onReadFromHere, let range = layout.logicalRange(onPage: index), !range.isEmpty {
-                    Button("Read from Here") { onReadFromHere(range.lowerBound) }
-                }
-                ForEach(layout.expandableFormulas(onPage: index)) { formula in
-                    Button(formula.formula.description) { onOpenFormula?(formula) }
-                }
-                if let onOpenTable {
-                    if let table {
-                        Button("Open Table") { onOpenTable(table.whole) }
+        if table != nil {
+            surface.accessibilityActions { pageActions() }
+        } else {
+            surface.accessibilityRepresentation { accessibleBody(size: size) }
+        }
+    }
+
+    @ViewBuilder
+    private func accessibleBody(size: CGSize) -> some View {
+        let viewport = viewportCrop ?? CGRect(origin: .zero, size: size)
+        let blocks = layout.accessibilityParagraphs(onPage: index, in: viewport)
+        if blocks.isEmpty {
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                .accessibilityElement()
+                .accessibilityLabel(Text(verbatim: accessibilityText))
+                .accessibilityAddTraits(.isStaticText)
+                .accessibilityActions { pageActions() }
+        } else {
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(blocks.enumerated()), id: \.element.source.lowerBound) { order, block in
+                    let paragraph = Color.clear
+                        .frame(width: block.frame.width, height: block.frame.height)
+                        .accessibilityElement()
+                        .accessibilityLabel(Text(verbatim: block.label))
+                        .accessibilityAddTraits(.isStaticText)
+                        .accessibilitySortPriority(Double(blocks.count - order))
+                        .accessibilityActions { pageActions(in: block.source) }
+                        .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
+                    if let level = block.headingLevel {
+                        paragraph.accessibilityAddTraits(.isHeader)
+                            .accessibilityHeading(Self.headingLevels[level - 1])
                     } else {
-                        ForEach(layout.pages[index].inlineTables, id: \.whole.source) { table in
-                            let caption = table.whole.cells.first(where: \.caption).map(layout.tableCellText) ?? ""
-                            Button {
-                                onOpenTable(table.whole)
-                            } label: {
-                                if caption.isEmpty { Text("Open Table") }
-                                else { Text(verbatim: caption) }
-                            }
-                        }
+                        paragraph
                     }
                 }
             }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private static let headingLevels: [AccessibilityHeadingLevel] = [.h1, .h2, .h3, .h4, .h5, .h6]
+
+    @ViewBuilder
+    private func pageActions(in paragraph: Range<Int>? = nil) -> some View {
+        if paragraph.map({ selection?.overlaps($0) == true }) ?? true {
+            if let onTranslateSelection {
+                Button("Translate Selection", action: onTranslateSelection)
+            }
+            if let onAddSelectionToNote {
+                Button("Add to Note", action: onAddSelectionToNote)
+            }
+            if let onReadSelection {
+                Button("Read Selection", action: onReadSelection)
+            }
+        }
+        if let onReadFromHere, let range = paragraph ?? layout.logicalRange(onPage: index), !range.isEmpty {
+            Button("Read from Here") { onReadFromHere(range.lowerBound) }
+        }
+        if let onOpenFormula {
+            ForEach(layout.expandableFormulas(onPage: index).filter {
+                paragraph?.contains($0.formula.range.lowerBound) ?? true
+            }) { formula in
+                Button(formula.formula.description) { onOpenFormula(formula) }
+            }
+        }
+        if paragraph == nil, let onOpenTable {
+            if let table {
+                Button("Open Table") { onOpenTable(table.whole) }
+            } else {
+                ForEach(layout.pages[index].inlineTables, id: \.whole.source) { table in
+                    let caption = table.whole.cells.first(where: \.caption).map(layout.tableCellText) ?? ""
+                    Button {
+                        onOpenTable(table.whole)
+                    } label: {
+                        if caption.isEmpty { Text("Open Table") }
+                        else { Text(verbatim: caption) }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder

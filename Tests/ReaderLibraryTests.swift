@@ -6782,6 +6782,7 @@ struct ReaderLibraryTests {
         try await checkWebSearchNavigation(in: root)
         try await checkNativeRubySearch(in: root)
         try checkNativeRubyAccessibility(in: root)
+        try checkNativeParagraphAccessibility(in: root)
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
@@ -26522,6 +26523,49 @@ struct ReaderLibraryTests {
             }
         }
         print("Native ruby search rebuilt old indexes and located partial readings independently of base text")
+    }
+
+    private static func checkNativeParagraphAccessibility(in root: URL) throws {
+        let heading = String(repeating: "分節見出し", count: 32)
+        let prose = String(repeating: "遠い海から船が戻りました。", count: 32)
+        for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+            let markup = """
+            <html><head><style>body { writing-mode: \(mode); font-size: 24px; }</style></head><body>
+            <h1>第一部</h1><p>先<ruby>東京<rt>とうきょう</rt></ruby>へ。</p>
+            <h2>\(heading)</h2><p>\(prose)</p><h2>終わり</h2><p>おしまい。</p></body></html>
+            """
+            let file = try makeEPUB(in: root, name: "Paragraph accessibility \(mode)", chapterMarkup: markup)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for size in [100, 155] {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: CGSize(width: 270, height: 280), appearance: .init(textSize: size, columns: .single)))
+                let blocks = layout.pages.indices.flatMap { index in
+                    let viewport = CGRect(origin: .zero, size: layout.pages[index].size)
+                    let blocks = layout.accessibilityParagraphs(onPage: index, in: viewport)
+                    precondition(!blocks.isEmpty, "Missing blocks in \(mode) at \(size), page \(index)")
+                    precondition(blocks.allSatisfy { viewport.contains($0.frame) })
+                    return blocks
+                }
+                let headings = blocks.filter { $0.headingLevel != nil }
+                precondition(headings.map(\.headingLevel) == [1, 2, 2])
+                precondition(headings[0].label == "第一部" && headings[1].label.hasPrefix("分節") && headings[2].label == "終わり")
+                for block in headings {
+                    precondition(chapter.selector(for: block.source).flatMap(chapter.logicalRange(for:)) == block.source)
+                }
+                precondition(blocks.count > chapter.text.paragraphs.count, "Expected paragraphs to span multiple pages")
+                precondition(zip(blocks, blocks.dropFirst()).allSatisfy { $0.source.upperBound <= $1.source.lowerBound })
+                let spoken = blocks.map(\.label).joined().filter { !$0.isWhitespace }
+                let wholePageText = layout.pages.indices.map { layout.accessibilityText(onPage: $0) }
+                    .joined().filter { !$0.isWhitespace }
+                precondition(spoken == wholePageText && spoken.contains("東京(とうきょう)"))
+                let first = blocks[0]
+                let crop = CGRect(x: first.frame.midX - 0.5, y: first.frame.midY - 0.5, width: 1, height: 1)
+                let clipped = layout.accessibilityParagraphs(onPage: 0, in: crop)
+                precondition(clipped.count == 1 && clipped[0].source == first.source && clipped[0].frame == crop)
+            }
+        }
+        print("Native EPUB accessibility exposes source-order paragraphs, heading levels, ruby and clipped focus frames")
     }
 
     private static func checkNativeRubyAccessibility(in root: URL) throws {

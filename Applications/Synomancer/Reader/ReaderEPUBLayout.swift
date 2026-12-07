@@ -648,6 +648,47 @@ final class ReaderEPUBLayout {
         return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
+    struct AccessibilityParagraph {
+        let source: Range<Int>
+        let label: String
+        let frame: CGRect
+        let headingLevel: Int?
+    }
+
+    func accessibilityParagraphs(onPage index: Int, in viewport: CGRect) -> [AccessibilityParagraph] {
+        guard let visible = logicalRange(onPage: index), !visible.isEmpty else { return [] }
+        let page = pages[index]
+        // These formats expose alternatives or cell labels through their own reading order.
+        guard page.fixedDrawing == nil, page.image == nil, page.table == nil, page.inlineTables.isEmpty,
+              !text.hasImageAlternatives, !text.hasFloatingCaptions else { return [] }
+        var headings: [Int: Int] = [:]
+        for element in chapter.elements where visible.contains(element.range.lowerBound) && !element.range.isEmpty {
+            if element.name.utf8.count == 2, element.name.hasPrefix("h"),
+               let level = element.name.last?.wholeNumberValue, (1...6).contains(level) {
+                headings[element.range.lowerBound] = level
+            }
+        }
+        let source = chapter.text.string as NSString
+        let paragraphs = chapter.text.paragraphs
+        let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > visible.lowerBound }
+        var blocks: [AccessibilityParagraph] = []
+        for paragraph in paragraphs[start...] {
+            if paragraph.lowerBound >= visible.upperBound { break }
+            let range = paragraph.clamped(to: visible)
+            let label = text.accessibleSourceText(in: range, source: source)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if label.isEmpty { continue }
+            let frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
+            // Preserve the page label when its text cannot be mapped to paragraph geometry.
+            guard !frame.isEmpty else { return [] }
+            let exposed = frame.intersection(viewport)
+            if exposed.isEmpty { continue }
+            blocks.append(.init(source: range, label: label, frame: exposed,
+                                headingLevel: headings[range.lowerBound]))
+        }
+        return blocks
+    }
+
     func logicalRange(onPage index: Int) -> Range<Int>? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
