@@ -114,7 +114,7 @@ struct ReaderEPUBCSS {
 
     private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
-        "line-height", "letter-spacing", "text-align",
+        "line-height", "letter-spacing", "text-align", "vertical-align",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "inset", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",

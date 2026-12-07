@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
+        try await checkNativeEPUBFixedInlineFlow(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
@@ -11189,6 +11190,98 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedInlineFlow(in root: URL) async throws {
+        let article = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=510"/>
+        <style>
+          p { position:absolute; left:30px; width:565px; margin:0; font-size:20px; }
+          #body { top:25px; }
+          #body img { width:52px; height:28px; vertical-align:text-top; }
+          #badge { display:inline-block; width:90px; height:34px; background:#e00000; overflow:hidden;
+                   vertical-align:middle; }
+          #layout { top:125px; text-align:left; }
+          #rack { display:inline-flex; width:105px; height:35px; gap:5px; vertical-align:middle; }
+          #rack > a { display:block; width:50px; height:35px; background:#008000; }
+          #wrap { top:221px; width:180px; }
+          #card { display:inline-block; width:110px; height:26px; background:#bc00bc; }
+          #lines { top:337px; width:350px; }
+          #small { display:inline-block; width:52px; height:26px; background:#ed9900; }
+          #destination { top:430px; }
+        </style></head><body>
+          <p id="body"><span id="before">Before</span> <a href="#destination"><img id="image" src="art/swatch.svg"
+             alt="Inline diagram"/></a> <span id="between">Middle</span> <span id="badge"><span id="badge-text">Badge</span></span>
+             <span id="after">After</span></p>
+          <p id="layout"><span id="lead">Flex start</span> <span id="rack"><a href="#destination" id="left"></a><a href="#destination" id="right"></a></span>
+             <span id="trail">Flex end</span></p>
+          <p id="wrap"><span id="wrap-before">Reader ahead</span> <span id="card"></span> <span id="wrap-after">Reader after</span></p>
+          <p id="lines"><span id="above">Line above</span> <span id="small"></span><br/><span id="below">Line below</span></p>
+          <p id="destination">Original destination</p>
+        </body></html>
+        """
+        let swatch = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"52\" height=\"28\"><rect width=\"52\" height=\"28\" fill=\"blue\"/></svg>"
+        let file = try makeEPUB(in: root, name: "Fixed XHTML inline flow", chapterMarkup: article,
+                                fixedLayout: true, svgImages: ["art/swatch.svg": swatch])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Inline flex must enter the native reader")
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let destination = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 570, height: 492), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 640
+            func textRect(_ name: String) -> CGRect {
+                let source = chapter.element(withFragment: name)!.range
+                let selector = chapter.selector(for: source)!
+                precondition(chapter.logicalRange(for: selector) == source)
+                let rect = layout.selectionRects(for: source, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                precondition(!rect.isNull && !rect.isEmpty, "Missing inline text for \(name)")
+                return rect
+            }
+            let before = textRect("before"), between = textRect("between"), after = textRect("after"), badge = textRect("badge-text")
+            precondition(abs(before.minY - between.minY) < 1 && abs(before.minY - after.minY) < 1)
+            precondition(between.minX - before.maxX >= 52 * scale && after.minX - between.maxX >= 90 * scale)
+            precondition(badge.minX >= between.maxX - 0.5 && badge.maxX <= after.minX)
+            let badgeHit = layout.hit(at: CGPoint(x: badge.midX, y: badge.midY), onPage: 0)
+            precondition(badgeHit.map { chapter.element(withFragment: "badge-text")!.range.contains($0.logicalOffset) } == true)
+            let left = textRect("lead"), right = textRect("trail")
+            precondition(abs(left.minY - right.minY) < 1 && right.minX - left.maxX >= 105 * scale)
+            precondition(textRect("wrap-after").minY > textRect("wrap-before").maxY)
+            let above = textRect("above"), below = textRect("below")
+            precondition(below.minY > above.minY)
+
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func color(at point: CGPoint) -> [UInt8] {
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                return (0..<3).map { pixels[offset + $0] }
+            }
+            func solid(_ expected: [UInt8], near outer: CGRect) -> CGPoint? {
+                for y in Int(outer.minY)..<Int(outer.maxY) {
+                    for x in Int(outer.minX)..<Int(outer.maxX) {
+                        let point = CGPoint(x: x, y: y)
+                        if color(at: point) == expected { return point }
+                    }
+                }
+                return nil
+            }
+            let imageRegion = CGRect(x: before.maxX, y: before.minY - 3, width: between.minX - before.maxX, height: 35 * scale)
+            let diagram = solid([0, 0, 255], near: imageRegion)
+            precondition(diagram != nil && layout.graphicalLink(at: diagram!, onPage: 0) == destination)
+            precondition(layout.imagePoint(at: diagram!, onPage: 0) != nil && layout.hit(at: diagram!, onPage: 0) == nil)
+            let flexRegion = CGRect(x: left.maxX, y: left.minY - 10, width: right.minX - left.maxX, height: 44 * scale)
+            let swatch = solid([0, 128, 0], near: flexRegion)
+            precondition(swatch != nil && layout.graphicalLink(at: swatch!, onPage: 0) == destination)
+            let belowHasInk = (Int(below.minY)..<Int(below.maxY)).contains { y in
+                (Int(below.minX)..<Int(below.maxX)).contains { x in color(at: CGPoint(x: x, y: y)).allSatisfy { $0 < 70 } }
+            }
+            precondition(belowHasInk, "The second projected line must also draw")
+        }
+        print("Fixed XHTML inline flow painted images, inline blocks and flex on shared lines, and preserved wrap, CFI selections and links")
+    }
+
     private static func checkNativeEPUBFixedFlex(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=720,height=640"/>

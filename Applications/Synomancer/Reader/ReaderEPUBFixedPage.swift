@@ -55,6 +55,7 @@ struct ReaderEPUBFixedPage {
 
     enum Content {
         case text(Range<Int>, CGRect, ReaderEPUBWritingMode)
+        case inlineText([ReaderEPUBLayout.Line], CGRect)
         case positionedText(PositionedText)
         case graphicText(PositionedText, cell: CGPath)
         case image(ReaderEPUBReference, CGRect)
@@ -68,7 +69,7 @@ struct ReaderEPUBFixedPage {
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
-            case .text, .positionedText, .fill, .boxShadow, .embedded: return false
+            case .text, .inlineText, .positionedText, .fill, .boxShadow, .embedded: return false
             case .graphicText(_, let cell): return cell.contains(point)
             case .image(_, let rect): return rect.contains(point)
             case .positionedImage(let image):
@@ -560,7 +561,7 @@ struct ReaderEPUBFixedPage {
             guard svgVisible, !skipsPainting else { return .null }
             let contentBounds: CGRect
             switch content {
-            case .text, .positionedText: contentBounds = pathClip.map { clip.intersection($0.boundingBoxOfPath) } ?? clip
+            case .text, .inlineText, .positionedText: contentBounds = pathClip.map { clip.intersection($0.boundingBoxOfPath) } ?? clip
             default: contentBounds = graphicPaintBounds
             }
             return groupsStarting.reduce(contentBounds) { $0.union($1.bounds) }
@@ -570,7 +571,7 @@ struct ReaderEPUBFixedPage {
             guard svgVisible, !skipsPainting else { return .null }
             let ink: CGRect
             switch content {
-            case .text(_, let rect, _): ink = rect.intersection(clip)
+            case .text(_, let rect, _), .inlineText(_, let rect): ink = rect.intersection(clip)
             case .positionedText(let text), .graphicText(let text, _):
                 let (path, transform) = text.cellOutline
                 let glyphs = ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath
@@ -603,7 +604,7 @@ struct ReaderEPUBFixedPage {
 
         var graphicBounds: CGRect {
             switch content {
-            case .text, .positionedText, .boxShadow: return .null
+            case .text, .inlineText, .positionedText, .boxShadow: return .null
             case .graphicText(_, let cell): return visibleBounds(of: cell, transform: .identity)
             case .fill(_, let rect), .image(_, let rect): return visibleBounds(of: rect, transform: .identity)
             case .background(let background): return visibleBounds(of: background.tiles.region, transform: .identity)
@@ -858,6 +859,8 @@ struct ReaderEPUBFixedPage {
             switch layer.content {
             case let .text(range, rect, mode):
                 drawText?([index], range, rect, mode, context)
+            case let .inlineText(_, rect):
+                drawText?([index], 0..<0, rect, .horizontal, context)
             case .embedded(let embedded):
                 context.concatenate(embedded.transform)
                 let density = max(hypot(embedded.transform.a, embedded.transform.b), hypot(embedded.transform.c, embedded.transform.d))
@@ -1027,7 +1030,7 @@ struct ReaderEPUBFixedPage {
 
     private static func ownsFixedBox(_ element: ReaderEPUBChapter.Element, style: [String: String]) -> Bool {
         fixedBoxes.contains(element.name) || ["absolute", "relative", "fixed"].contains(style["position"]?.lowercased() ?? "")
-            || ["block", "flex", "-webkit-flex"].contains(style["display"] ?? "") || (element.name == "math" && element.attributes["display"] == "block")
+            || ["block", "flex", "-webkit-flex", "inline-block", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(style["display"] ?? "") || (element.name == "math" && element.attributes["display"] == "block")
     }
 
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
@@ -1178,7 +1181,7 @@ struct ReaderEPUBFixedPage {
             if element.name == "canvas" { return false }
             guard ReaderEPUBWritingMode.supportsCSS(in: style) else { return false }
             if let display = style["display"], !["none", "block", "inline", "inline-block"].contains(display),
-               display != tableDisplay[element.name], isSVG || !["flex", "-webkit-flex"].contains(display) { return false }
+               display != tableDisplay[element.name], isSVG || !["flex", "-webkit-flex", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(display) { return false }
             let position = style["position"]?.lowercased()
             if let position, !["static", "absolute", "relative", "fixed"].contains(position) { return false }
             if !isSVG {
@@ -1885,6 +1888,7 @@ struct ReaderEPUBFixedPage {
             let flowSize: CGSize
             let paint: [BoxPaint]
             let boxSize: CGSize
+            var lastBaseline: CGFloat? = nil
 
             var height: CGFloat { flowSize.height }
             var layers: [Layer] { BoxPaint.inPaintOrder(paint) }
@@ -1908,7 +1912,8 @@ struct ReaderEPUBFixedPage {
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
                  cellBlockSize: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
                  embeddedRoot: Bool = false, parentMode: ReaderEPUBWritingMode = .horizontal,
-                 fixedBlock: FixedBlock? = nil, allocation: FlexAllocation? = nil) throws -> BoxLayout {
+                 fixedBlock: FixedBlock? = nil, allocation: FlexAllocation? = nil,
+                 reportsInlineBaseline: Bool = false) throws -> BoxLayout {
             try Task.checkCancellation()
             let declarations = css.svgDeclarations(for: element)
             let style = embeddedRoot ? [:] : declarations
@@ -1922,7 +1927,7 @@ struct ReaderEPUBFixedPage {
                 : ReaderEPUBWritingMode.authored(ReaderEPUBWritingMode.cssValue(in: declarations)) ?? parentMode
             let vertical = mode != .horizontal
             let inVerticalCell = cellBlockSize != nil && parentMode != .horizontal
-            let flexContainer = ["flex", "-webkit-flex"].contains(style["display"] ?? "")
+            let flexContainer = ["flex", "-webkit-flex", "inline-flex", "-webkit-inline-flex"].contains(style["display"] ?? "")
             let fillsPage = element.name == "html" || element.name == "body" || embeddedRoot
             let opacity = svgOpacity(style["opacity"] ?? (svgHost ? element.attributes["opacity"] : nil),
                                      inheriting: parentOpacity) ?? 1
@@ -2108,6 +2113,7 @@ struct ReaderEPUBFixedPage {
                 if !layers.isEmpty { contents.append(BoxPaint(phase: .content, layers: layers)) }
             }
             var used = CGSize.zero
+            var lastBaseline: CGFloat?
             var tableGrid: CGRect?
             if let reference = element.image, let intrinsic {
                 let frame = !positionsObject && resources.legacyPageImage == element.path
@@ -2209,19 +2215,73 @@ struct ReaderEPUBFixedPage {
                         extent = inVerticalCell && measureOnly
                             ? CGSize(width: min(rect.width, ceil(measured.width) + 1), height: rect.height) : rect.size
                     }
+                    if reportsInlineBaseline, mode == .horizontal {
+                        let frame = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: size.height, using: setter)
+                        let count = CFArrayGetCount(CTFrameGetLines(frame))
+                        if count > 0 {
+                            var origin = CGPoint.zero
+                            CTFrameGetLineOrigins(frame, CFRange(location: count - 1, length: 1), &origin)
+                            lastBaseline = rect.maxY - origin.y - y
+                        }
+                    }
                     if !measureOnly { appendContent([Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)]) }
                     advance(extent)
                 }
-                for child in children[element.path, default: []] where ownsBox(child) {
-                    addText(until: child.range.lowerBound)
-                    offset = max(offset, child.range.upperBound)
-                    let result = try box(child, flow: remaining(), containing: nextContaining, clip: drawingClip, link: link,
+                var pending: [InlineChild] = []
+                func addBlock(_ child: InlineChild) throws {
+                    addText(until: child.element.range.lowerBound)
+                    offset = max(offset, child.element.range.upperBound)
+                    let flow = remaining()
+                    let result = try self.box(child.element, flow: flow, containing: nextContaining, clip: drawingClip, link: child.link,
                                          resources: resources, parentOpacity: opacity, measureOnly: measureOnly, parentMode: mode,
-                                         fixedBlock: nextFixedBlock)
+                                         fixedBlock: nextFixedBlock, reportsInlineBaseline: reportsInlineBaseline)
                     if !measureOnly { contents += result.paint }
+                    if result.flowSize.height > 0, let baseline = result.lastBaseline { lastBaseline = flow.minY - y + baseline }
                     advance(result.flowSize)
                 }
-                addText(until: element.range.upperBound)
+                func flush(until limit: Int) throws {
+                    guard !pending.isEmpty else { addText(until: limit); return }
+                    let textEnd = max(offset, limit)
+                    var first = offset
+                    while first < textEnd, source.character(at: first) == 0x0a { first += 1 }
+                    var prose = false
+                    var cursor = first
+                    for child in pending {
+                        if cursor < child.element.range.lowerBound,
+                           !source.substring(with: NSRange(cursor..<child.element.range.lowerBound)).allSatisfy(\.isWhitespace) {
+                            prose = true
+                        }
+                        cursor = max(cursor, child.element.range.upperBound)
+                    }
+                    if cursor < textEnd, !source.substring(with: NSRange(cursor..<textEnd)).allSatisfy(\.isWhitespace) {
+                        prose = true
+                    }
+                    if (prose || pending.contains(where: \.explicit)), !remaining().isEmpty {
+                        let flow = remaining()
+                        let layout = try layoutInline(pending, sourceRange: first..<textEnd, owner: element, in: flow,
+                            heightDefinite: requiredHeight != nil, containing: nextContaining, fixedBlock: nextFixedBlock,
+                            clip: drawingClip, link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
+                        if !measureOnly { contents += layout.paint }
+                        if let baseline = layout.lastBaseline { lastBaseline = flow.minY - y + baseline }
+                        advance(layout.flowSize)
+                    } else {
+                        for child in pending { try addBlock(child) }
+                        addText(until: limit)
+                    }
+                    pending.removeAll(keepingCapacity: true)
+                }
+                for child in flowChildren(of: element, in: mode, inheritedLink: link, resources: resources) {
+                    if child.isAtomic {
+                        pending.append(child)
+                    } else {
+                        if !pending.isEmpty {
+                            try flush(until: child.element.range.lowerBound)
+                            offset = max(offset, child.element.range.lowerBound)
+                        }
+                        try addBlock(child)
+                    }
+                }
+                try flush(until: element.range.upperBound)
             }
             let naturalHeight = vertical && cellBlockSize == nil ? availableHeight
                 : max(fillsPage ? base.maxY - y - margin.bottom : 0, used.height + insetHeight)
@@ -2237,7 +2297,7 @@ struct ReaderEPUBFixedPage {
             let boxSize = CGSize(width: boxWidth, height: boxHeight)
             let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
                                                        height: margin.top + boxHeight + margin.bottom)
-            if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize) }
+            if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize, lastBaseline: lastBaseline) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
@@ -2379,7 +2439,7 @@ struct ReaderEPUBFixedPage {
                     paint += contents
                 }
                 for index in paint.indices { recordAnchor(in: &paint[index].layers) }
-                return BoxLayout(flowSize: flowExtent, paint: paint, boxSize: boxSize)
+                return BoxLayout(flowSize: flowExtent, paint: paint, boxSize: boxSize, lastBaseline: lastBaseline)
             }
             var layers = contents.filter { $0.phase.isCanvas }.flatMap(\.layers) + decoration
                 + BoxPaint.inPaintOrder(contents.filter { !$0.phase.isCanvas })
@@ -2440,7 +2500,204 @@ struct ReaderEPUBFixedPage {
                 for index in layers.indices { layers[index].fixedContainingPath = fixedBlock.path }
             }
             let phase: BoxPaint.Phase = isPositioned || effectsCreateContext ? .positioned(zIndex ?? 0) : .content
-            return BoxLayout(flowSize: flowExtent, paint: layers.isEmpty ? [] : [BoxPaint(phase: phase, layers: layers)], boxSize: boxSize)
+            return BoxLayout(flowSize: flowExtent, paint: layers.isEmpty ? [] : [BoxPaint(phase: phase, layers: layers)],
+                             boxSize: boxSize, lastBaseline: lastBaseline)
+        }
+
+        private struct InlineChild {
+            let element: ReaderEPUBChapter.Element
+            let link: ReaderEPUBChapter.Link?
+            let style: [String: String]
+            let isAtomic: Bool
+            let explicit: Bool
+        }
+
+        private struct InlineBox {
+            let child: InlineChild
+            let bounds: CGSize
+            let allocation: FlexAllocation
+            let margins: ReaderEPUBBoxInsets
+            let baseline: CGFloat
+            let alignment: String
+            let offset: Int
+
+            var height: CGFloat { margins.top + bounds.height + margins.bottom }
+        }
+
+        private func flowChildren(of owner: ReaderEPUBChapter.Element, in mode: ReaderEPUBWritingMode,
+                                  inheritedLink: ReaderEPUBChapter.Link?, resources: Resources) -> [InlineChild] {
+            var result: [InlineChild] = []
+            func append(_ element: ReaderEPUBChapter.Element, link inherited: ReaderEPUBChapter.Link?) {
+                guard ownsBox(element) else { return }
+                let style = css.svgDeclarations(for: element)
+                let link = element.link ?? inherited
+                let display = style["display"] ?? ""
+                let explicit = ["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table", "inline"].contains(display)
+                let replaced = element.name == "img" || element.name == "svg" || element.image != nil
+                let atomic = !element.isFormula && (["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(display)
+                    || (replaced && (display.isEmpty || display == "inline")))
+                if atomic, mode == .horizontal, style["display"] != "none", style["visibility"] != "hidden",
+                   !["absolute", "fixed"].contains(style["position"] ?? ""), resources.legacyPageImage != element.path {
+                    result.append(.init(element: element, link: link, style: style, isAtomic: true, explicit: explicit))
+                } else if mode == .horizontal, !ownsFixedBox(element, style: style),
+                          style["display"] != "none", style["visibility"] != "hidden" {
+                    for child in children[element.path, default: []] { append(child, link: link) }
+                } else {
+                    result.append(.init(element: element, link: link, style: style, isAtomic: false, explicit: false))
+                }
+            }
+            for child in children[owner.path, default: []] { append(child, link: inheritedLink) }
+            return result
+        }
+
+        private func layoutInline(_ children: [InlineChild], sourceRange: Range<Int>, owner: ReaderEPUBChapter.Element,
+                                  in available: CGRect, heightDefinite: Bool, containing: CGRect,
+                                  fixedBlock: FixedBlock, clip: CGRect, link: ReaderEPUBChapter.Link?,
+                                  resources: Resources, opacity: CGFloat, measureOnly: Bool) throws -> BoxLayout {
+            let projected = NSMutableAttributedString()
+            var spans: [ReaderEPUBLayout.InlineProjection.Span] = []
+            var boxes: [InlineBox] = []
+            var start = sourceRange.lowerBound
+            let ownerMetrics = filterStyle(for: owner)
+            let ownerRange = resources.layoutRange(sourceRange)
+            let ownerFont = ownerRange.lowerBound < text.length
+                ? text.attribute(.init(kCTFontAttributeName as String), at: ownerRange.lowerBound, effectiveRange: nil) : nil
+            let font = ownerFont.map { $0 as! CTFont } ?? CTFontCreateWithName("Times New Roman" as CFString, ownerMetrics.em, nil)
+            let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), xHeight = CTFontGetXHeight(font)
+            func appendText(to limit: Int) {
+                guard start < limit else { return }
+                let range = resources.layoutRange(start..<limit)
+                guard !range.isEmpty else { return }
+                let local = projected.length
+                projected.append(text.attributedSubstring(from: NSRange(range)))
+                spans.append(.init(local: local..<projected.length, original: range))
+            }
+
+            func authoredLength(_ value: String?, relative: CGFloat, em: CGFloat, definite: Bool = true) -> CGFloat? {
+                guard let value, definite || !value.contains("%") else { return nil }
+                return length(value, relative: relative, em: em)
+                    ?? ReaderEPUBCSSMeasurement(value, allowsViewportUnits: true)?.resolve(relative: relative, em: em, viewport: size)
+            }
+
+            func automaticWidth(of child: InlineChild, em: CGFloat) -> CGFloat {
+                let style = child.style
+                let range = resources.layoutRange(child.element.range)
+                var preferred: CGFloat = 0
+                if !range.isEmpty {
+                    let extent = CTFramesetterSuggestFrameSizeWithConstraints(self.setter,
+                        CFRange(location: range.lowerBound, length: range.count), nil, CGSize(width: 32_768, height: 32_768), nil)
+                    preferred = ceil(extent.width) + 1
+                }
+                if preferred == 0, child.element.name == "img", let alt = child.element.attributes["alt"],
+                   let value = Self.normalizedLabel(alt) {
+                    let line = CTLineCreateWithAttributedString(resources.alternativeText(value, child.element.range.lowerBound))
+                    preferred = ceil(CTLineGetTypographicBounds(line, nil, nil, nil)) + 1
+                }
+                let itemWidths = self.children[child.element.path, default: []].compactMap { item -> CGFloat? in
+                    let own = css.svgDeclarations(for: item)
+                    guard own["display"] != "none", !["absolute", "fixed"].contains(own["position"] ?? "") else { return nil }
+                    return authoredLength(own["width"] ?? item.attributes["width"], relative: available.width, em: em)
+                        ?? item.image.flatMap(resources.imageSize)?.width
+                }
+                if ["inline-flex", "-webkit-inline-flex"].contains(style["display"] ?? ""),
+                   !["column", "column-reverse"].contains(style["flex-direction"] ?? "") {
+                    let gap = authoredLength(style["column-gap"], relative: available.width, em: em) ?? 0
+                    preferred = max(preferred, itemWidths.reduce(0, +) + CGFloat(max(0, itemWidths.count - 1)) * gap)
+                } else { preferred = max(preferred, itemWidths.max() ?? 0) }
+                let padding = edges("padding", style: style, width: available.width, em: em)
+                let border = ReaderEPUBBoxBorder.insets(for: ReaderEPUBBoxBorder.resolve(style) { filterStyle(for: child.element) })
+                return min(available.width, preferred + padding.left + padding.right + border.left + border.right)
+            }
+
+            let paragraphBox = CGRect(origin: .zero, size: available.size)
+            for child in children {
+                try Task.checkCancellation()
+                let element = child.element
+                let separators = textLayout.chapter.text.paragraphSeparators
+                let previous = element.range.lowerBound - 1
+                appendText(to: max(start, separators.contains(previous) ? previous : element.range.lowerBound))
+                start = max(start, element.range.upperBound)
+                if start < sourceRange.upperBound, separators.contains(start) { start += 1 }
+                let style = child.style
+                let metrics = filterStyle(for: element)
+                let edge = edges("margin", style: style, width: available.width, em: metrics.em)
+                let margins = ReaderEPUBBoxInsets(top: edge.top, right: edge.right, bottom: edge.bottom, left: edge.left)
+                let specifiedWidth = style["width"] ?? style["inline-size"] ?? element.attributes["width"]
+                let intrinsic = element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
+                let fallbackWidth = authoredLength(specifiedWidth, relative: available.width, em: metrics.em) == nil && intrinsic == nil
+                    ? automaticWidth(of: child, em: metrics.em) : nil
+                let sizing = FlexAllocation(width: fallbackWidth, height: nil, reference: available.size,
+                                            widthDefinite: true, heightDefinite: heightDefinite)
+                let measured = try box(element, flow: paragraphBox, containing: containing, clip: clip, link: child.link,
+                                       resources: resources, parentOpacity: opacity, measureOnly: true, fixedBlock: fixedBlock,
+                                       allocation: sizing, reportsInlineBaseline: true)
+                let bounds = measured.boxSize
+                let allocation = FlexAllocation(width: bounds.width, height: bounds.height, reference: available.size,
+                                                 widthDefinite: true, heightDefinite: heightDefinite)
+                let alignment = css.nonInheritedValue(style["vertical-align"], for: "vertical-align", at: element) ?? "baseline"
+                let height = max(0, margins.top + bounds.height + margins.bottom)
+                let defaultBaseline = if let value = measured.lastBaseline, intrinsic == nil,
+                    [nil, "visible"].contains(style["overflow"]) { value + margins.top } else { height }
+                let baseline: CGFloat
+                switch alignment {
+                case "top", "text-top": baseline = ascent
+                case "bottom", "text-bottom": baseline = height - descent
+                case "middle": baseline = height / 2 + xHeight / 2
+                case "sub": baseline = defaultBaseline - CTFontGetSize(font) * 0.2
+                case "super": baseline = defaultBaseline + CTFontGetSize(font) * 0.33
+                default:
+                    let localStyle = text.length > 0 ? text.attributes(at: min(text.length - 1, resources.layoutRange(element.range).lowerBound),
+                                                                       effectiveRange: nil) : [:]
+                    let paragraph = localStyle[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)]
+                    var lineHeight: CGFloat = 0
+                    if let paragraph, CFGetTypeID(paragraph as CFTypeRef) == CTParagraphStyleGetTypeID() {
+                        CTParagraphStyleGetValueForSpecifier(paragraph as! CTParagraphStyle, .minimumLineHeight,
+                                                             MemoryLayout<CGFloat>.size, &lineHeight)
+                    }
+                    if lineHeight <= 0 { lineHeight = ascent + descent }
+                    baseline = defaultBaseline + (authoredLength(alignment, relative: lineHeight, em: metrics.em) ?? 0)
+                }
+                let offset = projected.length
+                let marker = AttachmentMetrics.delegate(ascent: max(0, baseline), descent: max(0, height - baseline),
+                                                       advance: max(0, margins.left + bounds.width + margins.right))
+                guard let marker else { continue }
+                var attrs = ownerRange.lowerBound < text.length ? text.attributes(at: ownerRange.lowerBound, effectiveRange: nil) : [:]
+                attrs[.init(kCTFontAttributeName as String)] = font
+                attrs[.init(kCTForegroundColorAttributeName as String)] = CGColor(gray: 0, alpha: 0)
+                attrs[.init(kCTRunDelegateAttributeName as String)] = marker
+                projected.append(NSAttributedString(string: "\u{fffc}", attributes: attrs))
+                boxes.append(.init(child: child, bounds: bounds, allocation: allocation, margins: margins,
+                                   baseline: baseline, alignment: alignment, offset: offset))
+            }
+            appendText(to: sourceRange.upperBound)
+            guard projected.length > 0 else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
+            let setter = CTFramesetterCreateWithAttributedString(projected)
+            let estimated = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, available.size, nil)
+            let rect = CGRect(origin: available.origin, size: CGSize(width: available.width,
+                              height: min(available.height, max(0, ceil(estimated.height) + 1))))
+            guard !rect.isEmpty else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
+            let frame = ReaderEPUBFixedPage.textFrame(0..<projected.length, in: rect, mode: .horizontal,
+                                                   height: size.height, using: setter)
+            let lines = ReaderEPUBLayout.inlineLines(frame, in: rect, projection: .init(spans: spans))
+            let extent = CGSize(width: rect.width, height: rect.height)
+            let baseline = lines.last.map { $0.baseline.y - rect.minY }
+            guard !measureOnly else { return .init(flowSize: extent, paint: [], boxSize: extent, lastBaseline: baseline) }
+            var paint: [BoxPaint] = [.init(phase: .content, layers: [.init(content: .inlineText(lines, rect), clip: clip, link: link)])]
+            let byOffset = Dictionary(uniqueKeysWithValues: boxes.map { ($0.offset, $0) })
+            for placement in ReaderEPUBLayout.inlineObjects(frame, in: rect, offsets: Set(byOffset.keys)) {
+                guard let item = byOffset[placement.offset] else { continue }
+                let y = switch item.alignment {
+                case "top": placement.lineBox.minY
+                case "bottom": placement.lineBox.maxY - item.height
+                default: placement.baseline.y - item.baseline
+                }
+                let origin = CGPoint(x: placement.baseline.x + item.margins.left, y: y + item.margins.top)
+                let layout = try box(item.child.element, flow: CGRect(origin: origin, size: item.bounds), containing: containing,
+                                     clip: clip, link: item.child.link, resources: resources, parentOpacity: opacity,
+                                     fixedBlock: fixedBlock, allocation: item.allocation)
+                paint += layout.paint
+            }
+            return .init(flowSize: extent, paint: paint, boxSize: extent, lastBaseline: baseline)
         }
 
         private struct FlexPart {

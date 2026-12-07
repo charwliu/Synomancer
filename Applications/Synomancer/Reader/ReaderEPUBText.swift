@@ -27,6 +27,7 @@ struct ReaderEPUBText: Sendable {
     let string: String
     let length: Int
     let paragraphs: [Range<Int>]
+    let paragraphSeparators: Set<Int>
     private let spans: [Span]
     private let byPath: [[Int]: [Int]]
 
@@ -43,10 +44,11 @@ struct ReaderEPUBText: Sendable {
         return runs
     }
 
-    fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], spans: [Span]) {
+    fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], paragraphSeparators: Set<Int>, spans: [Span]) {
         self.string = string
         self.length = length
         self.paragraphs = paragraphs
+        self.paragraphSeparators = paragraphSeparators
         self.spans = spans
         var index: [[Int]: [Int]] = [:]
         for (position, span) in spans.enumerated() {
@@ -283,7 +285,7 @@ struct ReaderEPUBTextBuilder {
 
     mutating func finish() -> ReaderEPUBText {
         finishParagraph()
-        return ReaderEPUBText(string: text, length: length, paragraphs: paragraphs, spans: spans)
+        return ReaderEPUBText(string: text, length: length, paragraphs: paragraphs, paragraphSeparators: blockBreaks, spans: spans)
     }
 
     func contentRange(from start: Int) -> Range<Int> {

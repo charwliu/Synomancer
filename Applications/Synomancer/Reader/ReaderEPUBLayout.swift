@@ -45,6 +45,50 @@ final class ReaderEPUBLayout {
         }
     }
 
+    /// The text in an inline formatting context omits the contents of its atomic boxes.
+    /// Each remaining span points back to the chapter's original layout indices.
+    struct InlineProjection {
+        struct Span {
+            let local: Range<Int>
+            let original: Range<Int>
+        }
+
+        let spans: [Span]
+
+        func originalIndex(at index: Int, affinity: ReaderEPUBAffinity) -> Int? {
+            let start = ReaderEPUBLayout.lowerBound(spans.count) { spans[$0].local.upperBound >= index }
+            for span in spans.dropFirst(start).prefix(2) {
+                if affinity == .before, span.local.upperBound == index { return span.original.upperBound }
+                if span.local.contains(index) { return span.original.lowerBound + index - span.local.lowerBound }
+            }
+            return nil
+        }
+
+        func localIndex(at index: Int, affinity: ReaderEPUBAffinity) -> Int? {
+            let start = ReaderEPUBLayout.lowerBound(spans.count) { spans[$0].original.upperBound >= index }
+            for span in spans.dropFirst(start).prefix(2) {
+                if affinity == .before, span.original.upperBound == index { return span.local.upperBound }
+                if span.original.contains(index) { return span.local.lowerBound + index - span.original.lowerBound }
+            }
+            return nil
+        }
+
+        func originalRange(for range: Range<Int>) -> Range<Int>? {
+            let start = ReaderEPUBLayout.lowerBound(spans.count) { spans[$0].local.upperBound > range.lowerBound }
+            var first: Int?
+            var last: Int?
+            for span in spans.dropFirst(start) {
+                guard span.local.lowerBound < range.upperBound else { break }
+                let overlap = range.clamped(to: span.local)
+                guard !overlap.isEmpty else { continue }
+                first = first ?? span.original.lowerBound + overlap.lowerBound - span.local.lowerBound
+                last = span.original.lowerBound + overlap.upperBound - span.local.lowerBound
+            }
+            guard let first, let last else { return nil }
+            return first..<last
+        }
+    }
+
     struct Line {
         let bounds: CGRect
         let baseline: CGPoint
@@ -52,10 +96,28 @@ final class ReaderEPUBLayout {
         let mode: ReaderEPUBWritingMode
         fileprivate let line: CTLine
         fileprivate var isFloatingCaption = false
+        var projection: InlineProjection? = nil
+
+        fileprivate func stringIndex(_ index: Int, affinity: ReaderEPUBAffinity = .after) -> Int? {
+            guard let projection else { return index }
+            return projection.localIndex(at: index, affinity: affinity)
+        }
+
+        fileprivate func inlineOffset(at index: Int, affinity: ReaderEPUBAffinity = .after) -> CGFloat? {
+            guard let raw = stringIndex(index, affinity: affinity) else { return nil }
+            return CTLineGetOffsetForStringIndex(line, raw, nil)
+        }
+
+        fileprivate func originalRange(of run: CTRun) -> Range<Int>? {
+            let raw = CTRunGetStringRange(run)
+            let range = raw.location..<(raw.location + raw.length)
+            guard let projection else { return range }
+            return projection.originalRange(for: range)
+        }
 
         func translated(x: CGFloat, y: CGFloat) -> Line {
             Line(bounds: bounds.offsetBy(dx: x, dy: y), baseline: CGPoint(x: baseline.x + x, y: baseline.y + y),
-                 layoutRange: layoutRange, mode: mode, line: line, isFloatingCaption: isFloatingCaption)
+                 layoutRange: layoutRange, mode: mode, line: line, isFloatingCaption: isFloatingCaption, projection: projection)
         }
     }
 
@@ -894,6 +956,10 @@ final class ReaderEPUBLayout {
     private func layoutHit(at coordinate: CGFloat, on line: Line) -> Int? {
         let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
+        if let projection = line.projection {
+            let raw = CTLineGetStringRange(line.line)
+            return projection.originalIndex(at: candidate, affinity: candidate == raw.location + raw.length ? .before : .after)
+        }
         return min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound)
     }
 
@@ -915,8 +981,9 @@ final class ReaderEPUBLayout {
         let coordinate = inlineCoordinate(point, on: line)
         guard let offset = layoutHit(at: coordinate, on: line), text.alternative(at: offset) == nil else { return nil }
         guard line.isFloatingCaption || !text.isConcealedCaption(at: offset) else { return nil }
+        guard let raw = line.stringIndex(offset, affinity: offset == line.layoutRange.upperBound ? .before : .after) else { return nil }
         let affinity: ReaderEPUBAffinity = offset == line.layoutRange.upperBound ? .before
-            : Self.caretAffinity(on: line.line, at: offset, to: coordinate)
+            : Self.caretAffinity(on: line.line, at: raw, to: coordinate)
         let source = text.sourceOffset(forLayout: offset)
         let logical = scalarBoundary(source, affinity: affinity)
         guard let point = chapter.text.sourcePoint(at: logical, affinity: affinity) else { return nil }
@@ -1184,15 +1251,14 @@ final class ReaderEPUBLayout {
                           && $0.bounds.insetBy(dx: -1, dy: -1).contains(local)
                   }) else { continue }
 
-            let leading = CTLineGetOffsetForStringIndex(line.line, start, nil)
-            let trailing = CTLineGetOffsetForStringIndex(line.line, end, nil)
-            guard leading.isFinite, trailing.isFinite, leading != trailing else { continue }
+            guard let leading = line.inlineOffset(at: start), let trailing = line.inlineOffset(at: end, affinity: .before),
+                  leading.isFinite, trailing.isFinite, leading != trailing else { continue }
             let query = NSMutableAttributedString(string: word)
             var styled = 0
             for run in CTLineGetGlyphRuns(line.line) as! [CTRun] {
-                let source = CTRunGetStringRange(run)
-                let a = max(start, source.location)
-                let b = min(end, source.location + source.length)
+                guard let source = line.originalRange(of: run) else { continue }
+                let a = max(start, source.lowerBound)
+                let b = min(end, source.upperBound)
                 guard a < b else { continue }
                 let attributes = CTRunGetAttributes(run) as NSDictionary
                 guard let font = attributes[kCTFontAttributeName] as AnyObject?,
@@ -1243,12 +1309,12 @@ final class ReaderEPUBLayout {
                 }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 let run = runs.first { candidate in
-                    let range = CTRunGetStringRange(candidate)
-                    return range.location <= character && character < range.location + range.length
+                    line.originalRange(of: candidate)?.contains(character) == true
                 }
+                guard let raw = line.stringIndex(target, affinity: edge.affinity) else { continue }
                 let visual = run.flatMap { line.mode == .horizontal ? Self.runBounds($0) : Self.verticalRunBounds($0, on: line.line) }
-                let inline = visual.map { Self.caret(on: line.line, at: target, inside: $0) }
-                    ?? CTLineGetOffsetForStringIndex(line.line, target, nil)
+                let inline = visual.map { Self.caret(on: line.line, at: raw, inside: $0) }
+                    ?? CTLineGetOffsetForStringIndex(line.line, raw, nil)
                 guard inline.isFinite else { return nil }
                 let visible = line.bounds.intersection(column.bounds)
                 guard !visible.isEmpty else { return nil }
@@ -1289,20 +1355,21 @@ final class ReaderEPUBLayout {
                     .map { $0.intersection(column.bounds) }.filter { !$0.isEmpty }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
                 for run in runs {
-                    let range = CTRunGetStringRange(run)
-                    if !line.isFloatingCaption, text.isConcealedCaption(at: range.location) { continue }
-                    if text.alternative(at: range.location) != nil ||
-                        formulas.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) ||
-                        combinations.contains(where: { $0.item.layoutOffset == range.location && range.length == 1 }) { continue }
-                    let lower = max(range.location, start, line.layoutRange.lowerBound)
-                    let upper = min(range.location + range.length, end, line.layoutRange.upperBound)
-                    guard lower < upper else { continue }
+                    guard let range = line.originalRange(of: run) else { continue }
+                    if !line.isFloatingCaption, text.isConcealedCaption(at: range.lowerBound) { continue }
+                    if text.alternative(at: range.lowerBound) != nil ||
+                        formulas.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) ||
+                        combinations.contains(where: { $0.item.layoutOffset == range.lowerBound && range.count == 1 }) { continue }
+                    let lower = max(range.lowerBound, start, line.layoutRange.lowerBound)
+                    let upper = min(range.upperBound, end, line.layoutRange.upperBound)
+                    guard lower < upper, let first = line.stringIndex(lower),
+                          let last = line.stringIndex(upper, affinity: .before) else { continue }
                     let nativeVertical = (CTRunGetAttributes(run) as NSDictionary)[kCTVerticalFormsAttributeName] as? Bool == true
                     let visual = line.mode == .horizontal && !nativeVertical
                         ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
                     if let visual {
-                        let a = Self.caret(on: line.line, at: lower, inside: visual)
-                        let b = Self.caret(on: line.line, at: upper, inside: visual)
+                        let a = Self.caret(on: line.line, at: first, inside: visual)
+                        let b = Self.caret(on: line.line, at: last, inside: visual)
                         let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a)).intersection(column.bounds)
                         if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
                     }
@@ -1531,9 +1598,9 @@ final class ReaderEPUBLayout {
 
     private func formulaPlacements(on line: Line) -> [FormulaPlacement] {
         text.formulas(in: line.layoutRange).compactMap { item in
-            let a = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset, nil)
-            let b = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset + 1, nil)
-            guard a.isFinite, b.isFinite else { return nil }
+            guard let a = line.inlineOffset(at: item.layoutOffset),
+                  let b = line.inlineOffset(at: item.layoutOffset + 1, affinity: .before),
+                  a.isFinite, b.isFinite else { return nil }
             let start = min(a, b)
             let scale = item.pageScale
             let rect: CGRect
@@ -1578,9 +1645,8 @@ final class ReaderEPUBLayout {
             let start = text.layoutOffset(forSource: group.base.lowerBound, affinity: .after)
             let end = min(line.layoutRange.upperBound, text.layoutOffset(forSource: group.base.upperBound, affinity: .before))
             guard start < end, start >= line.layoutRange.lowerBound else { return nil }
-            let a = CTLineGetOffsetForStringIndex(line.line, start, nil)
-            let b = CTLineGetOffsetForStringIndex(line.line, end, nil)
-            guard a.isFinite, b.isFinite else { return nil }
+            guard let a = line.inlineOffset(at: start), let b = line.inlineOffset(at: end, affinity: .before),
+                  a.isFinite, b.isFinite else { return nil }
             var ascent: CGFloat = 0
             var descent: CGFloat = 0
             let width = CGFloat(CTLineGetTypographicBounds(group.line, &ascent, &descent, nil))
@@ -1621,9 +1687,9 @@ final class ReaderEPUBLayout {
 
     private func combinedPlacements(on line: Line) -> [CombinedPlacement] {
         text.combinations(in: line.layoutRange).compactMap { item in
-            let a = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset, nil)
-            let b = CTLineGetOffsetForStringIndex(line.line, item.layoutOffset + 1, nil)
-            guard a.isFinite, b.isFinite else { return nil }
+            guard let a = line.inlineOffset(at: item.layoutOffset),
+                  let b = line.inlineOffset(at: item.layoutOffset + 1, affinity: .before),
+                  a.isFinite, b.isFinite else { return nil }
             let rect = CGRect(x: line.baseline.x - item.group.descent, y: line.baseline.y + min(a, b),
                               width: item.group.em, height: item.group.em)
             return CombinedPlacement(item: item, rect: rect)
@@ -1683,13 +1749,15 @@ final class ReaderEPUBLayout {
         context.textMatrix = .identity
         if let frame = column.frame {
             CTFrameDraw(frame, context)
-        } else if let line = column.lines.first {
-            context.saveGState()
-            context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
-            if vertical { context.rotate(by: -.pi / 2) }
-            context.textPosition = .zero
-            CTLineDraw(line.line, context)
-            context.restoreGState()
+        } else {
+            for line in column.lines {
+                context.saveGState()
+                context.translateBy(x: line.baseline.x, y: pageHeight - line.baseline.y)
+                if vertical { context.rotate(by: -.pi / 2) }
+                context.textPosition = .zero
+                CTLineDraw(line.line, context)
+                context.restoreGState()
+            }
         }
         context.restoreGState()
         if vertical {
@@ -2296,7 +2364,7 @@ final class ReaderEPUBLayout {
         return ColumnSet(columns: columns, floats: floats, end: offset)
     }
 
-    private static func framedColumn(_ frame: CTFrame, in bounds: CGRect, mode: ReaderEPUBWritingMode) -> Column {
+    static func framedColumn(_ frame: CTFrame, in bounds: CGRect, mode: ReaderEPUBWritingMode) -> Column {
         let raw = CTFrameGetLines(frame) as! [CTLine]
         guard !raw.isEmpty else { return Column(bounds: bounds, lines: [], frame: frame) }
         var origins = [CGPoint](repeating: .zero, count: raw.count)
@@ -2580,6 +2648,27 @@ final class ReaderEPUBLayout {
         return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, mode: mode, line: line)
     }
 
+    static func inlineLines(_ frame: CTFrame, in bounds: CGRect, projection: InlineProjection) -> [Line] {
+        framedColumn(frame, in: bounds, mode: .horizontal).lines.map { line in
+            let range = projection.originalRange(for: line.layoutRange) ?? 0..<0
+            return Line(bounds: line.bounds, baseline: line.baseline, layoutRange: range, mode: .horizontal,
+                        line: line.line, projection: projection)
+        }
+    }
+
+    static func inlineObjects(_ frame: CTFrame, in bounds: CGRect, offsets: Set<Int>)
+        -> [(offset: Int, baseline: CGPoint, lineBox: CGRect)] {
+        framedColumn(frame, in: bounds, mode: .horizontal).lines.flatMap { line in
+            (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run in
+                let range = CTRunGetStringRange(run)
+                guard range.length == 1, offsets.contains(range.location), CTRunGetGlyphCount(run) > 0 else { return nil }
+                var origin = CGPoint.zero
+                CTRunGetPositions(run, CFRange(location: 0, length: 1), &origin)
+                return (range.location, CGPoint(x: line.baseline.x + origin.x, y: line.baseline.y), line.bounds)
+            }
+        }
+    }
+
     private static func imagePage(_ reference: ReaderEPUBReference, imageSize: CGSize, configuration: Configuration) -> Page {
         let placement = fixedPlacement(imageSize, configuration: configuration)
         return Page(size: placement.canvas, columns: [], layoutRange: 0..<0,
@@ -2618,12 +2707,24 @@ final class ReaderEPUBLayout {
                 columns.append(column)
                 return
             }
-            guard case let .text(range, rect, mode) = layer.content, !range.isEmpty else { return }
+            let rect: CGRect
+            let frame: CTFrame?
+            let lines: [Line]
+            switch layer.content {
+            case let .text(range, bounds, mode) where !range.isEmpty:
+                rect = bounds
+                let shaped = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: page.size.height, using: setter)
+                frame = shaped
+                lines = framedColumn(shaped, in: rect, mode: mode).lines
+            case let .inlineText(shaped, bounds):
+                rect = bounds
+                frame = nil
+                lines = shaped
+            default: return
+            }
             let clip = rect.intersection(layer.clip)
             let crop = item.clip(in: rect)
             guard !clip.isEmpty, !crop.rect.isEmpty else { return }
-            let frame = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: page.size.height, using: setter)
-            let lines = framedColumn(frame, in: rect, mode: mode).lines
             guard !lines.isEmpty else { return }
             let column = Column(bounds: clip, lines: lines, frame: frame, transform: item.transform,
                                 clipInPage: crop.rect, clipPathInPage: crop.path, fixedLayerAddress: item.address,
@@ -3444,7 +3545,7 @@ private struct ReaderEPUBLayoutText {
     }
 }
 
-private final class AttachmentMetrics {
+final class AttachmentMetrics {
     let ascent: CGFloat
     let descent: CGFloat
     let advance: CGFloat
