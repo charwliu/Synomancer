@@ -35,6 +35,8 @@ struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
     private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
+    static let svgPointerDisabled = NSAttributedString.Key("SynomancerSVGPointerDisabled")
+    static let svgHidden = NSAttributedString.Key("SynomancerSVGHidden")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
     static let svgLineHeight = NSAttributedString.Key("SynomancerSVGTextLineHeight")
     static let svgWhitespace = NSAttributedString.Key("SynomancerSVGWhitespace")
@@ -161,6 +163,8 @@ struct ReaderEPUBTypography {
         var svgFill: String?
         var svgFillOpacity: CGFloat = 1
         var svgStroke: [String: String] = [:]
+        var svgPointerEvents = ReaderEPUBFixedPage.SVGPointerEvents.auto
+        var svgVisible = true
         var svgBaseline = SVGBaselineStyle()
         var svgOrientation = SVGTextOrientation.mixed
         var svgWhitespace = ReaderEPUBTextBuilder.SVGWhitespace.normal
@@ -714,9 +718,11 @@ struct ReaderEPUBTypography {
             let properties = element.attributes.filter {
                 ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
                  "writing-mode", "text-orientation", "glyph-orientation-vertical", "text-decoration",
-                 "fill", "fill-opacity", "color"].contains($0.key) || svgStrokeProperties.contains($0.key)
+                 "fill", "fill-opacity", "color", "pointer-events", "visibility"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
             values = properties.merging(values) { _, new in new }
+            style.svgPointerEvents = .resolve(values["pointer-events"], inheriting: inherited.svgPointerEvents)
+            style.svgVisible = ReaderEPUBFixedPage.svgVisibility(values["visibility"], inheriting: inherited.svgVisible)
             for key in ["font-size", "letter-spacing"] {
                 if let value = values[key], Double(value) != nil { values[key] = value + "px" }
             }
@@ -1020,6 +1026,9 @@ struct ReaderEPUBTypography {
             attributes[svgPaint] = painting as NSDictionary
         }
         if style.svgBaseline.inText {
+            let painted = style.svgFill != "none" || style.svgStroke["stroke"].map { $0 != "none" } == true
+            attributes[svgPointerDisabled] = !style.svgPointerEvents.admits(visible: style.svgVisible, painted: painted)
+            attributes[svgHidden] = !style.svgVisible
             attributes[svgBaselineOffset] = style.svgBaseline.offset
             attributes[svgLineHeight] = style.svgBaseline.lineHeight.points(in: font)
             attributes[svgWhitespace] = style.svgWhitespace.rawValue

@@ -124,7 +124,7 @@ struct ReaderEPUBCSS {
         "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
-        "paint-order", "vector-effect", "shape-rendering",
+        "paint-order", "vector-effect", "shape-rendering", "pointer-events",
         "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
@@ -476,6 +476,7 @@ struct ReaderEPUBCSS {
             }
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
+            if key == "pointer-events", value.map(Self.validPointerEvents) != true { value = "unset" }
             if value == nil, includePresentationAttributes,
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
@@ -710,6 +711,12 @@ struct ReaderEPUBCSS {
          "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
     }
 
+    private static func validPointerEvents(_ value: String) -> Bool {
+        let value = value.lowercased()
+        return ReaderEPUBFixedPage.SVGPointerEvents(rawValue: value) != nil
+            || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value)
+    }
+
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
         case "mask":
@@ -748,6 +755,7 @@ struct ReaderEPUBCSS {
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
+            if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }

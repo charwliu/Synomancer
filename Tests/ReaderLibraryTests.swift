@@ -6600,6 +6600,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
+        try await checkNativeEPUBSVGPointerEvents(in: root)
         try await checkNativeEPUBSVGShapeRadii(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -14008,6 +14009,175 @@ struct ReaderLibraryTests {
         print("Native SVG edge hints changed fill and stroke pixels while preserving paths and selectable text")
     }
 
+    private static func checkNativeEPUBSVGPointerEvents(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <style>.decoration { --hit: none; pointer-events: var(--hit); }</style>
+          <defs>
+            <rect id="tile" width="30" height="30"/>
+            <clipPath id="left-half"><rect x="5" y="5" width="25" height="55"/></clipPath>
+          </defs>
+          <a href="chapter-2.xhtml"><rect width="600" height="360" fill="#99ccff"/></a>
+          <a href="chapter-3.xhtml">
+            <g class="decoration" fill="#ff0000">
+              <rect x="20" y="20" width="100" height="50"/>
+              <use href="#tile" x="80" y="27" pointer-events="initial"/>
+            </g>
+            <path d="M140 20H240V70H140Z M160 32H220V58H160Z" fill="none"
+                  fill-rule="evenodd" pointer-events="fill"/>
+            <path d="M270 45H360" fill="none" stroke="none" stroke-width="14"
+                  stroke-dasharray="18 12" pointer-events="visibleStroke"/>
+            <g transform="translate(400 20) rotate(15)" clip-path="url(#left-half)">
+              <circle cx="35" cy="30" r="25" fill="none" pointer-events="bounding-box"/>
+            </g>
+            <g visibility="hidden" fill="#ff0000">
+              <rect x="20" y="95" width="70" height="45" pointer-events="painted"/>
+              <rect x="100" y="95" width="70" height="45" pointer-events="visibleFill"/>
+              <rect x="180" y="95" width="70" height="45" visibility="visible"/>
+            </g>
+            <rect x="265" y="95" width="55" height="45" fill-opacity="0"/>
+            <rect x="325" y="95" width="55" height="45" opacity="0"/>
+            <rect x="385" y="95" width="55" height="45" display="none" pointer-events="all"/>
+            <image x="20" y="155" width="50" height="50" href="cover.png" pointer-events="none"/>
+            <image x="80" y="155" width="50" height="50" href="cover.png" pointer-events="all"/>
+            <foreignObject x="240" y="155" width="130" height="53" pointer-events="none">
+              <div xmlns="http://www.w3.org/1999/xhtml" style="font-size:16px">Embedded caption</div>
+            </foreignObject>
+            <foreignObject x="390" y="155" width="160" height="53" pointer-events="all">
+              <div xmlns="http://www.w3.org/1999/xhtml" style="font-size:16px">Active caption</div>
+            </foreignObject>
+            <text x="20" y="262" font-size="22" fill="#111111"
+                  pointer-events="none"><tspan>Untargetable</tspan><tspan x="190" pointer-events="auto">Targetable</tspan></text>
+            <text x="20" y="310" font-size="22" fill="#111111">
+              <tspan visibility="hidden" pointer-events="painted">Invisible link</tspan>
+              <tspan x="190" fill="none" pointer-events="fill">Unpainted link</tspan>
+            </text>
+          </a>
+        </svg>
+        """
+        let files = ["Underlying destination", "Top destination"].map { title in
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>\(title)</title>
+            <meta name="viewport" content="width=600,height=360"/></head><body><p>\(title)</p></body></html>
+            """
+        }
+        let file = try makeEPUB(in: root, name: "Native SVG pointer events", chapterMarkup: svg,
+                                additionalChapters: files, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 333), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, chapter: Int, rgb: [UInt8]? = nil) {
+                let point = project(x, y)
+                let expected = ReaderEPUBChapter.Link.book(.init(path: "chapter-\(chapter).xhtml"))
+                let link = layout.graphicalLink(at: point, onPage: 0)
+                precondition(link == expected, "Wrong SVG target at \(x), \(y): \(String(describing: link))")
+                if let rgb {
+                    let byte = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                    let actual = (0..<3).map { pixels[byte + $0] }
+                    precondition(actual == rgb, "Wrong SVG color at \(x), \(y): \(actual)")
+                }
+            }
+            let blue: [UInt8] = [153, 204, 255]
+            check(45, 45, chapter: 2, rgb: [255, 0, 0])
+            check(90, 40, chapter: 3)
+            check(150, 30, chapter: 3, rgb: blue)
+            check(195, 48, chapter: 2, rgb: blue)
+            check(278, 45, chapter: 3, rgb: blue)
+            check(294, 45, chapter: 2, rgb: blue)
+            check(278, 60, chapter: 2)
+            let map = CGAffineTransform(rotationAngle: .pi / 12).concatenating(.init(translationX: 400, y: 20))
+            let corner = CGPoint(x: 12, y: 8).applying(map)
+            let clipped = CGPoint(x: 35, y: 25).applying(map)
+            check(corner.x, corner.y, chapter: 3, rgb: blue)
+            check(clipped.x, clipped.y, chapter: 2, rgb: blue)
+            check(40, 120, chapter: 3, rgb: blue)
+            check(120, 120, chapter: 2, rgb: blue)
+            check(200, 120, chapter: 3, rgb: [255, 0, 0])
+            check(280, 120, chapter: 3, rgb: blue)
+            check(340, 120, chapter: 3, rgb: blue)
+            check(400, 120, chapter: 2, rgb: blue)
+            check(45, 180, chapter: 2)
+            check(105, 180, chapter: 3)
+            precondition(layout.imagePreview(at: project(45, 180), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: project(105, 180), onPage: 0) != nil)
+            check(250, 195, chapter: 2)
+            check(400, 195, chapter: 3)
+
+            func textCell(_ word: String) -> (Range<Int>, CGPoint) {
+                let match = (chapter.text.string as NSString).range(of: word)
+                precondition(match.location != NSNotFound)
+                let firstCharacter = match.location..<(match.location + 1)
+                let cell = layout.selectionRects(for: firstCharacter, onPage: 0).first!
+                return (match.location..<NSMaxRange(match), CGPoint(x: cell.midX, y: cell.midY))
+            }
+            let (_, ignored) = textCell("Untargetable")
+            precondition(layout.sourceCharacter(at: ignored, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: ignored, onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
+            for word in ["Targetable", "Unpainted link", "Active caption"] {
+                let (range, point) = textCell(word)
+                precondition(layout.sourceCharacter(at: point, onPage: 0).map(range.overlaps) == true, word)
+            }
+            let (_, embedded) = textCell("Embedded caption")
+            precondition(layout.sourceCharacter(at: embedded, onPage: 0) == nil)
+            check(23, 303, chapter: 3, rgb: blue)
+        }
+        let embedded = try makeEPUB(in: root, name: "Native SVG and XHTML pointer order", chapterMarkup: """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=360"/></head>
+          <body>
+            <div style="position:absolute;top:30px;left:20px;width:240px;height:45px">Covered text</div>
+            <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:30px;left:20px;width:240px;height:45px">
+              <a href="#end"><rect width="240" height="45" fill="#ff0000"/></a>
+            </svg>
+            <div style="position:absolute;top:100px;left:20px;width:240px;height:45px">Exposed text</div>
+            <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:100px;left:20px;width:240px;height:45px">
+              <a href="#end"><rect width="240" height="45" fill="#ff000080" pointer-events="none"/></a>
+            </svg>
+            <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;top:170px;left:20px;width:240px;height:45px">
+              <a href="#end"><image width="240" height="45" preserveAspectRatio="none" href="cover.png"/></a>
+            </svg>
+            <div style="position:absolute;top:170px;left:20px;width:240px;height:45px">Raised text</div>
+            <p id="end" style="position:absolute;top:270px;left:20px">Destination</p>
+          </body>
+        </html>
+        """, fixedLayout: true)
+        let embeddedNative = await ReaderEPUBSession.canOpenNative(file: embedded, format: .epub)
+        precondition(embeddedNative)
+        let hybrid = try ReaderEPUBPackage(file: embedded)
+        let page = try hybrid.chapter(at: 0)
+        let mixed = try ReaderEPUBLayout(package: hybrid, chapter: page,
+            configuration: .init(viewport: .init(width: 600, height: 360), appearance: .init(fixedZoom: .actualSize)))
+        func point(in word: String) -> CGPoint {
+            let start = (page.text.string as NSString).range(of: word).location
+            precondition(start != NSNotFound)
+            let rect = mixed.selectionRects(for: start..<(start + 1), onPage: 0).first!
+            return CGPoint(x: rect.midX, y: rect.midY)
+        }
+        let covered = point(in: "Covered text")
+        precondition(mixed.sourceCharacter(at: covered, onPage: 0) == nil)
+        precondition(mixed.graphicalLink(at: covered, onPage: 0) == .book(.init(path: page.reference.path, fragment: "end")))
+        let exposed = point(in: "Exposed text")
+        precondition(mixed.sourceCharacter(at: exposed, onPage: 0) != nil)
+        let raised = point(in: "Raised text")
+        precondition(mixed.sourceCharacter(at: raised, onPage: 0) != nil)
+        precondition(mixed.imagePreview(at: raised, onPage: 0) == nil)
+        precondition(mixed.graphicalLink(at: raised, onPage: 0) == nil)
+        precondition(mixed.imagePreview(at: CGPoint(x: 245, y: 190), onPage: 0) != nil)
+        print("Fixed SVG pointer events matched painted, unpainted and clipped geometry while preserving the artwork and source text")
+    }
+
     private static func checkNativeEPUBSVGShapeRadii(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
@@ -17997,8 +18167,14 @@ struct ReaderLibraryTests {
             near(author("reverse").maxX, 491.25, "reversed percentage startOffset")
             precondition(author("reverse").midY > 350, "Reversal must also flip the glyph tangent")
             precondition(rects("closed").count == 3 && rects("clipped").isEmpty)
-            precondition(layout.graphicalLink(at: project(143, 198), onPage: 0) == .book(.init(path: reference, fragment: "diagonal")))
-            precondition(layout.graphicalLink(at: project(123, 198), onPage: 0) == nil, "Definition was drawn")
+            precondition(layout.graphicalLink(at: project(104, 174.4), onPage: 0) == .book(.init(path: reference, fragment: "diagonal")))
+            precondition(layout.graphicalLink(at: project(104, 186.4), onPage: 0) == nil, "Definition was drawn")
+            let overlapping = project(143, 198)
+            precondition(layout.graphicalLink(at: overlapping, onPage: 0) == nil)
+            let upperLink = layout.hit(at: overlapping, onPage: 0).flatMap {
+                chapter.link(at: $0.logicalOffset, affinity: $0.affinity)
+            }
+            precondition(upperLink == .book(.init(path: reference, fragment: "calibrated")))
             let glyphs = rects("slope")
             precondition(glyphs.count >= 5 && glyphs.last!.midY > glyphs.first!.midY + 24 * scale)
             for rect in glyphs {

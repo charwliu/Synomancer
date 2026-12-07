@@ -5,13 +5,52 @@ import Foundation
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering",
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "pointer-events", "visibility",
         "text-anchor", "text-align", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
     private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
     private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties)
     private static let svgCoordinates = ["x", "y", "dx", "dy"]
     static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
+
+    enum SVGPointerEvents: String {
+        case auto, none, boundingBox = "bounding-box"
+        case visiblePainted = "visiblepainted", visibleFill = "visiblefill", visibleStroke = "visiblestroke", visible
+        case painted, fill, stroke, all
+
+        static func resolve(_ value: String?, inheriting inherited: Self = .auto) -> Self {
+            if value?.lowercased() == "initial" { return .auto }
+            return value.flatMap { Self(rawValue: $0.lowercased()) } ?? inherited
+        }
+
+        var requiresPaint: Bool { self == .auto || self == .visiblePainted || self == .painted }
+        var includesFill: Bool { self != .stroke && self != .visibleStroke }
+        var includesStroke: Bool { self != .fill && self != .visibleFill }
+
+        func admits(visible: Bool, painted: Bool = true) -> Bool {
+            switch self {
+            case .none: false
+            case .auto, .visiblePainted: visible && painted
+            case .visibleFill, .visibleStroke, .visible: visible
+            case .painted: painted
+            default: true
+            }
+        }
+    }
+
+    static func svgVisibility(_ value: String?, inheriting inherited: Bool = true) -> Bool {
+        switch value?.lowercased() {
+        case "visible", "initial": true
+        case "hidden", "collapse": false
+        default: inherited
+        }
+    }
+
+    fileprivate enum PointerRegion {
+        case excluded
+        case content
+        case paths(fill: CGPath?, rule: CGPathFillRule, stroke: CGPath? = nil)
+    }
 
     enum Content {
         case text(Range<Int>, CGRect, ReaderEPUBWritingMode)
@@ -422,18 +461,28 @@ struct ReaderEPUBFixedPage {
         fileprivate var objectGeometry: (path: CGPath, transform: CGAffineTransform)?
         fileprivate var anchorPaths: [[Int]] = []
         fileprivate var elidedText: [Range<Int>] = []
+        fileprivate var pointerRegion: PointerRegion?
+        fileprivate(set) var svgVisible = true
 
-        func contains(_ point: CGPoint) -> Bool {
-            clip.contains(point) && pathClip?.contains(point) != false && content.contains(point)
+        fileprivate var excludesPointer: Bool {
+            if case .excluded = pointerRegion { return true }
+            return false
         }
 
-        func graphic(at point: CGPoint) -> Layer? {
-            if case .embedded(let embedded) = content {
-                guard clip.contains(point), pathClip?.contains(point) != false else { return nil }
-                let local = point.applying(embedded.transform.inverted())
-                return embedded.layers.reversed().lazy.compactMap { $0.graphic(at: local) }.first
+        var isSVGPointerTarget: Bool { pointerRegion != nil }
+
+        fileprivate func pointerContains(_ point: CGPoint) -> Bool {
+            switch pointerRegion {
+            case .excluded: return false
+            case let .paths(fill, rule, stroke):
+                return fill?.contains(point, using: rule) == true || stroke?.contains(point) == true
+            case .content, nil:
+                if case .positionedText(let text) = content {
+                    if text.warp != nil { return text.cellOutline.0.contains(point) }
+                    return text.cellBounds.contains(point.applying(text.transform.inverted()))
+                }
+                return content.contains(point)
             }
-            return contains(point) ? self : nil
         }
 
         fileprivate mutating func intersectClip(_ path: CGPath) {
@@ -470,7 +519,7 @@ struct ReaderEPUBFixedPage {
         }
 
         fileprivate var paintBounds: CGRect {
-            guard !skipsPainting else { return .null }
+            guard svgVisible, !skipsPainting else { return .null }
             let contentBounds: CGRect
             switch content {
             case .text, .positionedText: contentBounds = pathClip.map { clip.intersection($0.boundingBoxOfPath) } ?? clip
@@ -480,7 +529,7 @@ struct ReaderEPUBFixedPage {
         }
 
         fileprivate var filterInkBounds: CGRect {
-            guard !skipsPainting else { return .null }
+            guard svgVisible, !skipsPainting else { return .null }
             let ink: CGRect
             switch content {
             case .text(_, let rect, _): ink = rect.intersection(clip)
@@ -547,6 +596,7 @@ struct ReaderEPUBFixedPage {
         let transform: CGAffineTransform
         let ancestorClip: CGPath?
         let selectable: Bool
+        let pointerContainer: [Int]?
 
         func clip(in bounds: CGRect? = nil) -> (rect: CGRect, path: CGPath?) {
             let rect = bounds.map { layer.clip.intersection($0) } ?? layer.clip
@@ -561,10 +611,11 @@ struct ReaderEPUBFixedPage {
     }
 
     static func forEachLayer(_ layers: [Layer], _ visit: (ProjectedLayer) -> Void) {
-        func walk(_ layers: [Layer], address: [Int], transform: CGAffineTransform, clip: CGPath?, selectable: Bool) {
+        func walk(_ layers: [Layer], address: [Int], transform: CGAffineTransform, clip: CGPath?,
+                  selectable: Bool, pointerContainer: [Int]?) {
             for (index, layer) in layers.enumerated() {
                 let projection = ProjectedLayer(layer: layer, address: address + [index], transform: transform,
-                                                ancestorClip: clip, selectable: selectable)
+                                                ancestorClip: clip, selectable: selectable, pointerContainer: pointerContainer)
                 visit(projection)
                 if case .embedded(let embedded) = layer.content {
                     let ancestor = projection.clip()
@@ -572,17 +623,18 @@ struct ReaderEPUBFixedPage {
                     let path = ancestor.path.map { $0.intersection(CGPath(rect: ancestor.rect, transform: nil)) }
                         ?? CGPath(rect: ancestor.rect, transform: nil)
                     walk(embedded.layers, address: projection.address, transform: embedded.transform.concatenating(transform),
-                         clip: path, selectable: selectable && embedded.selectable)
+                         clip: path, selectable: selectable && embedded.selectable,
+                         pointerContainer: layer.pointerRegion == nil ? pointerContainer : projection.address)
                 }
             }
         }
-        walk(layers, address: [], transform: .identity, clip: nil, selectable: true)
+        walk(layers, address: [], transform: .identity, clip: nil, selectable: true, pointerContainer: nil)
     }
 
     func ellipsisBounds(for layoutRange: Range<Int>) -> [CGRect] {
         var rectangles: [CGRect] = []
         Self.forEachLayer(layers) { item in
-            guard item.selectable, item.layer.elidedText.contains(where: { $0.overlaps(layoutRange) }),
+            guard item.selectable, item.layer.svgVisible, item.layer.elidedText.contains(where: { $0.overlaps(layoutRange) }),
                   case .graphicText(_, let cell) = item.layer.content else { return }
             let crop = item.clip()
             guard !crop.rect.isEmpty else { return }
@@ -597,6 +649,22 @@ struct ReaderEPUBFixedPage {
     let layers: [Layer]
     let graphicAnchors: [[Int]: CGRect]
     private let usesBlending: Bool
+
+    func pointerTarget(at point: CGPoint) -> (layer: Layer, address: [Int])? {
+        func find(in layers: [Layer], at point: CGPoint, path: [Int]) -> (Layer, [Int])? {
+            for index in layers.indices.reversed() {
+                let layer = layers[index]
+                guard !layer.excludesPointer, layer.clip.contains(point), layer.pathClip?.contains(point) != false else { continue }
+                if layer.svgVisible, case .embedded(let embedded) = layer.content {
+                    let local = point.applying(embedded.transform.inverted())
+                    if let nested = find(in: embedded.layers, at: local, path: path + [index]) { return nested }
+                }
+                if layer.pointerContains(point) { return (layer, path + [index]) }
+            }
+            return nil
+        }
+        return find(in: layers, at: point, path: [])
+    }
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, definitionText: NSAttributedString,
          svgTextInstance: @escaping ReaderEPUBTypography.SVGTextInstance,
@@ -682,7 +750,7 @@ struct ReaderEPUBFixedPage {
         var usesBlending = false
         Self.forEachLayer(composed) { item in
             if !usesBlending { usesBlending = item.layer.groupsStarting.contains { $0.blendMode != .normal } }
-            guard item.selectable, !item.layer.anchorPaths.isEmpty, !item.layer.graphicBounds.isEmpty else { return }
+            guard item.selectable, item.layer.svgVisible, !item.layer.anchorPaths.isEmpty, !item.layer.graphicBounds.isEmpty else { return }
             let local = item.layer.graphicBounds
             let bounds: CGRect
             if let ancestor = item.ancestorClip {
@@ -742,7 +810,7 @@ struct ReaderEPUBFixedPage {
                            drawText: DrawText? = nil,
                            drawImage: DrawImage? = nil) {
         func drawLayer(_ layer: ReaderEPUBFixedPage.Layer, at index: Int, in context: CGContext, scale: CGFloat, limit: Int?) {
-            guard !layer.skipsPainting, !layer.clip.isEmpty else { return }
+            guard layer.svgVisible, !layer.skipsPainting, !layer.clip.isEmpty else { return }
             context.saveGState()
             context.clip(to: layer.clip)
             switch layer.content {
@@ -1120,6 +1188,14 @@ struct ReaderEPUBFixedPage {
         case "initial": properties["shape-rendering"] = "auto"
         default: properties["shape-rendering"] = inherited["shape-rendering"]
         }
+        if let events = properties["pointer-events"] {
+            properties["pointer-events"] = SVGPointerEvents.resolve(events,
+                inheriting: SVGPointerEvents.resolve(inherited["pointer-events"])).rawValue
+        }
+        if let visibility = properties["visibility"] {
+            properties["visibility"] = svgVisibility(visibility, inheriting: svgVisibility(inherited["visibility"]))
+                ? "visible" : "hidden"
+        }
         for key in ReaderEPUBSVGMarkers.properties + ["fill", "stroke"] {
             if properties[key] == "inherit" || properties[key] == "unset" { properties[key] = inherited[key] }
             if properties[key] == "initial" { properties[key] = key == "fill" ? "black" : "none" }
@@ -1153,8 +1229,7 @@ struct ReaderEPUBFixedPage {
         guard textRoot || ["tspan", "textpath", "a"].contains(element.name) || ReaderEPUBMarkup.svgFlowBlocks.contains(element.name)
                 || ReaderEPUBMarkup.svgFlowSpans.contains(element.name),
               textRoot || ((properties["transform"] == nil || properties["transform"] == "none")
-                                       && properties["display"] != "none" && properties["visibility"] != "hidden"
-                                       && properties["visibility"] != "collapse"),
+                                       && properties["display"] != "none"),
               svgCoordinates.allSatisfy({ key in
                   properties[key].map { value in
                       let list = textList(value)
@@ -1680,7 +1755,7 @@ struct ReaderEPUBFixedPage {
             try Task.checkCancellation()
             let declarations = css.svgDeclarations(for: element)
             let style = embeddedRoot ? [:] : declarations
-            guard style["display"] != "none", style["visibility"] != "hidden" else {
+            guard style["display"] != "none", element.name == "svg" || style["visibility"] != "hidden" else {
                 return BoxLayout(flowSize: .zero, layers: [], boxSize: .zero)
             }
             let transformValue = element.name != "svg" ? ReaderEPUBFixedPage.transformValue(style) : nil
@@ -2313,12 +2388,14 @@ struct ReaderEPUBFixedPage {
             let isSymbol = element.name == "symbol"
             if instanceRoot, instance?.nonScalingStroke == true { style["vector-effect"] = "non-scaling-stroke" }
             guard !isSymbol || instanceRoot,
-                  isMaskSource || isMarkerSource || isSymbol || style["display"] != "none", style["visibility"] != "hidden",
+                  isMaskSource || isMarkerSource || isSymbol || style["display"] != "none",
                   isMaskSource || element.name != "mask",
                   isMarkerSource || element.name != "marker",
                   !["title", "desc", "metadata", "defs", "stop", "clippath", "filter", "pattern"].contains(element.name),
                   !ReaderEPUBSVGGradients.elementNames.contains(element.name) else { return [] }
             let link = (staticResource ? nil : element.link) ?? inheritedLink
+            let visible = svgVisibility(style["visibility"])
+            let events = SVGPointerEvents.resolve(style["pointer-events"])
             let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
             var viewBox = parentViewBox ?? CGRect(origin: .zero, size: parentViewport)
             let em = style["transform"] == nil && element.name != "foreignobject" ? 16 : filterStyle(for: element).em
@@ -2405,6 +2482,7 @@ struct ReaderEPUBFixedPage {
                 if instance == nil, element.id != nil, ReaderEPUBFixedPage.isGraphicFragment(element) {
                     for index in layers.indices { layers[index].anchorPaths.append(element.path) }
                 }
+                if !visible, !layers.contains(where: \.svgVisible) { return layers }
                 let geometry = ReaderEPUBMaskImage.Geometry.svg(fill: objectBounds, stroke: strokeBounds,
                                                                 viewport: CGRect(origin: .zero, size: viewport))
                 let groupMask = try svgMask(style, bounds: objectBounds, geometry: geometry, viewport: viewport, transform: clipSpace,
@@ -2513,8 +2591,11 @@ struct ReaderEPUBFixedPage {
                 let content = try composer.box(element, flow: local, containing: local, clip: localClip, link: link,
                                                resources: resources, parentOpacity: opacity, embeddedRoot: true).layers
                 let ink = content.reduce(CGRect.null) { $0.union($1.paintBounds) }
-                let embedded = Embedded(transform: transform, bounds: ink, selectable: instance == nil, layers: content)
+                let embedded = Embedded(transform: transform, bounds: ink, selectable: instance == nil && visible, layers: content)
                 var layer = Layer(content: .embedded(embedded), clip: clip, link: link)
+                layer.svgVisible = visible
+                layer.pointerRegion = events.admits(visible: visible)
+                    ? .paths(fill: transformedFrame, rule: .winding) : .excluded
                 if retainGeometry { layer.objectGeometry = (CGPath(rect: frame, transform: nil), map) }
                 return try finish([layer], in: map)
             }
@@ -2534,6 +2615,8 @@ struct ReaderEPUBFixedPage {
                     let value = element.attributes["aria-label"].flatMap(Self.normalizedLabel) ?? labels.first
                     guard let value, var alternate = Self.alternativeLayer(resources.alternativeText(value, element.range.lowerBound),
                         element: element, rect: rect, transform: map, clip: clip, link: link, alreadyInSource: labels.contains(value)) else { return [] }
+                    alternate.svgVisible = visible
+                    alternate.pointerRegion = events.admits(visible: visible) ? .content : .excluded
                     if retainGeometry { alternate.objectGeometry = (CGPath(rect: rect, transform: nil), map) }
                     return try finish([alternate], in: map)
                 }
@@ -2546,6 +2629,15 @@ struct ReaderEPUBFixedPage {
                 let localClip = style["overflow"] == "visible" ? nil : viewport
                 let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
                 var layer = Layer(content: .positionedImage(image), clip: clip, link: link)
+                layer.svgVisible = visible
+                if !events.admits(visible: visible) {
+                    layer.pointerRegion = .excluded
+                } else if events == .boundingBox {
+                    layer.pointerRegion = .paths(fill: ReaderEPUBSVGClips.map(CGPath(rect: viewport, transform: nil), through: map),
+                                                 rule: .winding)
+                } else {
+                    layer.pointerRegion = .content
+                }
                 if retainGeometry { layer.objectGeometry = (CGPath(rect: viewport, transform: nil), map) }
                 return try finish([layer], in: map)
             }
@@ -2563,9 +2655,11 @@ struct ReaderEPUBFixedPage {
                                                opacity: opacity, viewport: viewBox, transform: map, resources: resources,
                                                chain: chain, contextPaint: contextPaint, inheritedScope: instance?.paintScopes[value])
                 }
-                var painting = try svgVector(vector, style: style, transform: map, viewport: viewport) { key, ink, opacity in
+                let (drawing, region) = try svgVector(vector, style: style, transform: map, viewport: viewport,
+                                                      visible: visible, events: events) { key, ink, opacity in
                     try source(key, ink: ink, opacity: opacity, chain: resourceChain)
                 }
+                var painting = drawing
                 if let markerPath {
                     let determinant = map.a * map.d - map.b * map.c
                     if determinant.isFinite, determinant != 0 {
@@ -2588,6 +2682,8 @@ struct ReaderEPUBFixedPage {
                     }
                 }
                 var layer = Layer(content: .vector(painting), clip: clip, link: link)
+                layer.svgVisible = visible
+                layer.pointerRegion = region
                 if retainGeometry { layer.objectGeometry = (vector, map) }
                 layers.append(layer)
             }
@@ -2825,7 +2921,7 @@ struct ReaderEPUBFixedPage {
                                          viewport: viewport, opacity: 1, asClip: true, instance: instance,
                                          instanceRoot: host == nil ? nil : element.path,
                                          instanceVariables: host.map { css.computedVariables(for: $0) } ?? [:])
-            for layer in layers {
+            for layer in layers where layer.svgVisible {
                 let text: PositionedText
                 switch layer.content {
                 case .positionedText(let value), .graphicText(let value, _): text = value
@@ -2919,15 +3015,17 @@ struct ReaderEPUBFixedPage {
                 }
             }
             var shiftedBaseline = false
+            var hasInteractionStyles = false
             if styledRange.upperBound <= text.length {
-                text.enumerateAttribute(ReaderEPUBTypography.svgBaselineOffset, in: NSRange(styledRange)) { value, _, stop in
-                    if let offset = value as? CGFloat, offset != 0 {
-                        shiftedBaseline = true
-                        stop.pointee = true
-                    }
+                text.enumerateAttributes(in: NSRange(styledRange)) { attributes, _, stop in
+                    shiftedBaseline = shiftedBaseline || (attributes[ReaderEPUBTypography.svgBaselineOffset] as? CGFloat ?? 0) != 0
+                    hasInteractionStyles = hasInteractionStyles || attributes[ReaderEPUBTypography.svgPointerDisabled] as? Bool == true
+                        || attributes[ReaderEPUBTypography.svgHidden] as? Bool == true
+                    if shiftedBaseline && hasInteractionStyles { stop.pointee = true }
                 }
             }
-            if wrapping != nil || shape != nil || mode != .horizontal || multiline || shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
+            if wrapping != nil || shape != nil || mode != .horizontal || multiline || shiftedBaseline || hasInteractionStyles
+                || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
@@ -2964,6 +3062,7 @@ struct ReaderEPUBFixedPage {
                     if instance == nil, !inDefinition, !asClip { layer.elidedText = marker.hidden }
                     return layer
                 }
+                setTextInteraction(in: &layers)
                 if let paint {
                     let boundaries = Set(opacityRanges.flatMap { [$0.0.lowerBound, $0.0.upperBound] })
                     let paintChunks = firstMarker == layers.count ? chunks : chunks + [firstMarker..<layers.count]
@@ -3031,10 +3130,27 @@ struct ReaderEPUBFixedPage {
                 cursor.x += rightToLeft ? -advance : advance
             }
             finishChunk()
+            setTextInteraction(in: &layers)
             if let paint {
                 try addPaints(to: &layers, chunks: chunks, viewport: viewport, transform: transform, resolve: paint)
             }
             return layers
+        }
+
+        private func setTextInteraction(in layers: inout [Layer]) {
+            for index in layers.indices {
+                guard case .positionedText(let text) = layers[index].content else { continue }
+                let run = text.cluster?.runs.first?.run ?? (CTLineGetGlyphRuns(text.line) as? [CTRun])?.first
+                let attributes = run.map { CTRunGetAttributes($0) as NSDictionary }
+                layers[index].svgVisible = attributes?[ReaderEPUBTypography.svgHidden.rawValue] as? Bool != true
+                if attributes?[ReaderEPUBTypography.svgPointerDisabled.rawValue] as? Bool == true {
+                    layers[index].pointerRegion = .excluded
+                } else if text.warp != nil {
+                    layers[index].pointerRegion = .paths(fill: text.cellOutline.0, rule: .winding)
+                } else {
+                    layers[index].pointerRegion = .content
+                }
+            }
         }
 
         private func addPaints(to layers: inout [Layer], chunks: [Range<Int>], viewport: CGSize,
@@ -3068,6 +3184,10 @@ struct ReaderEPUBFixedPage {
             for index in range {
                 if boundaries.contains(index) { beginsGroup = true }
                 guard case .positionedText(let text) = layers[index].content else { continue }
+                if !layers[index].svgVisible {
+                    beginsGroup = true
+                    continue
+                }
                 try text.glyphOutlines(where: { attributes in
                     if let style = attributes[attribute] as? [String: String], !style.isEmpty { return true }
                     beginsGroup = true
@@ -4282,8 +4402,8 @@ struct ReaderEPUBFixedPage {
     }
 
     private static func svgVector(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
-                                  viewport: CGSize,
-                                  source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> Vector {
+                                  viewport: CGSize, visible: Bool, events: SVGPointerEvents,
+                                  source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> (Vector, PointerRegion) {
         var map = transform
         let antialiasesEdges: Bool? = switch style["shape-rendering"]?.lowercased() {
         case "crispedges", "optimizespeed": false
@@ -4296,25 +4416,43 @@ struct ReaderEPUBFixedPage {
                 : outline.boundingBoxOfPath
             let mapped = inHostSpace ? outline : outline.copy(using: &map)
             guard let mapped, !mapped.isEmpty, let paint = try source(key, ink, opacity) else { return nil }
-            if case .empty = paint { return nil }
             return Vector.Paint(path: mapped, source: paint, antialiasesEdges: antialiasesEdges)
         }
-        let fill = try paint("fill", outline: path)
-        let stroke: Vector.Paint?
-        if let outline = strokeOutline(path, style: style, transform: transform, viewport: viewport) {
-            stroke = try paint("stroke", outline: outline.path, inHostSpace: outline.inHostSpace)
+        let acceptsPointer = events.admits(visible: visible)
+        let includesUnpaintedStroke = acceptsPointer && !events.requiresPaint && events.includesStroke && events != .boundingBox
+        let outline = strokeOutline(path, style: style, transform: transform, viewport: viewport,
+                                    includeUnpainted: includesUnpaintedStroke)
+        let filled = try paint("fill", outline: path)
+        let stroked = try outline.flatMap { try paint("stroke", outline: $0.path, inHostSpace: $0.inHostSpace) }
+        let rule: CGPathFillRule = style["fill-rule"] == "evenodd" ? .evenOdd : .winding
+        let region: PointerRegion
+        if !acceptsPointer {
+            region = .excluded
+        } else if events == .boundingBox {
+            region = .paths(fill: CGPath(rect: path.boundingBoxOfPath, transform: &map), rule: .winding)
+        } else if events.requiresPaint {
+            region = .paths(fill: filled?.path, rule: rule, stroke: stroked?.path)
         } else {
-            stroke = nil
+            let fill = events.includesFill ? filled?.path ?? path.copy(using: &map) : nil
+            let stroke = events.includesStroke ? stroked?.path ?? outline.flatMap {
+                $0.inHostSpace ? $0.path : $0.path.copy(using: &map)
+            } : nil
+            region = .paths(fill: fill, rule: rule, stroke: stroke)
+        }
+        func drawing(_ paint: Vector.Paint?) -> Vector.Paint? {
+            if case .empty = paint?.source { return nil }
+            return paint
         }
         let order = style["paint-order"].flatMap(Vector.PaintOperation.order) ?? Vector.PaintOperation.allCases
-        return Vector(fill: fill, stroke: stroke, fillRule: style["fill-rule"] == "evenodd" ? .evenOdd : .winding, order: order)
+        return (Vector(fill: drawing(filled), stroke: drawing(stroked), fillRule: rule, order: order), region)
     }
 
     private static func strokeOutline(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
-                                      viewport: CGSize, em: CGFloat = 16) -> (path: CGPath, inHostSpace: Bool)? {
+                                      viewport: CGSize, em: CGFloat = 16,
+                                      includeUnpainted: Bool = false) -> (path: CGPath, inHostSpace: Bool)? {
         let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
         let width = length(style["stroke-width"], relative: diagonal, em: em) ?? 1
-        guard width > 0, let stroke = style["stroke"], stroke != "none" else { return nil }
+        guard width > 0, includeUnpainted || style["stroke"].map({ $0 != "none" }) == true else { return nil }
         let cap: CGLineCap = switch style["stroke-linecap"] {
         case "round": .round
         case "square": .square

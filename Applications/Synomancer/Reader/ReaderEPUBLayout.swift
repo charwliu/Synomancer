@@ -67,6 +67,9 @@ final class ReaderEPUBLayout {
         fileprivate var clipPathInPage: CGPath?
         fileprivate var warp: ReaderEPUBFixedPage.TextWarp?
         fileprivate var warpedCell: CGPath?
+        fileprivate var fixedLayerAddress: [Int]?
+        fileprivate var isSVGText = false
+        fileprivate var svgContainerAddress: [Int]?
 
         fileprivate func admits(_ pagePoint: CGPoint) -> Bool {
             clipInPage?.contains(pagePoint) != false && clipPathInPage?.contains(pagePoint) != false
@@ -857,8 +860,13 @@ final class ReaderEPUBLayout {
         }
         if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
         let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
+        let target = page.fixedDrawing?.page.pointerTarget(at: point)
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
         for column in columns {
+            if column.isSVGText, column.fixedLayerAddress != target?.address { continue }
+            if let container = column.svgContainerAddress, target?.address.starts(with: container) != true { continue }
+            if let target, target.layer.isSVGPointerTarget, let address = column.fixedLayerAddress,
+               address.lexicographicallyPrecedes(target.address) { continue }
             guard column.admits(point) else { continue }
             let point = column.warp?.sourcePoint(at: point) ?? point.applying(column.transform.inverted())
             guard column.bounds.contains(point) else { continue }
@@ -1015,10 +1023,12 @@ final class ReaderEPUBLayout {
         if let fixed = page.fixedDrawing {
             guard fixed.rect.contains(point) else { return nil }
             let local = point.applying(fixed.transform.inverted())
-            if let layer = fixed.page.layers.reversed().lazy.compactMap({ $0.graphic(at: local) }).first {
+            if let layer = fixed.page.pointerTarget(at: local)?.layer {
+                guard layer.svgVisible else { return nil }
                 switch layer.content {
                 case .image(let reference, _): return preview(reference)
-                case .positionedImage(let image): return preview(image.reference)
+                case .positionedImage(let image):
+                    return hit(at: point, onPage: index) == nil ? preview(image.reference) : nil
                 case .background(let background): return background.source.reference.map { preview($0) }
                 default: return nil
                 }
@@ -1084,7 +1094,13 @@ final class ReaderEPUBLayout {
         }
         guard let fixed = page.fixedDrawing, fixed.rect.contains(point) else { return nil }
         let source = point.applying(fixed.transform.inverted())
-        return fixed.page.layers.reversed().lazy.compactMap { $0.graphic(at: source) }.first?.link
+        guard let layer = fixed.page.pointerTarget(at: source)?.layer else { return nil }
+        if case .positionedText(let positioned) = layer.content {
+            guard !layer.svgVisible, let range = positioned.cluster?.range else { return nil }
+            return chapter.link(at: text.sourceOffset(forLayout: range.lowerBound), affinity: .after) ?? layer.link
+        }
+        if layer.isSVGPointerTarget, hit(at: point, onPage: index) != nil { return nil }
+        return layer.link
     }
 
     func selectionRects(for selection: Range<Int>, onPage index: Int) -> [CGRect] {
@@ -2575,7 +2591,7 @@ final class ReaderEPUBLayout {
         ReaderEPUBFixedPage.forEachLayer(page.layers) { item in
             let layer = item.layer
             if case .positionedText(let text) = layer.content {
-                guard item.selectable else { return }
+                guard item.selectable, layer.svgVisible else { return }
                 let line = if let cluster = text.cluster {
                     Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal, line: text.line)
                 } else {
@@ -2593,7 +2609,8 @@ final class ReaderEPUBLayout {
                 guard crop.rect.intersects(localBounds.applying(item.transform)) else { return }
                 let column = Column(bounds: line.bounds, lines: [line], frame: nil,
                                     transform: warp == nil ? transform : .identity, clipInPage: crop.rect,
-                                    clipPathInPage: crop.path, warp: warp, warpedCell: warpedCell)
+                                    clipPathInPage: crop.path, warp: warp, warpedCell: warpedCell,
+                                    fixedLayerAddress: item.address, isSVGText: true)
                 columns.append(column)
                 return
             }
@@ -2605,7 +2622,8 @@ final class ReaderEPUBLayout {
             let lines = framedColumn(frame, in: rect, mode: mode).lines
             guard !lines.isEmpty else { return }
             let column = Column(bounds: clip, lines: lines, frame: frame, transform: item.transform,
-                                clipInPage: crop.rect, clipPathInPage: crop.path)
+                                clipInPage: crop.rect, clipPathInPage: crop.path, fixedLayerAddress: item.address,
+                                svgContainerAddress: item.pointerContainer)
             if item.selectable { columns.append(column) }
             textLayers[item.address] = column
         }
