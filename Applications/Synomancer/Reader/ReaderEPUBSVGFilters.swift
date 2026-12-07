@@ -29,7 +29,7 @@ final class ReaderEPUBSVGFilters {
         func draw(in context: CGContext, scale: CGFloat, budget: Int, drawImage: ReaderEPUBFixedPage.DrawImage?) {
             switch self {
             case let .resource(reference, frame):
-                drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true)
+                drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true, .auto)
             case let .fragment(layers, setter):
                 ReaderEPUBFixedPage.drawLayers(layers, in: context, scale: scale, maskPixels: budget,
                     drawText: { _, range, rect, mode, canvas in

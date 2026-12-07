@@ -10,6 +10,7 @@ import PDFKit
 import SQLite3
 import SwiftUI
 import Synchronization
+import UniformTypeIdentifiers
 import WebKit
 
 #if READER_LIBRARY_TESTS
@@ -6611,6 +6612,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
+        try await checkNativeEPUBSVGImageSampling(in: root)
         try await checkNativeEPUBSVGPointerEvents(in: root)
         try await checkNativeEPUBSVGShapeRadii(in: root)
         try await checkNativeEPUBSVGGeometryMath(in: root)
@@ -15411,6 +15413,95 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty)
         }
         print("Native SVG edge hints changed fill and stroke pixels while preserving paths and selectable text")
+    }
+
+    private static func checkNativeEPUBSVGImageSampling(in root: URL) async throws {
+        let source = FormulaBitmap.make(size: CGSize(width: 2, height: 2))
+        source.setFillColor(CGColor(gray: 0, alpha: 1))
+        source.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        source.setFillColor(CGColor(gray: 1, alpha: 1))
+        source.fill(CGRect(x: 1, y: 0, width: 1, height: 2))
+        let data = NSMutableData()
+        let encoder = CGImageDestinationCreateWithData(data as CFMutableData, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, source.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+        let raster = root.appending(path: "Black and white pixels.png")
+        try (data as Data).write(to: raster)
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="120" height="44">
+          <image width="60" height="44" image-rendering="crisp-edges" href="../cover.png" preserveAspectRatio="none"/>
+          <image x="60" width="60" height="44" image-rendering="smooth" href="../cover.png" preserveAspectRatio="none"/>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="480" height="144">
+          <style>
+            .smooth { image-rendering: smooth; image-rendering: unknown; }
+            .speed { --sampling: optimizeSpeed; image-rendering: var(--sampling); }
+          </style>
+          <g image-rendering="crisp-edges">
+            <a href="#destination">
+              <image x="12" y="12" width="60" height="44" href="cover.png" preserveAspectRatio="none"/>
+            </a>
+            <image x="92" y="12" width="60" height="44" href="cover.png" preserveAspectRatio="none"
+                   class="smooth" image-rendering="crisp-edges"/>
+            <image x="172" y="12" width="60" height="44" href="cover.png" preserveAspectRatio="none"
+                   class="speed" image-rendering="optimizeQuality"/>
+            <image x="252" y="12" width="60" height="44" href="cover.png" preserveAspectRatio="none"
+                   image-rendering="initial"/>
+            <image x="330" y="12" width="60" height="44" href="cover.png" preserveAspectRatio="none"
+                   image-rendering="pixelated"/>
+            <image x="414" y="12" width="61" height="44" href="cover.png" preserveAspectRatio="none"
+                   image-rendering="pixelated"/>
+            <image x="12" y="75" width="120" height="44" href="art/sampling.svg"/>
+          </g>
+          <text id="destination" x="210" y="106">Raster SVG artwork</text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG image sampling", chapterMarkup: svg, fixedLayout: true,
+                                svgChapter: true, coverImage: raster, svgImages: ["art/sampling.svg": external])
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 400, height: 144), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 480
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func sample(_ x: Int, _ y: Int) -> UInt8 { pixels[y * bitmap.bytesPerRow + x * 4] }
+            func check(_ origin: CGFloat, _ y: CGFloat, width: CGFloat = 60, isSharp: Bool, narrowTransition: Bool = false) {
+                let p = project(origin + 5, y)
+                let end = project(origin + width - 5, y)
+                let row = Int(p.y)
+                let start = Int(p.x.rounded(.up))
+                let finish = Int(end.x)
+                precondition(sample(start, row) < 8 && sample(finish, row) > 247, "SVG image missing at \(origin), \(y)")
+                let intermediate = (start...finish).count { (8...247).contains(sample($0, row)) }
+                if isSharp {
+                    precondition(intermediate == 0, "Unexpected SVG smoothing at \(origin), \(y): \(intermediate)")
+                } else {
+                    precondition(narrowTransition ? (1...3).contains(intermediate) : intermediate > 3,
+                                 "Unexpected SVG smoothing at \(origin), \(y): \(intermediate)")
+                }
+            }
+            check(12, 34, isSharp: true)
+            check(92, 34, isSharp: false)
+            check(172, 34, isSharp: true)
+            check(252, 34, isSharp: false)
+            // Use a pixel-aligned origin at native size and 5/6 fit scale.
+            check(330, 34, isSharp: true)
+            check(414, 34, width: 61, isSharp: false, narrowTransition: true)
+            check(12, 95, isSharp: true)
+            check(72, 95, isSharp: false)
+            precondition(layout.graphicalLink(at: project(25, 34), onPage: 0)
+                == .book(.init(path: chapter.reference.path, fragment: "destination")))
+        }
+        print("Native SVG image sampling preserved sharp and smoothed raster edges, nested SVG styling, and links")
     }
 
     private static func checkNativeEPUBSVGPointerEvents(in root: URL) async throws {

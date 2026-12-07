@@ -80,14 +80,14 @@ final class ReaderEPUBSVGImages {
         context.translateBy(x: rect.minX, y: rect.minY)
         layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, mode, canvas in
             ReaderEPUBFixedPage.drawTextFrame(range, in: rect, mode: mode, using: layout.text, context: canvas)
-        } drawImage: { reference, frame, canvas, _, isSVGImageElement in
+        } drawImage: { reference, frame, canvas, _, isSVGImageElement, sampling in
             guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
                   traversal.remainingImages > 0 else { return }
             traversal.remainingImages -= 1
             if self.publication.isSVGImage(reference) {
                 self.drawSVG(reference, in: frame, context: canvas, svgImageElement: isSVGImageElement, traversal: traversal)
             } else {
-                self.drawRaster(reference, in: frame, context: canvas)
+                self.drawRaster(reference, in: frame, context: canvas, sampling: sampling)
             }
         }
         return true
@@ -107,11 +107,13 @@ final class ReaderEPUBSVGImages {
         return size
     }
 
-    private func drawRaster(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext) {
+    private func drawRaster(_ reference: ReaderEPUBReference, in rect: CGRect, context: CGContext,
+                            sampling: ReaderEPUBImageSampling) {
         guard let size = rasterSize(reference) else { return }
         let pixels = max(rect.width, rect.height) * Self.density(in: context)
         guard pixels.isFinite, pixels > 0 else { return }
-        let maximum = Int(min(max(size.width, size.height), max(1, pixels.rounded(.up)), 4096))
+        let decodeSize = sampling.preservesSourcePixels ? 4096 : max(1, pixels.rounded(.up))
+        let maximum = Int(min(max(size.width, size.height), decodeSize, 4096))
         let key = "\(reference.path):\(maximum)" as NSString
         let image: CGImage
         if let cached = rasters.object(forKey: key) {
@@ -121,11 +123,7 @@ final class ReaderEPUBSVGImages {
             image = decoded
             if !Task.isCancelled { rasters.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height) }
         }
-        context.saveGState()
-        defer { context.restoreGState() }
-        context.translateBy(x: rect.minX, y: rect.maxY)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: rect.size))
+        sampling.draw(image, in: rect, context: context)
     }
 
     func preview(_ reference: ReaderEPUBReference) -> CGImage? {
@@ -169,5 +167,78 @@ final class ReaderEPUBSVGImages {
         let layout = Layout(page, text: typography.attributed)
         if !Task.isCancelled { layouts.setObject(layout, forKey: key) }
         return layout
+    }
+}
+
+/// Raster sampling for an SVG image element, applied after placement and clipping.
+enum ReaderEPUBImageSampling: String {
+    case auto, smooth, pixelated
+    case crispEdges = "crisp-edges"
+    case highQuality = "high-quality"
+
+    static func accepts(_ value: String) -> Bool {
+        resolve(value) != nil || ["inherit", "unset", "revert", "revert-layer"].contains(value.lowercased())
+    }
+
+    static func resolve(_ value: String?) -> Self? {
+        guard let value = value?.lowercased() else { return nil }
+        switch value {
+        case "initial": return .auto
+        case "optimizespeed": return .crispEdges
+        case "optimizequality": return .smooth
+        default: return Self(rawValue: value)
+        }
+    }
+
+    var preservesSourcePixels: Bool { self == .crispEdges || self == .pixelated }
+
+    func draw(_ image: CGImage, in rect: CGRect, context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        let target = CGRect(origin: .zero, size: rect.size)
+        switch self {
+        case .auto: break
+        case .smooth: context.interpolationQuality = .low
+        case .highQuality: context.interpolationQuality = .high
+        case .crispEdges: context.interpolationQuality = .none
+        case .pixelated:
+            drawPixelated(image, in: target, context: context)
+            return
+        }
+        context.draw(image, in: target)
+    }
+
+    private func drawPixelated(_ image: CGImage, in target: CGRect, context: CGContext) {
+        let transform = context.ctm
+        let width = target.width * hypot(transform.a, transform.b)
+        let height = target.height * hypot(transform.c, transform.d)
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return }
+        let stepWidth = max(1, (width / CGFloat(image.width)).rounded()) * CGFloat(image.width)
+        let stepHeight = max(1, (height / CGFloat(image.height)).rounded()) * CGFloat(image.height)
+        context.interpolationQuality = .none
+        // Skip the intermediate at integral enlargement. Bound it for oversized authored images.
+        if (abs(stepWidth - width) < 0.001 && abs(stepHeight - height) < 0.001)
+            || stepWidth * stepHeight > 4_194_304 {
+            context.draw(image, in: target)
+            return
+        }
+        context.interpolationQuality = .low
+        if stepWidth == CGFloat(image.width), stepHeight == CGFloat(image.height) {
+            context.draw(image, in: target)
+            return
+        }
+        let colorSpace = image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let intermediate = CGContext(data: nil, width: Int(stepWidth), height: Int(stepHeight),
+            bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            context.interpolationQuality = .none
+            context.draw(image, in: target)
+            return
+        }
+        intermediate.interpolationQuality = .none
+        intermediate.draw(image, in: CGRect(x: 0, y: 0, width: stepWidth, height: stepHeight))
+        context.draw(intermediate.makeImage() ?? image, in: target)
     }
 }

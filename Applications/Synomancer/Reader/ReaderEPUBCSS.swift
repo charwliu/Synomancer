@@ -125,7 +125,7 @@ struct ReaderEPUBCSS {
         "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
         "d", "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
-        "paint-order", "vector-effect", "shape-rendering", "pointer-events",
+        "paint-order", "vector-effect", "shape-rendering", "image-rendering", "pointer-events",
         "transform", "transform-origin", "transform-box", "translate", "rotate", "scale",
         "float", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
@@ -546,6 +546,7 @@ struct ReaderEPUBCSS {
             }
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
+            if key == "image-rendering", value.map(ReaderEPUBImageSampling.accepts) != true { value = "unset" }
             if key == "pointer-events", value.map(Self.validPointerEvents) != true { value = "unset" }
             if ["object-fit", "object-position"].contains(key),
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
@@ -967,6 +968,7 @@ struct ReaderEPUBCSS {
             }
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
+            if property == "image-rendering", !usesVariables, !ReaderEPUBImageSampling.accepts(value) { continue }
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
             if ["object-fit", "object-position"].contains(property), !usesVariables,
                !validObjectPlacement(value, property: property) { continue }

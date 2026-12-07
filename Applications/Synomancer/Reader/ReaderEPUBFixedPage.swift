@@ -5,7 +5,7 @@ import Foundation
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "pointer-events", "visibility",
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering", "image-rendering", "pointer-events", "visibility",
         "text-anchor", "text-align", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
     private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
@@ -113,7 +113,7 @@ struct ReaderEPUBFixedPage {
             var antialiasesEdges: Bool? = nil
 
             func draw(in context: CGContext, using rule: CGPathFillRule, pixelLimit: Int?,
-                      drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+                      drawImage: ReaderEPUBFixedPage.DrawImage?) {
                 if let antialiasesEdges {
                     context.saveGState()
                     context.setShouldAntialias(antialiasesEdges)
@@ -162,7 +162,7 @@ struct ReaderEPUBFixedPage {
         }
 
         func draw(in context: CGContext, scale: CGFloat, pixelLimit: Int?,
-                  drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+                  drawImage: ReaderEPUBFixedPage.DrawImage?) {
             for operation in order {
                 switch operation {
                 case .fill: fill?.draw(in: context, using: fillRule, pixelLimit: pixelLimit, drawImage: drawImage)
@@ -354,7 +354,7 @@ struct ReaderEPUBFixedPage {
         }
 
         func draw(in context: CGContext, pixelLimit: Int?,
-                  drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+                  drawImage: ReaderEPUBFixedPage.DrawImage?) {
             for paint in strokesBelow + glyphFills {
                 paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
             }
@@ -423,6 +423,7 @@ struct ReaderEPUBFixedPage {
         let rect: CGRect
         let transform: CGAffineTransform
         let clip: CGRect?
+        let sampling: ReaderEPUBImageSampling
     }
 
     struct ImageAlternative {
@@ -816,7 +817,7 @@ struct ReaderEPUBFixedPage {
     }
 
     typealias DrawText = ([Int], Range<Int>, CGRect, ReaderEPUBWritingMode, CGContext) -> Void
-    typealias DrawImage = (ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void
+    typealias DrawImage = (ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool, ReaderEPUBImageSampling) -> Void
 
     static func textFrame(_ range: Range<Int>, in rect: CGRect, mode: ReaderEPUBWritingMode,
                           height: CGFloat, using setter: CTFramesetter) -> CTFrame {
@@ -871,13 +872,13 @@ struct ReaderEPUBFixedPage {
                            drawText: nestedText, drawImage: drawImage)
             case .positionedText(let positioned), .graphicText(let positioned, _):
                 positioned.draw(in: context, pixelLimit: limit, drawImage: drawImage)
-            case let .image(reference, rect): drawImage?(reference, rect, context, nil, false)
+            case let .image(reference, rect): drawImage?(reference, rect, context, nil, false, .auto)
             case .positionedImage(let image):
                 context.concatenate(image.transform)
                 if let clip = image.clip { context.clip(to: clip) }
                 let width = image.rect.width * hypot(image.transform.a, image.transform.b)
                 let height = image.rect.height * hypot(image.transform.c, image.transform.d)
-                drawImage?(image.reference, image.rect, context, max(width, height) * scale, true)
+                drawImage?(image.reference, image.rect, context, max(width, height) * scale, true, image.sampling)
             case .imageAlternative(let alternative):
                 context.concatenate(alternative.transform)
                 context.clip(to: CGRect(origin: .zero, size: alternative.size))
@@ -890,7 +891,7 @@ struct ReaderEPUBFixedPage {
                 context.fill(rect)
             case .background(let background):
                 background.draw(in: context, limit: limit) { reference, rect, canvas, decodeSize in
-                    drawImage?(reference, rect, canvas, decodeSize, false)
+                    drawImage?(reference, rect, canvas, decodeSize, false, .auto)
                 }
             case .boxShadow(let shadow): shadow.draw(in: context, limit: limit)
             case .vector(let vector): vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
@@ -918,7 +919,7 @@ struct ReaderEPUBFixedPage {
                     let applied = mask.apply(in: context, within: group.bounds, pixelLimit: limit) { layers, bitmap, scale, limit in
                         drawLayers(layers, in: bitmap, scale: scale, maskPixels: limit, drawImage: drawImage)
                     } drawImage: { reference, rect, bitmap, decodeSize in
-                        drawImage?(reference, rect, bitmap, decodeSize, false)
+                        drawImage?(reference, rect, bitmap, decodeSize, false, .auto)
                     }
                     if !applied { context.clip(to: .zero) }
                 }
@@ -1247,6 +1248,9 @@ struct ReaderEPUBFixedPage {
         case "auto", "optimizespeed", "crispedges", "geometricprecision": break
         case "initial": properties["shape-rendering"] = "auto"
         default: properties["shape-rendering"] = inherited["shape-rendering"]
+        }
+        if let value = properties["image-rendering"] {
+            properties["image-rendering"] = ReaderEPUBImageSampling.resolve(value)?.rawValue ?? inherited["image-rendering"]
         }
         if let events = properties["pointer-events"] {
             properties["pointer-events"] = SVGPointerEvents.resolve(events,
@@ -4103,7 +4107,8 @@ struct ReaderEPUBFixedPage {
                         ? fitSVG(natural, into: viewport, attributes: element.attributes) : viewport
                 }
                 let localClip = style["overflow"] == "visible" ? nil : viewport
-                let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
+                let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip,
+                                            sampling: ReaderEPUBImageSampling.resolve(style["image-rendering"]) ?? .auto)
                 var layer = Layer(content: .positionedImage(image), clip: clip, link: link)
                 layer.svgVisible = visible
                 if !events.admits(visible: visible) {

@@ -364,6 +364,10 @@ Mac 适页和原尺寸回归核对了移动后的裁剪链接、不同参考盒�
 
 SVG 图形按继承后的 `shape-rendering` 提示绘制填充和描边。`crispEdges` 和 `optimizeSpeed` 关闭这些路径边缘的抗锯齿，`geometricPrecision` 开启抗锯齿，`auto` 沿用系统绘制设置。提示在绘制时作用于各图形，书页坐标、书内链接热区和文字选区沿用原版几何。 [SVG 图形渲染提示](https://www.w3.org/TR/SVG2/painting.html#ShapeRendering)
 
+固定页中 SVG `image` 元素加载位图时，按 SVG 属性和 CSS 层叠结果应用 `image-rendering`，包括继承、CSS 变量及旧稿使用的 `optimizeSpeed`、`optimizeQuality`。`crisp-edges` 使用最近邻，`smooth` 和 `high-quality` 使用不同的平滑采样设置，`auto` 沿用绘制环境的采样。`pixelated` 根据各轴的实际设备像素选择最近的整数倍，在整数倍上保留像素边缘，非整数倍再作一次轻度平滑。中间缓冲区超过 4,194,304 像素时直接使用最近邻。嵌套 SVG 保留独立样式，由内部的位图元素决定采样。链接及裁剪继续使用元素的原版几何。 [SVG 图像绘制提示](https://www.w3.org/TR/SVG2/painting.html#ImageRendering) · [CSS 图像缩放](https://www.w3.org/TR/css-images-3/#the-image-rendering)
+
+Mac Release 阅读窗口从正常入口打开合成固定页，在屏幕截图中对同一幅两像素黑白素材取样。两组最近邻样本的黑白交界均无混色像素，两组平滑样本分别有 110 和 109 个混色像素，两组 `pixelated` 样本均为 2 个。iPad Release 已完成构建，图像缩放的真机交互仍待核对。
+
 固定页按 SVG 的绘制顺序和元素计算后的 `pointer-events` 确定书内链接、图片预览和指针取字的目标。`none` 允许点按穿过装饰，其他模式可按填充、描边或图形包围盒响应，使用同一几何变换和裁剪。未绘制的路径也可按作者指定的模式作为热区，透明度独立用于绘制，`visibility` 只限制要求可见的命中模式。文字按字格命中，禁止指针交互的可见文字仍可从原文搜索或用书内位置找回。 [SVG 点击区域规范](https://www.w3.org/TR/SVG2/interact.html#PointerEventsProperty)
 
 描边先在图形自己的坐标系中应用线宽、端点、接角和虚线样式，再把描边轮廓变换到页面坐标系。绘制、书内链接命中和图形定位共用轮廓。回归覆盖非等比变换、虚线空隙、路径长度校准及填充和描边透明度。

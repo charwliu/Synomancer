@@ -65,7 +65,7 @@ final class ReaderEPUBSVGPatterns {
         let opacity: CGFloat
 
         func draw(in context: CGContext, pixelLimit: Int?,
-                  drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+                  drawImage: ReaderEPUBFixedPage.DrawImage?) {
             guard !layers.isEmpty, opacity > 0 else { return }
             let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
             let densityX = hypot(device.a, device.b)

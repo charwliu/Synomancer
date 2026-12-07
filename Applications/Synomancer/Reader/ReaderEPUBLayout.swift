@@ -1659,9 +1659,9 @@ final class ReaderEPUBLayout {
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
         fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, _, context in
             if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
-        } drawImage: { reference, rect, context, decodeSize, svgImageElement in
+        } drawImage: { reference, rect, context, decodeSize, svgImageElement, sampling in
             self.drawImage(.init(reference: reference, rect: rect), in: context,
-                           decodeSize: decodeSize, svgImageElement: svgImageElement)
+                           decodeSize: decodeSize, svgImageElement: svgImageElement, sampling: sampling)
         }
     }
 
@@ -1824,14 +1824,15 @@ final class ReaderEPUBLayout {
     }
 
     private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
-                           followsTheme: Bool = true, svgImageElement: Bool = false) {
+                           followsTheme: Bool = true, svgImageElement: Bool = false,
+                           sampling: ReaderEPUBImageSampling = .auto) {
         guard imageDimensions[placement.reference] != .pending else { return }
         if package.isSVGImage(placement.reference) {
             svgImages.draw(placement.reference, in: placement.rect, context: context, svgImageElement: svgImageElement)
             return
         }
         let length = decodeSize ?? max(placement.rect.width, placement.rect.height)
-        let maxSize = Int(min(4096, max(1, (length * 3).rounded(.up))))
+        let maxSize = sampling.preservesSourcePixels ? 4096 : Int(min(4096, max(1, (length * 3).rounded(.up))))
         let removesWhite = followsTheme && !chapter.fixedMarkup && configuration.appearance.theme == .paper
         let key = "\(placement.reference.path):\(maxSize):\(removesWhite)" as NSString
         let image: CGImage
@@ -1841,11 +1842,7 @@ final class ReaderEPUBLayout {
             image = removesWhite ? Self.withTransparentWhiteBackground(decoded) : decoded
             if !Task.isCancelled { imageCache.setObject(image, forKey: key, cost: image.bytesPerRow * image.height) }
         }
-        context.saveGState()
-        context.translateBy(x: placement.rect.minX, y: placement.rect.maxY)
-        context.scaleBy(x: 1, y: -1)
-        context.draw(image, in: CGRect(origin: .zero, size: placement.rect.size))
-        context.restoreGState()
+        sampling.draw(image, in: placement.rect, context: context)
     }
 
     private func scalarBoundary(_ offset: Int, affinity: ReaderEPUBAffinity) -> Int {
