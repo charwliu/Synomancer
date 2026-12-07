@@ -6643,6 +6643,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBSVGRaster(in: root)
         try await checkNativeEPUBEmbeddedSVGImages(in: root)
         try await checkNativeEPUBNestedSVGImages(in: root)
+        try await checkNativeEPUBInlineImageURLs(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -11703,9 +11704,9 @@ struct ReaderLibraryTests {
     }
 
     private enum FormulaBitmap {
-        static func make(size: CGSize) -> CGContext {
+        static func make(size: CGSize, colorSpace: CGColorSpace = CGColorSpaceCreateDeviceRGB()) -> CGContext {
             let context = CGContext(data: nil, width: Int(size.width.rounded(.up)), height: Int(size.height.rounded(.up)),
-                                    bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                    bitsPerComponent: 8, bytesPerRow: 0, space: colorSpace,
                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
             context.translateBy(x: 0, y: CGFloat(context.height))
             context.scaleBy(x: 1, y: -1)
@@ -18989,7 +18990,7 @@ struct ReaderLibraryTests {
         print("Native fixed MOBI6 preserved byte-offset links, canvas sizes, SVG, page art, RTL spreads, page numbers and saved positions")
     }
 
-    private static func makeFixedKindle(in root: URL, hybrid: Bool) throws -> URL {
+    private static func makeFixedKindle(in root: URL, hybrid: Bool, inlineCoverURL: String? = nil) throws -> URL {
         func write(_ value: Int, to output: inout Data, at offset: Int, width: Int = 4) {
             let bytes = (0..<width).reversed().map { UInt8(truncatingIfNeeded: value >> (8 * $0)) }
             output.replaceSubrange(offset..<(offset + width), with: bytes)
@@ -19035,7 +19036,7 @@ struct ReaderLibraryTests {
         let picture = root.appending(path: "Kindle fixed page art.png")
         try makePublicationCover(picture)
         let art = try Data(contentsOf: picture)
-        let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
+        let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="\#(inlineCoverURL ?? "kindle:embed:0001?mime=image/png")" alt="Cover illustration"/>"#
         let leading = """
         <div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>
         <div id="vertical" style="position:absolute;left:490px;top:78px;width:102px;height:99px;writing-mode:vertical-rl;font-size:21px">
@@ -22218,6 +22219,166 @@ struct ReaderLibraryTests {
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
         precondition(!usesNative)
         print("Embedded native SVG preserved viewport fitting, transparent paint, masks, image previews, host links and static resource isolation")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBInlineImageURLs(in root: URL) async throws {
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmap = CGContext(data: nil, width: 16, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        bitmap.setFillColor(CGColor(colorSpace: sRGB, components: [1, 0, 0, 1])!)
+        bitmap.fill(CGRect(x: 0, y: 0, width: 16, height: 8))
+        func png() -> Data {
+            let bytes = NSMutableData()
+            let destination = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(destination, bitmap.makeImage()!, nil)
+            precondition(CGImageDestinationFinalize(destination))
+            return bytes as Data
+        }
+        let red = png()
+        bitmap.clear(CGRect(x: 8, y: 0, width: 8, height: 8))
+        let mask = "data:image/png;base64," + png().base64EncodedString()
+        let body = red.base64EncodedString()
+        let encoded = "data:image/png;base64," + body
+        let percent = "data:image/png," + red.map { String(format: "%%%02X", $0) }.joined()
+        let wrapped = "DATA:IMAGE/PNG;BASE64," + body.trimmingCharacters(in: CharacterSet(charactersIn: "="))
+            .replacingOccurrences(of: "+", with: "%2B").replacingOccurrences(of: "/", with: "%2F") + "%0A"
+        let ref = ReaderEPUBReference(inlineImageURL: encoded)!
+        precondition(ref.inlineImage?.bytes == red && ref == ReaderEPUBReference(inlineImageURL: wrapped))
+        precondition(ref == ReaderEPUBReference(inlineImageURL: percent))
+        precondition(ReaderEPUBReference(href: encoded, from: "chapter.svg") == nil)
+        precondition(ReaderEPUBReference(href: "cover.png", from: ref.path) == nil)
+        precondition(ReaderEPUBReference(inlineImageURL: "data:image/png,%FF%00%A") == nil)
+        precondition(ReaderEPUBReference(inlineImageURL: "data:image/png;base64,AP*9") == nil)
+        precondition(ReaderEPUBReference(inlineImageURL: "data:text/html,abc") == nil)
+        let oversized = String(repeating: "a", count: ReaderEPUBReference.InlineImage.Format.svg.byteLimit + 1)
+        precondition(ReaderEPUBReference(inlineImageURL: "data:image/svg+xml," + oversized) == nil)
+
+        let art = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 50">
+          <defs><linearGradient id="leaf"><stop stop-color="#00cc00"/></linearGradient></defs>
+          <rect width="80" height="50" fill="url(#leaf)"/>
+          <image x="5" y="10" width="40" height="20" href="\(encoded)"/>
+          <image x="52" y="12" width="20" height="22" href="cover.png"/>
+          <text x="4" y="44" font-size="6">Artwork only</text>
+        </svg>
+        """
+        let vector = "data:image/svg+xml;charset=utf-8," + art.addingPercentEncoding(withAllowedCharacters: .alphanumerics)!
+        let badVector = "data:image/svg+xml,%3Chtml%2F%3E"
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="600" height="360">
+          <defs>
+            <filter id="inline" filterUnits="userSpaceOnUse" x="235" y="25" width="110" height="70">
+              <feImage href="\(encoded)" x="235" y="25" width="110" height="70" preserveAspectRatio="none"/>
+            </filter>
+          </defs>
+          <a href="chapter-2.xhtml"><image id="raster" x="25" y="25" width="80" height="70" href="\(wrapped)"/></a>
+          <image x="130" y="25" width="80" height="70" xlink:href="\(percent)" preserveAspectRatio="none"/>
+          <rect x="235" y="25" width="110" height="70" fill="blue" filter="url(#inline)"/>
+          <image id="vector" x="390" y="25" width="160" height="100" href="\(vector)"/>
+          <image x="25" y="154" width="140" height="40" href="\(badVector)"><title>Inline image unavailable</title></image>
+          <image x="25" y="218" width="140" height="40" href="data:image/jpeg;base64,\(body)"><title>Wrong image type</title></image>
+          <a href="data:text/html,%3Cp%3EInvalid%3C%2Fp%3E"><text x="25" y="326" font-size="22">Inline Image QA</text></a>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head>
+            <title>Inline image destination</title><meta name="viewport" content="width=600,height=360"/>
+            <link rel="stylesheet" href="layout.css"/>
+          </head>
+          <body>
+            <img id="html-image" src="\(encoded)" alt="Embedded illustration"
+                 style="position:absolute;left:25px;top:25px;width:80px;height:40px"/>
+            <div class="background" style="position:absolute;left:130px;top:25px;width:80px;height:40px"></div>
+            <div class="masked" style="position:absolute;left:235px;top:25px;width:80px;height:40px"></div>
+            <p style="position:absolute;left:25px;top:120px">Inline image destination</p>
+          </body>
+        </html>
+        """
+        let style = """
+        .background { background: url('\(encoded)') no-repeat center / 100% 100%; }
+        .masked { background-color: #ff0000; mask-image: url('\(mask)'); mask-size: 100% 100%; }
+        """
+        let file = try makeEPUB(in: root, name: "Native inline image URLs", chapterMarkup: svg, additionalChapters: [html],
+                                stylesheet: style, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let package = try ReaderEPUBPackage(file: file)
+        let artwork = try package.chapter(at: 0)
+        precondition(!artwork.text.string.contains("Artwork only"))
+        precondition(artwork.elements.allSatisfy { $0.link != .web(URL(string: "data:text/html,%3Cp%3EInvalid%3C%2Fp%3E")!) })
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 495, height: 335),
+                                                                appearance: .init(fixedZoom: zoom))
+            func draw(_ index: Int) throws -> (ReaderEPUBLayout, CGPoint, CGFloat, CGContext) {
+                let layout = try ReaderEPUBLayout(package: package, chapter: package.chapter(at: index), configuration: configuration)
+                let frame = layout.fixedPageBounds(onPage: 0)!
+                let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+                layout.draw(page: 0, in: image)
+                return (layout, frame.origin, frame.width / 600, image)
+            }
+            func color(_ drawing: (ReaderEPUBLayout, CGPoint, CGFloat, CGContext), _ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+                let (_, origin, scale, image) = drawing
+                let column = Int(origin.x + x * scale)
+                let row = Int(origin.y + y * scale)
+                let bytes = image.data!.assumingMemoryBound(to: UInt8.self)
+                return (0..<3).map { bytes[row * image.bytesPerRow + column * 4 + $0] }
+            }
+            let first = try draw(0)
+            let (layout, origin, scale, _) = first
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: origin.x + x * scale, y: origin.y + y * scale)
+            }
+            let red: [UInt8] = [255, 0, 0]
+            let white: [UInt8] = [255, 255, 255]
+            let green: [UInt8] = [0, 204, 0]
+            precondition(color(first, 60, 60) == red)
+            precondition(color(first, 60, 30) == white)
+            precondition(color(first, 170, 30) == red)
+            precondition(color(first, 275, 60) == red)
+            precondition(color(first, 436, 55) == red)
+            precondition(color(first, 514, 55) == green, "A data SVG should not resolve relative archive paths")
+            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+            precondition(layout.graphicalLink(at: project(60, 60), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: project(60, 30), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: project(50, 318), onPage: 0) == nil)
+            let rasterPreview = await layout.imagePreview(at: project(60, 60), onPage: 0)?.load()
+            let vectorPreview = await layout.imagePreview(at: project(514, 55), onPage: 0)?.load()
+            precondition(rasterPreview?.width == 16 && vectorPreview != nil)
+            precondition(layout.imagePreview(at: project(50, 175), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: project(50, 240), onPage: 0) == nil)
+            precondition(layout.accessibilityText(onPage: 0).contains("Inline image unavailable"))
+            precondition(layout.accessibilityText(onPage: 0).contains("Wrong image type"))
+            let second = try draw(1)
+            precondition(color(second, 60, 50) == red)
+            precondition(color(second, 165, 50) == red)
+            precondition(color(second, 250, 50) == red)
+            precondition(color(second, 295, 50) == white)
+        }
+        let kindleRoot = root.appending(path: "Inline Kindle images")
+        try FileManager.default.createDirectory(at: kindleRoot, withIntermediateDirectories: true)
+        func checkKindle(_ file: URL, format: ReaderFormat) async throws {
+            let native = await ReaderEPUBSession.canOpenNative(file: file, format: format)
+            precondition(native)
+            let book = try ReaderEPUBPackage.openReflow(file: file, format: format)
+            let chapter = try book.chapter(at: 0)
+            precondition(chapter.elements.compactMap(\.image).contains(ref))
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 640, height: 480), appearance: .init(fixedZoom: .actualSize)))
+            let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+            layout.draw(page: 0, in: image)
+            let offset = 240 * image.bytesPerRow + 320 * 4
+            let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
+            precondition((0..<3).map { pixels[offset + $0] } == [255, 0, 0])
+        }
+        try await checkKindle(makeFixedKindle(in: kindleRoot, hybrid: false, inlineCoverURL: encoded), format: .azw3)
+        try await checkKindle(makeFixedKindle(in: kindleRoot, hybrid: true, inlineCoverURL: encoded), format: .mobi)
+        let legacy = try makeLegacyFixedMOBI(in: kindleRoot, name: "Inline legacy image", markup: """
+        <html><body><img src="\(encoded)" width="640" height="480" alt="Inline legacy image"/></body></html>
+        """)
+        try await checkKindle(legacy, format: .mobi)
+        print("Inline data images preserved native SVG composition, links, previews and XHTML backgrounds with bounded decoding")
     }
 
     @MainActor

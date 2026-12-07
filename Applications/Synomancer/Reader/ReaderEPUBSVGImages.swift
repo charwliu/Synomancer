@@ -158,7 +158,7 @@ final class ReaderEPUBSVGImages {
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,
-                svgIntrinsicSize: intrinsicSize, imageReference: publication.styleResource(_:from:),
+                svgIntrinsicSize: intrinsicSize, imageReference: resources.imageReference(_:from:),
                 imageSize: { reference in
                     guard references.contains(reference.path) || references.count < 256 else { return nil }
                     references.insert(reference.path)

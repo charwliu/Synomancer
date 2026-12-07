@@ -139,6 +139,7 @@ struct ReaderEPUBCSS {
 
     private let chapter: ReaderEPUBChapter
     private let publication: (any ReaderReflowPublication)?
+    private let inlineImages = ReaderEPUBInlineImageCache()
     private let indexed: [String: [Rule]]
     private let hasCustomProperties: Bool
     private let variableCache: VariableCache
@@ -301,8 +302,9 @@ struct ReaderEPUBCSS {
         let declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
                                     includePresentationAttributes: element.namespace == ReaderEPUBMarkup.svgNamespace)
         var values = declarations.mapValues(\.value)
-        func rebase(_ value: Substring, from path: String) -> String {
+        func rebase(_ value: Substring, from path: String, acceptsImageData: Bool = false) -> String {
             guard let address = Self.address(in: value), !address.url.hasPrefix("#") else { return String(value) }
+            if acceptsImageData, ReaderEPUBReference.isDataURL(address.url) { return String(value) }
             if let reference = ReaderEPUBReference(href: address.url, from: path) {
                 let directoryDepth = chapter.reference.path.split(separator: "/").dropLast().count
                 let encodedPath = reference.path.split(separator: "/").map { Self.encodeURLComponent(String($0)) }.joined(separator: "/")
@@ -320,7 +322,8 @@ struct ReaderEPUBCSS {
             guard let declaration = declarations[key], declaration.path != chapter.reference.path else { continue }
             let value = declaration.value[...]
             if key == "mask-image" {
-                values[key] = Self.components(value, separatedBy: ",").map { rebase($0, from: declaration.path) }.joined(separator: ",")
+                values[key] = Self.components(value, separatedBy: ",")
+                    .map { rebase($0, from: declaration.path, acceptsImageData: true) }.joined(separator: ",")
             } else {
                 values[key] = rebase(value, from: declaration.path)
             }
@@ -373,7 +376,8 @@ struct ReaderEPUBCSS {
         var style = values.mapValues(\.value)
         style["background-blend-mode"] = compositingValue(style["background-blend-mode"], for: "background-blend-mode", at: element)
         return ReaderEPUBCSSBackground(style: style) { address in
-            Self.reference(address, from: path, publication: publication)
+            if ReaderEPUBReference.isDataURL(address) { return inlineImages.reference(for: address) }
+            return Self.reference(address, from: path, publication: publication)
         }
     }
 

@@ -54,6 +54,7 @@ final class ReaderEPUBSVGResources {
     }
 
     private let publication: any ReaderReflowPublication
+    private let inlineImages = ReaderEPUBInlineImageCache()
     private let documents = NSCache<NSString, Entry>()
     private let images = NSCache<NSString, ImageEntry>()
 
@@ -63,8 +64,14 @@ final class ReaderEPUBSVGResources {
         images.countLimit = 32
     }
 
+    func imageReference(_ url: String, from source: String) -> ReaderEPUBReference? {
+        if ReaderEPUBReference.isDataURL(url) { return inlineImages.reference(for: url) }
+        if ReaderEPUBReference.isInlineImagePath(source) { return ReaderEPUBReference(href: url, from: source) }
+        return publication.styleResource(url, from: source)
+    }
+
     func maskImage(_ url: String, from source: String) -> (address: ReaderEPUBReference, isSVG: Bool)? {
-        guard let reference = publication.styleResource(url, from: source), reference.fragment == nil else { return nil }
+        guard let reference = imageReference(url, from: source), reference.fragment == nil else { return nil }
         return (reference, publication.isSVGImage(reference))
     }
 
@@ -73,7 +80,7 @@ final class ReaderEPUBSVGResources {
         guard publication.isSVGImage(reference) else { return nil }
         let key = reference.path as NSString
         if let entry = documents.object(forKey: key) { return try entry.result.get() }
-        let result = Result { try read(ReaderEPUBReference(path: reference.path)) }
+        let result = Result { try read(reference.fragment == nil ? reference : ReaderEPUBReference(path: reference.path)) }
         if !Task.isCancelled { documents.setObject(Entry(result), forKey: key) }
         return try result.get()
     }
@@ -83,8 +90,10 @@ final class ReaderEPUBSVGResources {
         let key = reference.path as NSString
         if let entry = images.object(forKey: key) { return entry.image }
         let image = validateImage(reference)
-        if !Task.isCancelled { images.setObject(ImageEntry(image), forKey: key) }
-        return image
+        // Invalid inline artwork falls back at the host element without invalidating the book.
+        let result: Image = reference.inlineImage != nil && !image.supported ? .missing : image
+        if !Task.isCancelled { images.setObject(ImageEntry(result), forKey: key) }
+        return result
     }
 
     private func validateImage(_ reference: ReaderEPUBReference) -> Image {
@@ -104,7 +113,7 @@ final class ReaderEPUBSVGResources {
     }
 
     private func read(_ reference: ReaderEPUBReference) throws -> Document? {
-        guard let data = try publication.data(for: reference, limit: 4 * 1024 * 1024) else { return nil }
+        guard let data = try publication.imageData(for: reference, limit: 4 * 1024 * 1024) else { return nil }
         let root = try ReaderEPUBMarkup.read(data)
         guard root.name == "svg", root.namespace == nil || root.namespace == ReaderEPUBMarkup.svgNamespace else {
             throw ReaderEPUBError.invalidPackage

@@ -325,7 +325,7 @@ final class ReaderEPUBLayout {
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
                                                      svgImageHasAspectRatio: svgImages.hasAspectRatio,
                                                      svgIntrinsicSize: svgImages.intrinsicSize,
-                                                     imageReference: package.styleResource(_:from:)) { reference in
+                                                     imageReference: svgImages.resources.imageReference(_:from:)) { reference in
                 if package.isSVGImage(reference) { return svgImages.size(of: reference) }
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
@@ -2651,8 +2651,12 @@ final class ReaderEPUBLayout {
     }
 
     static func rasterSize(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGSize? {
-        guard let source = try imageSource(reference, in: package),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+        guard let source = try imageSource(reference, in: package) else { return nil }
+        return rasterSize(of: source)
+    }
+
+    private static func rasterSize(of source: CGImageSource) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 32_000_000 else { return nil }
@@ -2666,13 +2670,20 @@ final class ReaderEPUBLayout {
     }
 
     private static func imageSource(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication) throws -> CGImageSource? {
-        guard let data = try package.data(for: reference) else { return nil }
-        return CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        guard let data = try package.imageData(for: reference),
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        if let inline = reference.inlineImage {
+            guard CGImageSourceGetType(source) as String? == inline.format.imageType.identifier,
+                  CGImageSourceGetStatus(source) == .statusComplete else { return nil }
+        }
+        return source
     }
 
     nonisolated static func decodedImage(_ reference: ReaderEPUBReference, in package: any ReaderReflowPublication,
                                          maxSize: Int) -> CGImage? {
-        guard let source = try? imageSource(reference, in: package) else { return nil }
+        guard let source = try? imageSource(reference, in: package),
+              reference.inlineImage == nil || rasterSize(of: source) != nil else { return nil }
         return CGImageSourceCreateThumbnailAtIndex(source, 0, [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

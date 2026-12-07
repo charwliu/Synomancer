@@ -312,6 +312,8 @@ Mac 适页与原尺寸回归核对了嵌套实例、跨文件的同名渐变、�
 
 SVG 插图可以引用同一书包内的位图和其他 SVG，包括 `foreignObject` 中的 XHTML 图片和 CSS 背景图。相对路径按声明所在文件解析。内层图片沿用各自的尺寸、纵横比、裁剪和变换。同一子图可在多个位置独立绘制。缺失资源沿用原有替代内容规则，循环引用停止在重复的分支。书页与图片详情共用这套绘制逻辑。 [SVG 图片引用](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
 
+图像引用中的 `data:` 地址可携带 Base64 或百分号编码的图片字节。SVG 图片、XHTML 插图、CSS 背景与蒙版及 SVG 滤镜的图片输入复用原生图片读取。内嵌 SVG 拥有自己的视口和局部片段，内部图像也可直接使用数据地址。位图按实际格式和像素上限校验，内嵌 SVG 和位图的解码字节上限分别为 4 MiB 和 16 MiB。损坏或不支持的图片沿用宿主的替代内容。普通书内链接继续按原件的章节和锚点定位。 [EPUB 数据地址](https://www.w3.org/TR/epub-33/#sec-data-urls) · [RFC 2397](https://www.rfc-editor.org/rfc/rfc2397.html)
+
 Mac 阅读窗口和 iPad 模拟器从书库打开同一本 SVG 样书，截图核对了透明区域、旋转裁切、蒙版中的 SVG 图片和百分比尺寸。两端均验证了点击外层图片链接可跳到目标页。iPad 模拟器还打开图片详情并核对预览内容。
 
 嵌套 `svg` 先在父级用户坐标中确定视口的位置与尺寸，再以自己的 `viewBox` 和 `preserveAspectRatio` 映射子元素。各层子元素的百分比以最近的视口为基准。默认裁切跟随视口的旋转或其他仿射变换，并与 `clipPath` 取交集。可见溢出沿用外层裁切。绘制、链接命中、文字选区与图形定位共用这些几何。蒙版内容以及书包内嵌入的 SVG 图片也采用这套视口变换。 [SVG 嵌套视口](https://www.w3.org/TR/SVG2/coords.html#EstablishingANewSVGViewport) · [SVG 溢出规则](https://www.w3.org/TR/SVG2/render.html#OverflowAndClipProperties)

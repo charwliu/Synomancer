@@ -611,7 +611,7 @@ struct ReaderEPUBChapterBuilder {
         let expression = try ReaderEPUBMathExpression.parse(node)
         let staticImage = node.firstDescendant { $0.name.lowercased() == "annotation-xml" }?
             .firstDescendant { ["img", "image"].contains($0.name.lowercased()) }
-        let fallback = image(for: node) ?? node.attributes["altimg"].flatMap(resolveReference) ?? staticImage.flatMap(image(for:))
+        let fallback = image(for: node) ?? node.attributes["altimg"].flatMap(resolveImage) ?? staticImage.flatMap(image(for:))
         let descriptions = [node.attributes["alttext"], node.attributes["alt"], node.attributes["aria-label"],
                             staticImage?.attributes["alt"], expression?.linearText]
         let description = descriptions.compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -698,6 +698,12 @@ struct ReaderEPUBChapterBuilder {
         default: return nil
         }
         guard let target, !target.isEmpty else { return nil }
+        return resolveImage(target)
+    }
+
+    private func resolveImage(_ target: String) -> ReaderEPUBReference? {
+        let target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if ReaderEPUBReference.isDataURL(target) { return ReaderEPUBReference(inlineImageURL: target) }
         return resolveReference(target)
     }
 }
