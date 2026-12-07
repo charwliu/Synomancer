@@ -121,16 +121,82 @@ struct ReaderEPUBCSS {
         }
     }
 
+    private struct ChildPosition {
+        enum Direction { case forward, reverse, only }
+
+        let direction: Direction
+        let step: Int
+        let offset: Int
+
+        init?(_ name: String, argument: Substring?) {
+            switch name {
+            case "first-child", "last-child", "only-child":
+                guard argument == nil else { return nil }
+                direction = name == "first-child" ? .forward : name == "last-child" ? .reverse : .only
+                step = 0
+                offset = 1
+            case "nth-child", "nth-last-child":
+                guard let argument, let (step, offset) = Self.formula(argument) else { return nil }
+                direction = name == "nth-child" ? .forward : .reverse
+                self.step = step
+                self.offset = offset
+            default: return nil
+            }
+        }
+
+        private static let progression = try! NSRegularExpression(pattern: #"^([+-]?[0-9]*)n(?:\s*([+-])\s*([0-9]+))?$"#)
+
+        private static func formula(_ source: Substring) -> (Int, Int)? {
+            let value = source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if value == "odd" { return (2, 1) }
+            if value == "even" { return (2, 0) }
+            if let offset = Int32(value) { return (0, Int(offset)) }
+            let text = value as NSString
+            let whole = NSRange(location: 0, length: text.length)
+            guard let match = progression.firstMatch(in: value, range: whole), match.range == whole else { return nil }
+            let coefficient = text.substring(with: match.range(at: 1))
+            let step: Int
+            switch coefficient {
+            case "", "+": step = 1
+            case "-": step = -1
+            default:
+                guard let value = Int32(coefficient) else { return nil }
+                step = Int(value)
+            }
+            guard match.range(at: 2).location != NSNotFound else { return (step, 0) }
+            let signed = text.substring(with: match.range(at: 2)) + text.substring(with: match.range(at: 3))
+            guard let offset = Int32(signed) else { return nil }
+            return (step, Int(offset))
+        }
+
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> Bool {
+            // Structural steps count authored element siblings, even when a sibling has no layout object.
+            let forward = element.path.last.map { $0 / 2 } ?? 1
+            let index: Int
+            if direction == .forward { index = forward }
+            else {
+                let count = element.path.isEmpty ? 1 : chapter.element(at: Array(element.path.dropLast()))?.childElementCount
+                guard let count, count >= forward else { return false }
+                if direction == .only { return count == 1 }
+                index = count - forward + 1
+            }
+            if step == 0 { return index == offset }
+            let difference = index - offset
+            return (step > 0 ? difference >= 0 : difference <= 0) && difference.isMultiple(of: step)
+        }
+    }
+
     private struct Compound {
         let tag: String?
         let id: String?
         let classes: [String]
         let attributes: [AttributeSelector]
+        let positions: [ChildPosition]
         let root: Bool
 
         var key: String { id.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
         var specificity: Int {
-            (id == nil ? 0 : 10_000) + (classes.count + attributes.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1)
+            (id == nil ? 0 : 10_000) + (classes.count + attributes.count + positions.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1)
         }
 
         init?(_ source: Substring, namespaces: [String: String]) {
@@ -138,6 +204,7 @@ struct ReaderEPUBCSS {
             var id: String?
             var classes: [String] = []
             var attributes: [AttributeSelector] = []
+            var positions: [ChildPosition] = []
             var root = false
             var index = source.startIndex
             if source.first == "*" { source.formIndex(after: &index) }
@@ -151,9 +218,20 @@ struct ReaderEPUBCSS {
                     index = source.index(after: end)
                     continue
                 }
-                if prefix == ":", source[index...].prefix(5).lowercased() == ":root", !root {
-                    root = true
-                    index = source.index(index, offsetBy: 5)
+                if prefix == ":" {
+                    let name = source[source.index(after: index)...].prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+                    let key = name.lowercased()
+                    index = name.endIndex
+                    var argument: Substring?
+                    if index < source.endIndex, source[index] == "(" {
+                        let body = source[source.index(after: index)...]
+                        guard let end = ReaderEPUBCSS.endOfFunction(body) else { return nil }
+                        argument = body[..<end]
+                        index = source.index(after: end)
+                    }
+                    if key == "root", argument == nil, !root { root = true }
+                    else if let position = ChildPosition(key, argument: argument) { positions.append(position) }
+                    else { return nil }
                     continue
                 }
                 let explicit = prefix == "." || prefix == "#"
@@ -170,12 +248,14 @@ struct ReaderEPUBCSS {
             self.id = id
             self.classes = classes
             self.attributes = attributes
+            self.positions = positions
             self.root = root
         }
 
-        func matches(_ element: ReaderEPUBChapter.Element) -> Bool {
+        func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter) -> Bool {
             guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id,
-                  attributes.allSatisfy({ $0.matches(element) }) else { return false }
+                  attributes.allSatisfy({ $0.matches(element) }),
+                  positions.allSatisfy({ $0.matches(element, in: chapter) }) else { return false }
             guard !classes.isEmpty else { return true }
             let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
             return classes.allSatisfy { tokens.contains(Substring($0)) }
@@ -214,7 +294,7 @@ struct ReaderEPUBCSS {
         }
 
         func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
-            guard let last = terms.last, last.matches(element) else { return false }
+            guard let last = terms.last, last.matches(element, in: chapter) else { return false }
             if direct.isEmpty { return true }
             var path = element.path
             var ancestors = [element]
@@ -226,7 +306,7 @@ struct ReaderEPUBCSS {
             var candidates = [0]
             for termIndex in direct.indices.reversed() {
                 let eligible = direct[termIndex] ? candidates.map { $0 + 1 } : Array((candidates[0] + 1)..<ancestors.count)
-                candidates = eligible.filter { ancestors.indices.contains($0) && terms[termIndex].matches(ancestors[$0]) }
+                candidates = eligible.filter { ancestors.indices.contains($0) && terms[termIndex].matches(ancestors[$0], in: chapter) }
                 if candidates.isEmpty { return false }
             }
             return true
@@ -243,7 +323,7 @@ struct ReaderEPUBCSS {
     private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning",
         "font-feature-settings", "font-variant-ligatures", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
-        "line-height", "letter-spacing", "word-spacing", "text-align", "vertical-align", "baseline-source",
+        "line-height", "letter-spacing", "word-spacing", "text-align", "text-indent", "vertical-align", "baseline-source",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "inset", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",

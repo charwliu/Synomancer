@@ -160,6 +160,7 @@ struct ReaderEPUBTypography {
         var wordSpacing: CGFloat = 0
         var lineHeight: CGFloat?
         var alignment: CTTextAlignment = .natural
+        var firstLineIndent: CGFloat = 0
         var direction: CTWritingDirection = .natural
         var mode = ReaderEPUBWritingMode.horizontal
         var combination: Combination?
@@ -291,6 +292,7 @@ struct ReaderEPUBTypography {
         var tableAxes: [[Int]: ReaderEPUBTableAxes] = [:]
         var tableContent = Set<[Int]>()
         var blockBreaks: Set<Int> = []
+        var paragraphPaths = Set<[Int]>()
         let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
         var elements: [StyledElement] = []
@@ -312,6 +314,7 @@ struct ReaderEPUBTypography {
                     ? combinationScopes[parent] ?? element.path : element.path
             }
             let display = declarations["display"]?.lowercased()
+            if display == "block" || Self.paragraphNames.contains(element.name) { paragraphPaths.insert(element.path) }
             if !chapter.fixedMarkup, documentMode == .horizontal, display == "block", !element.isBlock,
                !element.range.isEmpty, element.image == nil, !element.isFormula, element.auxiliaryText == nil {
                 for offset in [element.range.lowerBound, element.range.upperBound]
@@ -365,7 +368,7 @@ struct ReaderEPUBTypography {
                 var attributes = Self.attributes(for: item.style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 if local || horizontalPaths.contains(element.path) { attributes[Self.localWritingMode] = runMode.rawValue }
                 // The inline language and font may change without changing the paragraph's alignment.
-                if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
+                if let enclosing = Self.paragraphStyle(for: element, in: styles, paragraphs: paragraphPaths) {
                     attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
                     if item.style.direction != enclosing.direction, item.style.direction != .natural {
                         attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [item.style.direction.rawValue]
@@ -575,10 +578,10 @@ struct ReaderEPUBTypography {
         "flowroot", "flowdiv", "flowpara", "flowregionbreak"]
 
     private static func paragraphStyle(for element: ReaderEPUBChapter.Element, in styles: [[Int]: Style],
-                                       chapter: ReaderEPUBChapter) -> Style? {
+                                       paragraphs: Set<[Int]>) -> Style? {
         var path = element.path
         while true {
-            if let node = chapter.element(at: path), paragraphNames.contains(node.name) { return styles[path] }
+            if paragraphs.contains(path) { return styles[path] }
             guard !path.isEmpty else { return nil }
             path.removeLast()
         }
@@ -1014,6 +1017,12 @@ struct ReaderEPUBTypography {
         case "ltr": style.direction = .leftToRight
         default: break
         }
+        if let indent = declarations["text-indent"]?.lowercased() {
+            if ["initial", "revert", "revert-layer"].contains(indent) { style.firstLineIndent = 0 }
+            else if !indent.contains("%"), let length = ReaderEPUBCSSMeasurement(indent) {
+                style.firstLineIndent = length.resolve(relative: 0, em: style.size, rem: baseSize)
+            }
+        }
         switch declarations["text-align"]?.lowercased() {
         case "center": style.alignment = .center
         case "justify": style.alignment = .justified
@@ -1173,6 +1182,7 @@ struct ReaderEPUBTypography {
         var alignment = style.alignment
         var direction = style.direction
         var gap = 6.0 * textScale
+        let indent = style.firstLineIndent * textScale
         var leading: CGFloat = switch appearance.lineSpacing {
         case .publication: max(0, (style.lineHeight ?? style.size * 1.24) - style.size * 1.14) * textScale
         case .compact: 0
@@ -1183,13 +1193,16 @@ struct ReaderEPUBTypography {
             withUnsafePointer(to: &direction) { direction in
                 withUnsafePointer(to: &gap) { gap in
                     withUnsafePointer(to: &leading) { leading in
-                        let settings = [
-                            CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
-                            CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
-                            CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
-                            CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading)
-                        ]
-                        return CTParagraphStyleCreate(settings, settings.count)
+                        withUnsafePointer(to: indent) { indent in
+                            let settings = [
+                                CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: alignment),
+                                CTParagraphStyleSetting(spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size, value: direction),
+                                CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: gap),
+                                CTParagraphStyleSetting(spec: .lineSpacingAdjustment, valueSize: MemoryLayout<CGFloat>.size, value: leading),
+                                CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: indent)
+                            ]
+                            return CTParagraphStyleCreate(settings, settings.count)
+                        }
                     }
                 }
             }

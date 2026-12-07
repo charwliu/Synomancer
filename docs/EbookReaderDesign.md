@@ -234,6 +234,8 @@ XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前
 
 原生样式表可按宽度、高度、宽高比和横竖方向匹配 `@media`、`<style media>`、`<link media>` 与带媒体条件的 `@import`。条件规则保留原来的层叠次序和资源相对地址。重排正文使用阅读视口，固定页使用原书页框，作为图像嵌入的 SVG 使用分配给图像的独立视口。改变显示缩放时，固定页原有文字位置和链接继续按同一个书页坐标换算。 [CSS 媒体查询](https://www.w3.org/TR/mediaqueries-4/)
 
+原生 XHTML 样式可按原文中的元素顺序选择首个、末个、唯一或第 N 个子元素，支持正向和倒序的 `An+B`。一段内设为块级的诗行分别应用自己的段落样式。`text-indent` 的长度值用于首行，换行后的正文从段落起边续排。缩进随重排字号或固定页缩放而变化，搜索和批注仍使用原文范围。 [CSS 结构选择器](https://www.w3.org/TR/selectors-4/#tree-structural-pseudo-classes) · [CSS 文本缩进](https://www.w3.org/TR/css-text-3/#text-indent-property)
+
 **重排与固定版式。** Swift 排版层将段落转换为带属性文本，使用 Core Text 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，文字单元格仍由 Core Text 排版。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖第 1 节的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[Apple Core Text 排版指南](https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/LayoutOperations/LayoutOperations.html)
 
 **连续滚动。** 原生重排阅读器预排相邻线性章节，在同一滚动区域中双向接续。每章末页只保留有内容的区域和页边距。横排沿纵向滚动，竖排沿列的阅读方向横向滚动。续读记录视口中主要可见页的首个可见正文位置。重新打开、按锚点跳转或重排时，将对应的正文行定位到阅读方向的视口起始边。相邻章节异步载入时，按实际绘制的页面坐标校准位置，用户开始滚动后交还位置控制。找不到正文行的图像或表格位置沿用页级定位。滚到全书最后一个线性章节的实际末端才记为已读，竖排从右向左时书末位于视口左侧。

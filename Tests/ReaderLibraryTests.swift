@@ -6650,6 +6650,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBCSSAttributeSelectors(in: root)
         try await checkNativeEPUBCSSMediaQueries(in: root)
+        try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGImageSampling(in: root)
@@ -15984,6 +15985,103 @@ struct ReaderLibraryTests {
             precondition(layout.graphicalLink(at: point(100, 26), onPage: 0) == nil)
         }
         print("Native EPUB media queries reflowed text, preserved fixed paper geometry and selected independent SVG image styles")
+    }
+
+    private static func checkNativeEPUBVerseIndent(in root: URL) throws {
+        let markup = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+          p { margin: 0; font-size: 18px; }
+          #stanza > span { display: block; }
+          #stanza > span:nth-child(even) { text-indent: 1em; }
+          #stanza > span:nth-child(-n + 2) > em:only-child { font-style: italic; }
+          #stanza > span:nth-last-child(1) { text-indent: 50px; }
+          #story { text-indent: 20px; }
+          #control > span:first-child { font-size: 17px; }
+          #control > span:last-child { font-size: 45px; }
+        </style></head><body>
+          <p id="stanza"><span id="one">First line.</span>
+          <span id="two"><em>Second</em> line.</span><span id="three">Third line.</span>
+          <span id="four">Fourth line.</span><script>unused</script></p>
+          <p id="story">A wide estuary stretches across the valley, where the reeds rustle and the last boat drifts towards the harbour.</p>
+          <p id="control"><span id="plain">Plain line.</span><script>unused</script></p>
+        </body></html>
+        """#
+        let file = try makeEPUB(in: root, name: "EPUB verse indentation", chapterMarkup: markup)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: chapter, publication: publication, viewport: .init(width: 390, height: 730))
+        let plain = chapter.element(withFragment: "plain")!
+        precondition(css.declarations(for: plain)["font-size"] == "17px")
+        let first = chapter.element(withFragment: "one")!
+        let second = chapter.element(withFragment: "two")!
+        let third = chapter.element(withFragment: "three")!
+        let fourth = chapter.element(withFragment: "four")!
+        let emphasized = chapter.elements.first { $0.name == "em" }!
+        precondition(css.declarations(for: emphasized)["font-style"] == "italic")
+        precondition(css.declarations(for: fourth)["text-indent"] == "1em")
+        let story = chapter.element(withFragment: "story")!
+        let locator = chapter.selector(for: second.range)!
+        for scale in [100, 150] {
+            let settings = ReaderWebAppearance(textSize: scale, columns: .single)
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 390, height: 730), appearance: settings))
+            func rect(_ element: ReaderEPUBChapter.Element) -> CGRect {
+                layout.selectionRects(for: element.range, onPage: 0).first!
+            }
+            let one = rect(first), two = rect(second), three = rect(third), four = rect(fourth)
+            let indent = 18 * CGFloat(scale) / 100
+            precondition(one.minY < two.minY && two.minY < three.minY && three.minY < four.minY)
+            precondition(abs(two.minX - one.minX - indent) < 0.1 && abs(four.minX - three.minX - indent) < 0.1,
+                         "Verse origins: \(one.origin), \(two.origin), \(three.origin), \(four.origin)")
+            precondition(abs(one.minX - three.minX) < 0.1)
+            let ink = CGPoint(x: two.midX, y: two.midY)
+            let inset = CGPoint(x: two.minX - indent / 2, y: two.midY)
+            precondition(layout.sourceCharacter(at: ink, onPage: 0).map { second.range.contains($0.lowerBound) } == true)
+            precondition(layout.sourceCharacter(at: inset, onPage: 0) == nil)
+            let lines = layout.selectionRects(for: story.range, onPage: 0).sorted { ($0.minY, $0.minX) < ($1.minY, $1.minX) }
+            let firstLine = lines.first!
+            let continued = lines.first { $0.minY > firstLine.minY + 1 }!
+            precondition(abs(firstLine.minX - continued.minX - 20 * CGFloat(scale) / 100) < 0.1)
+            precondition(layout.chapter.logicalRange(for: locator) == second.range)
+            precondition(layout.visibleText(onPage: 0).contains("Second line."))
+        }
+
+        let fixed = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=320,height=240"/><style>
+            p { position: absolute; width: 245px; height: 36px; margin: 0; font-size: 18px; left: 20px; }
+            p:nth-child(2n) { text-indent: 24px; }
+            #ltr { top: 20px; } #ltr-indent { top: 58px; }
+            #rtl { top: 96px; direction: rtl; } #rtl-indent { top: 134px; direction: rtl; }
+          </style></head>
+          <body>
+            <p id="ltr">Harbour</p>
+            <p id="ltr-indent">Harbour</p>
+            <p id="rtl">שלום</p>
+            <p id="rtl-indent">שלום</p>
+          </body>
+        </html>
+        """#
+        let fixedFile = try makeEPUB(in: root, name: "Fixed EPUB paragraph indentation", chapterMarkup: fixed, fixedLayout: true)
+        let fixedPublication = try ReaderEPUBPackage(file: fixedFile)
+        let fixedChapter = try fixedPublication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: fixedPublication, chapter: fixedChapter,
+                configuration: .init(viewport: .init(width: 240, height: 240), appearance: .init(fixedZoom: zoom)))
+            let scale = layout.fixedPageBounds(onPage: 0)!.width / 320
+            func selection(_ id: String) -> CGRect {
+                let target = fixedChapter.element(withFragment: id)!
+                let range = fixedChapter.selector(for: target.range).flatMap(fixedChapter.logicalRange(for:))!
+                precondition(range == target.range)
+                let rect = layout.selectionRects(for: range, onPage: 0).first!
+                let point = CGPoint(x: rect.midX, y: rect.midY)
+                precondition(layout.sourceCharacter(at: point, onPage: 0).map { range.contains($0.lowerBound) } == true)
+                return rect
+            }
+            precondition(abs(selection("ltr-indent").minX - selection("ltr").minX - 24 * scale) < 0.1)
+            precondition(abs(selection("rtl").maxX - selection("rtl-indent").maxX - 24 * scale) < 0.1)
+        }
+        print("Native EPUB child selectors indented alternate verse lines and first paragraphs without moving source anchors")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

@@ -29,6 +29,7 @@ struct ReaderEPUBChapter: Sendable {
         var range: Range<Int>
         var svgDefinitionRange: Range<Int>? = nil
         var selectorURLAttributes: [String: String] = [:]
+        var childElementCount = 0
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
         var isBlock: Bool { ReaderEPUBChapterBuilder.isBlock(name) }
@@ -637,11 +638,14 @@ struct ReaderEPUBChapterBuilder {
             }
         }
         let artwork = name == "object" && !isSVG ? objectImage(for: node) : image(for: node)
+        let childElementCount = node.content.reduce(into: 0) { count, item in
+            if case .element = item { count += 1 }
+        }
         elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
                               attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
                               image: artwork, auxiliaryText: auxiliaryText, range: start..<start,
-                              selectorURLAttributes: selectorURLAttributes))
+                              selectorURLAttributes: selectorURLAttributes, childElementCount: childElementCount))
         guard includeSVGContent else { return }
         // The children address the case where the embedded artwork cannot be displayed.
         if name == "object", artwork != nil { return }
