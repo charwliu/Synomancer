@@ -379,6 +379,7 @@ struct ReaderEPUBChapterBuilder {
             } : []
         stylesheets.append(contentsOf: prologStylesheets)
         text.tracksInlineWhitespace = fixedMarkup
+        svgDefinitionText.tracksInlineWhitespace = fixedMarkup
         let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
         let objectImages = fixedMarkup ? stylesheetPublication.map(ReaderEPUBSVGResources.init(publication:)) : nil
         self.objectImages = objectImages
@@ -415,6 +416,8 @@ struct ReaderEPUBChapterBuilder {
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
                      preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
         stylesheets = prologStylesheets
+        text.tracksInlineWhitespace = fixedMarkup
+        svgDefinitionText.tracksInlineWhitespace = fixedMarkup
         svgWhitespace = modes
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)

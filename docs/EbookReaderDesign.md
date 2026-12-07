@@ -280,6 +280,10 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 Mac 上将 Release 阅读器进程与网络隔离，在独立书库用社区公开样书《Sous le vent》的 SVG 版验证。修复前后截取第 1 页并对照标题字形。翻到第 2 页添加书签，冷启动重新打开后，书签仍在侧栏，续读和书签保存的原文位置均指向同一 SVG 页并逐字段一致。 最终构建为已有书库重建了该书的 13 个检索单元，直接查询新版本全文索引在第 2 页命中样书词组。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
 
+SVG 的逐字坐标按空白折叠后的字符归属应用。相邻 `tspan` 之间只显示一个可折叠空格时，该空格沿用最先提供它的原文节点。下一段的首字从该段的第一个 `x`、`y` 或相对位移开始排版。选区和 CFI 保持原文位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html)
+
+在 Mac 阅读窗口用《Sous le vent》书稿第 11 页对照改动前后。修复了 `communale.` 和后续正文因行末空格造成的词内断裂和字母错位。原生绘制使用原书逐字坐标，截图的可读文本与系统浏览器绘制的参考页一致。
+
 含声明式动画的独立 SVG 书页、XHTML 内嵌图形和书包内插图按原稿的静态属性绘制。动画节点及其内容不参与绘制、文字索引或 `switch` 图形分支选择。有效的相邻图形、文字及链接继续可用，CFI 路径仍按原件中的节点次序计数。 [SVG 静态处理模式](https://www.w3.org/TR/SVG/latest/conform.html#static-mode)
 
 独立 SVG 固定书页按 `viewBox` 的宽高确定原尺寸，并以其原点换算图形、文字和书签坐标。同一份 SVG 作为插图时按图片自身的固有尺寸与比例绘制。遇到缺少可用页内尺寸的旧固定版式 EPUB，阅读器可使用书包中 `rendition:viewport` 的数值宽高，先取对应书脊项的声明，再取整本书的默认值。单页和对开页使用同一套书页尺寸。 [EPUB 固定版式书页尺寸](https://www.w3.org/TR/epub-33/#sec-fxl-content-dimensions) · [旧版 EPUB 视口元数据](https://idpf.org/epub/301/spec/epub-publications-20140626.html#property-viewport)

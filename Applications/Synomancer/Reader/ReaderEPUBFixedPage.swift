@@ -4451,13 +4451,27 @@ struct ReaderEPUBFixedPage {
                 guard let original = inDefinition ? definitionTypesetter : CTFramesetterGetTypesetter(setter) else { return [] }
                 typesetter = original
             }
+            let sourceText = inDefinition ? chapter.svgDefinitionText : chapter.text
+            func authoredRange(_ range: Range<Int>, for node: ReaderEPUBChapter.Element) -> Range<Int> {
+                func ownsSpace(at offset: Int) -> Bool {
+                    sourceText.sourcePoint(at: offset, affinity: .after)?.path.starts(with: node.path) == true
+                }
+                var start = range.lowerBound
+                var end = range.upperBound
+                // A collapsed space can be emitted while reading the next tspan. Its SVG position
+                // still belongs to the first source text chunk that supplied the space.
+                if sourceText.collapsedSpaces.contains(start), !ownsSpace(at: start) { start += 1 }
+                if sourceText.collapsedSpaces.contains(end), ownsSpace(at: end) { end += 1 }
+                return (start..<max(start, end)).clamped(to: sourceRange)
+            }
             var positions: [(offset: Int, style: [String: String])] = [(sourceRange.lowerBound, style)]
             var nodes = [(element, sourceRange, style)]
             var opacitySpans: [(range: Range<Int>, opacity: CGFloat)] = []
             func collect(_ parent: ReaderEPUBChapter.Element, style: [String: String], opacity: CGFloat) throws {
                 try Task.checkCancellation()
                 for child in children[parent.path, default: []] {
-                    let range = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
+                    let extracted = inDefinition ? child.svgDefinitionRange ?? 0..<0 : child.range
+                    let range = authoredRange(extracted, for: child)
                     guard !range.isEmpty || ReaderEPUBMarkup.svgFlowBlocks.contains(child.name) else { continue }
                     let inherited = style.filter { svgInheritedStyles.contains($0.key) }
                     let declarations = css.svgDeclarations(for: child, instanceRoot: instanceRoot, instanceVariables: instanceVariables)

@@ -14119,6 +14119,9 @@ struct ReaderLibraryTests {
           <text class="breaks" x="261" y="164">&#10;<tspan id="afterBlank">S</tspan></text>
           <text class="preserve"><textPath id="along" href="#rule">P&#10;Q</textPath></text>
           <rect x="385" y="182" width="50" height="81" fill="#ea8014" clip-path="url(#letters)"/>
+          <text><tspan x="38 62 87" y="317">AB </tspan>
+            <tspan id="absoluteAfterSpace" x="140 190 225" y="340">CDE</tspan></text>
+          <text><tspan x="246" y="317">FG </tspan><tspan id="singleAfterSpace" x="320" y="340">HIJ</tspan></text>
         </svg>
         """
         let styles = """
@@ -14177,6 +14180,20 @@ struct ReaderLibraryTests {
             precondition(abs(extent("left1").minY - extent("left2").minY) < 1)
             precondition(abs(extent("positioned").minX - 305) < 1)
             precondition(extent("afterBlank").minY > 174)
+            for (id, glyphs, positions) in [("absoluteAfterSpace", "CDE", [140.0, 190, 225]), ("singleAfterSpace", "HIJ", [320])] {
+                let range = plain.range(of: glyphs, options: [], range: NSRange(source(id)))
+                precondition(range.location != NSNotFound)
+                for (index, x) in positions.enumerated() {
+                    let logical = (range.location + index)..<(range.location + index + 1)
+                    let site = boxes(logical).first!
+                    guard abs(relative(site).minX - x) < 1,
+                          layout.sourceCharacter(at: CGPoint(x: site.midX, y: site.midY), onPage: 0) == logical else {
+                        throw NSError(domain: "SVG tspan spacing test", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                            "The SVG glyph at \(id) offset \(index) moved from authored x=\(x) to \(relative(site).minX)"])
+                    }
+                    precondition(chapter.selector(for: logical).flatMap(chapter.logicalRange(for:)) == logical)
+                }
+            }
             precondition(abs(extent("xmlFirst").midY - extent("xmlLast").midY) < 1)
             precondition(extent("xmlLast").minX > extent("xmlFirst").maxX + 24)
             let character = source("second").lowerBound..<(source("second").lowerBound + 1)
