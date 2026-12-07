@@ -441,7 +441,7 @@ struct ReaderEPUBFixedPage {
         let link: ReaderEPUBChapter.Link?
     }
 
-    private struct AccessibilityImage {
+    private struct AccessibilitySourceItem {
         let source: Range<Int>
         let graphic: AccessibilityGraphic?
     }
@@ -473,6 +473,7 @@ struct ReaderEPUBFixedPage {
         private(set) var skipsPainting = false
         fileprivate var objectGeometry: (path: CGPath, transform: CGAffineTransform)?
         fileprivate var anchorPaths: [[Int]] = []
+        fileprivate var accessibilityArtworkPaths: [[Int]] = []
         fileprivate var elidedText: [Range<Int>] = []
         fileprivate var pointerRegion: PointerRegion?
         fileprivate var fixedContainingPath: [Int]?
@@ -698,7 +699,7 @@ struct ReaderEPUBFixedPage {
     let size: CGSize
     let layers: [Layer]
     let graphicAnchors: [[Int]: CGRect]
-    private let accessibilityImages: [AccessibilityImage]
+    private let accessibilitySourceItems: [AccessibilitySourceItem]
     private let usesBlending: Bool
 
     func pointerTarget(at point: CGPoint) -> (layer: Layer, address: [Int])? {
@@ -747,8 +748,7 @@ struct ReaderEPUBFixedPage {
                                        svgTextInstance: svgTextInstance, layoutRange: layoutRange, svgResources: svgResources)
         let composer = Composer(textLayout: textLayout, children: children, size: size, gradients: gradients, patterns: patterns, markers: markers,
                                 clips: clips, masks: masks, filters: filters, staticResource: false, rootView: svgView)
-        let images = Self.accessibilityImageSources(in: chapter, children: children)
-        let imagePaths = Set(images.keys)
+        let accessibility = Self.accessibilityArtworkSources(in: chapter, children: children)
         var anchors: [[Int]: CGRect] = [:]
         var accessibleArtwork: [[Int]: (bounds: CGRect, link: ReaderEPUBChapter.Link?)] = [:]
         var resourceTextLayouts: [String: SVGTextLayout] = [:]
@@ -772,7 +772,8 @@ struct ReaderEPUBFixedPage {
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   svgIntrinsicSize: svgIntrinsicSize,
                                   legacyPageImage: legacyPageImage,
-                                  additionalAnchorPaths: additionalAnchorPaths.union(imagePaths),
+                                  additionalAnchorPaths: additionalAnchorPaths,
+                                  accessibilityArtworkPaths: Set(accessibility.labels.keys),
                                   clipTextLayout: resourceTextLayout(for:),
                                   consumeResourceNode: {
                                       guard remainingResourceNodes > 0 else { throw ReaderEPUBError.resourceLimit }
@@ -806,31 +807,47 @@ struct ReaderEPUBFixedPage {
         var usesBlending = false
         Self.forEachLayer(composed) { item in
             if !usesBlending { usesBlending = item.layer.groupsStarting.contains { $0.blendMode != .normal } }
-            guard item.selectable, item.layer.svgVisible, !item.layer.anchorPaths.isEmpty else { return }
-            let local = item.layer.graphicBounds
-            guard !local.isEmpty else { return }
-            let bounds: CGRect
-            if let ancestor = item.ancestorClip {
-                var map = item.transform
-                bounds = ancestor.intersection(CGPath(rect: local, transform: &map)).boundingBoxOfPath
-            } else { bounds = local.applying(item.transform) }
-            guard !bounds.isEmpty else { return }
-            for path in item.layer.anchorPaths {
-                anchors[path, default: .null] = anchors[path, default: .null].union(bounds)
-                guard imagePaths.contains(path), !item.layer.skipsPainting else { continue }
-                switch item.layer.content {
-                case .image, .positionedImage, .imageAlternative:
-                    let artwork = accessibleArtwork[path]
-                    let link = item.layer.link
-                    accessibleArtwork[path] = (artwork?.bounds.union(bounds) ?? bounds,
-                                               artwork == nil || artwork?.link == link ? link : nil)
-                default: break
+            let layer = item.layer
+            guard item.selectable, layer.svgVisible,
+                  !layer.anchorPaths.isEmpty || !layer.accessibilityArtworkPaths.isEmpty else { return }
+            func projected(_ local: CGRect) -> CGRect {
+                guard !local.isEmpty else { return .null }
+                if let ancestor = item.ancestorClip {
+                    var map = item.transform
+                    return ancestor.intersection(CGPath(rect: local, transform: &map)).boundingBoxOfPath
                 }
+                return local.applying(item.transform)
+            }
+            if !layer.anchorPaths.isEmpty {
+                let bounds = projected(layer.graphicBounds)
+                if !bounds.isEmpty {
+                    for path in layer.anchorPaths { anchors[path, default: .null] = anchors[path, default: .null].union(bounds) }
+                }
+            }
+            guard !layer.skipsPainting, !layer.accessibilityArtworkPaths.isEmpty else { return }
+            let local: CGRect
+            switch layer.content {
+            case .positionedText(let text):
+                let (path, transform) = text.cellOutline
+                local = layer.visibleBounds(of: path, transform: transform)
+            case .text(_, let rect, _), .inlineText(_, let rect):
+                local = layer.visibleBounds(of: rect, transform: .identity)
+            default:
+                local = layer.graphicBounds
+            }
+            let bounds = projected(local)
+            guard !bounds.isEmpty else { return }
+            for path in layer.accessibilityArtworkPaths {
+                let artwork = accessibleArtwork[path]
+                let link = layer.link
+                accessibleArtwork[path] = (artwork?.bounds.union(bounds) ?? bounds,
+                                           artwork == nil || artwork?.link == link ? link : nil)
             }
         }
         func clearGeometry(_ layers: inout [Layer]) {
             for index in layers.indices {
                 layers[index].anchorPaths = []
+                layers[index].accessibilityArtworkPaths = []
                 layers[index].objectGeometry = nil
                 if case .embedded(var embedded) = layers[index].content {
                     clearGeometry(&embedded.layers)
@@ -841,15 +858,16 @@ struct ReaderEPUBFixedPage {
         clearGeometry(&composed)
         layers = composed
         graphicAnchors = anchors
-        accessibilityImages = chapter.elements.compactMap { element in
-            guard let image = images[element.path] else { return nil }
-            let graphic = image.label.flatMap { label in
-                accessibleArtwork[element.path].map {
-                    AccessibilityGraphic(path: element.path, source: image.source, label: label, bounds: $0.bounds, link: $0.link)
-                }
-            }
-            return .init(source: image.source, graphic: graphic)
+        let graphics: [AccessibilitySourceItem] = chapter.elements.compactMap { element in
+            guard let label = accessibility.labels[element.path], let artwork = accessibleArtwork[element.path] else { return nil }
+            let graphic = AccessibilityGraphic(path: element.path, source: element.range, label: label, bounds: artwork.bounds, link: artwork.link)
+            let offset = element.range.lowerBound
+            return .init(source: offset..<offset, graphic: graphic)
         }
+        let exclusions = accessibility.excluded.map { AccessibilitySourceItem(source: $0, graphic: nil) }
+        accessibilitySourceItems = (graphics + exclusions).enumerated().sorted {
+            ($0.element.source.lowerBound, $0.offset) < ($1.element.source.lowerBound, $1.offset)
+        }.map(\.element)
         self.usesBlending = usesBlending
     }
 
@@ -998,20 +1016,19 @@ struct ReaderEPUBFixedPage {
     func accessibilityContent(sourceLength: Int) -> [AccessibilityContent] {
         var offset = 0
         var parts: [AccessibilityContent] = []
-        for image in accessibilityImages {
-            if image.source.isEmpty, image.graphic == nil { continue }
-            if offset < image.source.lowerBound {
-                parts.append(.text(offset..<image.source.lowerBound))
+        for item in accessibilitySourceItems {
+            if offset < item.source.lowerBound {
+                parts.append(.text(offset..<item.source.lowerBound))
             }
-            if let graphic = image.graphic { parts.append(.image(graphic)) }
-            offset = max(offset, image.source.upperBound)
+            if let graphic = item.graphic { parts.append(.image(graphic)) }
+            offset = max(offset, item.source.upperBound)
         }
         if offset < sourceLength { parts.append(.text(offset..<sourceLength)) }
         return parts
     }
 
-    private static func accessibilityImageSources(in chapter: ReaderEPUBChapter, children: [[Int]: [ReaderEPUBChapter.Element]])
-        -> [[Int]: (source: Range<Int>, label: String?)] {
+    private static func accessibilityArtworkSources(in chapter: ReaderEPUBChapter, children: [[Int]: [ReaderEPUBChapter.Element]])
+        -> (labels: [[Int]: String], excluded: [Range<Int>]) {
         let text = chapter.text.string as NSString
         func normalize(_ value: String) -> String? {
             let words = value.split(whereSeparator: \.isWhitespace)
@@ -1027,31 +1044,42 @@ struct ReaderEPUBFixedPage {
                 }.joined(separator: " "))
             }
         }
-        var images: [[Int]: (source: Range<Int>, label: String?)] = [:]
+        let graphics = svgShapeNames.union(["svg", "g", "a", "image", "use", "switch"])
+        let metadata: Set<String> = ["title", "desc", "metadata"]
+        let hidden = Set(chapter.elements.lazy.filter { $0.attributes["aria-hidden"]?.lowercased() == "true" }.map(\.path))
+        var atomic: Set<[Int]> = []
+        var labels: [[Int]: String] = [:]
+        var excluded: [Range<Int>] = []
         for element in chapter.elements {
-            let svgImage = element.name == "image" && element.namespace == ReaderEPUBMarkup.svgNamespace
-            guard svgImage || element.name == "img", !element.isFormula else { continue }
-            let hidden = (0...element.path.count).contains { depth in
-                chapter.element(at: Array(element.path.prefix(depth)))?.attributes["aria-hidden"]?.lowercased() == "true"
+            let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace
+            let isImage = isSVG ? element.name == "image" : element.name == "img"
+            let suppressed = (!hidden.isEmpty || !atomic.isEmpty) && (0...element.path.count).contains { depth in
+                let path = Array(element.path.prefix(depth))
+                return hidden.contains(path) || atomic.contains(path)
             }
+            if isSVG && (metadata.contains(element.name) || suppressed) {
+                if !element.range.isEmpty { excluded.append(element.range) }
+                continue
+            }
+            guard !suppressed, !element.isFormula, isImage || (isSVG && graphics.contains(element.name)) else { continue }
             let role = element.attributes["role"]?.split(whereSeparator: \.isWhitespace).first
-            let label: String?
-            if hidden || role == "presentation" || role == "none" {
-                label = nil
-            } else {
-                let direct = children[element.path, default: []]
-                let title = direct.first { $0.name == "title" }.flatMap(spoken)
-                let description = direct.first { $0.name == "desc" }.flatMap(spoken)
-                let name = references(element.attributes["aria-labelledby"])
-                    ?? element.attributes["aria-label"].flatMap(normalize)
-                    ?? element.attributes["alt"].flatMap(normalize) ?? title
-                let details = references(element.attributes["aria-describedby"]) ?? description
-                let parts = [name, details == name ? nil : details].compactMap { $0 }
-                label = parts.isEmpty ? nil : parts.joined(separator: ", ")
+            guard role != "presentation", role != "none" else { continue }
+            let direct = children[element.path, default: []]
+            let title = direct.first { $0.name == "title" }.flatMap(spoken)
+            let description = direct.first { $0.name == "desc" }.flatMap(spoken)
+            let name = references(element.attributes["aria-labelledby"])
+                ?? element.attributes["aria-label"].flatMap(normalize)
+                ?? element.attributes["alt"].flatMap(normalize) ?? title
+            let details = references(element.attributes["aria-describedby"]) ?? description
+            let parts = [name, details == name ? nil : details].compactMap { $0 }
+            guard !parts.isEmpty else { continue }
+            labels[element.path] = parts.joined(separator: ", ")
+            if isImage || role == "img" || role == "graphics-symbol" {
+                atomic.insert(element.path)
+                if !element.range.isEmpty { excluded.append(element.range) }
             }
-            if !element.range.isEmpty || label != nil { images[element.path] = (element.range, label) }
         }
-        return images
+        return (labels, excluded)
     }
 
     static func dimensions(_ chapter: ReaderEPUBChapter, viewport: CGSize, embeddedSVG: Bool = false) -> CGSize? {
@@ -1641,6 +1669,7 @@ struct ReaderEPUBFixedPage {
         let svgIntrinsicSize: (ReaderEPUBReference) -> ReaderEPUBImageIntrinsicSize?
         let legacyPageImage: [Int]?
         let additionalAnchorPaths: Set<[Int]>
+        let accessibilityArtworkPaths: Set<[Int]>
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
         let consumeResourceNode: () throws -> Void
         let resourceComposer: (ReaderEPUBSVGResources.Scope) throws -> Composer
@@ -2230,19 +2259,22 @@ struct ReaderEPUBFixedPage {
             var used = CGSize.zero
             var baselines = BoxBaselines()
             var tableGrid: CGRect?
+            let describesArtwork = resources.accessibilityArtworkPaths.contains(element.path)
             if let reference = element.image, let intrinsic {
                 let frame = !positionsObject && resources.legacyPageImage == element.path
                     ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
                 if !positionsObject {
                     var layer = Layer(content: .image(reference, frame), clip: drawingClip, link: link)
                     layer.pointerRegion = .content
+                    if describesArtwork { layer.accessibilityArtworkPaths.append(element.path) }
                     appendContent([layer])
                 }
                 used = frame.size
             } else if let alternative {
                 if measureOnly {
                     used = contentFrame.size
-                } else if let layer = Self.alternativeLayer(alternative, rect: contentFrame, clip: drawingClip, link: link) {
+                } else if var layer = Self.alternativeLayer(alternative, rect: contentFrame, clip: drawingClip, link: link) {
+                    if describesArtwork { layer.accessibilityArtworkPaths.append(element.path) }
                     appendContent([layer])
                     used = contentFrame.size
                 }
@@ -2451,6 +2483,7 @@ struct ReaderEPUBFixedPage {
                 var layer = Layer(content: .image(reference, placed), clip: drawingClip.intersection(contentBox), link: link)
                 layer.pointerRegion = .content
                 if resources.recordsAnchor(for: element) { layer.anchorPaths.append(element.path) }
+                if describesArtwork { layer.accessibilityArtworkPaths.append(element.path) }
                 appendContent([layer])
             }
             let surface = BoxSurface(rect: rect, paddingBox: paddingBox, contentBox: contentBox, paddingFrame: paddingFrame,
@@ -4037,6 +4070,9 @@ struct ReaderEPUBFixedPage {
                 }
                 if instance == nil, ReaderEPUBFixedPage.isGraphicFragment(element), resources.recordsAnchor(for: element) {
                     for index in layers.indices { layers[index].anchorPaths.append(element.path) }
+                }
+                if instance == nil, !staticResource, resources.accessibilityArtworkPaths.contains(element.path) {
+                    for index in layers.indices { layers[index].accessibilityArtworkPaths.append(element.path) }
                 }
                 if !visible, !layers.contains(where: \.svgVisible) { return layers }
                 let geometry = ReaderEPUBMaskImage.Geometry.svg(fill: objectBounds, stroke: strokeBounds,

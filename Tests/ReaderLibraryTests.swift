@@ -6713,6 +6713,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedObjectArtwork(in: root)
         try await checkNativeSVGEffectImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
+        try checkNativeEPUBSVGGraphicAccessibility(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedSVGViewportBookmarks(in: root)
         try await checkNativeEPUBRepeatedFixedTargets(in: root)
@@ -21480,6 +21481,73 @@ struct ReaderLibraryTests {
             check("Singular transform", 200, 410, color: white, linked: false)
         }
         print("Fixed EPUB SVG images preserved pixel orientation, aspect alignment, clipping, and exact link hits at both zooms")
+    }
+
+    private static func checkNativeEPUBSVGGraphicAccessibility(in root: URL) throws {
+        let markup = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 420">
+              <title>Harbour map</title><desc>A map of the entrance.</desc>
+              <metadata>Internal catalog number</metadata>
+              <defs>
+                <clipPath id="dock-clip"><rect x="0" y="0" width="78" height="60"/></clipPath>
+                <symbol id="marker" viewBox="0 0 30 25"><rect width="30" height="25" fill="green"/></symbol>
+              </defs>
+              <a href="#panel-text">
+                <g id="dock" transform="translate(30 70)" clip-path="url(#dock-clip)">
+                  <title>Dock entrance</title><desc>Open the berth label.</desc>
+                  <rect width="120" height="60" fill="steelblue"/>
+                  <text id="panel-text" x="6" y="21">Berth 3</text>
+                </g>
+              </a>
+              <g id="chart" role="img" aria-label="Temperature chart" aria-describedby="chart-description">
+                <desc id="chart-description">A sharp rise after noon.</desc>
+                <rect x="165" y="70" width="130" height="85" fill="linen"><title>Chart background</title></rect>
+                <text id="axis" x="175" y="100">Atomic axis text</text>
+              </g>
+              <use href="#marker" x="360" y="72" width="60" height="50" aria-labelledby="buoy-name">
+                <title id="buoy-name">Outer buoy</title>
+              </use>
+              <g aria-hidden="true">
+                <rect x="28" y="170" width="120" height="70" fill="orange"><title>Hidden warning</title></rect>
+                <text x="32" y="200">Hidden marker text</text>
+              </g>
+              <path d="M 210 200 h 70" stroke="black" stroke-width="4"><title>Ferry crossing</title></path>
+              <text x="28" y="290">Visible sailing directions</text>
+            </svg>
+            """
+        let file = try makeEPUB(in: root, name: "SVG accessibility artwork", chapterMarkup: markup, fixedLayout: true, svgChapter: true)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        for canvas in [CGSize(width: 500, height: 420), CGSize(width: 800, height: 520)] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: canvas, appearance: .init(fixedZoom: .fitPage)))
+            let paper = layout.fixedPageBounds(onPage: 0)!
+            let scale = paper.width / 500
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: paper.minX + x * scale, y: paper.minY + y * scale)
+            }
+            let bounds = CGRect(origin: .zero, size: layout.pages[0].size)
+            let blocks = layout.accessibilityBlocks(onPage: 0, in: bounds)
+            let labels = ["Harbour map, A map of the entrance.", "Dock entrance, Open the berth label.",
+                          "Berth 3", "Temperature chart, A sharp rise after noon.", "Outer buoy",
+                          "Ferry crossing", "Visible sailing directions"]
+            precondition(blocks.map(\.label) == labels, "Unexpected SVG focus order: \(blocks.map(\.label))")
+            precondition(layout.accessibilityText(onPage: 0).components(separatedBy: .newlines) == labels)
+            precondition(blocks.filter(\.isImage).count == 5)
+            let dock = blocks[1]
+            precondition(dock.frame.contains(point(90, 114)) && !dock.frame.contains(point(150, 114)))
+            precondition(dock.link?.destination == .book(.init(path: "chapter.svg", fragment: "panel-text")))
+            guard case .graphic? = dock.link?.activation else { preconditionFailure("Missing SVG group link action") }
+            precondition(layout.graphicalLink(at: point(90, 114), onPage: 0) == dock.link?.destination)
+            precondition(blocks[4].frame.contains(point(390, 95)) && blocks[5].frame.contains(point(240, 200)))
+            let outsideDock = CGRect(origin: point(120, 105), size: CGSize(width: 6 * scale, height: 6 * scale))
+            let outside = layout.accessibilityBlocks(onPage: 0, in: outsideDock)
+            precondition(!outside.contains { $0.id == dock.id })
+            let axis = chapter.element(withFragment: "axis")!.range
+            precondition(!layout.selectionRects(for: axis, onPage: 0).isEmpty)
+            precondition(chapter.searchPassages().contains { $0.contains("Atomic axis text") })
+        }
+        print("Native SVG artwork accessibility preserved authored names, distinct group contents, transformed links, clips and selectable text")
     }
 
     private static func checkNativeEPUBFixedImageAlternatives(in root: URL) throws {
