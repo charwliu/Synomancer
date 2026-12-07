@@ -2,7 +2,7 @@ import Foundation
 
 /// Track sizing and item placement in the grid's logical inline and block axes.
 struct ReaderEPUBGridLayout {
-    static let shorthands: Set<String> = ["grid-column", "grid-row", "grid-area", "grid-template", "place-items", "place-self", "place-content"]
+    static let shorthands: Set<String> = ["grid", "grid-column", "grid-row", "grid-area", "grid-template", "place-items", "place-self", "place-content"]
     static let properties = shorthands.union([
         "grid-column-start", "grid-column-end", "grid-row-start", "grid-row-end",
         "grid-template-columns", "grid-template-rows", "grid-template-areas",
@@ -13,6 +13,8 @@ struct ReaderEPUBGridLayout {
     static func abbreviation(_ property: String, value: String, pending: Bool) -> [String: String] {
         let keys: [String]
         switch property {
+        case "grid": keys = ["grid-template-rows", "grid-template-columns", "grid-template-areas",
+                             "grid-auto-rows", "grid-auto-columns", "grid-auto-flow"]
         case "grid-area": keys = ["grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"]
         case "grid-template": keys = ["grid-template-rows", "grid-template-columns", "grid-template-areas"]
         case "grid-row", "grid-column": keys = [property + "-start", property + "-end"]
@@ -22,6 +24,33 @@ struct ReaderEPUBGridLayout {
         }
         if pending || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()) {
             return Dictionary(uniqueKeysWithValues: keys.map { ($0, value) })
+        }
+        if property == "grid" {
+            let initial = ["grid-template-rows": "none", "grid-template-columns": "none", "grid-template-areas": "none",
+                           "grid-auto-rows": "auto", "grid-auto-columns": "auto", "grid-auto-flow": "row"]
+            let sides = ReaderEPUBCSS.components(value[...], separatedBy: "/")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if sides.count == 2, sides.allSatisfy({ !$0.isEmpty }) {
+                let words = sides.map { ReaderEPUBCSS.words(in: $0[...]) }
+                let markers = words.indices.filter { words[$0].contains { $0.lowercased() == "auto-flow" } }
+                if let implicit = markers.first {
+                    guard markers.count == 1 else { return [:] }
+                    let terms = words[implicit]
+                    let prefix = terms.prefix { ["auto-flow", "dense"].contains($0.lowercased()) }.map { $0.lowercased() }
+                    let sizes = terms.dropFirst(prefix.count)
+                    guard Set(prefix).count == prefix.count, prefix.contains("auto-flow"),
+                          !sizes.contains(where: { ["auto-flow", "dense"].contains($0.lowercased()) }) else { return [:] }
+                    var values = initial
+                    let byRow = implicit == 0
+                    let direction = byRow ? "row" : "column"
+                    values[byRow ? "grid-template-columns" : "grid-template-rows"] = sides[1 - implicit]
+                    values[byRow ? "grid-auto-rows" : "grid-auto-columns"] = sizes.isEmpty ? "auto" : sizes.joined(separator: " ")
+                    values["grid-auto-flow"] = prefix.contains("dense") ? direction + " dense" : direction
+                    return values
+                }
+            }
+            let template = abbreviation("grid-template", value: value, pending: false)
+            return template.isEmpty ? [:] : initial.merging(template) { _, declared in declared }
         }
         if property == "grid-template" {
             if value == "none" { return Dictionary(uniqueKeysWithValues: keys.map { ($0, value) }) }
@@ -106,6 +135,21 @@ struct ReaderEPUBGridLayout {
 
         init() {}
 
+        static let collapsed = Track(minimum: .fixed(0), maximum: .fixed(0))
+
+        private init(minimum: Breadth, maximum: Breadth) {
+            self.minimum = minimum
+            self.maximum = maximum
+        }
+
+        var definiteBreadth: CGFloat? {
+            switch (minimum, maximum) {
+            case let (.fixed(min), .fixed(max)): return Swift.max(min, max)
+            case let (.fixed(value), _), let (_, .fixed(value)): return value
+            default: return nil
+            }
+        }
+
         init?(_ token: String, length: (String) -> CGFloat?) {
             if token.lowercased().hasPrefix("minmax("), token.hasSuffix(")") {
                 let args = ReaderEPUBCSS.components(token.dropFirst(7).dropLast(), separatedBy: ",")
@@ -127,40 +171,154 @@ struct ReaderEPUBGridLayout {
     }
 
     struct TrackList {
-        var tracks: [Track] = []
-        var lines: [String: [Int]] = [:]
+        private struct Pattern {
+            var tracks: [Track] = []
+            var lines: [String: [Int]] = [:]
 
-        init(_ value: String?, length: (String) -> CGFloat?) {
-            guard let value, value.lowercased() != "none" else { return }
-            guard append(value[...], length: length, allowsRepeat: true) else {
-                tracks = []
-                lines = [:]
-                return
+            mutating func nameLine(_ name: String, at line: Int) {
+                if lines[name]?.last != line { lines[name, default: []].append(line) }
+            }
+
+            mutating func append(_ other: Pattern) {
+                for (name, positions) in other.lines {
+                    for index in positions { nameLine(name, at: tracks.count + index) }
+                }
+                tracks += other.tracks
+            }
+
+            var countingBreadth: CGFloat? {
+                var sum: CGFloat = 0
+                for track in tracks {
+                    guard let size = track.definiteBreadth else { return nil }
+                    sum += max(1, size)
+                }
+                return sum
             }
         }
 
-        private mutating func append(_ source: Substring, length: (String) -> CGFloat?, allowsRepeat: Bool) -> Bool {
-            var inNames = false
-            for word in ReaderEPUBCSS.words(in: source) {
-                if inNames || word.hasPrefix("[") {
-                    let token = (inNames ? word : word.dropFirst())
-                    let last = token.hasSuffix("]")
-                    let name = String(last ? token.dropLast() : token)
-                    if !name.isEmpty, lines[name]?.last != tracks.count { lines[name, default: []].append(tracks.count) }
-                    inNames = !last
-                } else if allowsRepeat, word.lowercased().hasPrefix("repeat("), word.hasSuffix(")") {
-                    let args = ReaderEPUBCSS.components(word.dropFirst(7).dropLast(), separatedBy: ",")
-                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                    guard args.count == 2, let count = Int(args[0]), (1...ReaderEPUBGridLayout.trackLimit).contains(count) else { return false }
-                    for _ in 0..<count {
-                        guard append(args[1][...], length: length, allowsRepeat: false) else { return false }
-                    }
-                } else {
-                    guard tracks.count < ReaderEPUBGridLayout.trackLimit, let track = Track(String(word), length: length) else { return false }
-                    tracks.append(track)
+        private enum Repetition {
+            case count(Int), fill, fit
+        }
+
+        private struct Part {
+            var pattern: Pattern
+            var repetition: Repetition = .count(1)
+        }
+
+        var tracks: [Track] = []
+        var lines: [String: [Int]] = [:]
+        var autoFit: Range<Int>?
+
+        init(_ value: String?, available: CGFloat? = nil, gap: CGFloat = 0, permitsRepeat: Bool = true,
+             length: (String) -> CGFloat?) {
+            guard let value, value.lowercased() != "none",
+                  let parts = Self.parse(value[...], length: length, permitsRepeat: permitsRepeat) else { return }
+            var fixedCount = 0
+            var fixedBreadth: CGFloat? = 0
+            var automatic: Pattern?
+            for part in parts {
+                switch part.repetition {
+                case .count(let count):
+                    fixedCount += part.pattern.tracks.count * count
+                    guard fixedCount <= trackLimit else { return }
+                    if let sum = fixedBreadth, let width = part.pattern.countingBreadth {
+                        fixedBreadth = sum + width * CGFloat(count)
+                    } else { fixedBreadth = nil }
+                case .fill, .fit:
+                    guard automatic == nil else { return }
+                    automatic = part.pattern
                 }
             }
-            return !inNames
+            var repetitions = 1
+            if let automatic {
+                let limit = (trackLimit - fixedCount) / automatic.tracks.count
+                guard limit > 0 else { return }
+                if let available, let fixedBreadth, let width = automatic.countingBreadth {
+                    let remaining = available + gap - fixedBreadth - CGFloat(fixedCount) * gap
+                    let increment = width + CGFloat(automatic.tracks.count) * gap
+                    repetitions = Int(min(CGFloat(limit), max(1, floor((remaining + 0.000001) / increment))))
+                }
+            }
+            var combined = Pattern()
+            for part in parts {
+                let count: Int
+                switch part.repetition {
+                case .count(let authored): count = authored
+                case .fill: count = repetitions
+                case .fit:
+                    count = repetitions
+                    let start = combined.tracks.count
+                    autoFit = start..<start + part.pattern.tracks.count * count
+                }
+                for _ in 0..<count { combined.append(part.pattern) }
+            }
+            tracks = combined.tracks
+            lines = combined.lines
+        }
+
+        private static func parse(_ source: Substring, length: (String) -> CGFloat?, permitsRepeat: Bool) -> [Part]? {
+            var pattern = Pattern()
+            var parts: [Part] = []
+            var inNames = false
+            for word in ReaderEPUBCSS.words(in: spacedLineNames(source)[...]) {
+                if word == "[" {
+                    guard !inNames else { return nil }
+                    inNames = true
+                } else if word == "]" {
+                    guard inNames else { return nil }
+                    inNames = false
+                } else if inNames {
+                    pattern.nameLine(String(word), at: pattern.tracks.count)
+                } else if permitsRepeat, word.lowercased().hasPrefix("repeat("), word.hasSuffix(")") {
+                    let args = ReaderEPUBCSS.components(word.dropFirst(7).dropLast(), separatedBy: ",")
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    guard args.count == 2, let contents = parse(args[1][...], length: length, permitsRepeat: false)?.first?.pattern,
+                          !contents.tracks.isEmpty else { return nil }
+                    let repetition: Repetition
+                    switch args[0].lowercased() {
+                    case "auto-fill": repetition = .fill
+                    case "auto-fit": repetition = .fit
+                    default:
+                        guard let count = Int(args[0]), (1...trackLimit).contains(count) else { return nil }
+                        repetition = .count(count)
+                    }
+                    parts.append(Part(pattern: pattern))
+                    parts.append(Part(pattern: contents, repetition: repetition))
+                    pattern = Pattern()
+                } else {
+                    guard pattern.tracks.count < trackLimit, let track = Track(String(word), length: length) else { return nil }
+                    pattern.tracks.append(track)
+                }
+            }
+            guard !inNames else { return nil }
+            parts.append(Part(pattern: pattern))
+            return parts
+        }
+
+        private static func spacedLineNames(_ source: Substring) -> String {
+            var result = ""
+            var parentheses = 0
+            var escaped = false
+            for character in source {
+                if escaped {
+                    result.append(character)
+                    escaped = false
+                    continue
+                }
+                switch character {
+                case "\\": escaped = true
+                case "(": parentheses += 1
+                case ")": parentheses = max(0, parentheses - 1)
+                case "[", "]":
+                    if parentheses == 0 {
+                        result += " \(character) "
+                        continue
+                    }
+                default: break
+                }
+                result.append(character)
+            }
+            return result
         }
     }
 
@@ -386,9 +544,20 @@ struct ReaderEPUBGridLayout {
     }
 
     static func size(_ range: Range<Int>, explicit: [Track], explicitCount: Int, automatic: [Track], gap: CGFloat,
-                     available: CGFloat?, alignment: String?, contributions: [Contribution]) -> Axis {
-        let trackGap = gap * CGFloat(max(0, range.count - 1))
+                     available: CGFloat?, alignment: String?, contributions: [Contribution],
+                     autoFit: Range<Int>? = nil) -> Axis {
+        // Auto-fit preserves every explicit line. Only the sizes and adjoining gutters collapse.
+        var unused = Set(autoFit ?? 0..<0)
+        if let autoFit {
+            for item in contributions where item.span.overlaps(autoFit) {
+                unused.subtract(item.span.clamped(to: autoFit))
+            }
+        }
+        let collapsed = range.map { unused.contains($0) }
+        let activeCount = collapsed.count { !$0 }
+        let trackGap = gap * CGFloat(max(0, activeCount - 1))
         let tracks = range.map { index -> Track in
+            if unused.contains(index) { return .collapsed }
             if explicit.indices.contains(index) { return explicit[index] }
             if (0..<explicitCount).contains(index) || automatic.isEmpty { return Track() }
             let position = index < 0 ? (index % automatic.count + automatic.count) % automatic.count : (index - explicitCount) % automatic.count
@@ -418,7 +587,7 @@ struct ReaderEPUBGridLayout {
                 default: return true
                 }
             }
-            let gaps = gap * CGFloat(max(0, indices.count - 1))
+            let gaps = gap * CGFloat(max(0, indices.count { !collapsed[$0] } - 1))
             var missing = requested - gaps - indices.reduce(0) { $0 + values[$1] }
             while missing > 0.001, !candidates.isEmpty {
                 let share = missing / CGFloat(candidates.count)
@@ -485,7 +654,7 @@ struct ReaderEPUBGridLayout {
             }
         }
         let size = sizes.reduce(0, +) + trackGap
-        let free = max(0, (available ?? size) - size)
+        let free = activeCount > 0 ? max(0, (available ?? size) - size) : 0
         var origin: CGFloat = 0
         var gutter = gap
         switch alignment ?? "normal" {
@@ -496,18 +665,27 @@ struct ReaderEPUBGridLayout {
             }
         case "end", "flex-end": origin = free
         case "center": origin = free / 2
-        case "space-between": if sizes.count > 1 { gutter += free / CGFloat(sizes.count - 1) }
+        case "space-between":
+            if activeCount > 1 { gutter += free / CGFloat(activeCount - 1) }
         case "space-around":
-            if !sizes.isEmpty { origin = free / CGFloat(sizes.count) / 2; gutter += origin * 2 }
+            if activeCount > 0 {
+                origin = free / CGFloat(activeCount) / 2
+                gutter += origin * 2
+            }
         case "space-evenly":
-            origin = free / CGFloat(sizes.count + 1)
+            origin = free / CGFloat(activeCount + 1)
             gutter += origin
         default: break
         }
         var offsets: [CGFloat] = []
-        for value in sizes {
+        var seenTrack = false
+        for index in sizes.indices {
+            if !collapsed[index] {
+                if seenTrack { origin += gutter }
+                seenTrack = true
+            }
             offsets.append(origin)
-            origin += value + gutter
+            origin += sizes[index]
         }
         return Axis(offsets: offsets, sizes: sizes, start: range.lowerBound, extent: available ?? size)
     }

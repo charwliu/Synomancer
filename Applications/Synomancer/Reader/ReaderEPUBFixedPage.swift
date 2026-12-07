@@ -3142,12 +3142,16 @@ struct ReaderEPUBFixedPage {
                 return max(-32_768, min(32_768, length))
             }
             let template = Grid.Template(style["grid-template-areas"])
-            let columnTracks = Grid.TrackList(style["grid-template-columns"]) { lengthValue($0, reference: inline, font: em) }
-            let rowTracks = Grid.TrackList(style["grid-template-rows"]) { lengthValue($0, reference: block, font: em) }
-            let autoColumns = Grid.TrackList(style["grid-auto-columns"]) { lengthValue($0, reference: inline, font: em) }
-            let autoRows = Grid.TrackList(style["grid-auto-rows"]) { lengthValue($0, reference: block, font: em) }
             let columnGap = max(0, lengthValue(style["column-gap"], reference: inline, font: em) ?? 0)
             let rowGap = max(0, lengthValue(style["row-gap"], reference: block, font: em) ?? 0)
+            let columnTracks = Grid.TrackList(style["grid-template-columns"], available: inline, gap: columnGap) {
+                lengthValue($0, reference: inline, font: em)
+            }
+            let rowTracks = Grid.TrackList(style["grid-template-rows"], available: block, gap: rowGap) {
+                lengthValue($0, reference: block, font: em)
+            }
+            let autoColumns = Grid.TrackList(style["grid-auto-columns"], permitsRepeat: false) { lengthValue($0, reference: inline, font: em) }
+            let autoRows = Grid.TrackList(style["grid-auto-rows"], permitsRepeat: false) { lengthValue($0, reference: block, font: em) }
             let columnCount = max(template.columns, columnTracks.tracks.count)
             let rowCount = max(template.rows, rowTracks.tracks.count)
             let columnNames = template.addingLines(to: columnTracks.lines, inColumns: true)
@@ -3176,7 +3180,7 @@ struct ReaderEPUBFixedPage {
             }
             let columns = Grid.size(placed.columns, explicit: columnTracks.tracks, explicitCount: columnCount,
                                     automatic: autoColumns.tracks, gap: columnGap, available: inline,
-                                    alignment: style["justify-content"], contributions: columnSizes)
+                                    alignment: style["justify-content"], contributions: columnSizes, autoFit: columnTracks.autoFit)
             var items: [(item: GridItem, x: CGFloat, width: CGFloat, height: CGFloat)] = []
             var rowSizes: [Grid.Contribution] = []
             for ((part, area), measurement) in zip(zip(parts, placed.areas), measurements) {
@@ -3219,7 +3223,7 @@ struct ReaderEPUBFixedPage {
             }
             let rows = Grid.size(placed.rows, explicit: rowTracks.tracks, explicitCount: rowCount,
                                  automatic: autoRows.tracks, gap: rowGap, available: block,
-                                 alignment: style["align-content"], contributions: rowSizes)
+                                 alignment: style["align-content"], contributions: rowSizes, autoFit: rowTracks.autoFit)
             let logicalSize = CGSize(width: columns.extent, height: rows.extent)
             let extent = axes.transpose(logicalSize)
             guard !measureOnly else { return .init(flowSize: extent, paint: [], boxSize: extent) }

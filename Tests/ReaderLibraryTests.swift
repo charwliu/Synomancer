@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedGrid(in: root)
+        try await checkNativeEPUBFixedGridRepetition(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
         try await checkNativeEPUBFixedInlineSpacing(in: root)
         try await checkNativeEPUBFixedVerticalInlineFlow(in: root)
@@ -11517,6 +11518,158 @@ struct ReaderLibraryTests {
             precondition(belowHasInk, "The second projected line must also draw")
         }
         print("Fixed XHTML inline flow painted images, inline blocks and flex on shared lines, and preserved wrap, CFI selections and links")
+    }
+
+    private static func checkNativeEPUBFixedGridRepetition(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=880,height=648"/>
+        <style>
+         .grid { position:absolute; display:grid; }
+         .tile { display:block; background:#0000ff; }
+         #fill { left:20px; top:20px; width:330px; height:55px; gap:10px;
+                 --tracks: repeat(auto-fill, minmax(70px, 1fr)); grid: 50px / var(--tracks); }
+         #fit { left:20px; top:94px; width:330px; height:55px; gap:10px;
+                grid: 50px / repeat(auto-fit, minmax(70px, 1fr)); }
+         #fill3,#fit3 { grid-column:3; }
+         #fillFirst { background-image:url(art/square.svg); background-size:100% 100%; }
+         #fitSpan { left:20px; top:162px; width:330px; height:65px; gap:10px;
+                    grid: 56px / repeat(auto-fit, minmax(70px, 1fr)); }
+         #span { grid-column:2 / 4; color:white; padding:6px; }
+         #named { left:410px; top:20px; width:400px; height:58px; column-gap:8px;
+                  grid: 52px / [edge]32px[lead]repeat(auto-fill, [slot]minmax(62px,1fr)[after])[end]32px; }
+         #nth { grid-column:3 slot / 3 after; }
+         #negative { grid-column:-2 / -1; }
+         #between { left:410px; top:96px; width:400px; height:58px; column-gap:10px;
+                    grid:48px / 34px repeat(auto-fit, 62px) 34px; justify-content:space-between; }
+         #middle { grid-column:3; }
+         #outer { grid-column:-2; }
+         #empty { left:410px; top:165px; width:400px; height:48px; gap:10px; position:absolute;
+                  grid:40px / repeat(auto-fit, minmax(70px,1fr)); }
+         #badge { position:absolute; grid-column:4; left:0; top:3px; width:24px; height:28px; }
+         #natural { left:20px; top:259px; width:212px; gap:10px;
+                    grid:repeat(auto-fit, minmax(34px,1fr)) / 110px; grid-auto-rows:29px; }
+         #cascade { left:20px; top:365px; width:212px; height:130px;
+                    grid-auto-flow:column; grid-auto-columns:7px; grid-auto-rows:100px; gap:10px;
+                    grid: auto-flow dense 30px 36px / repeat(2,72px); }
+         #percentage { left:20px; top:515px; width:240px; height:90px; gap:10px;
+                       grid:auto-flow 34px / repeat(auto-fill,minmax(25%,1fr)); }
+         #vertical { left:410px; top:255px; width:205px; height:270px; writing-mode:vertical-rl;
+                     grid:repeat(auto-fill, minmax(45px,1fr)) / auto-flow dense 60px;
+                     row-gap:8px; column-gap:10px; }
+         #v3 { grid-row:3; }
+        </style></head><body>
+          <div id="fill" class="grid">
+            <a class="tile" id="fillFirst" href="#span"></a><a class="tile" id="fill3" href="#fill3"></a>
+          </div>
+          <div id="fit" class="grid">
+            <a class="tile" id="fitFirst" href="#fitFirst"></a><a class="tile" id="fit3" href="#fit3"></a>
+          </div>
+          <div id="fitSpan" class="grid">
+            <a class="tile" id="lead" href="#lead"></a><a class="tile" id="span" href="#fillFirst">A caption spanning repeated tracks</a>
+          </div>
+          <div id="named" class="grid">
+            <a class="tile" id="edge" href="#edge"></a><a class="tile" id="nth" href="#nth"></a><a class="tile" id="negative" href="#negative"></a>
+          </div>
+          <div id="between" class="grid">
+            <a class="tile" id="inner" href="#inner"></a><a class="tile" id="middle" href="#middle"></a><a class="tile" id="outer" href="#outer"></a>
+          </div>
+          <div id="empty" class="grid"><a class="tile" id="badge" href="#badge"></a></div>
+          <div id="natural" class="grid">
+            <a class="tile" id="natural1" href="#natural1"></a><a class="tile" id="natural2" href="#natural2"></a>
+          </div>
+          <div id="cascade" class="grid">
+            <a class="tile" id="auto1" href="#auto1"></a><a class="tile" id="auto2" href="#auto2"></a>
+            <a class="tile" id="auto3" href="#auto3"></a>
+          </div>
+          <div id="percentage" class="grid">
+            <a class="tile" id="pct1" href="#pct1"></a><a class="tile" id="pct2" href="#pct2"></a>
+            <a class="tile" id="pct3" href="#pct3"></a><a class="tile" id="pct4" href="#pct4"></a>
+          </div>
+          <div id="vertical" class="grid">
+            <a class="tile" id="v1" href="#v1"></a><a class="tile" id="v3" href="#v3"></a>
+            <a class="tile" id="v2" href="#v2"></a><a class="tile" id="v4" href="#v4"></a>
+            <a class="tile" id="v5" href="#v5"></a>
+          </div>
+        </body></html>
+        """
+        let art = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="75" height="50" viewBox="0 0 75 50">
+          <path d="M0 0H75V25H0Z" fill="#cc6200"/><path d="M0 25H75V50H0Z" fill="#009999"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML repeated grid", chapterMarkup: markup, fixedLayout: true,
+                                svgImages: ["art/square.svg": art])
+        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(canOpen, "Repeated fixed grid should open in the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let white: [UInt8] = [255, 255, 255], blue: [UInt8] = [0, 0, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 710, height: 590), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 880
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            var failures: [String] = []
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [UInt8], id: String? = nil) {
+                let p = point(x, y)
+                let byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let actual = (0..<3).map { pixels[byte + $0] }
+                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                if actual != rgb || layout.graphicalLink(at: p, onPage: 0) != target {
+                    failures.append("\(x),\(y): \(actual), expected \(rgb), link \(String(describing: target))")
+                }
+            }
+            check(30, 28, [204, 98, 0], id: "span")
+            check(88, 62, [0, 153, 153], id: "span")
+            check(140, 40, white)
+            check(248, 40, blue, id: "fill3")
+            check(331, 40, white)
+            check(154, 111, blue, id: "fitFirst")
+            check(184, 111, white)
+            check(330, 111, blue, id: "fit3")
+            check(115, 205, blue, id: "lead")
+            check(128, 205, white)
+            check(332, 205, blue)
+            check(420, 46, blue, id: "edge")
+            check(548, 46, white)
+            check(642, 46, blue, id: "nth")
+            check(790, 46, blue, id: "negative")
+            check(423, 120, blue, id: "inner")
+            check(547, 120, white)
+            check(609, 120, blue, id: "middle")
+            check(797, 120, blue, id: "outer")
+            check(422, 175, blue, id: "badge")
+            check(625, 175, white)
+            check(58, 279, blue, id: "natural1")
+            check(58, 297, white)
+            check(58, 314, blue, id: "natural2")
+            check(50, 376, blue, id: "auto1")
+            check(136, 376, blue, id: "auto2")
+            check(50, 430, blue, id: "auto3")
+            check(57, 468, white)
+            check(228, 534, blue, id: "pct3")
+            check(48, 565, blue, id: "pct4")
+            check(596, 281, blue, id: "v1")
+            check(487, 284, blue, id: "v3")
+            check(540, 279, blue, id: "v2")
+            check(594, 350, blue, id: "v5")
+            check(540, 420, white)
+            precondition(failures.isEmpty, failures.joined(separator: "\n"))
+            let range = chapter.element(withFragment: "span")!.range
+            let rects = layout.selectionRects(for: range, onPage: 0)
+            precondition(!rects.isEmpty && rects.allSatisfy { $0.midX >= point(136, 162).x && $0.midY >= point(136, 162).y })
+            let text = rects[0]
+            precondition(layout.hit(at: .init(x: text.midX, y: text.midY), onPage: 0)
+                .map { range.contains($0.logicalOffset) } == true)
+            precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+        }
+        print("Fixed XHTML grid repeat preserved auto-fill, auto-fit, named lines, spanning items, gutters, and logical routes")
     }
 
     private static func checkNativeEPUBFixedGrid(in root: URL) async throws {
