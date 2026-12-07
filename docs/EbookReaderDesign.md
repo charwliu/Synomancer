@@ -256,6 +256,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
+SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支持常见旧式 `tb` 和 `tb-rl` 写法。混排时保留汉字和标点的竖排字形，拉丁文字可侧转，也可显式设为直立。逐字坐标和偏移使用书页物理坐标，锚点和 `textLength` 沿文字前进方向计算。路径文字以曲线切线为基准，填充、描边、裁剪和选区沿用同一字形位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm) · [CSS 竖排字形方向](https://www.w3.org/TR/css-writing-modes-3/#text-orientation)
+
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
 
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)

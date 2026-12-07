@@ -10,11 +10,16 @@ enum ReaderEPUBWritingMode: String {
 
     static func authored(_ value: String?) -> Self? {
         switch value {
-        case "vertical-rl", "tb-rl": return .verticalRightToLeft
+        case "vertical-rl", "tb-rl", "tb": return .verticalRightToLeft
         case "vertical-lr", "tb-lr": return .verticalLeftToRight
-        case "horizontal-tb", "lr-tb", "initial": return .horizontal
+        case "horizontal-tb", "lr-tb", "lr", "rl-tb", "rl", "initial": return .horizontal
         default: return nil
         }
+    }
+
+    static func supportsCSS(in declarations: [String: String]) -> Bool {
+        guard let value = cssValue(in: declarations) else { return true }
+        return authored(value) != nil || ["inherit", "unset", "revert", "revert-layer"].contains(value)
     }
 
     var progression: CTFrameProgression {
@@ -31,6 +36,13 @@ struct ReaderEPUBTypography {
     private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
+    static let svgUprightGlyph = NSAttributedString.Key("SynomancerSVGUprightGlyph")
+    private static let svgOrientation = NSAttributedString.Key("SynomancerSVGTextOrientation")
+    private static let verticalVariants = try! NSRegularExpression(pattern: #"^[\p{vo=U}\p{vo=Tu}\p{vo=Tr}]"#)
+
+    private enum SVGTextOrientation: String {
+        case mixed, upright, sideways
+    }
     private static let svgStrokeProperties: Set<String> = [
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "vector-effect"
@@ -112,7 +124,7 @@ struct ReaderEPUBTypography {
 
     private struct SVGBaselineStyle: Equatable {
         var inText = false
-        var dominant = SVGBaseline.alphabetic
+        var dominant: SVGBaseline?
         var alignment: SVGBaseline?
         var lineHeight = SVGLineHeight.normal
         var ownShift: CGFloat = 0
@@ -140,6 +152,7 @@ struct ReaderEPUBTypography {
         var svgFillOpacity: CGFloat = 1
         var svgStroke: [String: String] = [:]
         var svgBaseline = SVGBaselineStyle()
+        var svgOrientation = SVGTextOrientation.mixed
     }
 
     private struct StyledElement {
@@ -214,9 +227,6 @@ struct ReaderEPUBTypography {
             var style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
                                            fixed: chapter.fixedMarkup, baseSize: baseSize)
             if chapter.fixedMarkup {
-                if element.namespace == ReaderEPUBMarkup.svgNamespace, element.name != "foreignobject" {
-                    style.mode = .horizontal
-                }
                 Self.resolveSVGBaseline(for: element, declarations: declarations, inherited: inherited, style: &style,
                     font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded) },
                     height: { baseline, font in
@@ -327,6 +337,7 @@ struct ReaderEPUBTypography {
                     if element.name == "foreignobject" {
                         output.removeAttribute(Self.svgPaint, range: NSRange(element.range))
                         output.removeAttribute(Self.svgBaselineOffset, range: NSRange(element.range))
+                        output.removeAttribute(Self.svgOrientation, range: NSRange(element.range))
                     }
                     output.addAttributes(attributes, range: NSRange(element.range))
                 }
@@ -336,8 +347,9 @@ struct ReaderEPUBTypography {
         var horizontalRanges: [Range<Int>] = []
         var hasVertical = false
         if chapter.fixedMarkup || writingMode != .horizontal || tableAxes.values.contains(where: \.vertical) {
-            output.enumerateAttribute(verticalForms, in: NSRange(location: 0, length: output.length)) { value, range, _ in
-                if value as? Bool == true { hasVertical = true }
+            output.enumerateAttributes(in: NSRange(location: 0, length: output.length)) { values, range, _ in
+                // SVG uses author coordinates and its own run orientation below.
+                if values[verticalForms] as? Bool == true, values[Self.svgOrientation] == nil { hasVertical = true }
                 else { horizontalRanges.append(range.location..<(range.location + range.length)) }
             }
         }
@@ -360,6 +372,10 @@ struct ReaderEPUBTypography {
         combinedText = if hasVertical, !combinationScopes.isEmpty {
             try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
         } else { [] }
+        if chapter.fixedMarkup {
+            Self.formatSVGVerticalForms(in: output)
+            Self.formatSVGVerticalForms(in: definitionOutput)
+        }
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
         // A text instance inherits from <use>. Its stylesheet selectors are scoped to the referenced subtree.
@@ -397,7 +413,7 @@ struct ReaderEPUBTypography {
                 let values = stylesheet.svgDeclarations(for: element, instanceRoot: instanceRoot, instanceVariables: variables)
                 var style = resolve(element, declarations: values, inherited: inherited)
                 style.language = element.attributes["xml:lang"] ?? element.attributes["lang"] ?? inherited.language
-                var attributes = Self.attributes(for: style, mode: .horizontal, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+                var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
                 if let paragraph {
                     attributes[.init(kCTParagraphStyleAttributeName as String)] = Self.paragraph(paragraph, appearance: appearance)
                     if style.direction != paragraph.direction, style.direction != .natural {
@@ -410,6 +426,7 @@ struct ReaderEPUBTypography {
                 }
             }
             try format(root, inherited: hostStyle, paragraph: nil)
+            Self.formatSVGVerticalForms(in: result)
             return result
         }
     }
@@ -608,6 +625,43 @@ struct ReaderEPUBTypography {
         for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
+    static func svgUsesVerticalLayout(in text: NSAttributedString, at offset: Int) -> Bool {
+        guard (0..<text.length).contains(offset),
+              let orientation = text.attribute(svgOrientation, at: offset, effectiveRange: nil) as? String else { return false }
+        return SVGTextOrientation(rawValue: orientation) != nil
+    }
+
+    private static func formatSVGVerticalForms(in text: NSMutableAttributedString) {
+        let forms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
+        let source = text.string as NSString
+        var changes: [(range: NSRange, native: Bool, upright: Bool)] = []
+        text.enumerateAttribute(svgOrientation, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            guard let value = value as? String, let orientation = SVGTextOrientation(rawValue: value) else { return }
+            if orientation == .sideways {
+                changes.append((range, false, false))
+                return
+            }
+            var offset = range.location
+            while offset < NSMaxRange(range) {
+                let end = min(NSMaxRange(range), NSMaxRange(source.rangeOfComposedCharacterSequence(at: offset)))
+                let span = NSRange(offset..<end)
+                let character = source.substring(with: span)
+                let native = verticalVariants.firstMatch(in: character, range: NSRange(location: 0, length: span.length)) != nil
+                let upright = orientation == .upright && !native
+                if let last = changes.last, NSMaxRange(last.range) == offset, last.native == native, last.upright == upright {
+                    changes[changes.count - 1].range.length += span.length
+                } else {
+                    changes.append((span, native, upright))
+                }
+                offset = end
+            }
+        }
+        for change in changes {
+            text.addAttribute(forms, value: change.native, range: change.range)
+            if change.upright { text.addAttribute(svgUprightGlyph, value: true, range: change.range) }
+        }
+    }
+
     private static func descenderLift(_ scalar: UInt16, font: CTFont) -> CGFloat {
         var character = scalar
         var glyph: CGGlyph = 0
@@ -628,11 +682,26 @@ struct ReaderEPUBTypography {
         if svg {
             let properties = element.attributes.filter {
                 ["font-family", "font-size", "font-style", "font-weight", "direction", "letter-spacing",
-                 "text-decoration", "fill", "fill-opacity", "color"].contains($0.key) || svgStrokeProperties.contains($0.key)
+                 "writing-mode", "text-orientation", "glyph-orientation-vertical", "text-decoration",
+                 "fill", "fill-opacity", "color"].contains($0.key) || svgStrokeProperties.contains($0.key)
             }
             values = properties.merging(values) { _, new in new }
             for key in ["font-size", "letter-spacing"] {
                 if let value = values[key], Double(value) != nil { values[key] = value + "px" }
+            }
+            let orientation = values["text-orientation"]?.lowercased()
+            let legacy = values["glyph-orientation-vertical"]?.lowercased()
+            if let orientation = orientation.flatMap(SVGTextOrientation.init(rawValue:)) {
+                style.svgOrientation = orientation
+            } else if orientation == "initial" || orientation == "revert" || orientation == "revert-layer" {
+                style.svgOrientation = .mixed
+            } else if orientation == nil {
+                switch legacy {
+                case "0", "0deg": style.svgOrientation = .upright
+                case "90", "90deg": style.svgOrientation = .sideways
+                case "auto", "initial": style.svgOrientation = .mixed
+                default: break
+                }
             }
             if let fill = values["fill"], fill != "inherit", fill != "unset" {
                 style.svgFill = fill == "initial" ? "black" : fill
@@ -651,6 +720,7 @@ struct ReaderEPUBTypography {
             style.underline = inherited.underline
         }
         apply(values, to: &style, inherited: inherited, baseSize: baseSize)
+        if svg, element.name != "text", inherited.svgBaseline.inText { style.mode = inherited.mode }
         if svg, let authoredSize = values["font-size"],
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
             style.size = size
@@ -695,8 +765,8 @@ struct ReaderEPUBTypography {
         guard element.namespace == ReaderEPUBMarkup.svgNamespace else { return }
         let authoredDominant = property("dominant-baseline")
         if let value = authoredDominant {
-            if let baseline = SVGBaseline(value) { style.svgBaseline.dominant = baseline }
-            else if ["initial", "revert", "revert-layer"].contains(value) { style.svgBaseline.dominant = .alphabetic }
+            if ["auto", "initial", "revert", "revert-layer"].contains(value) { style.svgBaseline.dominant = nil }
+            else if let baseline = SVGBaseline(value) { style.svgBaseline.dominant = baseline }
         }
         guard element.name == "text" || inherited.svgBaseline.inText else { return }
         style.svgBaseline.inText = true
@@ -705,7 +775,8 @@ struct ReaderEPUBTypography {
         if let value = property("alignment-baseline"), value != "inherit" {
             style.svgBaseline.alignment = value == "auto" ? nil : SVGBaseline(value)
         }
-        let alignment = style.svgBaseline.alignment ?? style.svgBaseline.dominant
+        let automatic: SVGBaseline = style.mode == .horizontal ? .alphabetic : .central
+        let alignment = style.svgBaseline.alignment ?? style.svgBaseline.dominant ?? automatic
         let shift = property("baseline-shift")
         let own: CGFloat
         switch shift {
@@ -735,8 +806,8 @@ struct ReaderEPUBTypography {
         }
         style.svgBaseline.ownShift = own
         style.svgBaseline.shift = inherited.svgBaseline.shift + own
-        let baselineHeight = alignment == .alphabetic ? 0 : height(alignment, font(style))
-        // Page coordinates increase downwards. A positive CSS shift raises the glyph.
+        let baselineHeight = alignment == automatic ? 0 : height(alignment, font(style)) - height(automatic, font(style))
+        // A positive CSS shift moves the glyph toward the over edge of the line.
         style.svgBaseline.offset = baselineHeight - style.svgBaseline.shift
     }
 
@@ -894,7 +965,10 @@ struct ReaderEPUBTypography {
             // A plain tspan must clear the paint installed by its parent.
             attributes[svgPaint] = painting as NSDictionary
         }
-        if style.svgBaseline.inText { attributes[svgBaselineOffset] = style.svgBaseline.offset }
+        if style.svgBaseline.inText {
+            attributes[svgBaselineOffset] = style.svgBaseline.offset
+            attributes[svgOrientation] = mode == .horizontal ? "horizontal" : style.svgOrientation.rawValue
+        }
         return attributes
     }
 

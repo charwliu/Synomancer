@@ -6586,6 +6586,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
+        try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -12420,6 +12421,133 @@ struct ReaderLibraryTests {
                                                    requiringExactAnchor: true) == source("second"))
         }
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGVerticalText(in root: URL) async throws {
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 340" font-family="Hiragino Sans" font-size="40">
+          <defs>
+            <path id="down" d="M 325 27 V 215"/>
+            <clipPath id="vertical-glyph">
+              <text writing-mode="tb-rl" x="403" y="26">日</text>
+            </clipPath>
+          </defs>
+          <g style="writing-mode: vertical-rl">
+            <text x="61" y="25"><tspan id="kanji" fill="#cb171d">日</tspan><tspan id="sideways" fill="#095ada">I</tspan><tspan id="stop" fill="#0b9a37">。</tspan><tspan id="descender" fill="#0b9a37">g</tspan></text>
+            <text x="118" y="28" text-orientation="upright" fill="#923bb3"><tspan id="narrow">IIII</tspan></text>
+            <text x="209" y="189" text-anchor="end" textLength="120" lengthAdjust="spacingAndGlyphs" id="anchored">日本語</text>
+          </g>
+          <text writing-mode="vertical-lr" x="243 273" y="32 96" dx="-3 5" dy="6 -4">
+            <tspan id="shifted">山</tspan><tspan id="rotated" rotate="32">川</tspan>
+          </text>
+          <text writing-mode="tb"><textPath href="#down" id="curve">天地</textPath></text>
+          <rect x="375" y="22" width="58" height="52" fill="#e36310" clip-path="url(#vertical-glyph)"/>
+          <rect x="420" y="110" width="60" height="52" fill="#e36310" clip-path="url(vertical-clip.svg#stamp)"/>
+          <text class="vertical" x="394" y="109" fill="none" stroke="#da1d90" stroke-width="2" id="stroke">日</text>
+          <style>.vertical { writing-mode: vertical-lr; }</style>
+          <text x="350" y="226" id="horizontal">横書き</text>
+        </svg>
+        """
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 340">
+          <defs><clipPath id="stamp">
+            <text writing-mode="vertical-rl" font-family="Hiragino Sans" font-size="40" x="453" y="110">日</text>
+          </clipPath></defs>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG vertical text", chapterMarkup: markup, fixedLayout: true,
+                                svgChapter: true, svgImages: ["vertical-clip.svg": external])
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let canvas = CGSize(width: 600, height: 460)
+        let library = ReaderLibrary(root: root.appending(path: "SVG vertical library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(canvas)
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.ready && session.fixed, "The normal reader did not accept the vertical SVG page")
+        var stablePoint: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: canvas, appearance: .init(fixedZoom: zoom)))
+            let paper = layout.fixedPageBounds(onPage: 0)!
+            let scale = paper.width / 480
+            func pageRect(_ rect: CGRect) -> CGRect {
+                CGRect(x: (rect.minX - paper.minX) / scale, y: (rect.minY - paper.minY) / scale,
+                       width: rect.width / scale, height: rect.height / scale)
+            }
+            func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+            func bounds(_ id: String) -> CGRect {
+                let rectangles = layout.selectionRects(for: source(id), onPage: 0)
+                precondition(!rectangles.isEmpty, "Missing SVG selection for \(id)")
+                return pageRect(rectangles.reduce(CGRect.null) { $0.union($1) })
+            }
+            let kanji = bounds("kanji")
+            let letter = bounds("sideways")
+            let stop = bounds("stop")
+            precondition(abs(kanji.midX - 61) < 2 && abs(letter.midX - 61) < 2)
+            precondition(abs(kanji.maxY - letter.minY) < 1 && abs(letter.maxY - stop.minY) < 1,
+                         "The glyph cells must follow the inline carets even when Core Text shifts the punctuation origin")
+            let upright = bounds("narrow")
+            precondition(abs(upright.midX - 118) < 2 && abs(upright.height - 160) < 2)
+            let anchored = bounds("anchored")
+            precondition(abs(anchored.maxY - 189) < 2 && abs(anchored.height - 120) < 2)
+            let shifted = bounds("shifted")
+            precondition(abs(shifted.midX - 240) < 2 && abs(shifted.minY - 38) < 2)
+            let rotated = bounds("rotated")
+            precondition(rotated.minY >= 77 && rotated.midX > shifted.midX + 10)
+            let path = bounds("curve")
+            precondition(abs(path.midX - 325) < 2 && path.height > path.width)
+            precondition(bounds("horizontal").width > bounds("horizontal").height)
+
+            let range = source("kanji")
+            let rect = layout.selectionRects(for: range, onPage: 0).first!
+            let char = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            precondition(char == range)
+            let anchor = layout.fixedTextPoint(for: range.lowerBound, onPage: 0)!
+            if let stablePoint { precondition(abs(anchor.x - stablePoint.x) < 0.001 && abs(anchor.y - stablePoint.y) < 0.001) }
+            stablePoint = anchor
+
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func ink(in box: CGRect, matching accept: (Int, Int, Int) -> Bool) -> CGRect {
+                let pixels = CGRect(x: paper.minX + box.minX * scale, y: paper.minY + box.minY * scale,
+                                    width: box.width * scale, height: box.height * scale).integral
+                var result = CGRect.null
+                for row in Int(pixels.minY)..<Int(pixels.maxY) {
+                    for column in Int(pixels.minX)..<Int(pixels.maxX) {
+                        let i = row * bitmap.bytesPerRow + column * 4
+                        if accept(Int(bytes[i]), Int(bytes[i + 1]), Int(bytes[i + 2])) {
+                            result = result.union(CGRect(x: column, y: row, width: 1, height: 1))
+                        }
+                    }
+                }
+                return result.isNull ? result : pageRect(result)
+            }
+            let red = ink(in: kanji.insetBy(dx: -3, dy: -3)) { r, g, b in r > 140 && g < 80 && b < 80 }
+            let blue = ink(in: letter.insetBy(dx: -3, dy: -3)) { r, g, b in b > 130 && r < 65 }
+            let green = ink(in: stop.insetBy(dx: -3, dy: -3)) { r, g, b in g > r + 60 && g > b + 50 }
+            let purple = ink(in: upright.insetBy(dx: -3, dy: -3)) { r, g, b in r > g + 50 && b > g + 55 }
+            precondition(!red.isNull && red.height > red.width, "The kanji did not draw upright within its cell")
+            precondition(!blue.isNull && blue.width > blue.height * 1.5, "The Latin letter did not draw sideways")
+            let descender = ink(in: bounds("descender")) { r, g, b in g > r + 60 && g > b + 50 }
+            precondition(!descender.isNull, "SVG did not paint the descender at the authored position")
+            precondition(!green.isNull && !purple.isNull && purple.height > 145 && purple.width < 22)
+            let clipped = ink(in: CGRect(x: 375, y: 22, width: 58, height: 52)) { r, g, b in r > 180 && (60...130).contains(g) && b < 50 }
+            let externalClip = ink(in: CGRect(x: 421, y: 110, width: 57, height: 52)) { r, g, b in
+                r > 180 && (60...130).contains(g) && b < 50
+            }
+            let stroke = ink(in: bounds("stroke").insetBy(dx: -3, dy: -3)) { r, g, b in r > 150 && g < 85 && b > 90 }
+            precondition(!clipped.isNull && clipped.width < 40 && clipped.height > 15)
+            precondition(!externalClip.isNull && externalClip.width < 40 && externalClip.height > 15)
+            precondition(!stroke.isNull && stroke.height > stroke.width)
+        }
+        print("Native SVG vertical text honoured orientation, authored coordinates, anchoring, path text, clips, outlines and source hits")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {

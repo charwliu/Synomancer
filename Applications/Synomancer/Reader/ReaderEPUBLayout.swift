@@ -1262,7 +1262,9 @@ final class ReaderEPUBLayout {
                     let lower = max(range.location, start, line.layoutRange.lowerBound)
                     let upper = min(range.location + range.length, end, line.layoutRange.upperBound)
                     guard lower < upper else { continue }
-                    let visual = line.mode == .horizontal ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
+                    let nativeVertical = (CTRunGetAttributes(run) as NSDictionary)[kCTVerticalFormsAttributeName] as? Bool == true
+                    let visual = line.mode == .horizontal && !nativeVertical
+                        ? Self.runBounds(run) : Self.verticalRunBounds(run, on: line.line)
                     if let visual {
                         let a = Self.caret(on: line.line, at: lower, inside: visual)
                         let b = Self.caret(on: line.line, at: upper, inside: visual)
@@ -1767,11 +1769,15 @@ final class ReaderEPUBLayout {
         // distance along the line. At a bidi boundary, choose the caret pair for this run.
         let range = CTRunGetStringRange(run)
         let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
+        return caretBounds(on: line, range: range.location..<range.location + range.length, width: width)
+    }
+
+    static func caretBounds(on line: CTLine, range: Range<Int>, width: CGFloat) -> ClosedRange<CGFloat>? {
         guard width.isFinite, width > 0 else { return nil }
         var secondaryStart: CGFloat = 0
         var secondaryEnd: CGFloat = 0
-        let start = CTLineGetOffsetForStringIndex(line, range.location, &secondaryStart)
-        let end = CTLineGetOffsetForStringIndex(line, range.location + range.length, &secondaryEnd)
+        let start = CTLineGetOffsetForStringIndex(line, range.lowerBound, &secondaryStart)
+        let end = CTLineGetOffsetForStringIndex(line, range.upperBound, &secondaryEnd)
         var best: ClosedRange<CGFloat>?
         var error = CGFloat.infinity
         for a in [start, secondaryStart] where a.isFinite {

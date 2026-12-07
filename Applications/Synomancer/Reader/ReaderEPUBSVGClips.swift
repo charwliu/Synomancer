@@ -77,9 +77,7 @@ final class ReaderEPUBSVGClips {
             guard ReaderEPUBFixedPage.supportsSVGText(node, properties: style, geometryOnly: true),
                   node.name == "text" || style["clip-path"].map({ $0 == "none" }) != false,
                   node.name != "textpath" || ReaderEPUBFixedPage.supportsSVGTextPath(style, in: scope.chapter, css: scope.css),
-                  ["writing-mode", "-epub-writing-mode", "-webkit-writing-mode"].allSatisfy({ key in
-                      style[key].map { $0 == "horizontal-tb" || $0 == "lr-tb" } ?? true
-                  }) else { return false }
+                  ReaderEPUBWritingMode.supportsCSS(in: style) else { return false }
             return scope.children[node.path, default: []].allSatisfy { child in
                 Self.descriptive(child) || supportsText(child, style: scope.properties(of: child, instanceRoot: instanceRoot,
                                                                                        instanceVariables: instanceVariables))

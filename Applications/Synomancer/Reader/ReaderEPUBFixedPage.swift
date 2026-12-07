@@ -223,10 +223,18 @@ struct ReaderEPUBFixedPage {
             var glyphs: Range<Int>
         }
 
+        struct GlyphPlacement {
+            /// Maps Core Text's glyph coordinates to the text line's inline and cross coordinates.
+            let transform: CGAffineTransform
+            let nativeVertical: Bool
+        }
+
         struct Cluster {
             let range: Range<Int>
             let bounds: CGRect
             let runs: [RunSlice]
+            var glyphPlacement: GlyphPlacement? = nil
+            var advanceScale: CGFloat = 1
         }
 
         let line: CTLine
@@ -267,8 +275,9 @@ struct ReaderEPUBFixedPage {
             let slices = cluster?.runs ?? (CTLineGetGlyphRuns(line) as! [CTRun]).map {
                 RunSlice(run: $0, glyphs: 0..<CTRunGetGlyphCount($0))
             }
-            let pageTransform = CGAffineTransform(translationX: baseline.x, y: baseline.y)
-                .scaledBy(x: 1, y: -1).concatenating(transform)
+            let placement = cluster?.glyphPlacement
+            let pageTransform = (placement?.transform ?? CGAffineTransform(scaleX: 1, y: -1))
+                .concatenating(.init(translationX: baseline.x, y: baseline.y)).concatenating(transform)
             for slice in slices where !slice.glyphs.isEmpty {
                 let run = slice.run
                 let attributes = CTRunGetAttributes(run) as NSDictionary
@@ -279,7 +288,7 @@ struct ReaderEPUBFixedPage {
                 var positions = [CGPoint](repeating: .zero, count: range.length)
                 CTRunGetGlyphs(run, range, &glyphs)
                 CTRunGetPositions(run, range, &positions)
-                let matrix = CTRunGetTextMatrix(run)
+                let matrix = placement?.nativeVertical == true ? .identity : CTRunGetTextMatrix(run)
                 for index in glyphs.indices {
                     if index.isMultiple(of: 256) { try Task.checkCancellation() }
                     let vector = CTFontCreatePathForGlyph(font, glyphs[index], nil)
@@ -309,21 +318,52 @@ struct ReaderEPUBFixedPage {
                 context.saveGState()
                 context.concatenate(transform)
                 context.translateBy(x: baseline.x, y: baseline.y)
-                context.scaleBy(x: 1, y: -1)
-                context.textMatrix = .identity
-                if let cluster {
-                    for slice in cluster.runs {
-                        context.textPosition = .zero
-                        CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
-                    }
+                if let cluster, let placement = cluster.glyphPlacement {
+                    drawGlyphs(cluster, with: placement, in: context)
                 } else {
-                    context.textPosition = .zero
-                    CTLineDraw(line, context)
+                    context.scaleBy(x: 1, y: -1)
+                    context.textMatrix = .identity
+                    if let cluster {
+                        for slice in cluster.runs {
+                            context.textPosition = .zero
+                            CTRunDraw(slice.run, context, CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count))
+                        }
+                    } else {
+                        context.textPosition = .zero
+                        CTLineDraw(line, context)
+                    }
                 }
                 context.restoreGState()
             }
             for paint in strokesAbove {
                 paint.draw(in: context, using: .winding, pixelLimit: pixelLimit, drawImage: drawImage)
+            }
+        }
+
+        private func drawGlyphs(_ cluster: Cluster, with placement: GlyphPlacement, in context: CGContext) {
+            for slice in cluster.runs where !slice.glyphs.isEmpty {
+                let attributes = CTRunGetAttributes(slice.run) as NSDictionary
+                guard let font = attributes[kCTFontAttributeName] else { continue }
+                let value = attributes[kCTForegroundColorAttributeName] as AnyObject?
+                let color = value.flatMap { CFGetTypeID($0) == CGColor.typeID ? ($0 as! CGColor) : nil }
+                    ?? CGColor(gray: 0, alpha: 1)
+                let range = CFRange(location: slice.glyphs.lowerBound, length: slice.glyphs.count)
+                var glyphs = [CGGlyph](repeating: 0, count: range.length)
+                var positions = [CGPoint](repeating: .zero, count: range.length)
+                CTRunGetGlyphs(slice.run, range, &glyphs)
+                CTRunGetPositions(slice.run, range, &positions)
+                context.saveGState()
+                context.concatenate(placement.transform)
+                context.setFillColor(color)
+                context.textMatrix = placement.nativeVertical ? .identity : CTRunGetTextMatrix(slice.run)
+                CTFontDrawGlyphs(font as! CTFont, &glyphs, &positions, range.length, context)
+                context.restoreGState()
+                if (attributes[kCTUnderlineStyleAttributeName] as? Int ?? 0) != 0 {
+                    let width = max(1, CTFontGetUnderlineThickness(font as! CTFont))
+                    context.setFillColor(color)
+                    context.fill(CGRect(x: cluster.bounds.minX, y: cluster.bounds.maxY - width,
+                                        width: cluster.bounds.width, height: width))
+                }
             }
         }
     }
@@ -874,7 +914,6 @@ struct ReaderEPUBFixedPage {
             return target.path
         })
         var svgStyles: [[Int]: [String: String]] = [:]
-        var writingModes: [[Int]: ReaderEPUBWritingMode] = [:]
         var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
         var clipDefinitions = Set<[Int]>()
@@ -978,18 +1017,7 @@ struct ReaderEPUBFixedPage {
                 }
             }
             if element.name == "canvas" { return false }
-            let authoredMode = ReaderEPUBWritingMode.cssValue(in: style)
-            let declaredMode = ReaderEPUBWritingMode.authored(authoredMode)
-            if let authoredMode, declaredMode == nil, !["inherit", "unset", "revert", "revert-layer"].contains(authoredMode) {
-                return false
-            }
-            let mode = declaredMode ?? writingModes[parent] ?? .horizontal
-            if isSVG && element.name != "foreignobject" {
-                if let declaredMode, declaredMode != .horizontal { return false }
-                writingModes[element.path] = .horizontal
-            } else {
-                writingModes[element.path] = mode
-            }
+            guard ReaderEPUBWritingMode.supportsCSS(in: style) else { return false }
             if let display = style["display"], !["none", "block", "inline", "inline-block"].contains(display),
                display != tableDisplay[element.name] { return false }
             if let position = style["position"], !["static", "absolute", "relative"].contains(position) { return false }
@@ -2811,6 +2839,7 @@ struct ReaderEPUBFixedPage {
                 isSVGPaintReference($0.2["fill"]) || $0.2["stroke"].map { $0 != "none" } == true
             } ? nil : resolvePaint
             let styledRange = layoutRange(sourceRange)
+            let vertical = ReaderEPUBTypography.svgUsesVerticalLayout(in: text, at: styledRange.lowerBound)
             var shiftedBaseline = false
             if styledRange.upperBound <= text.length {
                 text.enumerateAttribute(ReaderEPUBTypography.svgBaselineOffset, in: NSRange(styledRange)) { value, _, stop in
@@ -2820,7 +2849,7 @@ struct ReaderEPUBFixedPage {
                     }
                 }
             }
-            if shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
+            if vertical || shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
@@ -2828,7 +2857,7 @@ struct ReaderEPUBFixedPage {
                                                                    source: source, text: text, layoutRange: layoutRange,
                                                                    transform: transform, clip: clip, link: link,
                                                                    viewBox: viewBox ?? CGRect(origin: .zero, size: viewport),
-                                                                   bitmapClips: asClip ? bitmapClips : nil)
+                                                                   vertical: vertical, bitmapClips: asClip ? bitmapClips : nil)
                 var layers = positioned
                 var opacityRanges: [(Range<Int>, CGFloat)] = []
                 if !opacitySpans.isEmpty {
@@ -3049,8 +3078,10 @@ struct ReaderEPUBFixedPage {
                                            typesetter: CTTypesetter, source: NSString, text: NSAttributedString,
                                            layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
                                            link: ReaderEPUBChapter.Link?, viewBox: CGRect,
-                                           bitmapClips: BitmapGlyphClips?) throws -> ([Layer], [Range<Int>]) {
+                                           vertical: Bool, bitmapClips: BitmapGlyphClips?) throws -> ([Layer], [Range<Int>]) {
             let viewport = viewBox.size
+            // Work in inline/cross coordinates so anchoring, text length and path layout share the same logic.
+            let axes = vertical ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], []) }
             let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
@@ -3091,12 +3122,12 @@ struct ReaderEPUBFixedPage {
                     if node.name == "textpath", let path = textPath(style, viewBox: viewBox, em: em) {
                         textPaths[nodeIndex] = (path, style["method"] == "stretch")
                     }
-                    if let advance = length(textLength(style), relative: viewport.width, em: em), advance >= 0,
+                    if let advance = length(textLength(style), relative: vertical ? viewport.height : viewport.width, em: em), advance >= 0,
                        source.rangeOfCharacter(from: .newlines, range: NSRange(bounds)).location == NSNotFound {
                         let adjust = style["lengthAdjust"] ?? style["lengthadjust"]
                         lengths.append(TextLength(range: layoutRange(bounds), advance: advance,
                                                   scaleGlyphs: adjust?.lowercased() == "spacingandglyphs",
-                                                  rightToLeft: style["direction"] == "rtl"))
+                                                  rightToLeft: !vertical && style["direction"] == "rtl"))
                     }
                 }
                 for index in start..<end {
@@ -3109,17 +3140,29 @@ struct ReaderEPUBFixedPage {
                         guard lists[slot].indices.contains(ordinal) else { return nil }
                         return length(String(lists[slot][ordinal]), relative: relative, em: em)
                     }
-                    if let x = coordinate(0, relative: viewport.width) { entries[index].x = x }
-                    if let y = coordinate(1, relative: viewport.height) { entries[index].y = y }
-                    if let dx = coordinate(2, relative: viewport.width) { entries[index].delta.x = dx }
-                    if let dy = coordinate(3, relative: viewport.height) { entries[index].delta.y = dy }
+                    if let x = coordinate(0, relative: viewport.width) {
+                        if vertical { entries[index].y = -x }
+                        else { entries[index].x = x }
+                    }
+                    if let y = coordinate(1, relative: viewport.height) {
+                        if vertical { entries[index].x = y }
+                        else { entries[index].y = y }
+                    }
+                    if let dx = coordinate(2, relative: viewport.width) {
+                        if vertical { entries[index].delta.y = -dx }
+                        else { entries[index].delta.x = dx }
+                    }
+                    if let dy = coordinate(3, relative: viewport.height) {
+                        if vertical { entries[index].delta.x = dy }
+                        else { entries[index].delta.y = dy }
+                    }
                     if !rotations.isEmpty { entries[index].angle = rotations[min(ordinal, rotations.count - 1)] }
                     entries[index].anchor = switch style["text-anchor"] {
                     case "middle": 0.5
                     case "end": 1
                     default: 0
                     }
-                    entries[index].rightToLeft = style["direction"] == "rtl"
+                    entries[index].rightToLeft = !vertical && style["direction"] == "rtl"
                     if node.name == "textpath" { entries[index].path = nodeIndex }
                 }
             }
@@ -3127,11 +3170,20 @@ struct ReaderEPUBFixedPage {
             // Pair shaping clusters with logical characters. Relative adjustments on a
             // combining mark or the trailing part of a ligature carry to the next cluster.
             let clusters = try Self.shapedClusters(on: line, in: range, string: text.string as NSString,
-                                                  measureAdvance: !lengths.isEmpty)
+                                                  measureAdvance: vertical || !lengths.isEmpty, vertical: vertical)
+            var offsets = [CGFloat](repeating: 0, count: clusters.count)
+            if vertical, clusters.contains(where: { $0.advanceScale != 1 }) {
+                var advance: CGFloat = 0
+                for index in clusters.indices.sorted(by: { clusters[$0].bounds.minX < clusters[$1].bounds.minX }) {
+                    let cluster = clusters[index]
+                    offsets[index] = advance
+                    advance += cluster.bounds.width * (cluster.advanceScale - 1)
+                }
+            }
             var resolved: [TextCluster] = []
             var entryIndex = 0
             var relativeX: CGFloat = 0
-            for cluster in clusters {
+            for (index, cluster) in clusters.enumerated() {
                 try Task.checkCancellation()
                 guard entryIndex < entries.count else { break }
                 var carry = CGPoint.zero
@@ -3145,7 +3197,7 @@ struct ReaderEPUBFixedPage {
                 let baseline = text.attribute(ReaderEPUBTypography.svgBaselineOffset, at: cluster.range.lowerBound,
                                               effectiveRange: nil) as? CGFloat ?? 0
                 resolved.append(TextCluster(glyphs: cluster, position: entry, carry: carry, relativeX: relativeX,
-                                            baselineOffset: baseline))
+                                            baselineOffset: baseline, shift: offsets[index], scale: cluster.advanceScale))
                 entryIndex += 1
             }
             if !lengths.isEmpty { try adjustTextLengths(lengths, clusters: &resolved) }
@@ -3201,7 +3253,9 @@ struct ReaderEPUBFixedPage {
                         map = CGAffineTransform(translationX: origin.x + shift, y: origin.y)
                     }
                     map = map.rotated(by: angle).scaledBy(x: text.scale, y: 1)
-                        .translatedBy(x: -pivot, y: 0).concatenating(transform)
+                        .translatedBy(x: -pivot, y: 0)
+                    if activePath == nil { map = map.concatenating(axes) }
+                    map = map.concatenating(transform)
                     layers.append(.init(content: .positionedText(.init(line: line, baseline: .zero, transform: map,
                                                                          cluster: cluster)), clip: clip, link: link))
                 }
@@ -3220,7 +3274,8 @@ struct ReaderEPUBFixedPage {
                         : (anchorDirection ? enclosing.minX : enclosing.maxX)
                     try finishChunk()
                     if pathChanged {
-                        cursor = entry.path == nil ? activePath.flatMap { textPaths[$0]?.path.end } ?? .zero : .zero
+                        let end = entry.path == nil ? activePath.flatMap { textPaths[$0]?.path.end } : nil
+                        cursor = end.map { $0.applying(axes.inverted()) } ?? .zero
                         activePath = entry.path
                     } else {
                         cursor.x = trailing
@@ -3337,14 +3392,21 @@ struct ReaderEPUBFixedPage {
         }
 
         private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString,
-                                           measureAdvance: Bool) throws
+                                           measureAdvance: Bool, vertical: Bool) throws
             -> [PositionedText.Cluster] {
             struct Shape {
                 var bounds = CGRect.null
                 var runs: [PositionedText.RunSlice] = []
+                var nativeVertical = false
+                var upright = false
+                var verticalAdvance: CGFloat = 0
 
-                mutating func append(_ run: CTRun, glyph: Int, bounds: CGRect) {
+                mutating func append(_ run: CTRun, glyph: Int, bounds: CGRect,
+                                     nativeVertical: Bool, upright: Bool, verticalAdvance: CGFloat) {
                     self.bounds = self.bounds.union(bounds)
+                    self.nativeVertical = self.nativeVertical || nativeVertical
+                    self.upright = self.upright || upright
+                    self.verticalAdvance = max(self.verticalAdvance, verticalAdvance)
                     if let last = runs.last, last.run === run, last.glyphs.upperBound == glyph {
                         runs[runs.count - 1].glyphs = last.glyphs.lowerBound..<(glyph + 1)
                     } else {
@@ -3356,6 +3418,9 @@ struct ReaderEPUBFixedPage {
             for run in CTLineGetGlyphRuns(line) as! [CTRun] {
                 let count = CTRunGetGlyphCount(run)
                 guard count > 0 else { continue }
+                let attributes = CTRunGetAttributes(run) as NSDictionary
+                let native = vertical && (attributes[kCTVerticalFormsAttributeName] as? Bool == true)
+                let upright = vertical && (attributes[ReaderEPUBTypography.svgUprightGlyph.rawValue] as? Bool == true)
                 var indices = [CFIndex](repeating: 0, count: count)
                 var positions = [CGPoint](repeating: .zero, count: count)
                 var advances = [CGSize](repeating: .zero, count: count)
@@ -3365,15 +3430,32 @@ struct ReaderEPUBFixedPage {
                 var ascent: CGFloat = 0
                 var descent: CGFloat = 0
                 CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
+                let font = attributes[kCTFontAttributeName] as! CTFont
+                let em = CTFontGetSize(font)
+                let fontAscent = CTFontGetAscent(font)
+                var verticalAdvances: [CGSize] = []
+                if native {
+                    var glyphs = [CGGlyph](repeating: 0, count: count)
+                    verticalAdvances = [CGSize](repeating: .zero, count: count)
+                    CTRunGetGlyphs(run, CFRange(), &glyphs)
+                    CTFontGetAdvancesForGlyphs(font, .vertical, &glyphs, &verticalAdvances, count)
+                }
                 for glyph in 0..<count where range.contains(indices[glyph]) {
                     if glyph.isMultiple(of: 256) { try Task.checkCancellation() }
                     let offset = max(range.lowerBound, string.rangeOfComposedCharacterSequence(at: indices[glyph]).location)
                     let position = positions[glyph]
                     let advance = advances[glyph].width
                     guard position.x.isFinite, position.y.isFinite, advance.isFinite else { continue }
-                    let bounds = CGRect(x: min(position.x, position.x + advance), y: -position.y - ascent,
-                                        width: abs(advance), height: ascent + descent)
-                    shapes[offset, default: .init()].append(run, glyph: glyph, bounds: bounds)
+                    // Vertical forms store their origins in the font's upright coordinate system.
+                    // Line carets and sideways runs still use the line's inline distance.
+                    let start = native ? -position.y - fontAscent : position.x
+                    let top = native ? -em / 2 : -position.y - ascent
+                    let height = native ? em : ascent + descent
+                    let bounds = CGRect(x: min(start, start + advance), y: top, width: abs(advance), height: height)
+                    let nativeAdvance = native ? abs(verticalAdvances[glyph].height) : 0
+                    let inlineAdvance = nativeAdvance > 0 ? nativeAdvance : (native || upright ? em : 0)
+                    shapes[offset, default: .init()].append(run, glyph: glyph, bounds: bounds,
+                        nativeVertical: native, upright: upright, verticalAdvance: inlineAdvance)
                 }
             }
             let starts = shapes.keys.sorted()
@@ -3381,7 +3463,10 @@ struct ReaderEPUBFixedPage {
                 let end = index + 1 < starts.count ? starts[index + 1] : range.upperBound
                 let shape = shapes[start]!
                 var bounds = shape.bounds
-                if measureAdvance {
+                if shape.nativeVertical, let carets = ReaderEPUBLayout.caretBounds(on: line, range: start..<end, width: bounds.width) {
+                    bounds.origin.x = carets.lowerBound
+                    bounds.size.width = carets.upperBound - carets.lowerBound
+                } else if measureAdvance {
                     // A mark can sit outside the character's advance even though it uses the same cell.
                     func caret(_ offset: Int) -> CGFloat {
                         var secondary: CGFloat = 0
@@ -3397,7 +3482,28 @@ struct ReaderEPUBFixedPage {
                         bounds.size.width = abs(b - a)
                     }
                 }
-                return .init(range: start..<end, bounds: bounds, runs: shape.runs)
+                guard vertical else { return .init(range: start..<end, bounds: bounds, runs: shape.runs) }
+                let flip = CGAffineTransform(scaleX: 1, y: -1)
+                let turn = CGAffineTransform(rotationAngle: -.pi / 2)
+                let scale = bounds.width > 0 && shape.verticalAdvance > 0 ? shape.verticalAdvance / bounds.width : 1
+                let center = bounds.midX
+                let placement: CGAffineTransform
+                if shape.nativeVertical {
+                    placement = flip.concatenating(turn)
+                } else if shape.upright {
+                    placement = flip.concatenating(.init(translationX: -center, y: -bounds.midY))
+                        .concatenating(turn).concatenating(.init(translationX: center, y: 0))
+                } else {
+                    placement = flip.concatenating(.init(translationX: 0, y: -bounds.midY))
+                }
+                let correction = CGAffineTransform(translationX: center, y: 0).scaledBy(x: 1 / scale, y: 1)
+                    .translatedBy(x: -center, y: 0)
+                let cross = shape.upright ? max(shape.verticalAdvance, bounds.width) : bounds.height
+                bounds.origin.y = -cross / 2
+                bounds.size.height = cross
+                return .init(range: start..<end, bounds: bounds, runs: shape.runs,
+                             glyphPlacement: .init(transform: placement.concatenating(correction), nativeVertical: shape.nativeVertical),
+                             advanceScale: scale)
             }
         }
     }
