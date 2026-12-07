@@ -107,10 +107,12 @@ final class ReaderPDFPrintJob: NSObject {
                 var paper = CGRect(origin: .zero, size: size)
                 // The PDF drawing transform may center a smaller page instead of enlarging it.
                 bitmap.scaleBy(x: CGFloat(width) / paper.width, y: CGFloat(height) / paper.height)
+                bitmap.saveGState()
                 bitmap.concatenate(source.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true))
                 bitmap.clip(to: crop)
                 bitmap.drawPDFPage(source)
-                bitmap.translateBy(x: crop.minX, y: crop.minY)
+                bitmap.restoreGState()
+                // PDFKit applies the crop origin and page rotation when drawing an annotation.
                 for annotation in page.annotations where annotation.shouldPrint {
                     bitmap.saveGState()
                     annotation.draw(with: .cropBox, in: bitmap)

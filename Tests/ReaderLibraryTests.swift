@@ -6027,7 +6027,9 @@ struct ReaderLibraryTests {
     }
 
     private static func hasRedStroke(near point: CGPoint, on page: CGPDFPage) -> Bool {
-        let width = 200, height = 260
+        let paper = page.getBoxRect(.mediaBox)
+        let width = Int(ceil(paper.width)), height = Int(ceil(paper.height))
+        guard point.x >= 4, point.x < CGFloat(width - 4), point.y >= 4, point.y < CGFloat(height - 4) else { return false }
         var pixels = [UInt8](repeating: 255, count: width * height * 4)
         return pixels.withUnsafeMutableBytes { bytes in
             guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
@@ -6076,17 +6078,18 @@ struct ReaderLibraryTests {
         let unchanged = try Data(contentsOf: original) == sourceBytes
         precondition(unchanged)
 
-        func makeProtectedPrintFixture(_ name: String, permissions: CGPDFAccessPermissions) throws -> URL {
+        func makePrintFixture(_ name: String, permissions: CGPDFAccessPermissions?,
+                              offsets: [CGFloat] = [0, 30]) throws -> URL {
             let url = directory.appending(path: name)
             var box = CGRect(x: 0, y: 0, width: 200, height: 260)
-            let options: [CFString: Any] = [
-                kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: "fixture-user",
-                kCGPDFContextAccessPermissions: NSNumber(value: permissions.rawValue),
-            ]
+            let options: [CFString: Any] = permissions.map { permissions in
+                [kCGPDFContextOwnerPassword: "fixture-owner", kCGPDFContextUserPassword: "fixture-user",
+                 kCGPDFContextAccessPermissions: NSNumber(value: permissions.rawValue)]
+            } ?? [:]
             guard let context = CGContext(url as CFURL, mediaBox: &box, options as CFDictionary) else {
                 throw ReaderFailure.storage("Could not create a protected print fixture.")
             }
-            for offset: CGFloat in [0, 30] {
+            for offset in offsets {
                 context.beginPDFPage(nil)
                 context.setStrokeColor(red: 1, green: 0, blue: 0, alpha: 1)
                 context.setLineWidth(4)
@@ -6099,7 +6102,7 @@ struct ReaderLibraryTests {
             return url
         }
 
-        let printableURL = try makeProtectedPrintFixture("Limited Printing.pdf", permissions: .allowsLowQualityPrinting)
+        let printableURL = try makePrintFixture("Limited Printing.pdf", permissions: .allowsLowQualityPrinting)
         let printableOriginal = try Data(contentsOf: printableURL)
         guard let protected = PDFDocument(url: printableURL) else {
             preconditionFailure("Could not open the limited printing fixture")
@@ -6141,7 +6144,67 @@ struct ReaderLibraryTests {
         let untouched = try Data(contentsOf: printableURL) == printableOriginal
         precondition(untouched && PDFDocument(url: printableURL)?.isLocked == true)
 
-        let restrictedURL = try makeProtectedPrintFixture("Printing Prohibited.pdf", permissions: [])
+        let crop = CGRect(x: 16, y: 28, width: 150, height: 220)
+        let rotations = [0, 90, 180, 270]
+        let draftURL = try makePrintFixture("Cropped and Rotated Source.pdf", permissions: nil,
+                                            offsets: rotations.map { _ in 0 })
+        let draft = PDFDocument(url: draftURL)!
+        let inkCenter = CGPoint(x: 106, y: 152)
+        let screenCenter = CGPoint(x: 106, y: 198)
+        for (index, angle) in rotations.enumerated() {
+            let page = draft.page(at: index)!
+            page.setBounds(crop, for: .cropBox)
+            page.rotation = angle
+            for (center, prints) in [(inkCenter, true), (screenCenter, false)] {
+                let mark = ReaderPDFMark(bookID: book.id, pageIndex: index,
+                    bounds: CGRect(x: center.x - 26, y: center.y - 5, width: 52, height: 10),
+                    kind: .ink, contents: "Rotation check", color: .red,
+                    paths: [[CGPoint(x: center.x - 24, y: center.y), CGPoint(x: center.x + 24, y: center.y)]])
+                let annotation = ReaderPDFAnnotations.annotation(for: mark)!
+                annotation.shouldPrint = prints
+                page.addAnnotation(annotation)
+            }
+        }
+        let rotatedURL = directory.appending(path: "Cropped and Rotated Printing.pdf")
+        precondition(draft.write(to: rotatedURL, withOptions: [
+            .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user",
+            .accessPermissionsOption: NSNumber(value: CGPDFAccessPermissions.allowsLowQualityPrinting.rawValue),
+        ]))
+        let rotatedOriginal = try Data(contentsOf: rotatedURL)
+        let rotated = PDFDocument(url: rotatedURL)!
+        precondition(rotated.isLocked && rotated.unlock(withPassword: "fixture-user")
+                     && ReaderPDFPrintJob.canPrint(rotated) && !rotated.allowsCommenting)
+        let croppedJob = try ReaderPDFPrintJob(title: book.title)
+        try await croppedJob.prepare(rotated)
+        let cropped = PDFDocument(url: croppedJob.url)!
+        precondition(cropped.pageCount == rotations.count)
+        for (index, angle) in rotations.enumerated() {
+            let page = cropped.page(at: index)!.pageRef!
+            let size = angle % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+            precondition(page.getBoxRect(.mediaBox).size == size && page.rotationAngle == 0)
+            func projected(_ point: CGPoint) -> CGPoint {
+                let x = point.x - crop.minX
+                let y = point.y - crop.minY
+                return switch angle {
+                case 90: CGPoint(x: y, y: crop.width - x)
+                case 180: CGPoint(x: crop.width - x, y: crop.height - y)
+                case 270: CGPoint(x: crop.height - y, y: x)
+                default: CGPoint(x: x, y: y)
+                }
+            }
+            precondition(hasRedStroke(near: projected(CGPoint(x: 55, y: 90)), on: page),
+                         "Printable page content moved at \(angle) degrees")
+            for offset: CGFloat in [-18, 18] {
+                let point = CGPoint(x: inkCenter.x + offset, y: inkCenter.y)
+                precondition(hasRedStroke(near: projected(point), on: page),
+                             "Printable ink moved at \(angle) degrees")
+            }
+            precondition(!hasRedStroke(near: projected(screenCenter), on: page))
+        }
+        let rotatedUnchanged = try Data(contentsOf: rotatedURL) == rotatedOriginal
+        precondition(rotatedUnchanged)
+
+        let restrictedURL = try makePrintFixture("Printing Prohibited.pdf", permissions: [])
         guard let locked = PDFDocument(url: restrictedURL) else { preconditionFailure("Could not open restricted PDF") }
         precondition(locked.isLocked && !ReaderPDFPrintJob.canPrint(locked))
         precondition(locked.unlock(withPassword: "fixture-user") && !ReaderPDFPrintJob.canPrint(locked))
@@ -6152,7 +6215,7 @@ struct ReaderLibraryTests {
         } catch ReaderFailure.storage {
             precondition(!FileManager.default.fileExists(atPath: denied.url.path))
         }
-        print("Protected PDF printing produced 150 DPI pages after unlock and refused printing when permission was absent")
+        print("Protected PDF printing preserved crop, rotation and printable ink at 150 DPI and honored printing permissions")
     }
 
     @MainActor
