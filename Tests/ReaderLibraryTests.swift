@@ -6655,6 +6655,7 @@ struct ReaderLibraryTests {
         try await checkNativeSVGEffectImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
+        try await checkNativeEPUBRepeatedFixedTargets(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
@@ -18833,13 +18834,14 @@ struct ReaderLibraryTests {
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="left" href="left.xhtml" media-type="application/xhtml+xml" properties="svg"/>
                 <item id="right" href="right.xhtml" media-type="application/xhtml+xml" properties="svg"/>
+                <item id="tail" href="tail.xhtml" media-type="application/xhtml+xml" properties="svg"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
             </manifest>
             <spine page-progression-direction="ltr">
                 <itemref idref="cover" properties="rendition:page-spread-center"/>
                 <itemref idref="left" properties="rendition:page-spread-left"/>
                 <itemref idref="right" properties="page-spread-right"/>
-                <itemref idref="right" properties="rendition:spread-none"/>
+                <itemref idref="tail" properties="rendition:spread-none"/>
             </spine>
         </package>
         """, "book.opf")
@@ -18870,7 +18872,8 @@ struct ReaderLibraryTests {
             </body></html>
             """, "\(name).xhtml")
         }
-        let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "left.xhtml", "right.xhtml"]
+        try FileManager.default.copyItem(at: source.appending(path: "right.xhtml"), to: source.appending(path: "tail.xhtml"))
+        let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "left.xhtml", "right.xhtml", "tail.xhtml"]
         try zipEPUB(target, source: source, entries: entries)
         let book = try ReaderEPUBPackage(file: target)
         let landscape = CGSize(width: 960, height: 680)
@@ -18965,7 +18968,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedGraphicLinks(target, in: root, viewport: landscape)
 
         let manifest = try String(contentsOf: source.appending(path: "book.opf"), encoding: .utf8)
-        let finalSpread = manifest.replacingOccurrences(of: #"<itemref idref="right" properties="rendition:spread-none"/>"#, with: "")
+        let finalSpread = manifest.replacingOccurrences(of: #"<itemref idref="tail" properties="rendition:spread-none"/>"#, with: "")
         for direction in ["ltr", "rtl"] {
             let opf = if direction == "rtl" {
                 finalSpread.replacingOccurrences(of: #"page-progression-direction="ltr""#, with: #"page-progression-direction="rtl""#)
@@ -19033,6 +19036,153 @@ struct ReaderLibraryTests {
     private static func legacyMOBIBytes(_ markup: String) throws -> Data {
         guard let data = markup.data(using: .windowsCP1252) else { throw ReaderFailure.damagedKindleBook }
         return data
+    }
+
+    @MainActor
+    private static func checkNativeEPUBRepeatedFixedTargets(in root: URL) async throws {
+        let source = root.appending(path: "Repeated fixed target source")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        func write(_ text: String, to path: String) throws {
+            try Data(text.utf8).write(to: source.appending(path: path))
+        }
+        try write("application/epub+zip", to: "mimetype")
+        try write("""
+        <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>
+          <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/>
+        </rootfiles></container>
+        """, to: "META-INF/container.xml")
+        try write("""
+        <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+          <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+            <dc:identifier id="id">urn:uuid:8fadd26d-94d7-45f5-b43a-e3d9ed9ae2ec</dc:identifier>
+            <dc:title>Repeated Fixed Targets</dc:title><dc:language>en</dc:language>
+            <meta property="dcterms:modified">2026-12-07T00:00:00Z</meta>
+            <meta property="rendition:layout">pre-paginated</meta>
+          </metadata>
+          <manifest><item id="cover" href="cover.xhtml" media-type="application/xhtml+xml"/>
+            <item id="plate" href="plate.svg" media-type="image/svg+xml"/>
+            <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+          </manifest>
+          <spine><itemref idref="cover"/><itemref idref="plate" id="first-art"/><itemref idref="plate" id="second-art"/></spine>
+        </package>
+        """, to: "book.opf")
+        try write("""
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400">
+          <text x="30" y="66" font-size="30" id="caption">The same artwork is reused.</text>
+          <a href="#panel"><rect x="75" y="110" width="125" height="65" fill="blue"/></a>
+          <g id="panel" transform="translate(365 210)"><rect width="90" height="70" fill="red"/></g>
+        </svg>
+        """, to: "plate.svg")
+        let indexedFile = root.appending(path: "Repeated target skeleton.epub")
+        try zipEPUB(indexedFile, source: source, entries: ["META-INF/container.xml", "book.opf", "plate.svg"])
+        let indexed = try ReaderEPUBPackage(file: indexedFile)
+        func graphicSelector(section: Int) throws -> String {
+            let chapter = try indexed.chapter(at: section)
+            var path: [Int] = []
+            let steps = chapter.element(withFragment: "panel")!.path.map { index in
+                path.append(index)
+                return ReaderEPUBCFI.Step(index: index, id: chapter.element(at: path)?.id)
+            }
+            return ReaderEPUBCFI(package: indexed.spine[section].cfiSteps, start: .init(steps: steps)).selector
+        }
+        let firstTarget = try graphicSelector(section: 1)
+        let secondTarget = try graphicSelector(section: 2)
+        let malformedTarget = secondTarget.replacingOccurrences(of: "[second-art]", with: "[first-art]")
+        precondition(malformedTarget != secondTarget)
+        try write("""
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+        <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="600" height="400">
+          <text x="30" y="66" font-size="30">Repeated resource cover</text>
+          <a href="plate.svg#panel"><rect x="60" y="130" width="135" height="75" fill="blue"/></a>
+          <a href="book.opf#\(secondTarget)"><rect x="325" y="130" width="155" height="75" fill="green"/></a>
+        </svg></body></html>
+        """, to: "cover.xhtml")
+        try write("""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+          <nav epub:type="toc"><ol>
+            <li><a href="cover.xhtml">Cover</a></li>
+            <li><a href="plate.svg#panel">Ambiguous plate</a></li>
+            <li><a href="book.opf#\(firstTarget)">First occurrence</a></li>
+            <li><a href="book.opf#\(secondTarget)">Second occurrence</a></li>
+            <li><a href="book.opf#\(malformedTarget)">Wrong assertion</a></li>
+          </ol></nav>
+          <nav epub:type="page-list"><ol>
+            <li><a href="book.opf#\(firstTarget)">11</a></li>
+            <li><a href="book.opf#\(secondTarget)">12</a></li>
+          </ol></nav>
+        </body></html>
+        """, to: "nav.xhtml")
+        let file = root.appending(path: "Repeated Fixed Targets.epub")
+        try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "cover.xhtml", "plate.svg", "nav.xhtml"])
+
+        let library = ReaderLibrary(root: root.appending(path: "Repeated fixed targets library"))
+        let book = try await library.importBook(from: file)
+        let publication = try ReaderEPUBPackage(file: file)
+        let viewport = CGSize(width: 600, height: 400)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        var writes: [ReaderLocation] = []
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        precondition(session.outline.map { session.pageNumber(for: $0) } == [1, nil, 2, 3, nil])
+        func navigate(_ label: String) {
+            session.navigate("location", session.outline.first { $0.label == label }!.href!)
+        }
+        func arrive(_ section: Int, after action: () -> Void) async throws {
+            let old = session.presentation
+            let count = writes.count
+            action()
+            for _ in 0..<150 where session.presentation == old { try await Task.sleep(for: .milliseconds(10)) }
+            let layout = session.layout!
+            precondition(session.presentation != old && layout.chapter.spineIndex == section)
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == count + 1)
+        }
+        func verifyNoJump(_ action: () -> Void) async throws {
+            session.clearPositionError()
+            let before = session.presentation
+            let count = writes.count
+            let back = session.canGoBack
+            action()
+            for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.positionError != nil && session.presentation == before)
+            precondition(writes.count == count && session.canGoBack == back)
+            session.clearPositionError()
+        }
+        let cover = session.layout!
+        let coverBounds = cover.fixedPageBounds(onPage: 0)!
+        func coverLink(_ x: CGFloat) -> ReaderEPUBChapter.Link {
+            cover.graphicalLink(at: CGPoint(x: coverBounds.minX + x, y: coverBounds.minY + 165), onPage: 0)!
+        }
+        try await verifyNoJump { navigate("Ambiguous plate") }
+        try await verifyNoJump { session.tapLink(coverLink(120), on: cover, point: nil) }
+        try await arrive(2) { session.tapLink(coverLink(400), on: cover, point: nil) }
+        let saved = writes.last!
+        let point = ReaderPagePoint(x: 410.0 / 600, y: 245.0 / 400)
+        precondition(saved.spineID == publication.spine[2].fixedLocationID && saved.pagePoint == point)
+        precondition(session.ebookFooter?.pages.map(\.number) == [3] && session.progress?.page == "12")
+        precondition(session.progress?.chapter == "Second occurrence")
+        try await verifyNoJump { navigate("Wrong assertion") }
+        try await verifyNoJump { navigate("Ambiguous plate") }
+        let repeated = session.layout!
+        let bounds = repeated.fixedPageBounds(onPage: 0)!
+        let selfLink = repeated.graphicalLink(at: CGPoint(x: bounds.minX + 130, y: bounds.minY + 140), onPage: 0)!
+        try await arrive(2) { session.tapLink(selfLink, on: repeated, point: nil) }
+        precondition(writes.last?.spineID == saved.spineID && writes.last?.pagePoint == point)
+        try await arrive(1) { navigate("First occurrence") }
+        precondition(session.progress?.page == "11" && session.ebookFooter?.pages.map(\.number) == [2])
+        try await arrive(2) { session.navigate("back", "") }
+        precondition(session.progress?.page == "12")
+        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { reopened.stop() }
+        reopened.setViewport(.init(width: 470, height: 660))
+        await reopened.open(file: file, book: book, edition: nil, initialPosition: saved,
+                            appearance: .init(columns: .single, fixedZoom: .actualSize),
+                            location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(reopened.layout?.chapter.spineIndex == 2 && reopened.fixedPagePoint == point)
+        print("Native repeated fixed targets used OPF CFIs, rejected ambiguous links, and restored the selected artwork occurrence")
     }
 
     @MainActor

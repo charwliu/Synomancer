@@ -211,6 +211,14 @@ struct ReaderEPUBChapter: Sendable {
         return kindle.firstFragmentByte == byte ? 0 : nil
     }
 
+    func navigationElement(for target: ReaderEPUBReference) -> Element? {
+        guard let fragment = target.fragment else { return nil }
+        if let element = element(withFragment: fragment) { return element }
+        guard let cfi = ReaderEPUBCFI(fragment), cfi.end == nil, cfi.start.offset == nil,
+              cfi.matchesPackage(packageSteps), logicalOffset(of: cfi.start, affinity: .after) != nil else { return nil }
+        return element(at: cfi.start.steps.map(\.index))
+    }
+
     private static let kindleMarker = try! NSRegularExpression(
         pattern: #"\s(id|name|aid)\s*=\s*(?:"([^"]*)"|'([^']*)')"#, options: .caseInsensitive)
 
@@ -264,18 +272,12 @@ struct ReaderEPUBChapter: Sendable {
     }
 
     func logicalPoint(for selector: String, affinity: ReaderEPUBAffinity) -> Int? {
-        guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil, matchesPackage(cfi) else { return nil }
+        guard let cfi = ReaderEPUBCFI(selector), cfi.end == nil, cfi.matchesPackage(packageSteps) else { return nil }
         return logicalOffset(of: cfi.start, affinity: affinity)
     }
 
-    private func matchesPackage(_ cfi: ReaderEPUBCFI) -> Bool {
-        cfi.package.count == packageSteps.count && zip(cfi.package, packageSteps).allSatisfy { saved, actual in
-            saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
-        }
-    }
-
     func logicalRange(for selector: String) -> Range<Int>? {
-        guard let cfi = ReaderEPUBCFI(selector), matchesPackage(cfi),
+        guard let cfi = ReaderEPUBCFI(selector), cfi.matchesPackage(packageSteps),
               let start = logicalOffset(of: cfi.start, affinity: .after) else { return nil }
         guard let end = cfi.end else { return start..<start }
         guard let finish = logicalOffset(of: end, affinity: .before), start < finish else { return nil }

@@ -41,6 +41,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private struct Entry {
         let item: ReaderReflowOutlineItem
         let target: ReaderEPUBReference?
+        let section: Int?
     }
 
     private struct IndexedPages {
@@ -144,6 +145,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var destinations: [String: ReaderEPUBReference] = [:]
     private var spineByPath: [String: [Int]] = [:]
     private var spineByID: [String: [Int]] = [:]
+    private var spineByPackageSteps: [[Int]: Int] = [:]
     private var sectionByChapterPath: [[String]: Int] = [:]
     private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
@@ -334,6 +336,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             for index in package.spine.indices {
                 let item = package.spine[index]
                 spineByID[item.resource.id, default: []].append(index)
+                spineByPackageSteps[item.cfiSteps.map(\.index)] = index
                 let paths = Set([item.resource.reference?.path, package.contentResource(for: item)?.reference?.path].compactMap { $0 })
                 for path in paths { spineByPath[path, default: []].append(index) }
             }
@@ -469,6 +472,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         history = .init()
         spineByPath.removeAll()
         spineByID.removeAll()
+        spineByPackageSteps.removeAll()
         sectionByChapterPath.removeAll()
         chapterPathBySection.removeAll()
         sectionTitleEntries.removeAll()
@@ -1122,7 +1126,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func pageNumber(for entry: ReaderReflowOutlineItem) -> Int? {
-        guard let href = entry.href, let destination = destinations[href], let section = section(forPath: destination.path) else {
+        guard let href = entry.href, let destination = destinations[href], let section = section(for: destination) else {
             return nil
         }
         let offset = indexedPages[section]?.chapter.titles.first(where: { $0.navigationID == entry.id })?.offset
@@ -1332,17 +1336,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
     }
 
-    private func open(_ target: ReaderEPUBReference) {
+    private func open(_ target: ReaderEPUBReference, originatingSection: Int? = nil) {
         if selectionTurning { cancelSpineSelection() }
         enqueue { session, token, restoration in
             guard restoration == session.restorationID else { return }
-            guard let index = session.section(forPath: target.path) else { session.showMissingPosition(); return }
+            guard let index = session.section(for: target, originatingSection: originatingSection) else {
+                session.showMissingPosition()
+                return
+            }
             let chapter = try await session.chapter(for: index)
             try Task.checkCancellation()
             guard token == session.navigationID, restoration == session.restorationID else { return }
             guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
-            let destination = Address(section: index, offset: offset)
-            let fragment = chapter.isFixedPage ? target.fragment.flatMap(chapter.element(withFragment:)) : nil
+            let fragment = chapter.isFixedPage ? chapter.navigationElement(for: target) : nil
+            let pointsToText = chapter.isFixedPage && fragment == nil && target.fragment?.hasPrefix("epubcfi(") == true
+            let destination = Address(section: index, offset: offset, pointsToText: pointsToText)
             guard let confirmed = try await session.moveAndConfirm(to: destination, chapter: chapter, token: token,
                                                                    restoration: restoration, fixedFragment: fragment) else { return }
             session.recordJump(confirmed)
@@ -1473,11 +1481,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             if let spineIndices, spineIndices.count == 1 { return spineIndices[0] }
             if spineIndices == nil, chapterPath == nil { return nil }
         }
-        if let selector = position.selector, let cfi = ReaderEPUBCFI(selector),
-           let index = package.spine.firstIndex(where: {
-               $0.cfiSteps.map(\.index) == cfi.package.map(\.index)
-                   && zip(cfi.package, $0.cfiSteps).allSatisfy { stored, actual in stored.id == nil || stored.id == actual.id }
-           }) {
+        if let selector = position.selector, let cfi = ReaderEPUBCFI(selector), let index = section(for: cfi) {
             // Old package steps can still parse after moving to a different chapter.
             if chapterPath == nil || mapped == index || spineIndices?.contains(index) == true
                 || resourceIndices?.contains(index) == true { return index }
@@ -1487,11 +1491,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return mapped
     }
 
-    private func section(forPath path: String) -> Int? {
-        let key = path.precomposedStringWithCanonicalMapping
+    private func section(for cfi: ReaderEPUBCFI) -> Int? {
+        guard let package, let index = spineByPackageSteps[cfi.package.map(\.index)],
+              cfi.matchesPackage(package.spine[index].cfiSteps) else { return nil }
+        return index
+    }
+
+    private func section(for target: ReaderEPUBReference, originatingSection: Int? = nil) -> Int? {
+        if let epub = package as? ReaderEPUBPackage, target.path == epub.path {
+            return target.fragment.flatMap(ReaderEPUBCFI.init).flatMap { section(for: $0) }
+        }
+        let key = target.path.precomposedStringWithCanonicalMapping
         guard let indices = spineByPath[key] else { return nil }
-        if let current = address?.section, indices.contains(current) { return current }
-        return indices.first
+        // A link within a reused document stays in the occurrence it was tapped in.
+        if let originatingSection, indices.contains(originatingSection) { return originatingSection }
+        return indices.count == 1 ? indices.first : nil
     }
 
     private func resolved(_ location: ReaderLocation, in chapter: ReaderEPUBChapter) -> Address? {
@@ -1602,11 +1616,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                     destinations[value] = target
                     return value
                 }
+                let section = entry.target.flatMap { self.section(for: $0) }
                 result.append(Entry(item: .init(id: id, label: entry.title, href: href, progressID: id, depth: depth),
-                                    target: entry.target))
+                                    target: entry.target, section: section))
                 let label = ReaderEPUBAnchor.normalize(entry.title)
                 let labels = parent.map { label.isEmpty ? $0 : $0 + [label] }
-                if let labels, !label.isEmpty, let target = entry.target, let sections = spineByPath[target.path],
+                let sections = section.map { [$0] } ?? entry.target.flatMap { spineByPath[$0.path] }
+                if let labels, !label.isEmpty, let sections,
                    let bytes = try? encoder.encode(labels), let serialized = String(data: bytes, encoding: .utf8),
                    serialized.utf16.count <= 1024 {
                     if sectionsByPath[labels] == nil { chapterPaths.append((labels, serialized)) }
@@ -1626,11 +1642,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         contentsEntries = contents
         for entry in contents {
-            guard let path = entry.target?.path else { continue }
-            guard let reference = entry.target else { continue }
-            for section in spineByPath[path] ?? [] {
-                sectionTitleEntries[section, default: []].append((reference, entry.item.label, entry.item.id))
-            }
+            guard let reference = entry.target, let section = entry.section else { continue }
+            sectionTitleEntries[section, default: []].append((reference, entry.item.label, entry.item.id))
         }
         if let package {
             var prior: String?
@@ -1651,8 +1664,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var hasGraphic = false
         var nearest: (distance: Double, item: ReaderReflowOutlineItem)?
         for entry in entries {
-            guard let target = entry.target, section(forPath: target.path) == chapter.spineIndex else { continue }
-            let element = target.fragment.flatMap { chapter.element(withFragment: $0) }
+            guard let target = entry.target, entry.section == chapter.spineIndex else { continue }
+            let element = chapter.navigationElement(for: target)
             let point: ReaderPagePoint
             if let element, let graphic = layout.fixedGraphicPoint(for: element) {
                 point = graphic
@@ -1679,7 +1692,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func navigationEntry(_ entries: [Entry], in chapter: ReaderEPUBChapter, offset: Int) -> ReaderReflowOutlineItem? {
         var last: (section: Int, offset: Int, item: ReaderReflowOutlineItem)?
         for entry in entries {
-            guard let target = entry.target, let index = section(forPath: target.path), index <= chapter.spineIndex else { continue }
+            guard let target = entry.target, let index = entry.section, index <= chapter.spineIndex else { continue }
             let point: Int
             if index == chapter.spineIndex {
                 guard let position = chapter.offset(for: target), position <= offset else { continue }
@@ -1720,7 +1733,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             publish(reading: false)
         }
         if let link = page.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
-            follow(link)
+            follow(link, originatingSection: page.chapter.spineIndex)
             return
         }
         tapBlank()
@@ -1734,12 +1747,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
             updateFixedPagePoint(point)
             publish(reading: false)
         }
-        follow(link)
+        follow(link, originatingSection: page.chapter.spineIndex)
     }
 
-    private func follow(_ link: ReaderEPUBChapter.Link) {
+    private func follow(_ link: ReaderEPUBChapter.Link, originatingSection: Int) {
         switch link {
-        case .book(let target): open(target)
+        case .book(let target): open(target, originatingSection: originatingSection)
         case .web(let url): if ReaderExternalLink.isWebURL(url) { openExternal?(url) }
         }
     }

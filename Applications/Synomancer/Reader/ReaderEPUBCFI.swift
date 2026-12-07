@@ -30,6 +30,12 @@ struct ReaderEPUBCFI: Equatable, Sendable {
         self.end = end
     }
 
+    func matchesPackage(_ steps: [Step]) -> Bool {
+        package.count == steps.count && zip(package, steps).allSatisfy { saved, actual in
+            saved.index == actual.index && (saved.id == nil || saved.id == actual.id)
+        }
+    }
+
     init?(_ selector: String) {
         guard selector.utf8.count <= 8192, selector.hasPrefix("epubcfi("), selector.hasSuffix(")") else { return nil }
         var scanner = Scanner(bytes: Array(selector.dropFirst(8).dropLast().utf8))
