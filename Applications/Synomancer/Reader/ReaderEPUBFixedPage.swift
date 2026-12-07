@@ -1543,7 +1543,7 @@ struct ReaderEPUBFixedPage {
 
     private struct Resources {
         let pageViewport: CGSize
-        let layoutRange: (Range<Int>) -> Range<Int>
+        var layoutRange: (Range<Int>) -> Range<Int>
         let imageReference: (String, String) -> ReaderEPUBReference?
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
@@ -2520,6 +2520,7 @@ struct ReaderEPUBFixedPage {
             let baseline: CGFloat
             let alignment: String
             let offset: Int
+            let trimmedLeadingSpace: Int?
 
             var height: CGFloat { margins.top + bounds.height + margins.bottom }
         }
@@ -2550,6 +2551,16 @@ struct ReaderEPUBFixedPage {
             return result
         }
 
+        private func inlineResources(_ resources: Resources, trimming offset: Int?) -> Resources {
+            guard let offset else { return resources }
+            var local = resources
+            local.layoutRange = { range in
+                resources.layoutRange(range.lowerBound == offset && !range.isEmpty
+                    ? (offset + 1)..<range.upperBound : range)
+            }
+            return local
+        }
+
         private func layoutInline(_ children: [InlineChild], sourceRange: Range<Int>, owner: ReaderEPUBChapter.Element,
                                   in available: CGRect, heightDefinite: Bool, containing: CGRect,
                                   fixedBlock: FixedBlock, clip: CGRect, link: ReaderEPUBChapter.Link?,
@@ -2558,19 +2569,63 @@ struct ReaderEPUBFixedPage {
             var spans: [ReaderEPUBLayout.InlineProjection.Span] = []
             var boxes: [InlineBox] = []
             var start = sourceRange.lowerBound
+            var previousBox: [Int]?
+            let chapterText = textLayout.chapter.text
             let ownerMetrics = filterStyle(for: owner)
             let ownerRange = resources.layoutRange(sourceRange)
             let ownerFont = ownerRange.lowerBound < text.length
                 ? text.attribute(.init(kCTFontAttributeName as String), at: ownerRange.lowerBound, effectiveRange: nil) : nil
             let font = ownerFont.map { $0 as! CTFont } ?? CTFontCreateWithName("Times New Roman" as CFString, ownerMetrics.em, nil)
             let ascent = CTFontGetAscent(font), descent = CTFontGetDescent(font), xHeight = CTFontGetXHeight(font)
-            func appendText(to limit: Int) {
-                guard start < limit else { return }
-                let range = resources.layoutRange(start..<limit)
+            func appendText(_ source: Range<Int>) {
+                guard !source.isEmpty else { return }
+                let range = resources.layoutRange(source)
                 guard !range.isEmpty else { return }
                 let local = projected.length
                 projected.append(text.attributedSubstring(from: NSRange(range)))
                 spans.append(.init(local: local..<projected.length, original: range))
+            }
+
+            func appendSpace(at offset: Int, retaining allowed: Range<Int>) {
+                // Keep the original offset when its space already belonged to the gap. A space
+                // recovered from a collapsed or discarded source run does not consume another offset.
+                guard projected.length > 0, projected.mutableString.character(at: projected.length - 1) != 0x0a else { return }
+                if allowed.contains(offset), chapterText.collapsedSpaces.contains(offset) {
+                    appendText(offset..<offset + 1)
+                } else {
+                    let index = resources.layoutRange(offset..<min(chapterText.length, offset + 1)).lowerBound
+                    var attributes = text.length > 0 ? text.attributes(at: min(index, text.length - 1), effectiveRange: nil) : [:]
+                    attributes.removeValue(forKey: .init(kCTRunDelegateAttributeName as String))
+                    projected.append(NSAttributedString(string: " ", attributes: attributes))
+                }
+            }
+
+            func appendGap(to limit: Int, before next: [Int]?) {
+                guard start <= limit else { return }
+                func exteriorSpace(in offsets: ClosedRange<Int>) -> Int? {
+                    chapterText.whitespace(at: offsets, afterBox: previousBox, beforeBox: next)
+                }
+                var lower = start
+                var upper = limit
+                if previousBox != nil, lower < upper, chapterText.paragraphSeparators.contains(lower) { lower += 1 }
+                if next != nil, lower < upper, chapterText.paragraphSeparators.contains(upper - 1) { upper -= 1 }
+                let leading = lower
+                let trailing = upper
+                if previousBox != nil, lower < upper, chapterText.collapsedSpaces.contains(lower) { lower += 1 }
+                if next != nil, lower < upper, chapterText.collapsedSpaces.contains(upper - 1) { upper -= 1 }
+                if lower == upper {
+                    if next != nil, let offset = exteriorSpace(in: start...limit) {
+                        appendSpace(at: offset, retaining: start..<limit)
+                    }
+                    return
+                }
+                if previousBox != nil, let offset = exteriorSpace(in: start...leading) {
+                    appendSpace(at: offset, retaining: start..<lower)
+                }
+                appendText(lower..<upper)
+                if next != nil, let offset = exteriorSpace(in: max(upper, trailing - 1)...limit) {
+                    appendSpace(at: offset, retaining: upper..<limit)
+                }
             }
 
             func authoredLength(_ value: String?, relative: CGFloat, em: CGFloat, definite: Bool = true) -> CGFloat? {
@@ -2579,7 +2634,7 @@ struct ReaderEPUBFixedPage {
                     ?? ReaderEPUBCSSMeasurement(value, allowsViewportUnits: true)?.resolve(relative: relative, em: em, viewport: size)
             }
 
-            func automaticWidth(of child: InlineChild, em: CGFloat) -> CGFloat {
+            func automaticWidth(of child: InlineChild, em: CGFloat, resources: Resources) -> CGFloat {
                 let style = child.style
                 let range = resources.layoutRange(child.element.range)
                 var preferred: CGFloat = 0
@@ -2613,11 +2668,12 @@ struct ReaderEPUBFixedPage {
             for child in children {
                 try Task.checkCancellation()
                 let element = child.element
-                let separators = textLayout.chapter.text.paragraphSeparators
-                let previous = element.range.lowerBound - 1
-                appendText(to: max(start, separators.contains(previous) ? previous : element.range.lowerBound))
+                appendGap(to: element.range.lowerBound, before: element.path)
                 start = max(start, element.range.upperBound)
-                if start < sourceRange.upperBound, separators.contains(start) { start += 1 }
+                previousBox = element.path
+                let trimmedLeadingSpace = !element.range.isEmpty && chapterText.collapsedSpaces.contains(element.range.lowerBound)
+                    ? element.range.lowerBound : nil
+                let boxResources = inlineResources(resources, trimming: trimmedLeadingSpace)
                 let style = child.style
                 let metrics = filterStyle(for: element)
                 let edge = edges("margin", style: style, width: available.width, em: metrics.em)
@@ -2625,11 +2681,11 @@ struct ReaderEPUBFixedPage {
                 let specifiedWidth = style["width"] ?? style["inline-size"] ?? element.attributes["width"]
                 let intrinsic = element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
                 let fallbackWidth = authoredLength(specifiedWidth, relative: available.width, em: metrics.em) == nil && intrinsic == nil
-                    ? automaticWidth(of: child, em: metrics.em) : nil
+                    ? automaticWidth(of: child, em: metrics.em, resources: boxResources) : nil
                 let sizing = FlexAllocation(width: fallbackWidth, height: nil, reference: available.size,
                                             widthDefinite: true, heightDefinite: heightDefinite)
                 let measured = try box(element, flow: paragraphBox, containing: containing, clip: clip, link: child.link,
-                                       resources: resources, parentOpacity: opacity, measureOnly: true, fixedBlock: fixedBlock,
+                                       resources: boxResources, parentOpacity: opacity, measureOnly: true, fixedBlock: fixedBlock,
                                        allocation: sizing, reportsInlineBaseline: true)
                 let bounds = measured.boxSize
                 let allocation = FlexAllocation(width: bounds.width, height: bounds.height, reference: available.size,
@@ -2667,9 +2723,9 @@ struct ReaderEPUBFixedPage {
                 attrs[.init(kCTRunDelegateAttributeName as String)] = marker
                 projected.append(NSAttributedString(string: "\u{fffc}", attributes: attrs))
                 boxes.append(.init(child: child, bounds: bounds, allocation: allocation, margins: margins,
-                                   baseline: baseline, alignment: alignment, offset: offset))
+                                   baseline: baseline, alignment: alignment, offset: offset, trimmedLeadingSpace: trimmedLeadingSpace))
             }
-            appendText(to: sourceRange.upperBound)
+            appendGap(to: sourceRange.upperBound, before: nil)
             guard projected.length > 0 else { return .init(flowSize: .zero, paint: [], boxSize: .zero) }
             let setter = CTFramesetterCreateWithAttributedString(projected)
             let estimated = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil, available.size, nil)
@@ -2693,8 +2749,8 @@ struct ReaderEPUBFixedPage {
                 }
                 let origin = CGPoint(x: placement.baseline.x + item.margins.left, y: y + item.margins.top)
                 let layout = try box(item.child.element, flow: CGRect(origin: origin, size: item.bounds), containing: containing,
-                                     clip: clip, link: item.child.link, resources: resources, parentOpacity: opacity,
-                                     fixedBlock: fixedBlock, allocation: item.allocation)
+                                     clip: clip, link: item.child.link, resources: inlineResources(resources, trimming: item.trimmedLeadingSpace),
+                                     parentOpacity: opacity, fixedBlock: fixedBlock, allocation: item.allocation)
                 paint += layout.paint
             }
             return .init(flowSize: extent, paint: paint, boxSize: extent, lastBaseline: baseline)

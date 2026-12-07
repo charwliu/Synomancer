@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
+        try await checkNativeEPUBFixedInlineSpacing(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
@@ -11190,6 +11191,117 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedInlineSpacing(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=610,height=725"/>
+        <style>
+          .row { position:absolute; left:26px; width:535px; margin:0; font-family:monospace; font-size:22px; }
+          .row img { vertical-align:middle; width:40px; height:23px; }
+          .tile { display:inline-block; width:75px; height:36px; background:#e02000; vertical-align:middle; }
+          #wrap { width:72px; }
+          #wrap img { width:61px; }
+        </style></head><body>
+          <p class="row" style="top:22px"><span id="ref-a">A</span> <span id="ref-z">Z</span></p>
+          <p class="row" style="top:74px"><span id="both-a">A</span>  <a href="#destination"><img src="art/blue.svg"/></a>   <span id="both-z">Z</span></p>
+          <p class="row" style="top:126px"><span id="left-a">A</span> <img src="art/blue.svg"/><span id="left-z">Z</span></p>
+          <p class="row" style="top:178px"><span id="right-a">A</span><img src="art/blue.svg"/> <span id="right-z">Z</span></p>
+          <p class="row" style="top:230px"><span id="none-a">A</span><img src="art/blue.svg"/><span id="none-z">Z</span></p>
+          <p class="row" style="top:282px"><span id="pair-a">A</span> <img src="art/blue.svg"/><span>  </span><img src="art/red.svg"/> <span id="pair-z">Z</span></p>
+          <p class="row" style="top:334px"><span id="touch-a">A</span> <img src="art/blue.svg"/><img src="art/red.svg"/> <span id="touch-z">Z</span></p>
+          <p class="row" style="top:386px"><span id="inner-a">A</span><span class="tile">   <span id="inner-label">Badge</span>    </span><span id="inner-z">Z</span></p>
+          <div class="row" style="top:438px"><span id="block-a">A</span> <div class="tile"><span id="block-label">Badge</span></div> <span id="block-z">Z</span></div>
+          <p class="row" style="top:490px;white-space:pre-wrap"><span id="preserved-a">A</span>   <img src="art/blue.svg"/>  <span id="preserved-z">Z</span></p>
+          <p class="row" style="top:542px"><span id="nbsp-a">A</span>&#160;<img src="art/blue.svg"/>&#160;<span id="nbsp-z">Z</span></p>
+          <p class="row" id="wrap" style="top:598px"><span id="wrap-a">A</span> <img src="art/blue.svg"/> <span id="wrap-z">Z</span></p>
+          <p class="row" id="destination" style="top:688px">Link destination</p>
+        </body></html>
+        """
+        func artwork(_ color: String) -> String {
+            """
+            <svg xmlns="http://www.w3.org/2000/svg" width="40" height="23">
+              <rect width="40" height="23" fill="\(color)"/>
+            </svg>
+            """
+        }
+        let file = try makeEPUB(in: root, name: "Fixed XHTML inline spacing", chapterMarkup: markup, fixedLayout: true,
+                               svgImages: ["art/blue.svg": artwork("#0040ff"), "art/red.svg": artwork("#e02000")])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let source = chapter.text.string as NSString
+        let link = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 530, height: 675), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 610
+            func textRect(_ name: String, content: String) -> CGRect {
+                let authored = chapter.element(withFragment: name)!.range
+                let match = source.range(of: content, options: [], range: NSRange(authored))
+                precondition(match.location != NSNotFound)
+                let range = match.location..<NSMaxRange(match)
+                precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                precondition(!rect.isEmpty, "Missing text at \(name)")
+                return rect
+            }
+            let unit = (textRect("ref-z", content: "Z").minX - textRect("ref-a", content: "A").maxX) / scale
+            precondition(unit > 4, "Expected a visible reference space")
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func swatch(_ color: [UInt8], rows: ClosedRange<CGFloat>) -> CGRect {
+                var rect = CGRect.null
+                for y in Int(page.minY + rows.lowerBound * scale)..<Int(page.minY + rows.upperBound * scale) {
+                    for x in Int(page.minX)..<Int(page.minX + 410 * scale) {
+                        let byte = y * bitmap.bytesPerRow + x * 4
+                        if (0..<3).map({ pixels[byte + $0] }) == color {
+                            rect = rect.union(CGRect(x: x, y: y, width: 1, height: 1))
+                        }
+                    }
+                }
+                precondition(!rect.isEmpty, "Missing inline artwork at \(rows)")
+                return rect
+            }
+            func expect(_ extent: CGFloat, spaces: CGFloat, at name: String) {
+                precondition(abs(extent / scale - unit * spaces) < 2,
+                             "Wrong gap at \(name): \(extent / scale), expected \(unit * spaces)")
+            }
+            let blue: [UInt8] = [0, 64, 255], red: [UInt8] = [224, 32, 0]
+            for (name, top, left, right) in [
+                ("both", 74.0, 1.0, 1.0), ("left", 126.0, 1.0, 0.0), ("right", 178.0, 0.0, 1.0),
+                ("none", 230.0, 0.0, 0.0), ("preserved", 490.0, 3.0, 2.0), ("nbsp", 542.0, 1.0, 1.0)
+            ] {
+                let image = swatch(blue, rows: top...(top + 46))
+                let a = textRect(name + "-a", content: "A"), z = textRect(name + "-z", content: "Z")
+                expect(image.minX - a.maxX, spaces: left, at: name + " left")
+                expect(z.minX - image.maxX, spaces: right, at: name + " right")
+                if name == "both" {
+                    let point = CGPoint(x: image.midX, y: image.midY)
+                    precondition(layout.graphicalLink(at: point, onPage: 0) == link && layout.hit(at: point, onPage: 0) == nil)
+                }
+            }
+            for (name, top, middle) in [("pair", 282.0, 1.0), ("touch", 334.0, 0.0)] {
+                let first = swatch(blue, rows: top...(top + 46)), second = swatch(red, rows: top...(top + 46))
+                expect(first.minX - textRect(name + "-a", content: "A").maxX, spaces: 1, at: name + " left")
+                expect(second.minX - first.maxX, spaces: middle, at: name + " middle")
+                expect(textRect(name + "-z", content: "Z").minX - second.maxX, spaces: 1, at: name + " right")
+            }
+            for (name, top, outside) in [("inner", 386.0, 0.0), ("block", 438.0, 1.0)] {
+                let tile = swatch(red, rows: top...(top + 46))
+                expect(tile.minX - textRect(name + "-a", content: "A").maxX, spaces: outside, at: name + " left")
+                expect(textRect(name + "-z", content: "Z").minX - tile.maxX, spaces: outside, at: name + " right")
+                expect(textRect(name + "-label", content: "Badge").minX - tile.minX, spaces: 0, at: name + " inside")
+            }
+            let wrapped = swatch(blue, rows: 598...682)
+            let a = textRect("wrap-a", content: "A"), z = textRect("wrap-z", content: "Z")
+            precondition(wrapped.minY > a.minY && z.minY > wrapped.minY, "Line breaking must respect the restored spaces")
+            expect(wrapped.minX - a.minX, spaces: 0, at: "wrapped line start")
+        }
+        print("Fixed XHTML inline spacing preserved separate source runs across boxes, links, authored wrap and original anchors")
+    }
+
     private static func checkNativeEPUBFixedInlineFlow(in root: URL) async throws {
         let article = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=510"/>

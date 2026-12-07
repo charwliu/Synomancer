@@ -24,12 +24,39 @@ struct ReaderEPUBText: Sendable {
         var atomic = false
     }
 
+    /// An authored run of collapsible whitespace, including runs discarded by text extraction.
+    struct InlineWhitespace: Sendable {
+        let offset: Int
+        let path: [Int]
+    }
+
     let string: String
     let length: Int
     let paragraphs: [Range<Int>]
     let paragraphSeparators: Set<Int>
+    let collapsedSpaces: Set<Int>
+    private let inlineWhitespace: [InlineWhitespace]
     private let spans: [Span]
     private let byPath: [[Int]: [Int]]
+
+    func whitespace(at offsets: ClosedRange<Int>, afterBox previous: [Int]?, beforeBox next: [Int]?) -> Int? {
+        // The source may have collapsed several runs at one logical offset. A CFI path identifies
+        // which of those runs belongs to this gap in the independently laid out inline flow.
+        var lower = 0
+        var upper = inlineWhitespace.count
+        while lower < upper {
+            let middle = lower + (upper - lower) / 2
+            if inlineWhitespace[middle].offset < offsets.lowerBound { lower = middle + 1 }
+            else { upper = middle }
+        }
+        for run in inlineWhitespace[lower...] {
+            if run.offset > offsets.upperBound { break }
+            if let previous, !previous.lexicographicallyPrecedes(run.path) || run.path.starts(with: previous) { continue }
+            if let next, !run.path.lexicographicallyPrecedes(next) { continue }
+            return run.offset
+        }
+        return nil
+    }
 
     func plainTextRuns() -> [(path: [Int], range: Range<Int>)] {
         var runs: [(path: [Int], range: Range<Int>)] = []
@@ -44,11 +71,14 @@ struct ReaderEPUBText: Sendable {
         return runs
     }
 
-    fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], paragraphSeparators: Set<Int>, spans: [Span]) {
+    fileprivate init(string: String, length: Int, paragraphs: [Range<Int>], paragraphSeparators: Set<Int>,
+                     collapsedSpaces: Set<Int>, inlineWhitespace: [InlineWhitespace], spans: [Span]) {
         self.string = string
         self.length = length
         self.paragraphs = paragraphs
         self.paragraphSeparators = paragraphSeparators
+        self.collapsedSpaces = collapsedSpaces
+        self.inlineWhitespace = inlineWhitespace
         self.spans = spans
         var index: [[Int]: [Int]] = [:]
         for (position, span) in spans.enumerated() {
@@ -154,6 +184,9 @@ struct ReaderEPUBTextBuilder {
     }
 
     private(set) var length = 0
+    var tracksInlineWhitespace = false
+    private var inlineWhitespace: [ReaderEPUBText.InlineWhitespace] = []
+    private var collapsedSpaces: Set<Int> = []
     private var text = ""
     private var spans: [ReaderEPUBText.Span] = []
     private var paragraphs: [Range<Int>] = []
@@ -185,6 +218,9 @@ struct ReaderEPUBTextBuilder {
             } while end < units.endIndex && Self.isCollapsible(units[end]) == whitespace
             let source = ReaderEPUBText.Source(path: path, range: offset..<next)
             if whitespace {
+                if tracksInlineWhitespace, inlineWhitespace.last?.offset != length || inlineWhitespace.last?.path != path {
+                    inlineWhitespace.append(.init(offset: length, path: path))
+                }
                 if mayAddSpace { pendingSpace.append(source) }
             } else {
                 emitSpace()
@@ -285,7 +321,8 @@ struct ReaderEPUBTextBuilder {
 
     mutating func finish() -> ReaderEPUBText {
         finishParagraph()
-        return ReaderEPUBText(string: text, length: length, paragraphs: paragraphs, paragraphSeparators: blockBreaks, spans: spans)
+        return ReaderEPUBText(string: text, length: length, paragraphs: paragraphs, paragraphSeparators: blockBreaks,
+                              collapsedSpaces: collapsedSpaces, inlineWhitespace: inlineWhitespace, spans: spans)
     }
 
     func contentRange(from start: Int) -> Range<Int> {
@@ -305,6 +342,7 @@ struct ReaderEPUBTextBuilder {
 
     private mutating func emitSpace() {
         guard let first = pendingSpace.first else { return }
+        if tracksInlineWhitespace { collapsedSpaces.insert(length) }
         if pendingSpace.count == 1, first.range.count == 1 {
             append(" ", count: 1, source: first)
         } else {

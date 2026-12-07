@@ -372,6 +372,7 @@ struct ReaderEPUBChapterBuilder {
     mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false,
                        stylesheetPublication: (any ReaderReflowPublication)? = nil,
                        sharedStyles: [ReaderEPUBChapter.Stylesheet] = []) throws {
+        text.tracksInlineWhitespace = fixedMarkup
         let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
         let objectImages = fixedMarkup ? stylesheetPublication.map(ReaderEPUBSVGResources.init(publication:)) : nil
         self.objectImages = objectImages
