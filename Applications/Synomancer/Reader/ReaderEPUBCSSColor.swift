@@ -108,10 +108,10 @@ enum ReaderEPUBCSSColor {
 
     private static func component(_ token: Substring, numberScale: CGFloat = 1) -> CGFloat? {
         if token == "none" { return 0 }
-        let percentage = token.contains("%")
-        guard let amount = ReaderEPUBCSSMeasurement(String(token), dimension: percentage ? .percentage : .number) else { return nil }
-        let value = amount.resolve(relative: 1, em: 0)
-        return percentage ? value : value / numberScale
+        if let amount = ReaderEPUBCSSMeasurement(String(token), dimension: .number) {
+            return amount.resolve(relative: 1, em: 0) / numberScale
+        }
+        return ReaderEPUBCSSMeasurement(String(token), dimension: .percentage)?.resolve(relative: 1, em: 0)
     }
 
     private static func unit(_ value: CGFloat) -> CGFloat { min(1, max(0, value)) }

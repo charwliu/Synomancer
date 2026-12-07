@@ -16533,21 +16533,64 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNativeEPUBCSSCalculatedClips(in root: URL) async throws {
+        let calculations: [(String, ReaderEPUBCSSMeasurement.Dimension, CGFloat)] = [
+            ("round(-12.5px, 5px)", .length, -10),
+            ("round(to-zero, -13px, 5px)", .length, -10),
+            ("round(down, -13px, 5px)", .length, -15),
+            ("round(up, 13px, 5px)", .length, 15),
+            ("round(2.5)", .number, 3),
+            ("round(down, 30%, 10%)", .percentage, 0.3),
+            ("mod(-18px, 5px)", .length, 2),
+            ("mod(18px, -5px)", .length, -2),
+            ("rem(-18px, 5px)", .length, -3),
+            ("rem(18px, -5px)", .length, 3),
+            ("mod(30%, 10%)", .percentage, 0),
+            ("calc(3em * sign(25% - 2px))", .length, 60),
+            ("abs(-3em)", .length, 60),
+            ("hypot(3vw, 4vh, 0px)", .length, 15),
+            ("sin(pi / 2)", .number, 1),
+            ("cos(.5turn)", .number, -1),
+            ("tan(45deg)", .number, 1),
+            ("asin(1)", .angle, .pi / 2),
+            ("acos(-1)", .angle, .pi),
+            ("atan(-infinity)", .angle, -.pi / 2),
+            ("atan2(1em, -20px)", .angle, .pi * 3 / 4),
+            ("atan2(50%, 50%)", .angle, .pi / 4),
+            ("sqrt(81)", .number, 9),
+            ("pow(2, calc(4em / 1em))", .number, 16),
+            ("log(81, 3)", .number, 4),
+            ("log(e)", .number, 1),
+            ("exp(log(5))", .number, 5),
+            ("calc(1 / sign(2em))", .number, 1),
+            ("min(2, pow(1, infinity))", .number, 0),
+            ("min(2, log(10, 1))", .number, 0),
+            ("calc(10px * sqrt(-1))", .length, 0),
+            ("calc(10px * mod(2, 0))", .length, 0)
+        ]
+        for (expression, dimension, expected) in calculations {
+            let measurement = ReaderEPUBCSSMeasurement(expression, dimension: dimension, allowsViewportUnits: true)
+            let actual = measurement?.resolve(relative: dimension == .length ? 100 : 0, em: 20,
+                                              viewport: CGSize(width: 300, height: 300))
+            precondition(actual.map { abs($0 - expected) < 0.0001 } == true, "Unexpected result for \(expression): \(String(describing: actual))")
+        }
+        precondition(ReaderEPUBCSSMeasurement.numberOrPercentage("sign(10% - 50%)") == -1)
+        precondition(ReaderEPUBCSSMeasurement.numberOrPercentage("round(85%, 10%)") == 0.9)
+
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="540" height="340">
           <style>
-            .ring { clip-path: shape(evenodd from calc(1em - 6px) 10%,
-              hline to clamp(85%, calc(100% - 10px), 95%), vline by 75%, hline to 10px, close,
+            .ring { clip-path: shape(evenodd from hypot(6px, 8px) 10%,
+              hline to round(down, 95%, 10px), vline by calc(50% + mod(-25%, 50%)), hline to abs(-10px), close,
               move to 30% 30%, line by 40% 0, vline to 65%, hline to 30%, close); }
-            .arc { clip-path: shape(from center 10%, arc to center 90% cw of 40% 25% rotate calc(.5turn / 2),
-              arc to center 10% rotate 90deg of 40% 25% small cw, close); }
-            .curve { clip-path: shape(from 10px 40%, curve to 50% 10% with 5% 10%, smooth to 90% 40%,
+            .arc { clip-path: shape(from center 10%, arc to center 90% cw of 40% 25% rotate atan2(30vh, 0vw),
+              arc to center 10% rotate asin(1) of 40% 25% small cw, close); }
+            .curve { clip-path: shape(from 10px 40%, curve to 50% 10% with calc(5% * sin(pi / 2)) 10%, smooth to 90% 40%,
               curve by -40% 45% with 0 50% from start / 20% 0 from end,
               smooth by -40% -45% with 0 50% from end, close); }
             .disc { clip-path: circle(min(calc(50% - 2px), 24px) at calc(100% - 25px) center); }
           </style>
           <a href="chapter-2.xhtml#caption"><rect class="ring" x="30" y="30" width="100" height="95" fill="red"/></a>
-          <rect class="arc" x="160" y="30" width="100" height="100" fill="blue"/>
+          <rect class="arc" x="160" y="30" width="100" height="100" fill="rgb(0 0 calc(255 * sign(50% - 10%)))"/>
           <rect class="curve" x="286" y="30" width="100" height="100" fill="#008000"/>
           <rect x="410" y="30" width="100" height="100" fill="#008000"
             clip-path="path('M10 40 Q5 10 50 10 T90 40 C90 90 70 85 50 85 S10 90 10 40 Z')"/>
@@ -16557,14 +16600,14 @@ struct ReaderLibraryTests {
           <rect x="286" y="154" width="100" height="65" fill="blue"
             clip-path="polygon(calc(25% + 2px) 0, 100% 50%, calc(1em + 8px) 100%)"/>
           <text x="30" y="290" font-family="Menlo" font-size="26"
-            clip-path="shape(from calc(1em + 6px) top, line to right top, vline to bottom, line to calc(1em + 6px) bottom, close)">XXVisible</text>
+            clip-path="shape(from calc(1em + sqrt(36) * 1px) top, line to right top, vline to bottom, line to calc(1em + 6px) bottom, close)">XXVisible</text>
         </svg>
         """
         let html = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=340"/></head>
           <body style="margin:0">
             <div style="position:absolute;left:40px;top:30px;width:170px;height:100px;padding:10px;background-color:blue;
-              clip-path:content-box shape(from calc(25% + 5px) top, hline to right, vline to bottom, hline to calc(25% + 5px), close)"/>
+              clip-path:content-box shape(from calc(25% + pow(5, 1) * 1px) top, hline to right, vline to bottom, hline to calc(25% + 5px), close)"/>
             <a id="caption" href="chapter.svg" style="position:absolute;left:30px;top:200px;display:block;width:300px;height:50px;
               font-size:26px;font-family:Menlo;clip-path:inset(0 0 0 calc(1em + 6px))">XXVisible</a>
           </body>
@@ -16642,6 +16685,7 @@ struct ReaderLibraryTests {
             }
         }
         for value in ["inset(calc(10%+ 3px))", "circle(calc(8px / 0))", "inset(calc(1px * 2%))",
+                      "inset(round(2px))", "circle(hypot(2px, 1deg))", "circle(sqrt(4px))", "inset(mod(1px, 2))",
                       "shape(from 0 0, arc to 10px 10px cw ccw of 5px)", "shape(from 0 0, curve by 10px 10px)",
                       "shape(from 0 0, line by 1deg 2px)"] {
             let malformed = try makeEPUB(in: root, name: UUID().uuidString, chapterMarkup: """

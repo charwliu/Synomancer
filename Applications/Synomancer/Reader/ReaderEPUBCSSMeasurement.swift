@@ -49,14 +49,110 @@ struct ReaderEPUBCSSMeasurement {
         }
     }
 
-    private enum Comparison: String {
-        case min, max, clamp
+    private enum Function: String {
+        case min, max, clamp, mod, rem
+        case sin, cos, tan, asin, acos, atan, atan2
+        case pow, sqrt, hypot, log, exp, abs, sign
+
+        func resultDimension(_ arguments: [Term]) -> Dimension? {
+            let first = arguments[0].dimension
+            guard arguments.allSatisfy({ $0.dimension == first }) else { return nil }
+            let count = arguments.count
+            switch self {
+            case .min, .max, .hypot: return first
+            case .clamp: return count == 3 ? first : nil
+            case .mod, .rem: return count == 2 ? first : nil
+            case .abs: return count == 1 ? first : nil
+            case .sign: return count == 1 ? .number : nil
+            case .sin, .cos, .tan: return count == 1 && (first == .number || first == .angle) ? .number : nil
+            case .asin, .acos, .atan: return count == 1 && first == .number ? .angle : nil
+            case .atan2: return count == 2 ? .angle : nil
+            case .pow: return count == 2 && first == .number ? .number : nil
+            case .sqrt, .exp: return count == 1 && first == .number ? .number : nil
+            case .log: return count <= 2 && first == .number ? .number : nil
+            }
+        }
+
+        func resolve(_ values: [Double]) -> Double {
+            guard !values.contains(where: \.isNaN) else { return .nan }
+            let first = values[0]
+            switch self {
+            case .min: return values.min()!
+            case .max: return values.max()!
+            case .clamp: return Swift.max(first, Swift.min(values[1], values[2]))
+            case .mod, .rem:
+                let step = values[1]
+                if self == .mod, step.isInfinite, first.sign != step.sign { return .nan }
+                if ReaderEPUBCSSMeasurement.isWholeStep(first / step) {
+                    return Double(sign: (self == .mod ? step : first).sign, exponent: 0, significand: 0)
+                }
+                let remainder = first.truncatingRemainder(dividingBy: step)
+                if self == .rem { return remainder }
+                if remainder == 0 { return Double(sign: step.sign, exponent: 0, significand: 0) }
+                return remainder.isFinite && remainder.sign != step.sign ? remainder + step : remainder
+            case .sin: return Foundation.sin(first)
+            case .cos: return Foundation.cos(first)
+            case .tan: return Foundation.tan(first)
+            case .asin: return Foundation.asin(first)
+            case .acos: return Foundation.acos(first)
+            case .atan: return Foundation.atan(first)
+            case .atan2: return Foundation.atan2(first, values[1])
+            case .pow:
+                return Swift.abs(first) == 1 && values[1].isInfinite ? .nan : Foundation.pow(first, values[1])
+            case .sqrt: return first.squareRoot()
+            case .hypot: return values.reduce(0, Foundation.hypot)
+            case .log:
+                if values.count == 1 { return Foundation.log(first) }
+                let base = values[1]
+                guard base > 0, base != 1 else { return .nan }
+                return Foundation.log(first) / Foundation.log(base)
+            case .exp: return Foundation.exp(first)
+            case .abs: return Swift.abs(first)
+            case .sign: return first == 0 ? first : (first.sign == .minus ? -1 : 1)
+            }
+        }
+    }
+
+    private static func isWholeStep(_ quotient: Double) -> Bool {
+        guard quotient.isFinite else { return false }
+        let nearest = quotient.rounded()
+        // Converting CSS units to a common scale can shift an exact multiple by one representable value.
+        return nearest != 0 && abs(quotient - nearest) <= min(1e-9, max(quotient.ulp, nearest.ulp))
+    }
+
+    private enum Rounding: String {
+        case nearest, up, down, toZero = "to-zero"
+
+        func resolve(_ value: Double, step: Double) -> Double {
+            let step = abs(step)
+            guard !value.isNaN, !step.isNaN, step != 0 else { return .nan }
+            if value.isInfinite { return step.isInfinite ? .nan : value }
+            if value == 0 { return value }
+            if step.isInfinite {
+                if self == .up, value > 0 { return .infinity }
+                if self == .down, value < 0 { return -.infinity }
+                return Double(sign: value.sign, exponent: 0, significand: 0)
+            }
+            let quotient = value / step
+            if !quotient.isFinite || ReaderEPUBCSSMeasurement.isWholeStep(quotient) { return value }
+            let lower = quotient.rounded(.down)
+            let multiple: Double = switch self {
+            case .toZero: quotient.rounded(.towardZero)
+            case .up: quotient.rounded(.up)
+            case .down: lower
+            case .nearest:
+                quotient - lower >= 0.5 ? lower + 1 : lower
+            }
+            let rounded = multiple * step
+            return rounded == 0 ? Double(sign: value.sign, exponent: 0, significand: 0) : rounded
+        }
     }
 
     private indirect enum Value {
         case literal(Double, Unit?)
         case operation(String, Value, Value)
-        case comparison(Comparison, [Value])
+        case function(Function, [Value])
+        case rounded(Rounding, Value, Value)
 
         func resolve(relative: Double, em: Double, viewport: CGSize? = nil) -> Double {
             switch self {
@@ -71,14 +167,11 @@ struct ReaderEPUBCSSMeasurement {
                 case "*": return lhs * rhs
                 default: return lhs / rhs
                 }
-            case let .comparison(comparison, children):
-                let values = children.map { $0.resolve(relative: relative, em: em, viewport: viewport) }
-                guard !values.contains(where: \.isNaN) else { return .nan }
-                switch comparison {
-                case .min: return values.min()!
-                case .max: return values.max()!
-                case .clamp: return max(values[0], min(values[1], values[2]))
-                }
+            case let .function(function, children):
+                return function.resolve(children.map { $0.resolve(relative: relative, em: em, viewport: viewport) })
+            case let .rounded(strategy, value, step):
+                return strategy.resolve(value.resolve(relative: relative, em: em, viewport: viewport),
+                                        step: step.resolve(relative: relative, em: em, viewport: viewport))
             }
         }
     }
@@ -95,7 +188,7 @@ struct ReaderEPUBCSSMeasurement {
     }
 
     private static let tokenPattern = try! NSRegularExpression(
-        pattern: #"([+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)([a-zA-Z]+|%)?|[a-zA-Z]+|[-+*/(),]"#)
+        pattern: #"([+-]?(?:[0-9]*\.[0-9]+|[0-9]+)(?:[eE][+-]?[0-9]+)?)([a-zA-Z]+|%)?|-?[a-zA-Z][a-zA-Z0-9-]*|[-+*/(),]"#)
 
     private struct Parser {
         let tokens: [Token]
@@ -127,10 +220,9 @@ struct ReaderEPUBCSSMeasurement {
                 guard let rhs = primary(depth: depth) else { return nil }
                 let dimension: Dimension
                 if token.text == "/" {
-                    guard rhs.dimension == .number else { return nil }
-                    let divisor = rhs.value.resolve(relative: 0, em: 0)
-                    guard divisor.isFinite, divisor != 0 else { return nil }
-                    dimension = lhs.dimension
+                    guard rhs.dimension == .number || lhs.dimension == rhs.dimension,
+                          rhs.value.resolve(relative: .nan, em: .nan) != 0 else { return nil }
+                    dimension = lhs.dimension == rhs.dimension ? .number : lhs.dimension
                 } else {
                     guard lhs.dimension == .number || rhs.dimension == .number else { return nil }
                     dimension = lhs.dimension == .number ? rhs.dimension : lhs.dimension
@@ -151,15 +243,45 @@ struct ReaderEPUBCSSMeasurement {
                 guard let term = sum(depth: depth + 1), take(")") else { return nil }
                 return term
             }
-            guard let comparison = Comparison(rawValue: token.text), next?.separated == false, take("("),
-                  let first = sum(depth: depth + 1) else { return nil }
-            var terms = [first.value]
-            while take(",") {
-                guard let term = sum(depth: depth + 1), term.dimension == first.dimension else { return nil }
-                terms.append(term.value)
+            let constant: Double? = switch token.text {
+            case "pi": .pi
+            case "e": Foundation.exp(1.0)
+            case "infinity": .infinity
+            case "-infinity": -.infinity
+            case "nan": .nan
+            default: nil
             }
-            guard take(")"), comparison != .clamp || terms.count == 3 else { return nil }
-            return Term(value: .comparison(comparison, terms), dimension: first.dimension)
+            if let constant { return Term(value: .literal(constant, nil), dimension: .number) }
+            guard next?.separated == false, take("(") else { return nil }
+            if token.text == "round" { return rounded(depth: depth + 1) }
+            guard let function = Function(rawValue: token.text), let first = sum(depth: depth + 1) else { return nil }
+            var terms = [first]
+            while take(",") {
+                guard let term = sum(depth: depth + 1) else { return nil }
+                terms.append(term)
+            }
+            guard take(")"), let dimension = function.resultDimension(terms) else { return nil }
+            return Term(value: .function(function, terms.map(\.value)), dimension: dimension)
+        }
+
+        mutating func rounded(depth: Int) -> Term? {
+            var strategy = Rounding.nearest
+            if let token = next, let explicit = Rounding(rawValue: token.text) {
+                index += 1
+                guard take(",") else { return nil }
+                strategy = explicit
+            }
+            guard let value = sum(depth: depth) else { return nil }
+            let step: Value
+            if take(",") {
+                guard let interval = sum(depth: depth), interval.dimension == value.dimension else { return nil }
+                step = interval.value
+            } else {
+                guard value.dimension == .number else { return nil }
+                step = .literal(1, nil)
+            }
+            guard take(")") else { return nil }
+            return Term(value: .rounded(strategy, value.value, step), dimension: value.dimension)
         }
     }
 
@@ -188,13 +310,11 @@ struct ReaderEPUBCSSMeasurement {
                                                   allowsViewportUnits: allowsViewportUnits) else { return nil }
                     unit = parsed
                 }
-                let tokenDimension: Dimension
-                if unit == .percent, dimension == .percentage || dimension == .number {
-                    tokenDimension = .percentage
+                if unit == .percent, dimension != .length {
+                    term = Term(value: .literal(number / 100, nil), dimension: .percentage)
                 } else {
-                    tokenDimension = unit?.dimension ?? .number
+                    term = Term(value: .literal(number, unit), dimension: unit?.dimension ?? .number)
                 }
-                term = Term(value: .literal(number, unit), dimension: tokenDimension)
             } else { term = nil }
             tokens.append(Token(text: name, term: term, separated: !gap.isEmpty))
             end = NSMaxRange(match.range)
@@ -205,7 +325,7 @@ struct ReaderEPUBCSSMeasurement {
                   literal.dimension == dimension || (literal.dimension == .number && number == 0 && dimension == .length) else { return nil }
             value = literal.value
         } else {
-            guard tokens[0].text == "calc" || Comparison(rawValue: tokens[0].text) != nil else { return nil }
+            guard ["calc", "round"].contains(tokens[0].text) || Function(rawValue: tokens[0].text) != nil else { return nil }
             var parser = Parser(tokens: tokens)
             guard let term = parser.primary(depth: 0), parser.next == nil, term.dimension == dimension else { return nil }
             value = term.value
@@ -220,8 +340,9 @@ struct ReaderEPUBCSSMeasurement {
             guard !nonnegative || number >= 0 else { return nil }
             return CGFloat(number / (percentage ? 100 : 1))
         }
-        let dimension: Dimension = value.contains("%") ? .percentage : .number
-        return Self(value, dimension: dimension, nonnegative: nonnegative)?.resolve(relative: 1, em: 0)
+        let amount = Self(value, dimension: .number, nonnegative: nonnegative)
+            ?? Self(value, dimension: .percentage, nonnegative: nonnegative)
+        return amount?.resolve(relative: 1, em: 0)
     }
 
     func resolve(relative: CGFloat, em: CGFloat, viewport: CGSize? = nil) -> CGFloat {

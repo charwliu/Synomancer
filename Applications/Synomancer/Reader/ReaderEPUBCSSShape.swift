@@ -85,7 +85,7 @@ struct ReaderEPUBCSSShape {
                     }
                 case "rotate":
                     guard rotation == nil, let angle = remaining.popFirst(),
-                          let value = ReaderEPUBCSSMeasurement(angle, dimension: .angle) else { return nil }
+                          let value = ReaderEPUBCSSMeasurement(angle, dimension: .angle, allowsViewportUnits: true) else { return nil }
                     rotation = value
                 case "cw", "ccw":
                     guard sweep == nil else { return nil }
@@ -261,8 +261,9 @@ struct ReaderEPUBCSSShape {
                 }
             case let .arc(end, arc):
                 current = resolve(end)
+                let rotation = arc.rotation?.resolve(relative: 0, em: coordinates.em, viewport: coordinates.pageViewport) ?? 0
                 guard ReaderEPUBFixedPage.appendArc(to: path, from: start, end: current, radii: arc.radii(in: box.size, coordinates: coordinates),
-                    rotation: arc.rotation.map { $0.resolve(relative: 0, em: coordinates.em) } ?? 0, large: arc.large, sweep: arc.sweep) else {
+                    rotation: rotation, large: arc.large, sweep: arc.sweep) else {
                     return CGMutablePath()
                 }
             case .close:
