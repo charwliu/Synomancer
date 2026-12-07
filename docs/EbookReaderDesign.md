@@ -262,6 +262,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 按 CSS 层叠上下文绘制。绝对定位和相对定位的子元素将可参与外层排序的内容交给最近的层叠上下文，位置与溢出裁剪沿用其布局盒。显式 `z-index`、组透明度、变换、混合、隔离、滤镜、裁剪路径和蒙版按各自的层级整体合成。绘制依次应用画布、负层级、普通流内容及非负定位层级，同层级按文档顺序。书内链接、图片预览和指针取字采用实际的叠放顺序，检索及朗读沿用原书文本顺序。 [CSS 层叠顺序](https://www.w3.org/TR/CSS22/zindex.html#painting-order) · [CSS 变换与层叠上下文](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
 
+固定版式 XHTML 的 `position: fixed` 以书稿的原始视口定位。祖先有变换或滤镜时，以最近的这类祖先的内边距盒为准。支持四个方向的偏移、`inset` 简写、百分比和长度算式。固定元素不占普通流空间，并建立自己的层叠上下文。普通祖先的溢出裁剪随包含块关系生效。图文及其链接和原文锚点与书页一起缩放和平移。SVG 的 `foreignObject` 内以嵌入框为初始视口。 [CSS 固定定位](https://www.w3.org/TR/css-position-3/#fixed-positioning) · [CSS 变换与包含块](https://www.w3.org/TR/css-transforms-1/#transform-rendering)
+
 固定页的 SVG 图形、文字、渐变和滤镜，以及 XHTML 的前景色、背景、边框和阴影共用颜色解析。支持 148 个 CSS 命名色、带透明度的十六进制、传统和空格分隔的 RGB 与 HSL、HWB，以及 `color()` 的 sRGB、Display P3 和各自的线性空间。实色保留原色彩空间，由 Core Graphics 按输出设备转换。渐变和滤镜继续在各自指定的工作色彩空间内处理。绘制时按属性的继承结果解析 `currentColor`。 [CSS Color 4](https://www.w3.org/TR/css-color-4/)
 
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)

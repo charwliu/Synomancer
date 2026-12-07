@@ -6573,6 +6573,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedTableBorders(in: root)
         try await checkNativeEPUBFixedVerticalTables(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
+        try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
@@ -11186,6 +11187,96 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedPositionedBoxes(in root: URL) async throws {
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Fixed position reference</title>
+          <meta name="viewport" content="width=600,height=400"/>
+          <style>
+            .viewport {position:fixed;--dock:auto 20px 32px auto;inset:var(--dock);width:100px;height:40px;background:red;}
+            .rounded {position:relative;left:15px;top:10px;width:90px;height:70px;overflow:hidden;border-radius:24px;}
+            .cover {position:absolute;top:0;left:0;width:90px;height:70px;background:#008000;}
+          </style></head>
+          <body style="margin:0">
+            <div class="rounded">
+              <div style="opacity:.9"><div class="cover"></div><a id="viewport" class="viewport" href="chapter-2.xhtml#destination"></a></div>
+              <div style="position:fixed;top:25%;right:12%;width:10vw;height:30px;background:blue"></div>
+            </div>
+            <div style="position:absolute;left:155px;top:35px;width:150px;height:100px;padding:10px;
+                 border:4px solid black;transform:translate(28px, 12px);overflow:hidden;border-radius:12px">
+              <div style="position:relative;width:20px;height:20px;border-radius:6px;overflow:hidden">
+                <a href="chapter-2.xhtml#destination" style="position:fixed;right:10%;bottom:12px;width:48px;height:32px;background:#008000"></a>
+              </div>
+            </div>
+            <div style="position:absolute;left:390px;top:40px;width:140px;padding:6px;border:2px solid purple;filter:opacity(100%)">
+              <div style="height:55px"></div>
+              <div style="position:fixed;right:8px;bottom:5px;width:26px;height:24px;background:orange"></div>
+            </div>
+            <div style="position:fixed;left:30px;top:145px;width:130px;height:95px;background:#fdd">
+              <div style="position:absolute;inset:0;z-index:20;background:orange"></div>
+            </div>
+            <div style="position:absolute;left:75px;top:158px;width:90px;height:50px;z-index:1;background:purple"></div>
+            <svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;left:335px;top:205px;width:160px;height:80px"
+                 viewBox="0 0 160 80">
+              <foreignObject width="160" height="80">
+                <div xmlns="http://www.w3.org/1999/xhtml" style="position:fixed;right:8px;bottom:8px;width:30px;height:22px;background:navy"></div>
+              </foreignObject>
+            </svg>
+            <a id="bottom-text" href="chapter-2.xhtml#destination"
+               style="position:fixed;left:20px;bottom:12px;width:200px;font-size:22px">Fixed link text</a>
+            <p style="position:absolute;top:269px;left:15px">Fixed position reference</p>
+          </body>
+        </html>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+          <body style="margin:0"><p id="destination">Fixed link arrived.</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native XHTML fixed position", chapterMarkup: html,
+                                additionalChapters: [destination], fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let text = chapter.element(withFragment: "bottom-text")!.range
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let white = [255, 255, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 490, height: 330), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: Int, _ y: Int) -> CGPoint {
+                CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
+            }
+            func check(_ x: Int, _ y: Int, _ color: [Int], linked: Bool = false) {
+                let p = point(x, y)
+                let offset = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let rgb = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(rgb, color).allSatisfy { abs($0 - $1) <= 5 },
+                             "Fixed position at \(x), \(y) in \(zoom): \(rgb), expected \(color)")
+                precondition(layout.graphicalLink(at: p, onPage: 0) == (linked ? link : nil))
+            }
+            check(18, 13, white)
+            check(50, 40, [25, 141, 25])
+            check(530, 348, [255, 25, 25], linked: true)
+            check(599, 348, white)
+            check(500, 114, [0, 0, 255])
+            check(315, 140, [0, 128, 0], linked: true)
+            check(525, 91, [255, 165, 0])
+            check(40, 185, [255, 165, 0])
+            check(90, 185, [128, 0, 128])
+            check(470, 264, [0, 0, 128])
+            let textRects = layout.selectionRects(for: text, onPage: 0)
+            precondition(!textRects.isEmpty && textRects.allSatisfy { $0.minY >= point(0, 352).y && $0.maxY <= point(0, 390).y })
+            let boxes = layout.fixedGraphicPoint(for: chapter.element(withFragment: "viewport")!)!
+            precondition(abs(boxes.x - 530.0 / 600) < 0.002 && abs(boxes.y - 348.0 / 400) < 0.002)
+        }
+        print("Native XHTML fixed positioning preserved authored and transformed viewports, overflow, fixed stacking, links and text anchors")
+    }
+
     private static func checkNativeEPUBFixedCompositing(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml">

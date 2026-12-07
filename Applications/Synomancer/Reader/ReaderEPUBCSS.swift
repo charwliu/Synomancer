@@ -116,7 +116,7 @@ struct ReaderEPUBCSS {
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
         "line-height", "letter-spacing", "text-align",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
-        "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "min-width",
+        "text-decoration", "text-decoration-line", "color", "position", "inset", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",
         "object-fit", "object-position",
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
@@ -538,8 +538,9 @@ struct ReaderEPUBCSS {
             }
             var value = Self.expandVariables(declaration.value) { variables?[$0] }
             if value?.isEmpty == true { value = nil }
-            if let shorthand = declaration.shorthand, let expanded = value {
-                value = Self.expandShorthand(shorthand, value: expanded)[key]
+            if let shorthand = declaration.shorthand {
+                value = value.flatMap { Self.expandShorthand(shorthand, value: $0)[key] }
+                if shorthand == "inset", value == nil { value = "auto" }
             }
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
@@ -901,6 +902,16 @@ struct ReaderEPUBCSS {
 
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
+        case "inset":
+            let sides = ["top", "right", "bottom", "left"]
+            if mayUseVariables(value) { return Dictionary(uniqueKeysWithValues: sides.map { ($0, value) }) }
+            let insets = words(in: value[...]).map { $0.lowercased() }
+            if insets.count == 1, ["inherit", "initial", "unset", "revert", "revert-layer"].contains(insets[0]) {
+                return Dictionary(uniqueKeysWithValues: sides.map { ($0, insets[0]) })
+            }
+            guard (1...4).contains(insets.count),
+                  insets.allSatisfy({ $0 == "auto" || ReaderEPUBCSSMeasurement($0, allowsViewportUnits: true) != nil }) else { return [:] }
+            return Dictionary(uniqueKeysWithValues: zip(sides, ReaderEPUBBoxCorners.expand(insets)))
         case "mask":
             return ReaderEPUBSVGMasks.shorthand(value)
                 ?? ["mask-image": value, "mask-mode": "match-source", "mask-composite": "add", "mask-position": "0% 0%",
@@ -955,7 +966,7 @@ struct ReaderEPUBCSS {
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }
             if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
-            let pending = usesVariables && (property == "mask" || property == "marker"
+            let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset"
                 || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
