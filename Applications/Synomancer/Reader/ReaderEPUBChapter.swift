@@ -1,7 +1,8 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 8
+    static let searchTextVersion = 9
+    fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
@@ -74,6 +75,7 @@ struct ReaderEPUBChapter: Sendable {
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
     private let fragments: [String: Int]
+    private let searchableBody: [Range<Int>]
     private let kindle: ReaderKF8Publication.Chapter?
     private let kindleText: ReaderKF8TextSource?
 
@@ -96,6 +98,7 @@ struct ReaderEPUBChapter: Sendable {
         self.fixedMarkup = fixedMarkup
         self.kindle = kindle
         self.kindleText = kindleText
+        searchableBody = fixedMarkup ? Self.searchBodyRanges(in: text, elements: elements) : text.paragraphs
         let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         self.elementsByPath = elementsByPath
         var fragments: [String: Int] = [:]
@@ -129,9 +132,35 @@ struct ReaderEPUBChapter: Sendable {
         rubyReadings = readings
     }
 
+    private static func searchBodyRanges(in text: ReaderEPUBText, elements: [Element]) -> [Range<Int>] {
+        let descriptions = elements.compactMap { element -> Range<Int>? in
+            guard element.namespace == ReaderEPUBMarkup.svgNamespace, svgDescriptionElements.contains(element.name),
+                  !element.range.isEmpty else { return nil }
+            return element.range
+        }
+        guard !descriptions.isEmpty else { return text.paragraphs }
+
+        // Keep the logical text and CFI offsets intact for accessibility and saved locations.
+        // Split passages at undrawn SVG descriptions so a hit always maps back to a single range.
+        var ranges: [Range<Int>] = []
+        var next = 0
+        for paragraph in text.paragraphs {
+            var start = paragraph.lowerBound
+            while next < descriptions.count, descriptions[next].lowerBound < paragraph.upperBound {
+                let description = descriptions[next]
+                if start < description.lowerBound { ranges.append(start..<description.lowerBound) }
+                start = max(start, description.upperBound)
+                if start >= paragraph.upperBound { break }
+                next += 1
+            }
+            if start < paragraph.upperBound { ranges.append(start..<paragraph.upperBound) }
+        }
+        return ranges
+    }
+
     func searchPassages() -> [String] {
         let body = text.string as NSString
-        return text.paragraphs.map { body.substring(with: NSRange($0)) } + rubyReadings.map(\.text.string)
+        return searchableBody.map { body.substring(with: NSRange($0)) } + rubyReadings.map(\.text.string)
     }
 
     func searchTarget(for hit: ReaderSearchHit) -> SearchTarget? {
@@ -142,10 +171,10 @@ struct ReaderEPUBChapter: Sendable {
             let range = start..<start + hit.range.length
             return (content as NSString).substring(with: NSRange(range)) == hit.match ? range : nil
         }
-        if text.paragraphs.indices.contains(hit.passage) {
-            return verifiedRange(in: text.string, passage: text.paragraphs[hit.passage]).map { .body(expandingFormulas(in: $0)) }
+        if searchableBody.indices.contains(hit.passage) {
+            return verifiedRange(in: text.string, passage: searchableBody[hit.passage]).map { .body(expandingFormulas(in: $0)) }
         }
-        let index = hit.passage - text.paragraphs.count
+        let index = hit.passage - searchableBody.count
         guard rubyReadings.indices.contains(index) else { return nil }
         let reading = rubyReadings[index]
         guard let range = verifiedRange(in: reading.text.string, passage: 0..<reading.text.length) else { return nil }
@@ -516,7 +545,7 @@ struct ReaderEPUBChapterBuilder {
                 && matchesSVGConditions(child, supportsEmbeddedMarkup: supportsEmbeddedMarkup)
         } : nil
         let svgText = isSVG && ReaderEPUBMarkup.svgTextRoots.contains(name)
-        if inherited.inSVGText, ["title", "desc", "metadata"].contains(name) { return }
+        if inherited.inSVGText, ReaderEPUBChapter.svgDescriptionElements.contains(name) { return }
         var context = inherited
         context.inSVG = isSVG && !embedsMarkup
         context.inSVGFlow = isSVG && inherited.fixedMarkup && (inherited.inSVGFlow || name == "flowroot")

@@ -21527,7 +21527,8 @@ struct ReaderLibraryTests {
         let file = try makeEPUB(in: root, name: "Native fixed SVG viewport bookmarks", chapterMarkup: """
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800">
               <title>Accessible title</title>
-              <desc>Text for accessibility that has no drawn glyphs.</desc>
+              <desc>Text for accessibility that has no drawn glyphs. Visible caption.</desc>
+              <metadata>Illustrator's production reference.</metadata>
               <rect x="45" y="55" width="350" height="440" fill="darkgreen"/>
               <text id="caption" x="70" y="155" font-size="24">Visible caption on the paper.</text>
             </svg>
@@ -21536,6 +21537,14 @@ struct ReaderLibraryTests {
         let book = try await library.importBook(from: file)
         let package = try ReaderEPUBPackage(file: file)
         let svg = try package.chapter(at: 0)
+        let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
+                                            generation: book.generation.number, textVersion: 8,
+                                            languagePreferences: ReaderEPUBChapterBuilder.preferredSVGLanguages)
+        let oldPassages = svg.text.paragraphs.map { (svg.text.string as NSString).substring(with: NSRange($0)) }
+        try await library.indexSearchUnit(0, passages: oldPassages, in: oldIndex)
+        let oldMatches = try await library.searchIndexedText(ReaderSearchText.normalize("Visible caption"),
+                                                             in: oldIndex, unit: nil, limit: 8)
+        precondition(oldMatches.count == 2)
         let point = ReaderPagePoint(x: 0.31, y: 0.72)
         let viewport = CGSize(width: 360, height: 340)
         let appearance = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
@@ -21550,7 +21559,7 @@ struct ReaderLibraryTests {
         let cover = try package.chapter(at: 1)
         let origin = ReaderLocation(resource: cover.reference.path, spineID: package.spine[1].fixedLocationID,
                                     publicationRevision: book.id, pagePoint: .init(x: 0.5, y: 0.5))
-        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
         defer { session.stop() }
         var writes: [ReaderLocation] = []
         session.setViewport(viewport)
@@ -21612,7 +21621,38 @@ struct ReaderLibraryTests {
             reopened.showReadingViewport(page, for: reopened.presentation)
             precondition(confirmed == (saved != nil))
         }
+
+        func search(_ query: String) async throws -> [ReaderSearchHit] {
+            session.search(query)
+            for _ in 0..<200 where session.textIndex.isWorking { try await Task.sleep(for: .milliseconds(5)) }
+            precondition(!session.textIndex.isWorking && session.textIndex.error == nil)
+            precondition(session.textIndex.indexedUnits == package.spine.count)
+            return session.textIndex.matches
+        }
+        for description in ["Accessible title", "drawn glyphs", "production reference"] {
+            let results = try await search(description)
+            precondition(results.isEmpty)
+        }
+        let matches = try await search("Visible caption")
+        let expected = glyph..<(glyph + "Visible caption".utf16.count)
+        guard matches.count == 1, let result = matches.first,
+              case .body(let range)? = svg.searchTarget(for: result), range == expected else {
+            throw ReaderFailure.storage("Only the visible SVG caption should be an exact search target.")
+        }
+        let beforeSearch = session.presentation
+        session.openSearchHit(result)
+        for _ in 0..<200 where session.presentation == beforeSearch { try await Task.sleep(for: .milliseconds(5)) }
+        guard beforeSearch != session.presentation, let layout = session.layout,
+              let visible = layout.selectionRects(for: expected, onPage: 0).first else {
+            throw ReaderFailure.storage("The search target did not mount a drawable SVG caption.")
+        }
+        session.showReadingViewport(CGRect(x: 0, y: 0, width: 10, height: 10), for: session.presentation)
+        precondition(session.selection == nil && writes.count == 1)
+        session.showReadingViewport(visible, for: session.presentation)
+        for _ in 0..<200 where session.selection == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(session.selection == expected && writes.count == 2 && session.searchNavigationError == nil)
         print("Native SVG viewport bookmarks skipped undrawn metadata, confirmed the same-edition point onscreen, and preserved real text anchors")
+        print("Native fixed SVG search rebuilt the existing index and located only drawable text with original offsets")
     }
 
     @MainActor
