@@ -134,7 +134,7 @@ struct ReaderEPUBPageView: View {
                     .accessibilityLabel(Text(verbatim: block.label))
                     .accessibilitySortPriority(Double(blocks.count - order))
                     .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
-                if case .image = block.id {
+                if block.isImage {
                     element.accessibilityAddTraits(.isImage)
                 } else {
                     let tableSource: Range<Int>? = switch block.id {

@@ -251,6 +251,28 @@ final class ReaderEPUBLayout {
         let section: Int
         let placement: ImagePlacement
         let description: String
+        let speech: ImageSpeech?
+    }
+
+    fileprivate struct ImageSpeech {
+        let path: [Int]
+        let label: String
+
+        static func authored(for element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, css: ReaderEPUBCSS? = nil) -> Self? {
+            let role = element.attributes["role"]?.split(whereSeparator: \.isWhitespace).first
+            guard role != "presentation", role != "none" else { return nil }
+            var path = element.path
+            while let ancestor = chapter.element(at: path) {
+                let style = css?.declarations(for: ancestor)
+                guard ancestor.attributes["aria-hidden"]?.lowercased() != "true", style?["display"] != "none",
+                      path != element.path || style?["visibility"] != "hidden" else { return nil }
+                if path.isEmpty { break }
+                path.removeLast()
+            }
+            let words = (element.attributes["aria-label"] ?? element.attributes["alt"] ?? "")
+                .split(whereSeparator: \.isWhitespace)
+            return words.isEmpty ? nil : .init(path: element.path, label: words.joined(separator: " "))
+        }
     }
 
     struct ImagePreview: Sendable {
@@ -301,6 +323,7 @@ final class ReaderEPUBLayout {
         let rect: CGRect
         let exclusion: CGRect
         let link: ReaderEPUBChapter.Link?
+        fileprivate let speech: ImageSpeech?
     }
 
     struct SpanningImage {
@@ -308,6 +331,7 @@ final class ReaderEPUBLayout {
         let reference: ReaderEPUBReference
         let rect: CGRect
         let link: ReaderEPUBChapter.Link?
+        fileprivate let speech: ImageSpeech?
     }
 
     private struct RubyPlacement {
@@ -656,6 +680,7 @@ final class ReaderEPUBLayout {
         enum ID: Hashable {
             case text(Int)
             case image([Int])
+            case followingIllustration(Int)
             case cell(table: Range<Int>, path: [Int])
         }
 
@@ -664,6 +689,13 @@ final class ReaderEPUBLayout {
         let label: String
         let frame: CGRect
         let headingLevel: Int?
+
+        var isImage: Bool {
+            switch id {
+            case .image, .followingIllustration: true
+            case .cell, .text: false
+            }
+        }
     }
 
     func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
@@ -671,8 +703,7 @@ final class ReaderEPUBLayout {
         let page = pages[index]
         let fixed = page.fixedDrawing
         // Dedicated table pages expose their cells in the scroll content's coordinate space.
-        guard fixed != nil || (page.image == nil && page.table == nil
-                               && !text.hasImageAlternatives && !text.hasFloatingCaptions) else { return [] }
+        guard page.table == nil else { return [] }
         var headings: [Int: Int] = [:]
         for element in chapter.elements where visible.contains(element.range.lowerBound) && !element.range.isEmpty {
             if element.name.utf8.count == 2, element.name.hasPrefix("h"),
@@ -719,16 +750,76 @@ final class ReaderEPUBLayout {
                 }
             }
         } else {
-            var offset = visible.lowerBound
+            var items = accessibilityReflowImages(on: page, in: viewport).map { (source: $0.source, blocks: [$0]) }
             for table in page.inlineTables {
-                let range = table.fragment.source.clamped(to: visible)
+                let cells = accessibilityTableBlocks(table.fragment, origin: table.frame.origin, viewport: viewport.intersection(table.frame))
+                items.append((table.fragment.source.clamped(to: visible), cells))
+            }
+            var offset = visible.lowerBound
+            let ordered = items.enumerated().sorted {
+                ($0.element.source.lowerBound, $0.offset) < ($1.element.source.lowerBound, $1.offset)
+            }
+            for (_, item) in ordered {
+                let range = item.source.clamped(to: visible)
                 if offset < range.lowerBound, !appendParagraphs(in: offset..<range.lowerBound) { return [] }
-                blocks += accessibilityTableBlocks(table.fragment, origin: table.frame.origin, viewport: viewport.intersection(table.frame))
+                blocks += item.blocks
                 offset = max(offset, range.upperBound)
             }
             if offset < visible.upperBound, !appendParagraphs(in: offset..<visible.upperBound) { return [] }
         }
         return blocks
+    }
+
+    private func accessibilityReflowImages(on page: Page, in viewport: CGRect) -> [AccessibilityBlock] {
+        var images: [(offset: Int, block: AccessibilityBlock)] = []
+        func add(_ speech: ImageSpeech?, at offset: Int, frame: CGRect, label: String? = nil,
+                 id: AccessibilityBlock.ID? = nil) {
+            guard let speech else { return }
+            let exposed = frame.intersection(viewport)
+            let value = (label ?? speech.label).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !exposed.isEmpty, !value.isEmpty else { return }
+            let source = text.sourceOffset(forLayout: offset)
+            images.append((offset, .init(id: id ?? .image(speech.path), source: source..<source, label: value,
+                                         frame: exposed, headingLevel: nil)))
+        }
+        for image in page.floatingImages { add(image.speech, at: image.layoutOffset, frame: image.rect) }
+        for image in page.spanningImages { add(image.speech, at: image.layoutOffset, frame: image.rect) }
+
+        let tableRanges = page.inlineTables.map { text.inclusiveLayoutRange($0.fragment.source) }
+        var alternatives: [Int: CGRect] = [:]
+        for column in page.columns {
+            let crop = column.clipInPage ?? CGRect(origin: .zero, size: page.size)
+            for line in column.lines {
+                for attachment in text.attachments(in: line.layoutRange)
+                    where !tableRanges.contains(where: { $0.contains(attachment.layoutOffset) }) {
+                    let frame = inlineImageRect(attachment, on: line).intersection(column.bounds)
+                        .applying(column.transform).intersection(crop)
+                    add(attachment.speech, at: attachment.layoutOffset, frame: frame)
+                }
+                for alternate in text.alternatives(in: line.layoutRange) where alternate.speech != nil {
+                    let range = alternate.layoutRange.clamped(to: line.layoutRange)
+                    guard !tableRanges.contains(where: { $0.contains(range.lowerBound) }),
+                          let start = line.inlineOffset(at: range.lowerBound),
+                          let end = line.inlineOffset(at: range.upperBound, affinity: .before) else { continue }
+                    let rect = inlineRect(on: line, start: min(start, end), length: abs(end - start), band: nil)
+                        .intersection(column.bounds).applying(column.transform).intersection(crop)
+                    let key = alternate.layoutRange.lowerBound
+                    alternatives[key, default: .null] = alternatives[key, default: .null].union(rect)
+                }
+            }
+        }
+        for alternate in text.alternatives(in: page.layoutRange) {
+            guard let frame = alternatives[alternate.layoutRange.lowerBound], let label = alternate.spoken(in: page.layoutRange) else { continue }
+            add(alternate.speech, at: max(page.layoutRange.lowerBound, alternate.layoutRange.lowerBound), frame: frame, label: label)
+        }
+        if let image = page.image, let element = chapter.elements.first(where: { $0.image == image.reference }) {
+            add(ImageSpeech.authored(for: element, in: chapter), at: page.layoutRange.lowerBound, frame: image.rect)
+        }
+        if let following = page.followingIllustration {
+            add(following.speech, at: page.layoutRange.upperBound, frame: following.placement.rect,
+                id: .followingIllustration(following.section))
+        }
+        return images.enumerated().sorted { ($0.element.offset, $0.offset) < ($1.element.offset, $1.offset) }.map(\.element.block)
     }
 
     func accessibilityTableBlocks(_ fragment: ReaderEPUBTableLayout.Fragment, origin: CGPoint = .zero,
@@ -2231,7 +2322,7 @@ final class ReaderEPUBLayout {
         guard chapter.text.length > 0, page.table == nil, page.continuedCaption == nil,
               page.followingIllustration == nil, let epub = package as? ReaderEPUBPackage,
               let section = epub.spine.indices.dropFirst(chapter.spineIndex + 1).first(where: { epub.spine[$0].isLinear }),
-              let element = (try? epub.chapter(at: section))?.standaloneIllustration,
+              let following = try? epub.chapter(at: section), let element = following.standaloneIllustration,
               let reference = element.image, let original = try? imageSize(reference, in: epub) else { return }
         let column = bounds[0]
         let scale = min(1, column.width / original.width, column.height / original.height)
@@ -2239,7 +2330,8 @@ final class ReaderEPUBLayout {
         guard let slot = remainingTableColumns(in: page, bounds: bounds).first(where: { size.height <= $0.height }) else { return }
         let frame = CGRect(x: slot.midX - size.width / 2, y: slot.minY, width: size.width, height: size.height)
         page.followingIllustration = .init(section: section, placement: .init(reference: reference, rect: frame),
-                                           description: element.attributes["alt"] ?? "")
+                                           description: element.attributes["alt"] ?? "",
+                                           speech: ImageSpeech.authored(for: element, in: following))
     }
 
     private static func openingPage(_ text: ReaderEPUBLayoutText, in leaf: CGRect, viewport: CGSize,
@@ -2475,7 +2567,8 @@ final class ReaderEPUBLayout {
                 guard top + plan.height <= page.maxY + 0.01 else { break }
                 let x = page.midX - plan.size.width / 2
                 let rect = CGRect(origin: CGPoint(x: x, y: top), size: plan.size)
-                spanningImages.append(SpanningImage(layoutOffset: image.offset, reference: image.reference, rect: rect, link: image.link))
+                spanningImages.append(SpanningImage(layoutOffset: image.offset, reference: image.reference,
+                                                     rect: rect, link: image.link, speech: image.speech))
                 offset = plan.caption.lowerBound
                 top = rect.maxY + spacing
                 if !plan.caption.isEmpty {
@@ -2840,7 +2933,8 @@ final class ReaderEPUBLayout {
         let images = item.images.map { image in
             let rect = CGRect(x: x + (item.size.width - image.size.width) / 2, y: y, width: image.size.width, height: image.size.height)
             y = rect.maxY + item.spacing
-            return FloatingImage(layoutOffset: item.offset, reference: image.reference, rect: rect, exclusion: box, link: image.link)
+            return FloatingImage(layoutOffset: item.offset, reference: image.reference, rect: rect,
+                                 exclusion: box, link: image.link, speech: image.speech)
         }
         let caption = item.caption.map { caption in
             let rect = CGRect(x: x, y: y, width: item.size.width, height: caption.height)
@@ -3075,6 +3169,7 @@ private struct ReaderEPUBLayoutText {
         let reference: ReaderEPUBReference
         let layoutOffset: Int
         let size: CGSize
+        let speech: ReaderEPUBLayout.ImageSpeech?
     }
 
     enum FloatClearance {
@@ -3102,6 +3197,7 @@ private struct ReaderEPUBLayoutText {
             let reference: ReaderEPUBReference
             let size: CGSize
             let link: ReaderEPUBChapter.Link?
+            let speech: ReaderEPUBLayout.ImageSpeech?
         }
 
         struct Caption {
@@ -3134,6 +3230,7 @@ private struct ReaderEPUBLayoutText {
         let size: CGSize
         let link: ReaderEPUBChapter.Link?
         let caption: Range<Int>?
+        let speech: ReaderEPUBLayout.ImageSpeech?
         var offset = 0
     }
 
@@ -3151,6 +3248,18 @@ private struct ReaderEPUBLayoutText {
         let layoutRange: Range<Int>
         let link: ReaderEPUBChapter.Link?
         let text: String
+        let speech: ReaderEPUBLayout.ImageSpeech?
+        let usesDisplayedLabel: Bool
+
+        func spoken(in range: Range<Int>) -> String? {
+            guard let speech, range.overlaps(layoutRange) else { return nil }
+            if !usesDisplayedLabel {
+                return range.contains(layoutRange.lowerBound) ? speech.label : nil
+            }
+            let visible = layoutRange.clamped(to: range)
+            let relative = NSRange(location: visible.lowerBound - layoutRange.lowerBound, length: visible.count)
+            return (text as NSString).substring(with: relative)
+        }
     }
 
     struct HorizontalBlock {
@@ -3159,12 +3268,12 @@ private struct ReaderEPUBLayoutText {
     }
 
     private enum Insertion {
-        case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
+        case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize, ReaderEPUBLayout.ImageSpeech?)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
         case clearFloat(FloatClearance)
         case combined(ReaderEPUBTypography.CombinedText)
         case spanningImage(SpanningAttachment)
-        case imageAlternative(String, inline: Bool, link: ReaderEPUBChapter.Link?)
+        case imageAlternative(String, inline: Bool, link: ReaderEPUBChapter.Link?, speech: ReaderEPUBLayout.ImageSpeech?, usesDisplayedLabel: Bool)
     }
 
     private struct Edit {
@@ -3197,7 +3306,8 @@ private struct ReaderEPUBLayoutText {
     var hasImageAlternatives: Bool { !imageAlternatives.isEmpty }
     private let rubyMarks: [RubyMark]
     private let readingsByBaseEnd: [ReaderEPUBChapter.RubyReading]
-    var hasAccessibilityAdditions: Bool { hasImageAlternatives || !readingsByBaseEnd.isEmpty }
+    var hasAccessibilityAdditions: Bool { hasImageAlternatives || hasImageLabels || !readingsByBaseEnd.isEmpty }
+    private let hasImageLabels: Bool
     private let combinedMarks: [CombinedMark]
     private let formulaMarks: [ReaderEPUBLayout.EmbeddedFormula]
     private let offsets: [OffsetEdit]
@@ -3314,6 +3424,7 @@ private struct ReaderEPUBLayoutText {
             let followsParagraph = sourceOffset < originalText.length && originalText.character(at: sourceOffset) == 0x0a
                 && container.map { $0.isBlock && $0.range.lowerBound > sourceOffset } == true
             let style = css.declarations(for: element)
+            let speech = ReaderEPUBLayout.ImageSpeech.authored(for: element, in: chapter, css: css)
             let block = container.map { $0.range.isEmpty && ["p", "figure", "div"].contains($0.name) } == true
                 || container?.name == "figure" || style["display"] == "block" || (followsParagraph && nextBlock)
             // Before the first source character of a new block, the image can share that
@@ -3342,7 +3453,7 @@ private struct ReaderEPUBLayoutText {
                 }
                 let scale = min(1, limit.width / original.width, limit.height / original.height)
                 let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
-                insertion = .image(reference, size)
+                insertion = .image(reference, size, speech)
             } else {
                 guard element.name == "img", let alt = element.attributes["alt"] else { continue }
                 let value = alt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -3351,7 +3462,8 @@ private struct ReaderEPUBLayoutText {
                 let after = block && position < originalText.length && originalText.character(at: position) != 0x0a
                 let display = (before ? "\n" : "") + value + (after ? "\n" : "")
                 edits.append(Edit(sourceOffset: position,
-                                  value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter)), mode: localMode))
+                                  value: .imageAlternative(display, inline: !block, link: Self.imageLink(element, in: chapter),
+                                                           speech: speech, usesDisplayedLabel: speech?.label == value), mode: localMode))
                 continue
             }
             if block, position > 0, originalText.character(at: position - 1) != 0x0a {
@@ -3398,8 +3510,8 @@ private struct ReaderEPUBLayoutText {
                 let index = min(max(0, edit.sourceOffset - 1), attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
                 output.append(NSAttributedString(string: isJoiner ? "\u{2060}" : "\n", attributes: style))
-            case let .image(reference, size):
-                attachments.append(.init(reference: reference, layoutOffset: output.length, size: size))
+            case let .image(reference, size, speech):
+                attachments.append(.init(reference: reference, layoutOffset: output.length, size: size, speech: speech))
                 let ascent = localMode == .horizontal ? size.height : size.width
                 let advance = localMode == .horizontal ? size.width : size.height
                 output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode))
@@ -3417,7 +3529,7 @@ private struct ReaderEPUBLayoutText {
                 item.offset = start
                 spanningImages.append(item)
                 output.append(Self.marker(ascent: 0, advance: 0, mode: mode))
-            case .imageAlternative(let value, let inline, let link):
+            case let .imageAlternative(value, inline, link, speech, usesDisplayedLabel):
                 let leading = inline && start > 0 && Self.needsSpace(nextTo: output.mutableString.character(at: start - 1))
                 let trailing = inline && edit.sourceOffset < originalText.length
                     && Self.needsSpace(nextTo: originalText.character(at: edit.sourceOffset))
@@ -3425,7 +3537,8 @@ private struct ReaderEPUBLayoutText {
                 let replacement = typography.imageAlternative(display, at: edit.sourceOffset, mode: localMode)
                 replacement.addAttribute(Self.imageAlternativeKey, value: true, range: NSRange(location: 0, length: replacement.length))
                 output.append(replacement)
-                imageAlternatives.append(ImageAlternative(layoutRange: start..<output.length, link: link, text: display))
+                imageAlternatives.append(ImageAlternative(layoutRange: start..<output.length, link: link, text: display,
+                                                          speech: speech, usesDisplayedLabel: usesDisplayedLabel))
             case .rubyMarker(let group):
                 rubyMarks.append(.init(group: group, layoutOffset: output.length))
                 output.append(Self.marker(ascent: group.reservedAscent, advance: 0, mode: localMode))
@@ -3475,6 +3588,7 @@ private struct ReaderEPUBLayoutText {
             flowing?.replaceCharacters(in: NSRange(range), with: hidden)
         }
         self.attachments = attachments
+        hasImageLabels = attachments.contains { $0.speech != nil }
         self.floatingImages = floatingImages
         // At a shared offset clearance comes before the image's layout marker.
         floatEvents = (clearances + floatingImages.map(FloatEvent.image)).sorted { $0.offset < $1.offset }
@@ -3532,21 +3646,32 @@ private struct ReaderEPUBLayoutText {
         return imageAlternatives[index]
     }
 
-    func accessibleText(in range: Range<Int>, source: NSString) -> String {
+    func alternatives(in range: Range<Int>) -> ArraySlice<ImageAlternative> {
         let start = ReaderEPUBLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.upperBound > range.lowerBound }
+        let end = ReaderEPUBLayout.lowerBound(imageAlternatives.count) { imageAlternatives[$0].layoutRange.lowerBound >= range.upperBound }
+        return imageAlternatives[start..<max(start, end)]
+    }
+
+    func accessibleText(in range: Range<Int>, source: NSString) -> String {
         var chunks: [String] = []
         var offset = range.lowerBound
         func appendSource(upTo end: Int) {
             let original = sourceOffset(forLayout: offset)..<sourceOffset(forLayout: end)
             if !original.isEmpty { chunks.append(accessibleSourceText(in: original, source: source)) }
         }
-        for alternative in imageAlternatives[start...] {
-            if alternative.layoutRange.lowerBound >= range.upperBound { break }
-            let visible = alternative.layoutRange.clamped(to: range)
-            appendSource(upTo: visible.lowerBound)
-            let relative = NSRange(location: visible.lowerBound - alternative.layoutRange.lowerBound, length: visible.count)
-            chunks.append((alternative.text as NSString).substring(with: relative))
-            offset = visible.upperBound
+        var images = alternatives(in: range).compactMap { alternate in
+            alternate.spoken(in: range).map { (range: alternate.layoutRange.clamped(to: range), label: $0) }
+        }
+        for attachment in attachments(in: range) {
+            if let speech = attachment.speech {
+                let start = attachment.layoutOffset
+                images.append((start..<start + 1, " \(speech.label) "))
+            }
+        }
+        for image in images.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
+            appendSource(upTo: image.range.lowerBound)
+            chunks.append(image.label)
+            offset = image.range.upperBound
         }
         appendSource(upTo: range.upperBound)
         return chunks.joined()
@@ -3661,7 +3786,8 @@ private struct ReaderEPUBLayoutText {
         let naturalWidth = min(requested, maxWidth, min(maxHeight, wholePage.height) * original.width / original.height, wholePage.width)
         guard naturalWidth > 0, authored || naturalWidth > column.width + 1 else { return nil }
         let size = CGSize(width: naturalWidth, height: naturalWidth * original.height / original.width)
-        return SpanningAttachment(reference: reference, size: size, link: Self.imageLink(element, in: chapter), caption: caption)
+        return SpanningAttachment(reference: reference, size: size, link: Self.imageLink(element, in: chapter),
+                                  caption: caption, speech: ReaderEPUBLayout.ImageSpeech.authored(for: element, in: chapter, css: css))
     }
 
     func rubies(in range: Range<Int>) -> ArraySlice<RubyMark> {
@@ -3728,7 +3854,8 @@ private struct ReaderEPUBLayoutText {
                         limit.width / original.width, limit.height / original.height)
         guard scale > 0 else { return nil }
         let size = CGSize(width: original.width * scale, height: original.height * scale)
-        return FloatAttachment(images: [.init(reference: reference, size: size, link: link)], size: size, left: left, margin: margin,
+        let speech = ReaderEPUBLayout.ImageSpeech.authored(for: element, in: chapter, css: css)
+        return FloatAttachment(images: [.init(reference: reference, size: size, link: link, speech: speech)], size: size, left: left, margin: margin,
                                clearance: floatClearance(declarations["clear"], element: element, attributes: style))
     }
 
@@ -3784,7 +3911,8 @@ private struct ReaderEPUBLayoutText {
             guard !element.isFormula, let reference = element.image else { return nil }
             let natural = dimensions(element)
             guard natural.width > 0, natural.height > 0 else { return nil }
-            return .init(reference: reference, size: natural, link: imageLink(element, in: chapter))
+            let speech = ReaderEPUBLayout.ImageSpeech.authored(for: element, in: chapter, css: css)
+            return .init(reference: reference, size: natural, link: imageLink(element, in: chapter), speech: speech)
         }
         guard !available.isEmpty, available.count == images.count else { return nil }
         let em = attributes[.init(kCTFontAttributeName as String)].map { CTFontGetSize($0 as! CTFont) } ?? 18
@@ -3816,7 +3944,7 @@ private struct ReaderEPUBLayoutText {
         let placed = zip(available, widths).map { item, width in
             let scale = width * fit
             let size = CGSize(width: item.size.width * scale, height: item.size.height * scale)
-            return FloatAttachment.Image(reference: item.reference, size: size, link: item.link)
+            return FloatAttachment.Image(reference: item.reference, size: size, link: item.link, speech: item.speech)
         }
         return FloatAttachment(images: placed, size: CGSize(width: width, height: naturalHeight * fit + spaces + (label?.height ?? 0)),
                                left: left, margin: margin, clearance: floatClearance(style["clear"], element: figure, attributes: attributes),

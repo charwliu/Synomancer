@@ -9798,7 +9798,7 @@ struct ReaderLibraryTests {
             """
             <html xmlns="http://www.w3.org/1999/xhtml"><body>\(before)
             <figure style="float:\(side);width:114px">
-              <a href="#following"><img src="cover.png"/></a><img src="cover.png"/>
+              <a href="#following"><img src="cover.png" alt="Western atlas"/></a><img src="cover.png" alt="Eastern atlas"/>
               <figcaption id="label"><em>Paired atlas</em> <a href="#following">see notes</a>.</figcaption>
             </figure>
             <p id="following">\(prose)</p>
@@ -9822,6 +9822,10 @@ struct ReaderLibraryTests {
             precondition(page.floatingImages.count == 2 && layout.pages.flatMap(\.floatingImages).count == 2)
             let first = page.floatingImages[0]
             let last = page.floatingImages[1]
+            let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: page.size))
+            let firstImage = blocks.firstIndex { $0.label == "Western atlas" }!
+            precondition(blocks[firstImage + 1].label == "Eastern atlas" && blocks[firstImage + 2].source == range)
+            precondition(blocks[firstImage].frame == first.rect && blocks[firstImage + 1].frame == last.rect)
             precondition(first.exclusion == last.exclusion && first.rect.maxY < last.rect.minY)
             precondition(abs(last.rect.height / last.rect.width - 2) < 0.001)
             let body = page.columns[0]
@@ -9878,6 +9882,9 @@ struct ReaderLibraryTests {
         precondition(spread.pages.count == 1 && spread.followingIllustrationSection == 1)
         let preview = spread.imagePreview(at: point, onPage: 0)
         precondition(preview?.description == "Balance sheet")
+        let blocks = spread.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: spread.pages[0].size))
+        precondition(blocks.map(\.label) == ["Text before the illustration.", "Balance sheet"]
+                     && blocks.last?.id == .followingIllustration(1))
         let decoded = await preview?.load()
         precondition(decoded?.width == 80 && decoded?.height == 160)
         precondition(spread.hit(at: point, onPage: 0) == nil)
@@ -10031,6 +10038,11 @@ struct ReaderLibraryTests {
         precondition(layout.pages.flatMap(\.spanningImages).count == 1 && layout.pages[0].spanningImages.count == 1)
         let first = layout.pages[0]
         let image = first.spanningImages[0]
+        let blocks = layout.accessibilityBlocks(onPage: 0, in: CGRect(origin: .zero, size: first.size))
+        let imageIndex = blocks.firstIndex { $0.isImage }!
+        precondition(blocks[imageIndex].label == "Atlas" && blocks[imageIndex + 1].label == captionText,
+                     "Unexpected spanning illustration speech: \(blocks.map(\.label))")
+        precondition(blocks[imageIndex].frame == image.rect.intersection(CGRect(origin: .zero, size: first.size)))
         let leading = first.columns.filter { $0.lines.allSatisfy { $0.bounds.maxY <= image.rect.minY } }
         precondition(leading.count == 2 && image.rect.width > leading[0].bounds.width * 2)
         precondition(abs(image.rect.height / image.rect.width - 0.3) < 0.001)
@@ -10357,7 +10369,17 @@ struct ReaderLibraryTests {
         let audible = large.pages.indices.map { large.accessibilityText(onPage: $0) }.joined()
         precondition(audible.contains("Before Bridge g̈ after."))
         precondition(audible.components(separatedBy: long).count == 2)
-        precondition(!audible.contains("Existing image label") && !audible.contains("Hidden image label"))
+        precondition(audible.components(separatedBy: "Existing image label").count == 2 && !audible.contains("Hidden image label"))
+        func readBlocks(_ layout: ReaderEPUBLayout) -> [ReaderEPUBLayout.AccessibilityBlock] {
+            layout.pages.indices.flatMap { index in
+                let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: layout.pages[index].size))
+                precondition(Set(blocks.map(\.id)).count == blocks.count)
+                return blocks
+            }
+        }
+        let blocks = readBlocks(large)
+        precondition(blocks.prefix(3).map(\.label) == ["Before", "Bridge g̈", "after."] && blocks[1].isImage)
+        precondition(blocks.last?.label == "Existing image label" && blocks.last?.isImage == true)
 
         let line = large.pages[0].columns[0].lines[0]
         let target = ReaderEPUBChapter.Link.book(.init(path: "chapter.xhtml", fragment: "tail"))
@@ -10389,6 +10411,11 @@ struct ReaderLibraryTests {
         precondition(captionPage > 1 && narrow.visibleText(onPage: captionPage).contains("Caption"))
         precondition(chapter.logicalRange(for: cfi) == caption)
         precondition(narrow.pages.indices.map { narrow.accessibilityText(onPage: $0) }.joined() == audible)
+        let described = chapter.elements.first { $0.name == "img" && $0.attributes["alt"] == long }!
+        for layout in [large, narrow] {
+            let labels = readBlocks(layout).filter { $0.id == .image(described.path) }.map(\.label)
+            precondition(labels.count > 1 && labels.joined().filter { !$0.isWhitespace } == long.filter { !$0.isWhitespace })
+        }
 
         let altOnly = "缺图 g̈🌊"
         let damaged = try makeEPUB(in: root, name: "Unreadable image alternative", damagedCover: true, chapterMarkup: """
@@ -10401,6 +10428,7 @@ struct ReaderLibraryTests {
             configuration: .init(viewport: CGSize(width: 280, height: 260), appearance: appearance))
         precondition(vertical.writingMode == .verticalRightToLeft && vertical.visibleText(onPage: 0).isEmpty)
         precondition(vertical.accessibilityText(onPage: 0) == altOnly)
+        precondition(readBlocks(vertical).map(\.label) == [altOnly] && readBlocks(vertical).first?.isImage == true)
         let bitmap = CGContext(data: nil, width: 280, height: 260, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         bitmap.translateBy(x: 0, y: 260)
