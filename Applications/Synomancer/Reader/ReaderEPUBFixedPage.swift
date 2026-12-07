@@ -5968,9 +5968,20 @@ struct ReaderEPUBFixedPage {
             var confirmsLigature = false
             var positions: [Int: CGFloat] = [:]
             let tolerance = max(0.015, em * 0.025)
+            var authoredOrigin = coordinates[0]
+            var shapedOrigin = first.bounds.minX
+            var followsSpace = false
             for (index, cluster) in clusters.enumerated() {
-                let authored = coordinates[index] - coordinates[0]
-                let shaped = cluster.bounds.minX - first.bounds.minX
+                let coordinate = coordinates[index]
+                if followsSpace {
+                    // An export can bake justification into the absolute coordinates.
+                    // Verify the glyph positions within each word against the shaped text.
+                    guard coordinate >= coordinates[index - 1] else { return nil }
+                    authoredOrigin = coordinate
+                    shapedOrigin = cluster.bounds.minX
+                }
+                let authored = coordinate - authoredOrigin
+                let shaped = cluster.bounds.minX - shapedOrigin
                 guard cluster.runs.count == 1, cluster.runs[0].glyphs.count == 1,
                       abs(authored - shaped) <= tolerance else { return nil }
                 if cluster.range.count > 1 {
@@ -5979,7 +5990,8 @@ struct ReaderEPUBFixedPage {
                     // Require later glyph positions to corroborate the shared coordinate.
                     confirmsLigature = confirmsLigature || index + 2 < clusters.count
                 }
-                positions[cluster.range.lowerBound] = coordinates[index]
+                followsSpace = cluster.range.count == 1 && source.character(at: cluster.range.lowerBound) == 0x20
+                positions[cluster.range.lowerBound] = coordinate
             }
             return confirmsLigature ? positions : nil
         }

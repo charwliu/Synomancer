@@ -14572,13 +14572,18 @@ struct ReaderLibraryTests {
         let exported = positions.map { $0.x + 30 }
         var partial = exported
         partial[3] += 12
+        var justified = exported.enumerated().map { index, x in
+            x + (index >= 2 ? 4 : 0) + (index >= 6 ? 3 : 0)
+        }
+        justified.append(30 + CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) + 7)
         func coordinates(_ values: [CGFloat]) -> String {
             values.map { String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), $0) }.joined(separator: " ")
         }
         let markup = """
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" font-family="Helvetica" font-size="24">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 240" font-family="Helvetica" font-size="24">
               <text><tspan id="exported" x="\(coordinates(exported))" y="55">\(value)</tspan></text>
               <text id="partial" x="\(coordinates(partial))" y="115">\(value)</text>
+              <text word-spacing="8"><tspan id="justified" x="\(coordinates(justified))" y="175">\(value) </tspan><tspan x="30" y="210">Next line</tspan></text>
             </svg>
             """
         let file = try makeEPUB(in: root, name: "SVG export with glyph coordinates", chapterMarkup: markup,
@@ -14586,7 +14591,7 @@ struct ReaderLibraryTests {
         let publication = try ReaderEPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
         let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
-            configuration: .init(viewport: CGSize(width: 300, height: 180), appearance: .init(fixedZoom: .actualSize)))
+            configuration: .init(viewport: CGSize(width: 300, height: 240), appearance: .init(fixedZoom: .actualSize)))
         func check(_ range: Range<Int>, x: CGFloat, line: UInt = #line) {
             guard let rect = layout.selectionRects(for: range, onPage: 0).first else {
                 preconditionFailure("Missing drawing range for \(range)")
@@ -14595,12 +14600,14 @@ struct ReaderLibraryTests {
             precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
         }
         let normal = chapter.element(withFragment: "exported")!.range.lowerBound
+        let spaced = chapter.element(withFragment: "justified")!.range.lowerBound
         let source = value as NSString
         for (index, offset) in indices.enumerated() {
             // Core Text may trim the selection cell at a word separator.
             guard source.character(at: offset) != 0x20 else { continue }
             let end = index + 1 < count ? indices[index + 1] : source.length
             check((normal + offset)..<(normal + end), x: exported[index])
+            check((spaced + offset)..<(spaced + end), x: justified[index])
         }
         let strict = chapter.element(withFragment: "partial")!.range.lowerBound
         check((strict + 2)..<(strict + 3), x: partial[2])
