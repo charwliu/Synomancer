@@ -116,7 +116,7 @@ struct ReaderEPUBCSS {
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "line-height", "letter-spacing", "text-align",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "min-width",
-        "max-width", "height", "max-height", "column-span",
+        "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
@@ -131,7 +131,7 @@ struct ReaderEPUBCSS {
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
         "inline-size", "block-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
-        "border-collapse", "border-spacing"])
+        "border-collapse", "border-spacing", "caption-side"])
         .union(ReaderEPUBBoxBorder.properties)
         .union(ReaderEPUBBoxCorners.properties)
 

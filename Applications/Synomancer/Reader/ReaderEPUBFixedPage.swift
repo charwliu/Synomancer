@@ -989,7 +989,6 @@ struct ReaderEPUBFixedPage {
                 writingModes[element.path] = .horizontal
             } else {
                 writingModes[element.path] = mode
-                if element.name == "table", mode != .horizontal { return false }
             }
             if let display = style["display"], !["none", "block", "inline", "inline-block"].contains(display),
                display != tableDisplay[element.name] { return false }
@@ -1601,7 +1600,7 @@ struct ReaderEPUBFixedPage {
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
-                 cellHeight: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
+                 cellBlockSize: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
                  embeddedRoot: Bool = false, parentMode: ReaderEPUBWritingMode = .horizontal) throws -> BoxLayout {
             try Task.checkCancellation()
             let declarations = css.svgDeclarations(for: element)
@@ -1614,11 +1613,12 @@ struct ReaderEPUBFixedPage {
             let mode: ReaderEPUBWritingMode = svgHost ? .horizontal
                 : ReaderEPUBWritingMode.authored(ReaderEPUBWritingMode.cssValue(in: declarations)) ?? parentMode
             let vertical = mode != .horizontal
+            let inVerticalCell = cellBlockSize != nil && parentMode != .horizontal
             let fillsPage = element.name == "html" || element.name == "body" || embeddedRoot
             let opacity = svgOpacity(style["opacity"] ?? (svgHost ? element.attributes["opacity"] : nil),
                                      inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
-            let absolute = cellHeight == nil && style["position"] == "absolute"
+            let absolute = cellBlockSize == nil && style["position"] == "absolute"
             let relative = style["position"] == "relative"
             let base = absolute ? containing : flow
             let link = element.link ?? inherited
@@ -1628,21 +1628,21 @@ struct ReaderEPUBFixedPage {
                let value = text.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) {
                 em = CTFontGetSize(value as! CTFont)
             } else { em = 16 }
-            let margin = edges("margin", style: cellHeight == nil ? style : [:], width: base.width, em: em)
+            let margin = edges("margin", style: cellBlockSize == nil ? style : [:], width: base.width, em: em)
             let table = element.name == "table" ? ReaderEPUBTable(element: element, children: children) : nil
             let tableBorders = table.map { table in
                 let collapses = inheritedTableProperty("border-collapse", at: element, style: style) == "collapse"
                 let spacing = (inheritedTableProperty("border-spacing", at: element, style: style) ?? element.attributes["cellspacing"] ?? "")
                     .split(whereSeparator: \.isWhitespace).map { max(0, length(String($0), em: em) ?? 0) }
-                return ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: collapses,
-                    rightToLeft: clips.rightToLeft(element, style: style),
+                let axes = ReaderEPUBTableAxes(mode: mode, rightToLeft: clips.rightToLeft(element, style: style))
+                return ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: collapses, axes: axes,
                     spacing: CGSize(width: spacing.first ?? 0, height: spacing.dropFirst().first ?? spacing.first ?? 0),
                     typography: filterStyle(for:))
             }
-            let borders: [ReaderEPUBBoxBorder.Side: ReaderEPUBBoxBorder] = if table == nil && cellHeight == nil {
+            let borders: [ReaderEPUBBoxBorder.Side: ReaderEPUBBoxBorder] = if table == nil && cellBlockSize == nil {
                 ReaderEPUBBoxBorder.resolve(style) { filterStyle(for: element) }
             } else { [:] }
-            let insets = tableBorders?.tableInsets ?? (cellHeight == nil ? ReaderEPUBBoxBorder.insets(for: borders) : cellInsets)
+            let insets = tableBorders?.tableInsets ?? (cellBlockSize == nil ? ReaderEPUBBoxBorder.insets(for: borders) : cellInsets)
             let padding = edges("padding", style: tableBorders?.collapses == true ? [:] : style, width: base.width, em: em)
             let contentInsets = ReaderEPUBTableBorders.Insets(top: padding.top + insets.top, right: padding.right + insets.right,
                                                              bottom: padding.bottom + insets.bottom, left: padding.left + insets.left)
@@ -1662,23 +1662,32 @@ struct ReaderEPUBFixedPage {
             let insetHeight = contentInsets.top + contentInsets.bottom
             let borderBox = style["box-sizing"] == "border-box"
             let maxWidth = max(0, base.width - (left ?? 0) - (right ?? 0) - margin.left - margin.right)
-            let horizontalSpacing = (tableBorders?.spacing.width ?? 0) * CGFloat((table?.columnCount ?? 0) + 1)
-            let columns = try table.map { table in
-                let authored = width.map { max(0, $0 - horizontalSpacing - (borderBox ? insetWidth : 0)) }
-                let available = authored ?? max(0, maxWidth - insetWidth - horizontalSpacing)
-                return try ReaderEPUBTableLayout.columnEdges(for: table, text: text, css: css, available: available,
-                                                             fitColumn: false, fixed: true, authoredWidth: authored,
+            let maxHeight = max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom)
+            let columnSpacing = (tableBorders?.spacing.width ?? 0) * CGFloat((table?.columnCount ?? 0) + 1)
+            let inlineInsets = vertical ? insetHeight : insetWidth
+            let columns: [CGFloat]?
+            if let table, let tableBorders {
+                let inlineSize = vertical ? height : width
+                let stretch = vertical && absolute && top != nil && bottom != nil ? maxHeight : nil
+                let outer = inlineSize.map { $0 + (borderBox ? 0 : inlineInsets) } ?? stretch
+                let authored = outer.map { max(0, $0 - columnSpacing - inlineInsets) }
+                let available = authored ?? max(0, (vertical ? maxHeight : maxWidth) - inlineInsets - columnSpacing)
+                columns = try ReaderEPUBTableLayout.columnEdges(for: table, text: text, css: css, available: available,
+                                                             fitColumn: false, fixed: true, vertical: vertical, authoredWidth: authored,
+                                                             inlineSpacing: vertical ? tableBorders.spacing.width : 0,
                                                              layoutRange: resources.layoutRange, mediaWidth: {
-                    tableMediaWidth(in: $0, resources: resources)
+                    tableMediaExtent(in: $0, vertical: vertical, resources: resources)
                 }) { cell in
                     let cellStyle = css.declarations(for: cell.element)
-                    let padding = edges("padding", style: cellStyle, width: available, em: em)
-                    let borders = tableBorders?.insets(for: cell) ?? .init()
-                    return padding.left + padding.right + borders.left + borders.right
+                    let padding = edges("padding", style: cellStyle, width: vertical ? maxWidth : available, em: em)
+                    let borders = tableBorders.insets(for: cell)
+                    return vertical ? padding.top + padding.bottom + borders.top + borders.bottom
+                        : padding.left + padding.right + borders.left + borders.right
                 }
-            }
-            let provisionalWidth = if cellHeight != nil { flow.width }
-                else if let tableWidth = columns?.last { tableWidth + horizontalSpacing + insetWidth }
+            } else { columns = nil }
+            let tableInlineSize = columns?.last.map { $0 + columnSpacing + inlineInsets }
+            let provisionalWidth = if cellBlockSize != nil { flow.width }
+                else if let tableInlineSize, !vertical { tableInlineSize }
                 else if let width { max(insetWidth, width + (borderBox ? 0 : insetWidth)) }
                 else if let intrinsic {
                     height.map { max(0, $0 - (borderBox ? insetHeight : 0)) * intrinsic.width / intrinsic.height }
@@ -1691,20 +1700,22 @@ struct ReaderEPUBFixedPage {
                     CGSize(width: max(0, provisionalWidth - insetWidth), height: CGFloat.greatestFiniteMagnitude), nil)
                 return ceil(measured.height) + insetHeight
             }
-            let requiredHeight = height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
+            let requiredHeight = (vertical ? tableInlineSize : nil)
+                ?? height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
                 ?? inferredHeight.map { $0 + insetHeight }
                 ?? (absolute && top != nil && bottom != nil
                     ? max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom) : nil)
                 ?? alternativeHeight
-            let fitsVerticalText = vertical && !fillsPage && cellHeight == nil && width == nil && intrinsic == nil
+            let verticalTable = vertical && columns != nil
+            let fitsVerticalText = vertical && !verticalTable && !fillsPage && cellBlockSize == nil && width == nil && intrinsic == nil
                 && !(absolute && left != nil && right != nil)
-            let needsUsedHeight = transformValue != nil && (requiredHeight == nil || table != nil || cellHeight != nil)
-            let measurement = if !measureOnly, fitsVerticalText || needsUsedHeight {
+            let needsUsedHeight = transformValue != nil && (requiredHeight == nil || table != nil || cellBlockSize != nil)
+            let measurement = if !measureOnly, verticalTable || fitsVerticalText || needsUsedHeight {
                 try box(element, flow: flow, containing: containing, clip: inheritedClip, link: inherited,
-                        resources: resources, parentOpacity: parentOpacity, cellHeight: cellHeight,
+                        resources: resources, parentOpacity: parentOpacity, cellBlockSize: cellBlockSize,
                         cellInsets: cellInsets, measureOnly: true, embeddedRoot: embeddedRoot, parentMode: parentMode).boxSize
             } else { nil as CGSize? }
-            let outerWidth = fitsVerticalText ? (measurement?.width ?? provisionalWidth) : provisionalWidth
+            let outerWidth = verticalTable || fitsVerticalText ? (measurement?.width ?? provisionalWidth) : provisionalWidth
             let widthForText = max(0, outerWidth - insetWidth)
             let startX = parentMode == .verticalRightToLeft ? base.maxX - margin.right - outerWidth : base.minX + margin.left
             let x = if absolute, let left { base.minX + margin.left + left }
@@ -1714,8 +1725,10 @@ struct ReaderEPUBFixedPage {
             let y = base.minY + margin.top + (absolute
                 ? (top ?? bottom.map { base.height - (transformedHeight ?? requiredHeight ?? 0) - $0 - margin.top - margin.bottom } ?? 0)
                 : relative ? (top ?? -(bottom ?? 0)) : 0)
-            let availableHeight = if vertical, let cellHeight, cellHeight > 0 { max(cellHeight, requiredHeight ?? 0) }
-                else if cellHeight != nil || table != nil { max(base.maxY - y, size.height) }
+            let availableHeight = if inVerticalCell { flow.height }
+                else if verticalTable { requiredHeight ?? maxHeight }
+                else if vertical, let cellBlockSize, cellBlockSize > 0 { max(cellBlockSize, requiredHeight ?? 0) }
+                else if cellBlockSize != nil || table != nil { max(base.maxY - y, size.height) }
                 else if vertical { max(0, requiredHeight ?? (base.maxY - y - margin.bottom)) }
                 else { max(0, requiredHeight ?? max(base.maxY - y, size.height)) }
             let frame = CGRect(x: x, y: y, width: outerWidth, height: availableHeight)
@@ -1750,6 +1763,7 @@ struct ReaderEPUBFixedPage {
             let nextContaining = establishesContainingBlock ? paddingFrame : containing
             var contents: [Layer] = []
             var used = CGSize.zero
+            var tableGrid: CGRect?
             if let reference = element.image, let intrinsic {
                 let frame = resources.legacyPageImage == element.path
                     ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
@@ -1769,12 +1783,15 @@ struct ReaderEPUBFixedPage {
                 }
                 used = contentFrame.size
             } else if let table, let columns, let tableBorders {
+                let block = verticalTable ? width.map { $0 + (borderBox ? 0 : insetWidth) }
+                    ?? (absolute && left != nil && right != nil ? maxWidth : 0) : (requiredHeight ?? 0)
                 let result = try tableBox(table, borders: tableBorders, columns: columns, frame: contentFrame, insets: contentInsets,
-                                          minimumHeight: max(0, (requiredHeight ?? 0) - insetHeight),
+                                          minimumBlock: max(0, block - (verticalTable ? insetWidth : insetHeight)),
                                           containing: nextContaining, clip: drawingClip,
                                           link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
-                used = CGSize(width: contentFrame.width, height: result.height)
+                used = result.size
                 contents = result.layers
+                if verticalTable { tableGrid = result.grid }
             } else {
                 var groups: [(z: Int, layers: [Layer])] = []
                 var offset = element.range.lowerBound
@@ -1832,7 +1849,8 @@ struct ReaderEPUBFixedPage {
                         guard measured.height.isFinite, measured.height > 0 else { return }
                         rect = CGRect(origin: available.origin, size: CGSize(width: available.width,
                                                               height: min(available.height, ceil(measured.height) + 1)))
-                        extent = rect.size
+                        extent = inVerticalCell && measureOnly
+                            ? CGSize(width: min(rect.width, ceil(measured.width) + 1), height: rect.height) : rect.size
                     }
                     if !measureOnly { groups.append((0, [Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)])) }
                     advance(extent)
@@ -1848,11 +1866,16 @@ struct ReaderEPUBFixedPage {
                 addText(until: element.range.upperBound)
                 contents = groups.enumerated().sorted { ($0.element.z, $0.offset) < ($1.element.z, $1.offset) }.flatMap { $0.element.layers }
             }
-            let naturalHeight = vertical && cellHeight == nil ? availableHeight
+            let naturalHeight = vertical && cellBlockSize == nil ? availableHeight
                 : max(fillsPage ? base.maxY - y - margin.bottom : 0, used.height + insetHeight)
-            let boxHeight = if cellHeight != nil || table != nil { max(requiredHeight ?? 0, cellHeight ?? 0, naturalHeight) }
+            let boxHeight = if inVerticalCell { flow.height }
+                else if cellBlockSize != nil || table != nil { max(requiredHeight ?? 0, cellBlockSize ?? 0, naturalHeight) }
                 else { requiredHeight ?? naturalHeight }
-            let boxWidth = fitsVerticalText && measureOnly ? min(outerWidth, max(insetWidth, used.width + insetWidth)) : outerWidth
+            let boxWidth = if verticalTable { used.width + insetWidth }
+                else if inVerticalCell, cellBlockSize == 0 {
+                    max(used.width + insetWidth, width.map { $0 + (borderBox ? 0 : insetWidth) } ?? 0)
+                } else if fitsVerticalText && measureOnly { min(outerWidth, max(insetWidth, used.width + insetWidth)) }
+                else { outerWidth }
             let boxSize = CGSize(width: boxWidth, height: boxHeight)
             let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
                                                        height: margin.top + boxHeight + margin.bottom)
@@ -1860,7 +1883,7 @@ struct ReaderEPUBFixedPage {
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
-            let cornerStyle = table == nil && cellHeight == nil ? style : [:]
+            let cornerStyle = table == nil && cellBlockSize == nil ? style : [:]
             let corners = ReaderEPUBBoxCorners(style: cornerStyle, size: rect.size,
                 coordinates: .init(pageViewport: size, em: em, rightToLeft: false))
             func geometry(dx: CGFloat = 0, dy: CGFloat = 0) -> ReaderEPUBMaskImage.Geometry {
@@ -1868,6 +1891,10 @@ struct ReaderEPUBFixedPage {
                       content: contentBox.offsetBy(dx: dx, dy: dy), corners: corners)
             }
             let box = geometry()
+            let backgroundBox = tableGrid.map { grid in
+                ReaderEPUBMaskImage.Geometry.html(border: grid, padding: insets.inset(grid),
+                    content: contentInsets.inset(grid), corners: corners)
+            } ?? box
             var decoration: [Layer] = []
             if style["background-image"] != nil || style["background-color"] != nil {
                 let backgrounds = css.backgrounds(for: element)
@@ -1876,9 +1903,9 @@ struct ReaderEPUBFixedPage {
                 let fill = ReaderEPUBCSSColor.isCurrent(style["background-color"])
                     ? currentColor : ReaderEPUBCSSColor.resolve(style["background-color"])
                 if let fill, fill.alpha > 0 {
-                    let bounds = box.rect(for: backgrounds.colorClip)
+                    let bounds = backgroundBox.rect(for: backgrounds.colorClip)
                     decoration = [Layer(content: .fill(fill, bounds), clip: clip, link: nil)]
-                    if corners.isRounded { Layer.clip(&decoration, to: box.path(for: backgrounds.colorClip)) }
+                    if corners.isRounded { Layer.clip(&decoration, to: backgroundBox.path(for: backgrounds.colorClip)) }
                 }
                 let rightToLeft = clips.rightToLeft(element, style: style)
                 let pagePositioningArea: CGRect? = backgrounds.layers.contains(where: \.fixedToPage)
@@ -1890,13 +1917,13 @@ struct ReaderEPUBFixedPage {
                         intrinsic = resources.svgIntrinsicSize(reference)
                             ?? .init(width: image.width, height: image.height, ratio: image.width / image.height)
                     } else { intrinsic = nil }
-                    guard let tiles = background.placement.tiles(intrinsic: intrinsic, geometry: box, transform: .identity,
+                    guard let tiles = background.placement.tiles(intrinsic: intrinsic, geometry: backgroundBox, transform: .identity,
                         visible: clip, em: metrics.em, viewport: size, rightToLeft: rightToLeft,
                         positioningArea: background.fixedToPage ? pagePositioningArea : nil) else { continue }
                     let paint = ReaderEPUBCSSBackground.Paint(source: background.source, tiles: tiles,
                                                               em: metrics.em, currentColor: currentColor)
                     var layers = [Layer(content: .background(paint), clip: clip, link: link)]
-                    if corners.isRounded { Layer.clip(&layers, to: box.path(for: background.placement.clip)) }
+                    if corners.isRounded { Layer.clip(&layers, to: backgroundBox.path(for: background.placement.clip)) }
                     Layer.composite(1, blendMode: background.blendMode, layers: &layers, in: layers.indices)
                     decoration += layers
                 }
@@ -1913,7 +1940,7 @@ struct ReaderEPUBFixedPage {
                 let metrics = filterStyle(for: element)
                 let shadows = ReaderEPUBBoxShadow.resolve(shadowValue, border: rect, insets: insets, corners: corners,
                                                          em: metrics.em, viewport: size, currentColor: metrics.color)
-                let collapsedCell = cellHeight != nil && inheritedTableProperty("border-collapse", at: element, style: style) == "collapse"
+                let collapsedCell = cellBlockSize != nil && inheritedTableProperty("border-collapse", at: element, style: style) == "collapse"
                     && ["td", "th"].contains(element.name)
                 var outside: [Layer] = []
                 for shadow in shadows where shadow.inset || !collapsedCell {
@@ -2005,77 +2032,103 @@ struct ReaderEPUBFixedPage {
             return nil
         }
 
-        private func tableMediaWidth(in element: ReaderEPUBChapter.Element, resources: Resources) -> CGFloat {
+        private func tableMediaExtent(in element: ReaderEPUBChapter.Element, vertical: Bool, resources: Resources) -> CGFloat {
             let style = css.declarations(for: element)
             guard style["display"] != "none", style["visibility"] != "hidden", style["position"] != "absolute" else { return 0 }
             if element.name == "img" || element.name == "svg" {
-                let width = style["width"] ?? element.attributes["width"]
-                if let width { return max(0, length(width, em: filterStyle(for: element).em) ?? 0) }
-                if let intrinsic = element.image.flatMap(resources.imageSize) ?? viewBox(element)?.size {
-                    let height = length(style["height"] ?? element.attributes["height"], em: filterStyle(for: element).em)
-                    return height.flatMap { $0 > 0 ? $0 * intrinsic.width / intrinsic.height : nil } ?? intrinsic.width
+                let side = vertical ? "height" : "width"
+                let crossSide = vertical ? "width" : "height"
+                let em = filterStyle(for: element).em
+                if let declared = length(style[side] ?? element.attributes[side], em: em) { return max(0, declared) }
+                if let image = element.image.flatMap(resources.imageSize) ?? viewBox(element)?.size {
+                    let extent = vertical ? image.height : image.width
+                    let cross = vertical ? image.width : image.height
+                    let authored = length(style[crossSide] ?? element.attributes[crossSide], em: em)
+                    return authored.flatMap { $0 > 0 && cross > 0 ? $0 * extent / cross : nil } ?? extent
                 }
             }
-            return children[element.path, default: []].reduce(0) { width, child in
-                max(width, tableMediaWidth(in: child, resources: resources))
+            return children[element.path, default: []].reduce(0) { extent, child in
+                max(extent, tableMediaExtent(in: child, vertical: vertical, resources: resources))
             }
         }
 
         private func tableBox(_ table: ReaderEPUBTable, borders: ReaderEPUBTableBorders, columns: [CGFloat],
-                              frame: CGRect, insets: ReaderEPUBTableBorders.Insets, minimumHeight: CGFloat,
+                              frame: CGRect, insets: ReaderEPUBTableBorders.Insets, minimumBlock: CGFloat,
                               containing: CGRect, clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
-                              opacity: CGFloat, measureOnly: Bool) throws -> (height: CGFloat, layers: [Layer]) {
-            func cellBox(_ element: ReaderEPUBChapter.Element, x: CGFloat, y: CGFloat, width: CGFloat,
-                         height: CGFloat, edges: ReaderEPUBTableBorders.Insets = .init(), measure: Bool) throws -> BoxLayout {
-                let flow = CGRect(x: frame.minX + x, y: frame.minY + y, width: width, height: frame.height)
+                              opacity: CGFloat, measureOnly: Bool) throws -> (size: CGSize, grid: CGRect, layers: [Layer]) {
+            let axes = borders.axes
+            let inlineSize = axes.transpose(frame.size).width
+            let inlineBefore = axes.inlineStart(insets)
+            let blockBefore = axes.blockStart(insets)
+            let totalInsets = axes.dimensions(insets)
+            let blockAfter = totalInsets.height - blockBefore
+
+            func cellBox(_ element: ReaderEPUBChapter.Element, in rect: CGRect, block: CGFloat,
+                         edges: ReaderEPUBTableBorders.Insets = .init(), measure: Bool) throws -> BoxLayout {
+                var flow = rect
+                if !axes.vertical { flow.size.height = frame.height }
                 return try box(element, flow: flow, containing: containing, clip: clip, link: link, resources: resources,
-                               parentOpacity: opacity, cellHeight: height, cellInsets: edges, measureOnly: measure)
+                               parentOpacity: opacity, cellBlockSize: measure ? 0 : block, cellInsets: edges,
+                               measureOnly: measure, parentMode: axes.mode)
             }
             func trackSpan(_ tracks: [CGFloat], _ span: Range<Int>, spacing: CGFloat) -> Range<CGFloat> {
                 let start = tracks[span.lowerBound] + CGFloat(span.lowerBound + 1) * spacing
                 let end = tracks[span.upperBound] + CGFloat(span.upperBound) * spacing
                 return start..<max(start, end)
             }
-            func columnSpan(_ span: Range<Int>) -> Range<CGFloat> {
-                let extent = trackSpan(columns, span, spacing: borders.spacing.width)
-                if borders.rightToLeft { return (frame.width - extent.upperBound)..<(frame.width - extent.lowerBound) }
-                return extent
+            func measureCell(_ element: ReaderEPUBChapter.Element, inline: CGFloat,
+                             edges: ReaderEPUBTableBorders.Insets = .init()) throws -> CGFloat {
+                let budget = axes.vertical ? max(size.width, frame.width) : frame.height
+                let available = axes.transpose(CGSize(width: inline, height: budget))
+                let box = try cellBox(element, in: CGRect(origin: frame.origin, size: available),
+                                      block: 0, edges: edges, measure: true)
+                return axes.transpose(box.boxSize).height
             }
-            let captionWidth = frame.width + insets.left + insets.right
-            let captionHeight = try table.caption.map {
-                try cellBox($0, x: -insets.left, y: -insets.top, width: captionWidth, height: 0, measure: true).height
-            } ?? 0
-            let captionBelow = table.caption.map { css.declarations(for: $0)["caption-side"] == "bottom" } ?? false
-            let top = captionBelow ? 0 : captionHeight
-            let captionAfter = captionBelow ? captionHeight : 0
-            let heights = try table.cells.map { cell in
-                let span = columnSpan(cell.columns)
-                let extent = span.upperBound - span.lowerBound
-                let height = try cellBox(cell.element, x: span.lowerBound, y: 0, width: extent, height: 0,
-                                         edges: borders.insets(for: cell), measure: true).height
-                return max(0, height - CGFloat(cell.rowSpan - 1) * borders.spacing.height)
+            let captionInline = inlineSize + totalInsets.width
+            let captionBlock = try table.caption.map { try measureCell($0, inline: captionInline) } ?? 0
+            let captionSide = table.caption.flatMap { inheritedTableProperty("caption-side", at: $0, style: css.declarations(for: $0)) }
+            let captionAtEnd = captionSide == "bottom" || captionSide == "block-end"
+            let captionBefore = captionAtEnd ? 0 : captionBlock
+            let captionAfter = captionAtEnd ? captionBlock : 0
+            let blocks = try table.cells.map { cell in
+                let span = trackSpan(columns, cell.columns, spacing: borders.spacing.width)
+                let block = try measureCell(cell.element, inline: span.upperBound - span.lowerBound, edges: borders.insets(for: cell))
+                return max(0, block - CGFloat(cell.rowSpan - 1) * borders.spacing.height)
             }
+            let dimension = axes.vertical ? "width" : "height"
             let requested = table.rows.map { row in
-                max(0, length(css.declarations(for: row)["height"] ?? row.attributes["height"], relative: minimumHeight) ?? 0)
+                let style = css.declarations(for: row)
+                return max(0, length(style[dimension] ?? style["block-size"] ?? row.attributes[dimension], relative: minimumBlock) ?? 0)
             }
-            var rows = ReaderEPUBTableLayout.rowEdges(for: table, startingAt: top, requested: requested, cellHeights: heights)
+            var rows = ReaderEPUBTableLayout.rowEdges(for: table, startingAt: captionBefore, requested: requested, cellHeights: blocks)
             let gaps = CGFloat(table.rowCount + 1) * borders.spacing.height
-            let extra = max(0, minimumHeight - rows.last! - captionAfter - gaps) / CGFloat(table.rowCount)
+            let gridMinimum = axes.vertical ? minimumBlock : max(0, minimumBlock - captionBlock)
+            let currentGrid = rows.last! - captionBefore + gaps
+            let extra = max(0, gridMinimum - currentGrid) / CGFloat(table.rowCount)
             for index in rows.indices { rows[index] += CGFloat(index) * extra }
             let gridEnd = rows.last! + gaps
-            let height = gridEnd + captionAfter
-            guard !measureOnly else { return (height, []) }
+            let logicalSize = CGSize(width: inlineSize, height: gridEnd + captionAfter)
+            let resultSize = axes.transpose(logicalSize)
+            func physical(inline: CGFloat, block: CGFloat, inlineExtent: CGFloat, blockExtent: CGFloat) -> CGRect {
+                axes.physical(CGRect(x: inline, y: block, width: inlineExtent, height: blockExtent),
+                              in: logicalSize, at: frame.origin)
+            }
+            let grid = physical(inline: -inlineBefore, block: captionBefore - blockBefore,
+                                inlineExtent: captionInline, blockExtent: gridEnd - captionBefore + totalInsets.height)
+            guard !measureOnly else { return (resultSize, grid, []) }
+
             var layers: [Layer] = []
             if let caption = table.caption {
-                layers += try cellBox(caption, x: -insets.left, y: captionBelow ? gridEnd + insets.bottom : -insets.top, width: captionWidth,
-                                      height: captionHeight, measure: false).layers
+                let rect = physical(inline: -inlineBefore, block: captionAtEnd ? gridEnd + blockAfter : -blockBefore,
+                                    inlineExtent: captionInline, blockExtent: captionBlock)
+                layers += try cellBox(caption, in: rect, block: captionBlock, measure: false).layers
             }
             for row in table.rows.indices {
                 let style = css.declarations(for: table.rows[row])
                 if style["visibility"] != "hidden", let fill = ReaderEPUBCSSColor.resolve(style["background-color"]) {
                     let span = trackSpan(rows, row..<row + 1, spacing: borders.spacing.height)
-                    let rect = CGRect(x: frame.minX + borders.spacing.width, y: frame.minY + span.lowerBound,
-                                      width: frame.width - 2 * borders.spacing.width, height: span.upperBound - span.lowerBound)
+                    let rect = physical(inline: borders.spacing.width, block: span.lowerBound,
+                                        inlineExtent: inlineSize - 2 * borders.spacing.width, blockExtent: span.upperBound - span.lowerBound)
                     layers.append(Layer(content: .fill(fill, rect), clip: clip, link: nil))
                 }
             }
@@ -2087,23 +2140,20 @@ struct ReaderEPUBFixedPage {
                 }
             }
             for cell in table.cells {
-                let x = columnSpan(cell.columns)
-                let y = trackSpan(rows, cell.rows, spacing: borders.spacing.height)
-                let width = x.upperBound - x.lowerBound
-                let height = y.upperBound - y.lowerBound
-                layers += try cellBox(cell.element, x: x.lowerBound, y: y.lowerBound, width: width, height: height,
-                                      edges: borders.insets(for: cell), measure: false).layers
-                appendPaints(borders.separatePaints(in: CGRect(x: frame.minX + x.lowerBound, y: frame.minY + y.lowerBound,
-                                                             width: width, height: height), cell: cell))
+                let inline = trackSpan(columns, cell.columns, spacing: borders.spacing.width)
+                let block = trackSpan(rows, cell.rows, spacing: borders.spacing.height)
+                let blockSize = block.upperBound - block.lowerBound
+                let rect = physical(inline: inline.lowerBound, block: block.lowerBound,
+                                    inlineExtent: inline.upperBound - inline.lowerBound, blockExtent: blockSize)
+                layers += try cellBox(cell.element, in: rect, block: blockSize, edges: borders.insets(for: cell), measure: false).layers
+                appendPaints(borders.separatePaints(in: rect, cell: cell))
             }
             if borders.collapses {
-                appendPaints(borders.collapsedPaints(columns: columns, rows: rows, origin: frame.origin))
+                appendPaints(borders.collapsedPaints(columns: columns, rows: rows, logicalSize: logicalSize, origin: frame.origin))
             } else {
-                let outer = CGRect(x: frame.minX - insets.left, y: frame.minY + top - insets.top,
-                                   width: captionWidth, height: gridEnd - top + insets.top + insets.bottom)
-                appendPaints(borders.separatePaints(in: outer))
+                appendPaints(borders.separatePaints(in: grid))
             }
-            return (height, layers)
+            return (resultSize, grid, layers)
         }
 
         private static func normalizedLabel(_ value: String) -> String? {

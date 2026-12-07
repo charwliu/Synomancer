@@ -6571,6 +6571,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedMath(in: root)
         try await checkNativeEPUBFixedTable(in: root)
         try await checkNativeEPUBFixedTableBorders(in: root)
+        try await checkNativeEPUBFixedVerticalTables(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
@@ -10491,6 +10492,146 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedVerticalTables(in root: URL) async throws {
+        let source = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head><meta name="viewport" content="width=640,height=392"/>
+          <style>
+            body { margin:0; font-size:20px; }
+            #title { position:absolute; left:28px; top:19px; width:320px; }
+            #run { position:absolute; left:38px; top:70px; width:245px; height:266px;
+                writing-mode:vertical-rl; border-collapse:collapse; border:2px solid #253c4b; background:#f7f19a; }
+            #run td { padding:3px; border:1px solid #657381; }
+            #run th { padding:3px; border:1px solid #657381; }
+            #run tr { width:62px; }
+            #run col { height:64px; }
+            #run #mint { border-left:6px solid #493ac3; }
+            #run #merged { border-right:2px solid #c02b60; }
+            #spaced { position:absolute; left:340px; top:70px; block-size:238px; inline-size:245px;
+                writing-mode:vertical-lr; direction:rtl; border:3px solid #223344; border-spacing:12px 5px; background:#dce9f0; }
+            #spaced td { padding:2px; }
+            #spaced tr { block-size:60px; }
+            #spaced { caption-side:bottom; }
+          </style>
+        </head><body>
+          <div id="title">Fixed vertical tables</div>
+          <table id="run">
+            <caption id="capBefore">出航記録</caption>
+            <colgroup><col style="height:86px"/><col span="2"/></colgroup>
+            <tbody>
+              <tr><th rowspan="2" id="orange" style="background:#ffc277">東の桟橋</th>
+                <td id="mint" style="background:#bfe8da"><a id="jump" href="chapter-2.xhtml#destination">次へ進む</a></td>
+                <td id="blue" style="background:#aac9ef">積み荷</td></tr>
+              <tr><td colspan="2" id="merged" style="background:#ead6a8">岸辺の灯</td></tr>
+              <tr><td id="last" style="background:#d2e4aa">到着</td><td colspan="2" style="background:#ece1ef">海の入口</td></tr>
+            </tbody>
+          </table>
+          <table id="spaced">
+            <caption id="capAfter">朝の時刻表</caption>
+            <tbody>
+              <tr><td id="spacedFirst" style="background:#f4d1d7">南岸</td><td id="spacedSecond" style="background:#cfdaf5">港口</td></tr>
+              <tr><td id="spacedNext" style="background:#cde6b4">定刻</td><td style="background:#efd69f">満潮</td></tr>
+            </tbody>
+          </table>
+        </body></html>
+        """
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml" style="writing-mode:vertical-lr">
+          <head><meta name="viewport" content="width=640,height=392"/></head>
+          <body style="margin:18px;font-size:20px;">
+            <p id="destination">表の行き先</p>
+            <table style="width:92px;height:115px;border-collapse:collapse">
+              <tr><td style="border:1px solid black" id="targetCell">続く記録</td></tr>
+            </table>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed vertical tables", chapterMarkup: source,
+                                additionalChapters: [target], fixedLayout: true)
+        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opens)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let next = try package.chapter(at: 1)
+        let jump = chapter.element(withFragment: "jump")!.range
+        let anchor = ReaderEPUBAnchor.location(in: chapter, range: jump, revision: "fixed-vertical-table",
+            spineID: package.spine[0].resource.id, sectionCount: 2)!
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 520, height: 372),
+                appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration)
+            let sheet = layout.fixedPageBounds(onPage: 0)!
+            let scale = sheet.width / 640
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func pixel(_ x: Int, _ y: Int) -> [Int] {
+                let offset = y * bitmap.bytesPerRow + x * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func matches(_ x: Int, _ y: Int, _ color: [Int]) -> Bool {
+                let offset = y * bitmap.bytesPerRow + x * 4
+                return (0..<3).allSatisfy { abs(Int(bytes[offset + $0]) - color[$0]) <= 3 }
+            }
+            func region(_ color: [Int], separated: Bool = false) -> CGRect {
+                var minX = bitmap.width, minY = bitmap.height, maxX = 0, maxY = 0
+                let split = Int(sheet.midX)
+                let columns = separated ? split..<bitmap.width : 0..<split
+                for y in 0..<bitmap.height {
+                    for x in columns where matches(x, y, color) {
+                        minX = min(minX, x)
+                        minY = min(minY, y)
+                        maxX = max(maxX, x)
+                        maxY = max(maxY, y)
+                    }
+                }
+                precondition(minX < maxX && minY < maxY, "Missing fixed table fill \(color) at \(zoom)")
+                return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+            }
+            let orange = region([255, 194, 119])
+            let mint = region([191, 232, 218])
+            let blue = region([170, 201, 239])
+            let merged = region([234, 214, 168])
+            let last = region([210, 228, 170])
+            precondition(mint.midX > merged.midX && merged.midX > last.midX && mint.midY < blue.midY)
+            precondition(orange.width > mint.width + merged.width && merged.height > mint.height + blue.height)
+            let frame = region([37, 60, 75])
+            precondition(abs(frame.width / scale - 247) <= 2, "Table width excluded the side caption")
+            precondition(matches(Int(orange.maxX + 12 * scale), Int(blue.maxY - 12 * scale), [255, 255, 255]),
+                         "The table background extended beneath its caption")
+            let winningBorder = region([73, 58, 195])
+            let crossing = Int(winningBorder.midX)
+            precondition(abs(winningBorder.width / scale - 6) <= 2)
+            precondition(matches(crossing, Int(orange.midY), [255, 194, 119]), "A collapsed edge cut through rowspan")
+            precondition(matches(crossing, Int(mint.midY), [73, 58, 195]),
+                         "Physical border conflict chose \(pixel(crossing, Int(mint.midY)))")
+            let first = region([244, 209, 215], separated: true)
+            let second = region([207, 218, 245], separated: true)
+            let following = region([205, 230, 180], separated: true)
+            precondition(first.midY > second.midY && first.midX < following.midX)
+            precondition(abs((following.minX - first.maxX) / scale - 12) <= 2)
+            precondition(abs((first.minY - second.maxY) / scale - 5) <= 2)
+            precondition(matches(Int((following.minX + first.maxX) / 2), Int(first.midY), [220, 233, 240]))
+            func selection(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                return layout.selectionRects(for: range, onPage: 0).first!
+            }
+            precondition(selection("capBefore").midX > mint.maxX && selection("capAfter").midX > following.maxX)
+            let link = selection("jump")
+            precondition(link.height > link.width * 2)
+            let hit = layout.hit(at: CGPoint(x: link.midX, y: link.minY + 7 * scale), onPage: 0)
+            precondition(hit.map { jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) ==
+                .book(.init(path: "chapter-2.xhtml", fragment: "destination")) } == true)
+            precondition(ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical-table", requiringExactAnchor: true) == jump)
+            let inherited = try ReaderEPUBLayout(package: package, chapter: next, configuration: configuration)
+            let cell = next.element(withFragment: "targetCell")!.range
+            let targetText = inherited.selectionRects(for: cell, onPage: 0).first!
+            precondition(targetText.height > targetText.width * 2)
+        }
+        print("Native fixed vertical tables preserved logical tracks, spans, physical borders, captions, links and anchors")
+    }
+
+    @MainActor
     private static func checkNativeEPUBFixedTableBorders(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head>
@@ -10538,10 +10679,12 @@ struct ReaderLibraryTests {
         func element(_ id: String) -> ReaderEPUBChapter.Element { chapter.element(withFragment: id)! }
         let table = ReaderEPUBTable(element: element("shared"), children: children)!
         let model = ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: true,
-                                           rightToLeft: false, spacing: CGSize(width: 10, height: 12)) {
+                                           axes: .init(mode: .horizontal, rightToLeft: false),
+                                           spacing: CGSize(width: 10, height: 12)) {
             (em: 16, color: ReaderEPUBCSSColor.resolve(css.declarations(for: $0)["color"]))
         }
-        let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134], origin: .zero)
+        let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134],
+                                           logicalSize: CGSize(width: 308, height: 134), origin: .zero)
         func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
             paints.last(where: { $0.path.contains(CGPoint(x: x, y: y)) })?.color
         }
@@ -17486,6 +17629,12 @@ struct ReaderLibraryTests {
         <div id="vertical" style="position:absolute;left:28px;top:290px;width:110px;height:97px;-epub-writing-mode:vertical-lr;font-size:20px">
           &#27923;&#36794;&#30340;&#23567;&#33337;&#22238;&#28207;
         </div>
+        <table style="position:absolute;left:321px;top:245px;width:108px;height:98px;-epub-writing-mode:vertical-lr;
+            border-collapse:collapse;font-size:16px">
+          <tr><td id="tableFirst" style="border:1px solid #385363">&#26397;&#12398;&#21015;</td>
+              <td id="tableNext" style="border:1px solid #385363">&#24037;&#20855;</td></tr>
+          <tr><td colspan="2" style="border:1px solid #385363">&#26412;&#12398;&#36039;&#26009;</td></tr>
+        </table>
         <svg style="position:absolute;left:240px;top:40px;box-shadow:14px 8px 0 2px #4b2063"
              width="160" height="140" viewBox="0 0 160 140">
           <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="108" width="54" height="31"
@@ -17567,6 +17716,9 @@ struct ReaderLibraryTests {
 
             let vectorPage = try ReaderEPUBLayout(package: package, chapter: last, configuration: configuration)
             let vectorBounds = vectorPage.fixedPageBounds(onPage: 0)!
+            let tableFirst = vectorPage.selectionRects(for: last.element(withFragment: "tableFirst")!.range, onPage: 0).first!
+            let tableNext = vectorPage.selectionRects(for: last.element(withFragment: "tableNext")!.range, onPage: 0).first!
+            precondition(tableFirst.height > tableFirst.width && tableFirst.midY < tableNext.midY)
             let verticalRange = last.element(withFragment: "vertical")!.range
             let vertical = vectorPage.selectionRects(for: verticalRange, onPage: 0)
             precondition(vertical.count >= 2 && vertical[0].midX < vertical.last!.midX)
@@ -17716,6 +17868,12 @@ struct ReaderLibraryTests {
         <div id="vertical" style="position:absolute;left:490px;top:78px;width:102px;height:99px;writing-mode:vertical-rl;font-size:21px">
           早朝の航路を照らす灯
         </div>
+        <table style="position:absolute;left:367px;top:238px;width:126px;height:116px;writing-mode:vertical-rl;
+            border-collapse:collapse;font-size:18px">
+          <tr><td rowspan="2" style="border:1px solid #49404b">朝の海</td>
+              <td id="tableFirst" style="border:1px solid #49404b">東の港</td></tr>
+          <tr><td id="tableNext" style="border:1px solid #49404b">西の港</td></tr>
+        </table>
         <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70"
              style="position:absolute;left:25px;top:310px;-webkit-box-shadow:13px 6px 0 1px #4b2063">
           <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="43" width="54" height="24"
@@ -17860,6 +18018,9 @@ struct ReaderLibraryTests {
                 let config = ReaderEPUBLayout.Configuration(viewport: portrait, appearance: .init(fixedZoom: zoom))
                 let sheet = try ReaderEPUBLayout(package: package, chapter: leading, configuration: config)
                 let rect = sheet.fixedPageBounds(onPage: 0)!
+                let tableFirst = sheet.selectionRects(for: leading.element(withFragment: "tableFirst")!.range, onPage: 0).first!
+                let tableNext = sheet.selectionRects(for: leading.element(withFragment: "tableNext")!.range, onPage: 0).first!
+                precondition(tableFirst.height > tableFirst.width && tableFirst.midX > tableNext.midX)
                 let text = sheet.selectionRects(for: range, onPage: 0).first!
                 let written = leading.element(withFragment: "vertical")!.range
                 let vertical = sheet.selectionRects(for: written, onPage: 0)

@@ -15,12 +15,18 @@ struct ReaderEPUBTable {
         var columns: Range<Int> { column..<column + columnSpan }
     }
 
+    struct ColumnDeclaration {
+        let element: ReaderEPUBChapter.Element
+        let span: Range<Int>
+    }
+
     let element: ReaderEPUBChapter.Element
     let caption: ReaderEPUBChapter.Element?
     let rows: [ReaderEPUBChapter.Element]
     let cells: [Cell]
     let rowCount: Int
     let columnCount: Int
+    let columns: [ColumnDeclaration]
     let headerCount: Int
     private let headingCells: [Cell]
 
@@ -98,6 +104,21 @@ struct ReaderEPUBTable {
         headingCells = cells.filter(\.header)
         self.columnCount = columnCount
         self.headerCount = headerCount
+        var track = 0
+        var columns: [ColumnDeclaration] = []
+        func addColumn(_ element: ReaderEPUBChapter.Element) {
+            let end = track + min(columnCount - track, max(1, Int(element.attributes["span"] ?? "") ?? 1))
+            if end > track { columns.append(ColumnDeclaration(element: element, span: track..<end)) }
+            track = end
+        }
+        for column in direct where column.name == "col" || column.name == "colgroup" {
+            let children = children[column.path, default: []].filter { $0.name == "col" }
+            if children.isEmpty { addColumn(column); continue }
+            let first = track
+            for child in children { addColumn(child) }
+            if first < track { columns.append(ColumnDeclaration(element: column, span: first..<track)) }
+        }
+        self.columns = columns
     }
 
     func headings(for cell: Cell) -> [Cell] {
@@ -114,6 +135,64 @@ struct ReaderEPUBTable {
             default: return head.row < headerCount ? above : beside
             }
         }
+    }
+}
+
+/// Grid coordinates have columns on the inline axis and rows on the block axis.
+struct ReaderEPUBTableAxes {
+    enum Edge {
+        case inlineStart, inlineEnd, blockStart, blockEnd
+    }
+
+    let mode: ReaderEPUBWritingMode
+    let rightToLeft: Bool
+
+    var vertical: Bool { mode != .horizontal }
+
+    /// The same transpose maps sizes in either direction.
+    func transpose(_ size: CGSize) -> CGSize {
+        vertical ? CGSize(width: size.height, height: size.width) : size
+    }
+
+    func physical(_ rect: CGRect, in logicalSize: CGSize, at origin: CGPoint) -> CGRect {
+        let inline = rightToLeft ? logicalSize.width - rect.maxX : rect.minX
+        let block = mode == .verticalRightToLeft ? logicalSize.height - rect.maxY : rect.minY
+        return CGRect(x: origin.x + (vertical ? block : inline), y: origin.y + (vertical ? inline : block),
+                      width: vertical ? rect.height : rect.width, height: vertical ? rect.width : rect.height)
+    }
+
+    func logical(_ side: ReaderEPUBBoxBorder.Side) -> Edge {
+        switch (mode, side) {
+        case (.horizontal, .left), (.verticalLeftToRight, .top), (.verticalRightToLeft, .top):
+            return rightToLeft ? .inlineEnd : .inlineStart
+        case (.horizontal, .right), (.verticalLeftToRight, .bottom), (.verticalRightToLeft, .bottom):
+            return rightToLeft ? .inlineStart : .inlineEnd
+        case (.horizontal, .top), (.verticalLeftToRight, .left), (.verticalRightToLeft, .right):
+            return .blockStart
+        case (.horizontal, .bottom), (.verticalLeftToRight, .right), (.verticalRightToLeft, .left):
+            return .blockEnd
+        }
+    }
+
+    func physicalInsets(_ value: (Edge) -> CGFloat) -> ReaderEPUBBoxInsets {
+        ReaderEPUBBoxInsets(top: value(logical(.top)), right: value(logical(.right)),
+                            bottom: value(logical(.bottom)), left: value(logical(.left)))
+    }
+
+    func inlineStart(_ insets: ReaderEPUBBoxInsets) -> CGFloat {
+        vertical ? (rightToLeft ? insets.bottom : insets.top) : (rightToLeft ? insets.right : insets.left)
+    }
+
+    func blockStart(_ insets: ReaderEPUBBoxInsets) -> CGFloat {
+        switch mode {
+        case .horizontal: return insets.top
+        case .verticalLeftToRight: return insets.left
+        case .verticalRightToLeft: return insets.right
+        }
+    }
+
+    func dimensions(_ insets: ReaderEPUBBoxInsets) -> CGSize {
+        transpose(CGSize(width: insets.left + insets.right, height: insets.top + insets.bottom))
     }
 }
 
@@ -136,21 +215,22 @@ struct ReaderEPUBTableBorders {
     }
 
     let collapses: Bool
-    let rightToLeft: Bool
+    let axes: ReaderEPUBTableAxes
+    /// Inline and block gaps. The CSS pair itself is in physical order.
     let spacing: CGSize
     private let table: ReaderEPUBTable
     private let outer: [Side: Border]
     private let cellBorders: [[Int]: [Side: Border]]
-    private let horizontal: [Int: [Candidate]]
-    private let vertical: [Int: [Candidate]]
+    private let blockEdges: [Int: [Candidate]]
+    private let inlineEdges: [Int: [Candidate]]
 
     init(table: ReaderEPUBTable, children: [[Int]: [ReaderEPUBChapter.Element]], css: ReaderEPUBCSS,
-         collapses: Bool, rightToLeft: Bool, spacing: CGSize,
+         collapses: Bool, axes: ReaderEPUBTableAxes, spacing: CGSize,
          typography: (ReaderEPUBChapter.Element) -> (em: CGFloat, color: CGColor?)) {
         self.table = table
         self.collapses = collapses
-        self.rightToLeft = rightToLeft
-        self.spacing = collapses ? .zero : spacing
+        self.axes = axes
+        self.spacing = collapses ? .zero : axes.transpose(spacing)
         let legacy = table.element.attributes["border"].flatMap { value in
             value.isEmpty ? 1 : Border.width(value, em: 16)
         } ?? 0
@@ -161,38 +241,27 @@ struct ReaderEPUBTableBorders {
         cellBorders = Dictionary(uniqueKeysWithValues: table.cells.map {
             ($0.element.path, borders($0.element, fallback: legacy > 0 ? 1 : 0))
         })
-        guard collapses else { horizontal = [:]; vertical = [:]; return }
+        guard collapses else { blockEdges = [:]; inlineEdges = [:]; return }
         var across: [Int: [Candidate]] = [:]
         var down: [Int: [Candidate]] = [:]
         func add(_ sides: [Side: Border], rows: Range<Int>, columns: Range<Int>, origin: Int) {
             for (side, border) in sides {
-                let candidate = Candidate(span: side == .top || side == .bottom ? columns : rows, border: border,
+                let side = axes.logical(side)
+                let candidate = Candidate(span: side == .blockStart || side == .blockEnd ? columns : rows, border: border,
                                           origin: origin, row: rows.lowerBound, column: columns.lowerBound)
                 switch side {
-                case .top: across[rows.lowerBound, default: []].append(candidate)
-                case .bottom: across[rows.upperBound, default: []].append(candidate)
-                case .left: down[rightToLeft ? columns.upperBound : columns.lowerBound, default: []].append(candidate)
-                case .right: down[rightToLeft ? columns.lowerBound : columns.upperBound, default: []].append(candidate)
+                case .blockStart: across[rows.lowerBound, default: []].append(candidate)
+                case .blockEnd: across[rows.upperBound, default: []].append(candidate)
+                case .inlineStart: down[columns.lowerBound, default: []].append(candidate)
+                case .inlineEnd: down[columns.upperBound, default: []].append(candidate)
                 }
             }
         }
         let allRows = 0..<table.rowCount
         let allColumns = 0..<table.columnCount
         add(outer, rows: allRows, columns: allColumns, origin: 0)
-        var columnIndex = 0
-        func addColumn(_ element: ReaderEPUBChapter.Element) {
-            let end = columnIndex + min(allColumns.upperBound - columnIndex, max(1, Int(element.attributes["span"] ?? "") ?? 1))
-            if end > columnIndex {
-                add(borders(element), rows: allRows, columns: columnIndex..<end, origin: element.name == "col" ? 2 : 1)
-                columnIndex = end
-            }
-        }
-        for column in children[table.element.path, default: []] where column.name == "col" || column.name == "colgroup" {
-            let columns = children[column.path, default: []].filter { $0.name == "col" }
-            if columns.isEmpty { addColumn(column); continue }
-            let start = columnIndex
-            for child in columns { addColumn(child) }
-            if start < columnIndex { add(borders(column), rows: allRows, columns: start..<columnIndex, origin: 1) }
+        for column in table.columns {
+            add(borders(column.element), rows: allRows, columns: column.span, origin: column.element.name == "col" ? 2 : 1)
         }
         let rowGroups = Dictionary(grouping: allRows) { Array(table.rows[$0].path.dropLast()) }
         for group in children[table.element.path, default: []] {
@@ -216,8 +285,8 @@ struct ReaderEPUBTableBorders {
                 verticalGaps[line, default: []].append(cell.rows)
             }
         }
-        horizontal = Dictionary(uniqueKeysWithValues: across.map { ($0, Self.resolve($1, gaps: horizontalGaps[$0] ?? [])) })
-        vertical = Dictionary(uniqueKeysWithValues: down.map { ($0, Self.resolve($1, gaps: verticalGaps[$0] ?? [])) })
+        blockEdges = Dictionary(uniqueKeysWithValues: across.map { ($0, Self.resolve($1, gaps: horizontalGaps[$0] ?? [])) })
+        inlineEdges = Dictionary(uniqueKeysWithValues: down.map { ($0, Self.resolve($1, gaps: verticalGaps[$0] ?? [])) })
     }
 
     private static func resolve(_ edges: [Candidate], gaps: [Range<Int>]) -> [Candidate] {
@@ -269,10 +338,14 @@ struct ReaderEPUBTableBorders {
 
     private func insets(rows: Range<Int>, columns: Range<Int>, own: [Side: Border]) -> Insets {
         if collapses {
-            return Insets(top: half(horizontal[rows.lowerBound], across: columns),
-                          right: half(vertical[rightToLeft ? columns.lowerBound : columns.upperBound], across: rows),
-                          bottom: half(horizontal[rows.upperBound], across: columns),
-                          left: half(vertical[rightToLeft ? columns.upperBound : columns.lowerBound], across: rows))
+            return axes.physicalInsets { edge in
+                switch edge {
+                case .blockStart: half(blockEdges[rows.lowerBound], across: columns)
+                case .blockEnd: half(blockEdges[rows.upperBound], across: columns)
+                case .inlineStart: half(inlineEdges[columns.lowerBound], across: rows)
+                case .inlineEnd: half(inlineEdges[columns.upperBound], across: rows)
+                }
+            }
         }
         return Border.insets(for: own)
     }
@@ -296,32 +369,31 @@ struct ReaderEPUBTableBorders {
         }
     }
 
-    func collapsedPaints(columns: [CGFloat], rows: [CGFloat], origin: CGPoint) -> [Paint] {
+    func collapsedPaints(columns: [CGFloat], rows: [CGFloat], logicalSize: CGSize, origin: CGPoint) -> [Paint] {
         guard collapses else { return [] }
-        func x(_ index: Int) -> CGFloat {
-            origin.x + (rightToLeft ? columns.last! - columns[index] : columns[index])
-        }
-        var edges: [(edge: Candidate, line: Int, horizontal: Bool)] = []
-        for (line, list) in horizontal { edges += list.map { ($0, line, true) } }
-        for (line, list) in vertical { edges += list.map { ($0, line, false) } }
+        var edges: [(edge: Candidate, line: Int, alongInline: Bool)] = []
+        for (line, list) in blockEdges { edges += list.map { ($0, line, true) } }
+        for (line, list) in inlineEdges { edges += list.map { ($0, line, false) } }
         return edges.sorted {
             if $0.edge.priority != $1.edge.priority { return $0.edge.priority < $1.edge.priority }
-            return ($0.horizontal ? 1 : 0, $0.line, $0.edge.span.lowerBound) < ($1.horizontal ? 1 : 0, $1.line, $1.edge.span.lowerBound)
-        }.flatMap { edge, line, horizontal in
+            return ($0.alongInline ? 1 : 0, $0.line, $0.edge.span.lowerBound) < ($1.alongInline ? 1 : 0, $1.line, $1.edge.span.lowerBound)
+        }.flatMap { edge, line, alongInline in
             let start = edge.span.lowerBound
             let end = edge.span.upperBound
-            if horizontal {
+            let local: CGRect
+            if alongInline {
                 // Only the outside corners need an overhang. Internal ends meet at the track intersection.
                 let adjacent = max(0, line - 1)..<min(table.rowCount, line + 1)
-                let left = rightToLeft ? end : start
-                let right = rightToLeft ? start : end
-                let overhangLeft = left == (rightToLeft ? table.columnCount : 0) ? half(vertical[left], across: adjacent) : 0
-                let overhangRight = right == (rightToLeft ? 0 : table.columnCount) ? half(vertical[right], across: adjacent) : 0
-                let span = (x(left) - overhangLeft)..<(x(right) + overhangRight)
-                return Self.paint(edge.border, along: span, at: origin.y + rows[line], horizontal: true)
+                let first = columns[start] - (start == 0 ? half(inlineEdges[start], across: adjacent) : 0)
+                let last = columns[end] + (end == table.columnCount ? half(inlineEdges[end], across: adjacent) : 0)
+                local = CGRect(x: first, y: rows[line], width: last - first, height: 0)
+            } else {
+                local = CGRect(x: columns[line], y: rows[start], width: 0, height: rows[end] - rows[start])
             }
-            return Self.paint(edge.border, along: (origin.y + rows[start])..<(origin.y + rows[end]),
-                              at: x(line), horizontal: false)
+            let segment = axes.physical(local, in: logicalSize, at: origin)
+            let horizontal = alongInline != axes.vertical
+            return Self.paint(edge.border, along: horizontal ? segment.minX..<segment.maxX : segment.minY..<segment.maxY,
+                              at: horizontal ? segment.minY : segment.minX, horizontal: horizontal)
         }
     }
 
@@ -454,13 +526,25 @@ struct ReaderEPUBTableLayout {
     }
 
     static func columnEdges(for table: ReaderEPUBTable, text: NSAttributedString, css: ReaderEPUBCSS,
-                            available: CGFloat, fitColumn: Bool, fixed: Bool = false, authoredWidth: CGFloat? = nil,
+                            available: CGFloat, fitColumn: Bool, fixed: Bool = false, vertical: Bool = false,
+                            authoredWidth: CGFloat? = nil, inlineSpacing: CGFloat = 0,
                             layoutRange: (Range<Int>) -> Range<Int>,
                             mediaWidth: (ReaderEPUBChapter.Element) -> CGFloat = { _ in 0 },
                             horizontalPadding: (ReaderEPUBTable.Cell) -> CGFloat) throws -> [CGFloat] {
         let string = text.string as NSString
         let minimumTrack: CGFloat = fixed ? 1 : 44
+        let dimension = vertical ? "height" : "width"
+        let minDimension = vertical ? "min-height" : "min-width"
         var minimum = [CGFloat](repeating: minimumTrack, count: table.columnCount)
+        if vertical {
+            // Column group dimensions supply the default for their individual tracks.
+            for column in table.columns.reversed() {
+                let style = css.declarations(for: column.element)
+                if let size = width(style[dimension] ?? style["inline-size"] ?? column.element.attributes[dimension], available: available) {
+                    for track in column.span { minimum[track] = max(minimumTrack, size) }
+                }
+            }
+        }
         var preferred = minimum
         for cell in table.cells {
             try Task.checkCancellation()
@@ -468,19 +552,20 @@ struct ReaderEPUBTableLayout {
             let padding = horizontalPadding(cell)
             let metrics = measure(layoutRange(cell.element.range), text: text, string: string,
                                   minimumTrack: minimumTrack, padding: padding)
-            let declared = width(style["width"] ?? cell.element.attributes["width"], available: available) ?? 0
-            let minWidth = width(style["min-width"], available: available) ?? 0
+            let declared = width(style[dimension] ?? style["inline-size"] ?? cell.element.attributes[dimension], available: available) ?? 0
+            let minWidth = width(style[minDimension] ?? style["min-inline-size"], available: available) ?? 0
             let requested = fixed && style["box-sizing"] != "border-box" && declared > 0 ? declared + padding : declared
             let media = mediaWidth(cell.element) + (fixed ? padding : 0)
-            extend(&minimum, in: cell.columns, to: max(metrics.minimum, media, minWidth, fitColumn ? 0 : requested))
-            extend(&preferred, in: cell.columns, to: max(metrics.preferred, media, minWidth, requested))
+            let spannedGaps = CGFloat(cell.columnSpan - 1) * inlineSpacing
+            extend(&minimum, in: cell.columns, to: max(metrics.minimum, media, minWidth, fitColumn ? 0 : requested) - spannedGaps)
+            extend(&preferred, in: cell.columns, to: max(metrics.preferred, media, minWidth, requested) - spannedGaps)
         }
         for index in preferred.indices { preferred[index] = max(minimum[index], preferred[index]) }
         let base = minimum.reduce(0, +)
         let natural = preferred.reduce(0, +)
         let style = css.declarations(for: table.element)
-        let requested = authoredWidth ?? width(style["width"] ?? table.element.attributes["width"], available: available)
-        let floor = width(style["min-width"], available: available) ?? 0
+        let requested = authoredWidth ?? width(style[dimension] ?? style["inline-size"] ?? table.element.attributes[dimension], available: available)
+        let floor = width(style[minDimension] ?? style["min-inline-size"], available: available) ?? 0
         let preferredWidth = requested ?? min(available, natural)
         let total = max(base, floor, fitColumn ? min(available, preferredWidth) : preferredWidth)
         let room = total - base
