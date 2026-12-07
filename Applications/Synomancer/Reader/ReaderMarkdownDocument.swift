@@ -75,9 +75,9 @@ struct ReaderMarkdownDocument {
 
     init(_ source: String, inlineNoteImages: Bool = false, inlineTables: Bool = false, inlineEmbeds: Bool = false,
          renderedMermaid: Set<Data>? = nil, aiCitationRevision: ReaderNoteRevision? = nil) {
-        let original = Self.parse(source)
+        let original = Self.parseNote(source)
         let math = Self.math(in: source, parsed: original)
-        let parsed = math.map { Self.parse($0.projected) } ?? original
+        let parsed = math.map { Self.parseNote($0.projected) } ?? original
         var builder = Builder(source: source, math: math)
         for run in parsed.runs {
             let noteImage = inlineNoteImages ? run.imageURL.flatMap { ReaderNoteAttachmentReference(url: $0, isImage: true) } : nil
@@ -266,7 +266,7 @@ struct ReaderMarkdownDocument {
         var consumed = Set<Int>()
         var offset = 0
         func separator() {
-            if offset > 0 { projected += "\n"; offset += 1 }
+            if !result.isEmpty { projected += "\n"; offset += 1 }
         }
         func appendTable(_ table: ReaderMarkdownTable) {
             guard consumed.insert(table.id).inserted else { return }
@@ -439,6 +439,61 @@ struct ReaderMarkdownDocument {
         (try? AttributedString(markdown: source,
             options: .init(failurePolicy: .returnPartiallyParsedIfPossible, appliesSourcePositionAttributes: true)))
             ?? AttributedString(source)
+    }
+
+    private static func isHTMLLineBreak(_ text: some StringProtocol) -> Bool {
+        ["<br>", "<br/>", "<br />"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    private static func parseNote(_ source: String) -> AttributedString {
+        let parsed = parse(source)
+        var linesToSeparate = Set<Int>()
+        for run in parsed.runs {
+            guard run.inlinePresentationIntent?.contains(.blockHTML) == true,
+                  let position = run.markdownSourcePosition, position.startLine < position.endLine else { continue }
+            let lines = String(parsed[run.range].characters).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+            for (index, line) in lines.prefix(position.endLine - position.startLine).enumerated() {
+                guard isHTMLLineBreak(line) else { break }
+                linesToSeparate.insert(position.startLine + index)
+            }
+        }
+        guard !linesToSeparate.isEmpty else { return parsed }
+
+        // Foundation consumes following Markdown as part of a <br> HTML block.
+        // End that block in the parser input and translate positions back to the note.
+        let bytes = Array(source.utf8)
+        let starts = sourceLineStarts(in: bytes)
+        var input: [UInt8] = []
+        var originalLines: [Int] = []
+        for index in starts.indices {
+            let end = index + 1 < starts.count ? starts[index + 1] : bytes.count
+            let line = bytes[starts[index]..<end]
+            input.append(contentsOf: line)
+            originalLines.append(index + 1)
+            if linesToSeparate.contains(index + 1), index + 1 < starts.count {
+                let prefix = line.prefix { $0 != 0x3c }
+                if let quote = prefix.lastIndex(of: 0x3e) {
+                    input.append(contentsOf: prefix[...quote].map { $0 == 0x3e || $0 == 0x09 ? $0 : 0x20 })
+                }
+                input.append(line.last == 0x0d ? 0x0d : 0x0a)
+                originalLines.append(index + 2)
+            }
+        }
+        let separated = parse(String(decoding: input, as: UTF8.self))
+        var result = AttributedString()
+        for run in separated.runs {
+            var piece = AttributedString(separated[run.range])
+            if let position = run.markdownSourcePosition,
+               originalLines.indices.contains(position.startLine - 1),
+               originalLines.indices.contains(position.endLine - 1) {
+                piece.markdownSourcePosition = .init(startLine: originalLines[position.startLine - 1],
+                                                     startColumn: position.startColumn,
+                                                     endLine: originalLines[position.endLine - 1],
+                                                     endColumn: position.endColumn)
+            }
+            result += piece
+        }
+        return result
     }
 
     private static func math(in source: String, parsed: AttributedString) -> ReaderMarkdownMath? {
@@ -727,6 +782,7 @@ struct ReaderMarkdownDocument {
         private var task: TaskMarker?
         private var runs: [Run] = []
         private var code: ReaderMarkdownCode?
+        private var afterHTMLLineBreak = false
 
         init(source: String, math: ReaderMarkdownMath?) {
             self.source = source as NSString
@@ -745,12 +801,30 @@ struct ReaderMarkdownDocument {
             }
             let cell = components.first { if case .tableCell = $0.kind { true } else { false } }
             let intent = row ?? components.first ?? PresentationIntent(.paragraph, identity: 0).components[0]
+            let followsHTMLLineBreak = afterHTMLLineBreak
+            afterHTMLLineBreak = false
+            if followsHTMLLineBreak, current == intent, style.contains(.softBreak) { return }
             let isRule = intent.kind == .thematicBreak
             var value = isRule || noteImage != nil ? "\u{FFFC}" : (style.contains(.softBreak) ? "\n" : raw)
             var projected = position.flatMap { coordinates.range(for: $0) }
+            if !style.intersection([.inlineHTML, .blockHTML]).isEmpty, ReaderMarkdownDocument.isHTMLLineBreak(raw) {
+                if style.contains(.blockHTML) {
+                    finishBlock()
+                    if !blocks.isEmpty { appendText("\n") }
+                    let span = offset..<offset
+                    let sourceRange = projected.map { math?.sourceRange(for: $0) ?? $0 }
+                    let run = Run(range: span, sourceRange: sourceRange, exact: false, style: [], link: nil,
+                                  formula: nil, noteImage: nil)
+                    blocks.append(Block(range: span, displayRange: span, kind: .paragraph,
+                                        quoted: components.contains { $0.kind == .blockQuote }, task: nil, runs: [run]))
+                    return
+                }
+                value = "\n"
+                afterHTMLLineBreak = true
+            }
             if current != intent {
                 finishBlock()
-                if offset > 0 { appendText("\n") }
+                if !blocks.isEmpty { appendText("\n") }
                 current = intent
                 displayStart = offset
                 quoted = components.contains { $0.kind == .blockQuote }

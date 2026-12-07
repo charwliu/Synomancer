@@ -7647,6 +7647,24 @@ struct ReaderLibraryTests {
         precondition(joined.markdown == "甲乙")
         let newLine = ReaderMarkdownDocument("甲\r\n\r\n乙").editingProse(in: NSRange(location: 0, length: 0), replacement: "丙\n")!
         precondition(newLine.markdown.utf8.elementsEqual("丙\r\n甲\r\n\r\n乙".utf8))
+        precondition(ReaderMarkdownDocument("甲\r\r<br>\r**乙**").text == "甲\n\n乙")
+        let tableAfterBreak = ReaderMarkdownDocument("<br>\n| 甲 |\n| --- |\n| 乙 |", inlineTables: true)
+        precondition(tableAfterBreak.text == "\n\u{FFFC}" && tableAfterBreak.blocks.last?.table != nil)
+
+        for terminator in ["\n", "\r\n"] {
+            let gap = terminator + terminator
+            let singleBreak = "甲" + gap + ["<br>", "<BR />", "**乙🙂**"].joined(separator: terminator)
+            let singleBreakPreview = ReaderMarkdownDocument(singleBreak)
+            precondition(singleBreakPreview.text == "甲\n\n\n乙🙂")
+            precondition(singleBreakPreview.source.utf8.elementsEqual(singleBreak.utf8))
+            let selection = (singleBreakPreview.text as NSString).range(of: "乙🙂")
+            precondition(singleBreakPreview.sourceRanges(in: selection)?.map {
+                (singleBreak as NSString).substring(with: NSRange($0))
+            } == ["乙🙂"])
+            precondition(singleBreakPreview.blocks.last?.runs.first?.style.contains(.stronglyEmphasized) == true)
+            let formulaAfterBreak = ReaderMarkdownDocument("甲" + gap + "<br>" + terminator + #"$\frac{1}{2}$"#)
+            precondition(formulaAfterBreak.text == "甲\n\n\u{FFFC}" && formulaAfterBreak.hasRenderedMath)
+        }
         print("Live Markdown prose edits preserved inline syntax, CRLF, CJK, caret positions, formulas and fenced blocks")
     }
 
