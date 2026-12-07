@@ -137,6 +137,7 @@ struct ReaderEPUBCSS {
         "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy",
         "border-collapse", "border-spacing", "caption-side"])
         .union(ReaderEPUBFlexLayout.properties)
+        .union(ReaderEPUBGridLayout.properties)
         .union(ReaderEPUBBoxBorder.properties)
         .union(ReaderEPUBBoxCorners.properties)
 
@@ -905,6 +906,9 @@ struct ReaderEPUBCSS {
         if ReaderEPUBFlexLayout.shorthands.contains(property) {
             return ReaderEPUBFlexLayout.abbreviation(property, value: value, pending: mayUseVariables(value))
         }
+        if ReaderEPUBGridLayout.shorthands.contains(property) {
+            return ReaderEPUBGridLayout.abbreviation(property, value: value, pending: mayUseVariables(value))
+        }
         switch property {
         case "inset":
             let sides = ["top", "right", "bottom", "left"]
@@ -975,7 +979,7 @@ struct ReaderEPUBCSS {
             if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset"
                 || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property)
-                || ReaderEPUBFlexLayout.shorthands.contains(property))
+                || ReaderEPUBFlexLayout.shorthands.contains(property) || ReaderEPUBGridLayout.shorthands.contains(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
                                               shorthand: pending ? property : nil)

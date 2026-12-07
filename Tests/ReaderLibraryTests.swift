@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
+        try await checkNativeEPUBFixedGrid(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
         try await checkNativeEPUBFixedInlineSpacing(in: root)
         try await checkNativeEPUBFixedVerticalInlineFlow(in: root)
@@ -11516,6 +11517,136 @@ struct ReaderLibraryTests {
             precondition(belowHasInk, "The second projected line must also draw")
         }
         print("Fixed XHTML inline flow painted images, inline blocks and flex on shared lines, and preserved wrap, CFI selections and links")
+    }
+
+    private static func checkNativeEPUBFixedGrid(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=800,height=655"/>
+        <style>
+        .panel { display:grid; position:absolute; padding:0; }
+        a.swatch { display:block; background:#0000ff; }
+        #poster { left:20px; top:20px; width:360px; height:230px; --second: 2fr;
+                  grid-template:"heading heading heading" 60px "image caption caption" 100px
+                  / [west] 80px [middle detail] minmax(30px,1fr) var(--second) [east];
+                  gap:10px; align-content:start; }
+        #heading { grid-area:heading; }
+        #image { grid-area:image; background-image:url(art/chip.svg); background-size:cover; }
+        #caption { grid-area:caption; font:20px serif; }
+        #overlay { position:absolute; grid-column:middle / east; grid-row:2; left:12px; top:35px; width:35px;
+                   height:30px; background:#008800; z-index:3; }
+        #nested { display:flex; gap:5px; }
+        #note { background:#aa0000; padding:3px; }
+        #dense { left:420px; top:20px; width:246px; grid-template-columns:repeat(3, 70px);
+                 grid-auto-rows:34px 42px; gap:8px; grid-auto-flow:row dense; }
+        #dense-a { grid-column:2 / span 2; grid-row:1; }
+        #dense-b { grid-column:span 2; }
+        #dense-c { order:1; }
+        #dense-d { order:2; }
+        #after { position:absolute; left:420px; top:143px; width:240px; height:216px; direction:rtl;
+                 display:grid; grid-template-columns:65px 110px; grid-template-rows:50px;
+                 grid-auto-flow:column; gap:10px; grid-auto-columns:40px; grid-auto-rows:55px;
+                 justify-content:start; align-content:start; }
+        #right-b { grid-row:2 / span 2; }
+        #right-c { grid-column:-2 / -1; grid-row:1; justify-self:center; width:33px; }
+        #vertical { left:20px; top:300px; width:260px; height:270px; writing-mode:vertical-rl;
+                    grid-template-columns:70px 120px; grid-template-rows:60px 88px;
+                    column-gap:10px; row-gap:12px; justify-content:start; align-content:start; }
+        #vertical-b { grid-column:2; grid-row:2; }
+        #show { position:absolute; left:420px; top:415px; width:300px; }
+        #auto { display:grid; grid-template-columns:fit-content(80px) minmax(0,1fr); gap:8px; }
+        #intrinsic { font:20px monospace; padding:3px; }
+        #after-flow { background:#0000ff; height:20px; }
+        </style></head><body>
+          <section id="poster" class="panel">
+            <a id="heading" class="swatch" href="#heading"></a>
+            <a id="image" class="swatch" href="#caption"></a>
+            <section id="caption"><div id="nested"><span id="note">Grid source caption</span></div></section>
+            <a id="overlay" href="#overlay"></a>
+          </section>
+          <section id="dense" class="panel">
+            <a id="dense-a" class="swatch" href="#dense-a"></a><a id="dense-c" class="swatch" href="#dense-c"></a>
+            <a id="dense-b" class="swatch" href="#dense-b"></a><a id="dense-d" class="swatch" href="#dense-d"></a>
+          </section>
+          <section id="after">
+            <a id="right-a" class="swatch" href="#right-a"></a><a id="right-b" class="swatch" href="#right-b"></a>
+            <a id="right-c" class="swatch" href="#right-c"></a>
+          </section>
+          <section id="vertical" class="panel">
+            <a id="vertical-a" class="swatch" href="#vertical-a"></a><a id="vertical-b" class="swatch" href="#vertical-b"></a>
+          </section>
+          <div id="show"><div id="auto">
+            <a id="intrinsic" class="swatch" href="#intrinsic">Short longword text</a><span>Body of article</span>
+          </div><div id="after-flow"></div></div>
+        </body></html>
+        """
+        let artwork = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 100" width="80" height="100">
+          <path d="M0 0H80V45H0Z" fill="#e87200"/><path d="M0 45H80V100H0Z" fill="#00aa9b"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML grid", chapterMarkup: markup, fixedLayout: true,
+                                svgImages: ["art/chip.svg": artwork])
+        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(canOpen, "Fixed XHTML grid did not enter the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 720, height: 590), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 800
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [UInt8], id: String? = nil) {
+                let p = point(x, y)
+                let byte = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                let actual = (0..<3).map { pixels[byte + $0] }
+                precondition(actual == rgb, "Grid pixel \(x), \(y) was \(actual), expected \(rgb)")
+                let target: ReaderEPUBChapter.Link? = id.map { .book(.init(path: chapter.reference.path, fragment: $0)) }
+                precondition(layout.graphicalLink(at: p, onPage: 0) == target, "Grid link at \(x), \(y) did not follow artwork")
+            }
+            let blue: [UInt8] = [0, 0, 255], white: [UInt8] = [255, 255, 255]
+            check(28, 32, blue, id: "heading")
+            check(372, 67, blue, id: "heading")
+            check(29, 85, white)
+            check(24, 104, [232, 114, 0], id: "caption")
+            check(95, 168, [0, 170, 155], id: "caption")
+            check(130, 134, [0, 136, 0], id: "overlay")
+            check(148, 134, [0, 136, 0], id: "overlay")
+            check(116, 134, white)
+            check(428, 25, blue, id: "dense-c")
+            check(501, 25, blue, id: "dense-a")
+            check(641, 25, blue, id: "dense-a")
+            check(460, 79, blue, id: "dense-b")
+            check(563, 79, blue, id: "dense-b")
+            check(582, 82, blue, id: "dense-d")
+            check(650, 149, blue, id: "right-a")
+            check(650, 210, blue, id: "right-b")
+            check(650, 314, blue, id: "right-b")
+            check(543, 152, blue, id: "right-c")
+            check(501, 152, white)
+            check(270, 315, blue, id: "vertical-a")
+            check(198, 395, blue, id: "vertical-b")
+            check(217, 390, white)
+            let caption = chapter.element(withFragment: "note")!.range
+            let selection = layout.selectionRects(for: caption, onPage: 0)
+            precondition(!selection.isEmpty && selection.allSatisfy { $0.midX >= point(110, 90).x && $0.midY >= point(110, 90).y })
+            let sample = selection[0]
+            precondition(layout.hit(at: .init(x: sample.midX, y: sample.midY), onPage: 0)
+                .map { caption.contains($0.logicalOffset) } == true)
+            precondition(chapter.selector(for: caption).flatMap(chapter.logicalRange(for:)) == caption)
+            let intrinsic = chapter.element(withFragment: "intrinsic")!.range
+            let lines = layout.selectionRects(for: intrinsic, onPage: 0)
+            precondition(lines.count >= 2 && lines.last!.midY > lines.first!.midY, "Intrinsic track lost text wrap")
+            let following = chapter.element(withFragment: "after-flow").flatMap(layout.fixedGraphicPoint(for:))
+            precondition(following.map { point(0, CGFloat($0.y) * 655 - 10).y >= lines.last!.maxY - 1 } == true,
+                         "Auto rows did not reserve block space")
+        }
+        print("Fixed XHTML grid painted area spans, tracks, RTL and vertical axes, dense placement, and original glyph and link hits")
     }
 
     private static func checkNativeEPUBFixedFlex(in root: URL) async throws {
