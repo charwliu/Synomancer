@@ -438,6 +438,7 @@ struct ReaderEPUBFixedPage {
         let source: Range<Int>
         let label: String
         let bounds: CGRect
+        let link: ReaderEPUBChapter.Link?
     }
 
     private struct AccessibilityImage {
@@ -749,7 +750,7 @@ struct ReaderEPUBFixedPage {
         let images = Self.accessibilityImageSources(in: chapter, children: children)
         let imagePaths = Set(images.keys)
         var anchors: [[Int]: CGRect] = [:]
-        var imageBounds: [[Int]: CGRect] = [:]
+        var accessibleArtwork: [[Int]: (bounds: CGRect, link: ReaderEPUBChapter.Link?)] = [:]
         var resourceTextLayouts: [String: SVGTextLayout] = [:]
         var resourceComposers: [String: Composer] = [:]
         func resourceTextLayout(for scope: ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout {
@@ -819,7 +820,10 @@ struct ReaderEPUBFixedPage {
                 guard imagePaths.contains(path), !item.layer.skipsPainting else { continue }
                 switch item.layer.content {
                 case .image, .positionedImage, .imageAlternative:
-                    imageBounds[path, default: .null] = imageBounds[path, default: .null].union(bounds)
+                    let artwork = accessibleArtwork[path]
+                    let link = item.layer.link
+                    accessibleArtwork[path] = (artwork?.bounds.union(bounds) ?? bounds,
+                                               artwork == nil || artwork?.link == link ? link : nil)
                 default: break
                 }
             }
@@ -840,8 +844,8 @@ struct ReaderEPUBFixedPage {
         accessibilityImages = chapter.elements.compactMap { element in
             guard let image = images[element.path] else { return nil }
             let graphic = image.label.flatMap { label in
-                imageBounds[element.path].map {
-                    AccessibilityGraphic(path: element.path, source: image.source, label: label, bounds: $0)
+                accessibleArtwork[element.path].map {
+                    AccessibilityGraphic(path: element.path, source: image.source, label: label, bounds: $0.bounds, link: $0.link)
                 }
             }
             return .init(source: image.source, graphic: graphic)

@@ -677,8 +677,13 @@ final class ReaderEPUBLayout {
     }
 
     struct AccessibilityLink {
+        enum Activation {
+            case text(Hit)
+            case graphic
+        }
+
         let destination: ReaderEPUBChapter.Link
-        let hit: Hit
+        let activation: Activation
         let point: ReaderPagePoint?
     }
 
@@ -774,8 +779,12 @@ final class ReaderEPUBLayout {
                 case .image(let graphic):
                     let exposed = graphic.bounds.applying(fixed.transform).intersection(viewport)
                     if !exposed.isEmpty {
+                        let origin = CGPoint(x: exposed.midX, y: exposed.midY)
+                        let link = graphic.link.map {
+                            AccessibilityLink(destination: $0, activation: .graphic, point: imagePoint(at: origin, onPage: index))
+                        }
                         blocks.append(.init(id: .image(graphic.path), source: graphic.source, label: graphic.label,
-                                            frame: exposed, headingLevel: nil))
+                                            frame: exposed, headingLevel: nil, link: link))
                     }
                 }
             }
@@ -807,30 +816,35 @@ final class ReaderEPUBLayout {
             if let hit = hit(at: point, onPage: index),
                range.contains(hit.logicalOffset - (hit.affinity == .before ? 1 : 0)),
                chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == destination {
-                return .init(destination: destination, hit: hit, point: imagePoint(at: point, onPage: index))
+                return .init(destination: destination, activation: .text(hit), point: imagePoint(at: point, onPage: index))
             }
         }
         // A focusable link can contain glyphs whose pointer events are disabled.
         guard let frame = frames.first, let source = chapter.text.sourcePoint(at: range.lowerBound, affinity: .after) else { return nil }
         let hit = Hit(logicalOffset: range.lowerBound, source: source, affinity: .after)
         let point = imagePoint(at: CGPoint(x: frame.midX, y: frame.midY), onPage: index)
-        return .init(destination: destination, hit: hit, point: point)
+        return .init(destination: destination, activation: .text(hit), point: point)
     }
 
     private func accessibilityReflowImages(on page: Page, in viewport: CGRect) -> [AccessibilityBlock] {
         var images: [(offset: Int, block: AccessibilityBlock)] = []
         func add(_ speech: ImageSpeech?, at offset: Int, frame: CGRect, label: String? = nil,
-                 id: AccessibilityBlock.ID? = nil) {
+                 id: AccessibilityBlock.ID? = nil, destination: ReaderEPUBChapter.Link? = nil) {
             guard let speech else { return }
             let exposed = frame.intersection(viewport)
             let value = (label ?? speech.label).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !exposed.isEmpty, !value.isEmpty else { return }
             let source = text.sourceOffset(forLayout: offset)
+            let link = destination.map { AccessibilityLink(destination: $0, activation: .graphic, point: nil) }
             images.append((offset, .init(id: id ?? .image(speech.path), source: source..<source, label: value,
-                                         frame: exposed, headingLevel: nil)))
+                                         frame: exposed, headingLevel: nil, link: link)))
         }
-        for image in page.floatingImages { add(image.speech, at: image.layoutOffset, frame: image.rect) }
-        for image in page.spanningImages { add(image.speech, at: image.layoutOffset, frame: image.rect) }
+        for image in page.floatingImages {
+            add(image.speech, at: image.layoutOffset, frame: image.rect, destination: image.link)
+        }
+        for image in page.spanningImages {
+            add(image.speech, at: image.layoutOffset, frame: image.rect, destination: image.link)
+        }
 
         let tableRanges = page.inlineTables.map { text.inclusiveLayoutRange($0.fragment.source) }
         var alternatives: [Int: CGRect] = [:]
@@ -841,7 +855,7 @@ final class ReaderEPUBLayout {
                     where !tableRanges.contains(where: { $0.contains(attachment.layoutOffset) }) {
                     let frame = inlineImageRect(attachment, on: line).intersection(column.bounds)
                         .applying(column.transform).intersection(crop)
-                    add(attachment.speech, at: attachment.layoutOffset, frame: frame)
+                    add(attachment.speech, at: attachment.layoutOffset, frame: frame, destination: attachment.link)
                 }
                 for alternate in text.alternatives(in: line.layoutRange) where alternate.speech != nil {
                     let range = alternate.layoutRange.clamped(to: line.layoutRange)
@@ -857,7 +871,8 @@ final class ReaderEPUBLayout {
         }
         for alternate in text.alternatives(in: page.layoutRange) {
             guard let frame = alternatives[alternate.layoutRange.lowerBound], let label = alternate.spoken(in: page.layoutRange) else { continue }
-            add(alternate.speech, at: max(page.layoutRange.lowerBound, alternate.layoutRange.lowerBound), frame: frame, label: label)
+            add(alternate.speech, at: max(page.layoutRange.lowerBound, alternate.layoutRange.lowerBound),
+                frame: frame, label: label, destination: alternate.link)
         }
         if let image = page.image, let element = chapter.elements.first(where: { $0.image == image.reference }) {
             add(ImageSpeech.authored(for: element, in: chapter), at: page.layoutRange.lowerBound, frame: image.rect)
@@ -1459,10 +1474,17 @@ final class ReaderEPUBLayout {
             return hit(at: point, onPage: index) == nil ? image.link : nil
         }
         if let image = page.spanningImages.first(where: { $0.rect.contains(point) }) { return image.link }
-        if text.hasImageAlternatives, page.table == nil, page.fixedDrawing == nil {
-            for column in page.columns where column.bounds.contains(point) {
-                for line in column.lines where line.bounds.contains(point) {
-                    if let hit = layoutHit(at: inlineCoordinate(point, on: line), on: line),
+        if text.hasImageAlternatives || text.hasLinkedInlineImages, page.table == nil, page.fixedDrawing == nil {
+            for column in page.columns where column.admits(point) {
+                let local = point.applying(column.transform.inverted())
+                guard column.bounds.contains(local) else { continue }
+                for line in column.lines where line.bounds.contains(local) {
+                    if let attachment = text.attachments(in: line.layoutRange).first(where: {
+                        inlineImageRect($0, on: line).contains(local)
+                    }) {
+                        return attachment.link
+                    }
+                    if text.hasImageAlternatives, let hit = layoutHit(at: inlineCoordinate(local, on: line), on: line),
                        let alternative = text.alternative(at: hit.offset) { return alternative.link }
                 }
             }
@@ -3217,6 +3239,7 @@ private struct ReaderEPUBLayoutText {
         let layoutOffset: Int
         let size: CGSize
         let speech: ReaderEPUBLayout.ImageSpeech?
+        let link: ReaderEPUBChapter.Link?
     }
 
     enum FloatClearance {
@@ -3315,7 +3338,8 @@ private struct ReaderEPUBLayoutText {
     }
 
     private enum Insertion {
-        case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize, ReaderEPUBLayout.ImageSpeech?)
+        case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby)
+        case image(ReaderEPUBReference, CGSize, speech: ReaderEPUBLayout.ImageSpeech?, link: ReaderEPUBChapter.Link?)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
         case clearFloat(FloatClearance)
         case combined(ReaderEPUBTypography.CombinedText)
@@ -3344,6 +3368,7 @@ private struct ReaderEPUBLayoutText {
     let flowText: NSAttributedString
     let horizontalBlocks: [HorizontalBlock]
     private let attachments: [Attachment]
+    let hasLinkedInlineImages: Bool
     private let floatingImages: [FloatAttachment]
     private let floatEvents: [FloatEvent]
     private let concealedCaptions: [Range<Int>]
@@ -3500,7 +3525,7 @@ private struct ReaderEPUBLayoutText {
                 }
                 let scale = min(1, limit.width / original.width, limit.height / original.height)
                 let size = CGSize(width: max(1, original.width * scale), height: max(1, original.height * scale))
-                insertion = .image(reference, size, speech)
+                insertion = .image(reference, size, speech: speech, link: Self.imageLink(element, in: chapter))
             } else {
                 guard element.name == "img", let alt = element.attributes["alt"] else { continue }
                 let value = alt.split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -3557,8 +3582,8 @@ private struct ReaderEPUBLayoutText {
                 let index = min(max(0, edit.sourceOffset - 1), attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
                 output.append(NSAttributedString(string: isJoiner ? "\u{2060}" : "\n", attributes: style))
-            case let .image(reference, size, speech):
-                attachments.append(.init(reference: reference, layoutOffset: output.length, size: size, speech: speech))
+            case let .image(reference, size, speech, link):
+                attachments.append(.init(reference: reference, layoutOffset: output.length, size: size, speech: speech, link: link))
                 let ascent = localMode == .horizontal ? size.height : size.width
                 let advance = localMode == .horizontal ? size.width : size.height
                 output.append(Self.marker(ascent: ascent, advance: advance, mode: localMode))
@@ -3635,6 +3660,7 @@ private struct ReaderEPUBLayoutText {
             flowing?.replaceCharacters(in: NSRange(range), with: hidden)
         }
         self.attachments = attachments
+        hasLinkedInlineImages = attachments.contains { $0.link != nil }
         hasImageLabels = attachments.contains { $0.speech != nil }
         self.floatingImages = floatingImages
         // At a shared offset clearance comes before the image's layout marker.

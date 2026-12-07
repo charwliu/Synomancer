@@ -6784,6 +6784,7 @@ struct ReaderLibraryTests {
         try checkNativeRubyAccessibility(in: root)
         try checkNativeParagraphAccessibility(in: root)
         try await checkNativeEPUBAccessibilityLinks(in: root)
+        try await checkNativeEPUBAccessibleGraphicLinks(in: root)
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
@@ -9826,6 +9827,10 @@ struct ReaderLibraryTests {
             let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: page.size))
             let firstImage = blocks.firstIndex { $0.label == "Western atlas" }!
             precondition(blocks[firstImage + 1].label == "Eastern atlas" && blocks[firstImage + 2].label == "Paired atlas")
+            let imageLink = blocks[firstImage].link
+            precondition(imageLink?.destination == .book(.init(path: chapter.reference.path, fragment: "following"))
+                         && blocks[firstImage + 1].link == nil)
+            guard case .graphic? = imageLink?.activation else { preconditionFailure("Missing linked floating image action") }
             let notes = blocks[firstImage + 3]
             precondition(notes.label == "see notes" && notes.source.clamped(to: range) == notes.source)
             precondition(notes.link?.destination == .book(.init(path: chapter.reference.path, fragment: "following")))
@@ -10046,6 +10051,7 @@ struct ReaderLibraryTests {
         let imageIndex = blocks.firstIndex { $0.isImage }!
         precondition(blocks[imageIndex].label == "Atlas" && blocks[imageIndex + 1].label == captionText,
                      "Unexpected spanning illustration speech: \(blocks.map(\.label))")
+        precondition(blocks[imageIndex].link?.destination == .book(.init(path: "chapter.xhtml", fragment: "after")))
         precondition(blocks[imageIndex].frame == image.rect.intersection(CGRect(origin: .zero, size: first.size)))
         let leading = first.columns.filter { $0.lines.allSatisfy { $0.bounds.maxY <= image.rect.minY } }
         precondition(leading.count == 2 && image.rect.width > leading[0].bounds.width * 2)
@@ -10383,6 +10389,7 @@ struct ReaderLibraryTests {
         }
         let blocks = readBlocks(large)
         precondition(blocks.prefix(3).map(\.label) == ["Before", "Bridge g̈", "after."] && blocks[1].isImage)
+        precondition(blocks[1].link?.destination == .book(.init(path: "chapter.xhtml", fragment: "tail")))
         precondition(blocks.last?.label == "Existing image label" && blocks.last?.isImage == true)
 
         let line = large.pages[0].columns[0].lines[0]
@@ -21552,6 +21559,12 @@ struct ReaderLibraryTests {
                                                 "Mini", "Existing image description", "Caption keeps its original source."])
             let graphicBlocks = blocks.filter { if case .image = $0.id { true } else { false } }
             precondition(graphicBlocks.count == 6 && Set(blocks.map(\.id)).count == blocks.count)
+            let linked = graphicBlocks.compactMap(\.link)
+            precondition(linked.count == 3 && linked.allSatisfy { $0.destination == target && $0.point != nil })
+            precondition(graphicBlocks[2].link == nil && graphicBlocks[5].link == nil)
+            for action in linked {
+                guard case .graphic = action.activation else { preconditionFailure("Missing fixed graphic link action") }
+            }
             let clipped = graphicBlocks.first { $0.label.hasPrefix("Clipped image") }!
             precondition(clipped.frame.contains(project(90, 259)) && !clipped.frame.contains(project(165, 259)))
             let svgCrop = CGRect(origin: project(510, 270), size: CGSize(width: 8 * scale, height: 8 * scale))
@@ -26659,7 +26672,7 @@ struct ReaderLibraryTests {
             precondition(links[1].id != links[2].id && links[1].link?.destination == links[2].link?.destination)
             for block in links {
                 let action = block.link!
-                let hit = action.hit
+                guard case .text(let hit) = action.activation else { preconditionFailure("Missing text link action") }
                 precondition(block.source.contains(hit.logicalOffset - (hit.affinity == .before ? 1 : 0)))
                 precondition(layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == action.destination)
                 precondition((action.point != nil) == fixed)
@@ -26669,12 +26682,14 @@ struct ReaderLibraryTests {
             let cropped = layout.accessibilityBlocks(onPage: index, in: crop).filter { $0.link != nil }
             precondition(cropped.map(\.id) == [links[1].id])
             let web = links[3].link!
-            session.tap(web.hit, on: layout, point: web.point)
+            guard case .text(let webHit) = web.activation else { preconditionFailure("Missing external text link action") }
+            session.tap(webHit, on: layout, point: web.point)
             precondition(opened == [external] && session.layout?.chapter.spineIndex == 0)
 
             let note = links[1].link!
             let initialWrites = locations.count
-            session.tap(note.hit, on: layout, point: note.point)
+            guard case .text(let noteHit) = note.activation else { preconditionFailure("Missing chapter note action") }
+            session.tap(noteHit, on: layout, point: note.point)
             for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
             guard let noteLayout = session.layout, noteLayout.chapter.spineIndex == 1 else {
                 preconditionFailure("Activating the link did not open the note")
@@ -26697,6 +26712,71 @@ struct ReaderLibraryTests {
             precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml", "Return was not confirmed in \(mode), fixed \(fixed)")
         }
         print("Native EPUB accessible text links preserved reading order, cropped geometry, duplicate labels and confirmed navigation")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBAccessibleGraphicLinks(in root: URL) async throws {
+        let external = URL(string: "https://example.test/plate")!
+        let target = ReaderEPUBChapter.Link.book(.init(path: "notes.xhtml", fragment: "figure-note"))
+        let viewport = CGSize(width: 640, height: 540)
+        let library = ReaderLibrary(root: root.appending(path: "Accessible illustrations library"))
+        for fixed in [false, true] {
+            let file = try makeEPUB(in: root, name: "Accessible illustration links \(fixed)", chapterMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=540"/></head><body>
+                <p>Compare <a href="notes.xhtml#figure-note"><img src="cover.png" alt="Reference plate"/></a>
+                and <a href="\(external.absoluteString)"><img src="cover.png" alt="Online plate"/></a>.</p>
+                </body></html>
+                """, notesMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=540"/></head>
+                <body><p id="figure-note">Here is the illustrated note.</p></body></html>
+                """, notesLinear: true, fixedLayout: fixed)
+            let book = try await library.importBook(from: file)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(viewport)
+            var locations: [ReaderLocation] = []
+            var opened: [URL] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                               location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
+            let layout = session.layout!
+            let page = session.pageIndex
+            let visible = CGRect(origin: .zero, size: layout.pages[page].size)
+            session.showReadingViewport(visible, for: session.presentation)
+            let images = layout.accessibilityBlocks(onPage: page, in: visible).filter(\.isImage)
+            precondition(images.map(\.label) == ["Reference plate", "Online plate"] && images[0].id != images[1].id,
+                         "Missing the two separately linked image roles, fixed \(fixed): \(images.map(\.label))")
+            precondition(images.compactMap { $0.link?.destination } == [target, .web(external)])
+            for graphic in images {
+                let link = graphic.link!
+                guard case .graphic = link.activation else { preconditionFailure("Missing graphic action") }
+                precondition((link.point != nil) == fixed)
+                let center = CGPoint(x: graphic.frame.midX, y: graphic.frame.midY)
+                precondition(layout.graphicalLink(at: center, onPage: page) == link.destination)
+            }
+            let online = images[1].link!
+            session.tapLink(online.destination, on: layout, point: online.point)
+            precondition(opened == [external] && session.layout?.chapter.spineIndex == 0)
+            let action = images[0].link!
+            let initialWrites = locations.count
+            session.tapLink(action.destination, on: layout, point: action.point)
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let note = session.layout, note.chapter.spineIndex == 1 else { preconditionFailure("Graphic link did not open the note") }
+            precondition(locations.count == initialWrites)
+            session.showReadingViewport(CGRect(origin: .zero, size: note.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoBack && locations.last?.resource == "notes.xhtml")
+            session.navigate("back", "")
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let source = session.layout, source.chapter.spineIndex == 0 else { preconditionFailure("Graphic link history did not return") }
+            session.showReadingViewport(CGRect(origin: .zero, size: source.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml")
+        }
+        print("Linked EPUB illustrations shared their authored destinations between pointer and accessibility, including confirmed navigation and return")
     }
 
     private static func checkNativeParagraphAccessibility(in root: URL) throws {

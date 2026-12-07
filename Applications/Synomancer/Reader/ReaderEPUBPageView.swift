@@ -135,16 +135,21 @@ struct ReaderEPUBPageView: View {
                     .accessibilitySortPriority(Double(blocks.count - order))
                     .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
                 if block.isImage {
-                    element.accessibilityAddTraits(.isImage)
+                    if let link = block.link, case .graphic = link.activation, let onGraphicalLink {
+                        element.accessibilityAddTraits([.isImage, .isLink])
+                            .accessibilityAction { onGraphicalLink(link.destination, link.point) }
+                    } else {
+                        element.accessibilityAddTraits(.isImage)
+                    }
                 } else {
                     let tableSource: Range<Int>? = switch block.id {
                     case .cell(let source, _): source
                     default: nil
                     }
                     let paragraph = element.accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }
-                    if let link = block.link, let onTextHit {
+                    if let link = block.link, case .text(let hit) = link.activation, let onTextHit {
                         accessibleHeading(paragraph.accessibilityAddTraits(.isLink)
-                            .accessibilityAction { onTextHit(link.hit, link.point) }, level: block.headingLevel)
+                            .accessibilityAction { onTextHit(hit, link.point) }, level: block.headingLevel)
                     } else {
                         accessibleHeading(paragraph.accessibilityAddTraits(.isStaticText), level: block.headingLevel)
                     }
