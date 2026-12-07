@@ -274,6 +274,7 @@ struct ReaderLibraryTests {
         try await checkEditedPDFDestinations(in: temporary.appending(path: "PDF Navigation Edits"), host: first)
         try await checkInsertedPDFFitDestinations(in: temporary.appending(path: "PDF Fit Navigation"), host: first)
         try await checkPDFNamedDestinations(in: temporary.appending(path: "PDF Named Navigation"), host: first)
+        try await checkPDFUnspecifiedDestinations(in: temporary.appending(path: "PDF Unspecified Navigation"))
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -26722,6 +26723,102 @@ struct ReaderLibraryTests {
         try verifyLinks(merged, source: 3, north: 4, south: 5, top: 390)
         try verifyOutline(merged, group: 1, north: 4, south: 5, top: 390)
         print("PDF name trees and legacy names kept fitted links and nested outlines across insert, merge, reorder and extract")
+    }
+
+    @MainActor
+    private static func checkPDFUnspecifiedDestinations(in root: URL) async throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 9 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 250 350] /Annots [6 0 R 7 0 R 8 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 250 350] >>",
+            "<< /Type /Page /Parent 2 0 R /Resources << >> /MediaBox [0 0 250 350] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 20 70 40] /Dest [4 0 R /XYZ null 160 null] >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 70 70 90] /A << /S /GoTo /D [4 0 R /XYZ 40 null 0] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 120 70 140] /A << /S /GoTo /D [5 0 R /XYZ null null 1.75] >> >>",
+            "<< /Type /Outlines /First 10 0 R /Last 10 0 R /Count 1 >>",
+            "<< /Title (Keep offsets) /Parent 9 0 R /Dest [5 0 R /XYZ null null 1.75] >>"
+        ])
+        let file = root.appending(path: "Original.pdf")
+        try source.write(to: file)
+        let ids = ReaderPDFAnchor.originalPages(count: 3)
+
+        func verify(_ document: PDFDocument, from index: Int, toMiddle middle: Int?, toLast last: Int?) throws {
+            let page = document.page(at: index)!
+            let reference = page.pageRef!
+            try withExtendedLifetime(reference) {
+                var annotations: CGPDFArrayRef?
+                precondition(CGPDFDictionaryGetArray(reference.dictionary!, "Annots", &annotations))
+                let expected: [(y: CGFloat, target: Int, values: [CGFloat?])] = (middle.map {
+                    [(20, $0, [nil, 160, nil]), (70, $0, [40, nil, 0])]
+                } ?? []) + (last.map { [(120, $0, [nil, nil, 1.75])] } ?? [])
+                precondition(page.annotations.count == expected.count && CGPDFArrayGetCount(annotations!) == expected.count)
+                for (ordinal, annotation) in page.annotations.enumerated() {
+                    guard let link = expected.first(where: { $0.y == annotation.bounds.minY }),
+                          let target = document.page(at: link.target), annotation.destination?.page === target else {
+                        throw ReaderFailure.storage("An XYZ link lost its target page after PDF serialization.")
+                    }
+                    var dictionary: CGPDFDictionaryRef?
+                    var destination: CGPDFArrayRef?
+                    var name: UnsafePointer<CChar>?
+                    precondition(CGPDFArrayGetDictionary(annotations!, ordinal, &dictionary))
+                    if !CGPDFDictionaryGetArray(dictionary!, "Dest", &destination) {
+                        var action: CGPDFDictionaryRef?
+                        precondition(CGPDFDictionaryGetDictionary(dictionary!, "A", &action))
+                        precondition(CGPDFDictionaryGetArray(action!, "D", &destination))
+                    }
+                    precondition(CGPDFArrayGetCount(destination!) == 5)
+                    precondition(CGPDFArrayGetName(destination!, 1, &name) && String(cString: name!) == "XYZ")
+                    for (offset, expected) in link.values.enumerated() {
+                        if let expected {
+                            var value: CGFloat = 0
+                            precondition(CGPDFArrayGetNumber(destination!, offset + 2, &value) && value == expected)
+                        } else {
+                            var value: CGPDFObjectRef?
+                            precondition(CGPDFArrayGetObject(destination!, offset + 2, &value) && value != nil
+                                         && CGPDFObjectGetType(value!) == .null)
+                        }
+                    }
+                }
+            }
+        }
+
+        let snapshot = root.appending(path: "Snapshot.pdf")
+        try ReaderPDFExportData.writeSnapshot(of: PDFDocument(url: file)!, to: snapshot)
+        try verify(PDFDocument(url: snapshot)!, from: 0, toMiddle: 1, toLast: 2)
+
+        let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let book = try await library.importBook(from: file)
+        let edit = try await library.queuePDFEdit(.reorder([ids[2], ids[0], ids[1]]), input: file, inserted: nil,
+                                                  scope: book.generation, expectedParent: nil, pages: ids)
+        let saved = try await library.commitPDFEdit(edit)
+        let revision = try await library.file(for: saved.revision)
+        try verify(PDFDocument(url: revision)!, from: 1, toMiddle: 2, toLast: 0)
+
+        guard case .extracted(let bytes) = try await ReaderPDFEditing.exportPages(.extract([ids[0], ids[2]]),
+                                                                                  source: source, pageIDs: ids),
+              case .split(_, let earlier, _) = try await ReaderPDFEditing.exportPages(.split(before: ids[2]),
+                                                                                      source: source, pageIDs: ids) else {
+            preconditionFailure("Expected independent PDF extraction and split results")
+        }
+        try bytes.write(to: root.appending(path: "Extracted.pdf"))
+        try earlier.write(to: root.appending(path: "Earlier.pdf"))
+        try verify(PDFDocument(data: bytes)!, from: 0, toMiddle: nil, toLast: 1)
+        try verify(PDFDocument(data: earlier)!, from: 0, toMiddle: 1, toLast: nil)
+
+        let merged = try ReaderPDFEditing.mergePreparedCopies([
+            ("First", PDFDocument(data: source)!), ("Second", PDFDocument(data: source)!)
+        ])
+        try merged.write(to: root.appending(path: "Merged.pdf"))
+        let output = PDFDocument(data: merged)!
+        try verify(output, from: 0, toMiddle: 1, toLast: 2)
+        try verify(output, from: 3, toMiddle: 4, toLast: 5)
+        let outline = output.outlineRoot?.child(at: 1)?.child(at: 0)
+        precondition(outline?.destination?.page === output.page(at: 5) && outline?.destination?.zoom == 1.75)
+        let original = try Data(contentsOf: file)
+        precondition(original == source)
+        print("PDF snapshots, reorder, extract, split and merge preserved XYZ target pages, null operands and zero zoom")
     }
 
     private static func makeLinkedPDF() -> Data {

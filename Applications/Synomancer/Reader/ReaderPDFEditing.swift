@@ -261,7 +261,7 @@ enum ReaderPDFEditing {
         let root = PDFOutline()
         var insertedPages = ReaderPDFInsertedPages()
         try appendOutline(of: output, title: first.title, to: root, in: output, startingAt: 0,
-                          fittedDestinations: &insertedPages)
+                          preservedDestinations: &insertedPages)
         var usedFields = ReaderPDFExportData.formRoots(in: output)
         var retained: [PDFDocument] = []
         for source in sources.dropFirst() {
@@ -273,7 +273,7 @@ enum ReaderPDFEditing {
             retained.append(incoming)
             try insertPageCopies(from: incoming, into: output, at: start)
             try appendOutline(of: source.document, title: source.title, to: root, in: output, startingAt: start,
-                              fittedDestinations: &insertedPages)
+                              preservedDestinations: &insertedPages)
         }
         output.outlineRoot = root
         try Task.checkCancellation()
@@ -289,7 +289,7 @@ enum ReaderPDFEditing {
 
     private static func appendOutline(of source: PDFDocument, title: String, to root: PDFOutline,
                                       in output: PDFDocument, startingAt start: Int,
-                                      fittedDestinations: inout ReaderPDFInsertedPages) throws {
+                                      preservedDestinations: inout ReaderPDFInsertedPages) throws {
         guard let first = output.page(at: start) else { throw ReaderFailure.unsupportedPDFEdit }
         let group = PDFOutline()
         group.label = title
@@ -299,7 +299,7 @@ enum ReaderPDFEditing {
         root.insertChild(group, at: groupIndex)
         guard let outline = source.outlineRoot else { return }
 
-        let authored = ReaderPDFFittedDestinations(source)
+        let authored = ReaderPDFAuthoredDestinations(source)
         var work = [(source: outline, copy: group, raw: authored.outlineRoot, path: IndexPath(index: groupIndex))]
         var visited: Set<PDFOutline> = [outline]
         var visitedRaw = Set<CGPDFDictionaryRef>()
@@ -328,7 +328,7 @@ enum ReaderPDFEditing {
                         mapped.zoom = destination.zoom
                         copy.destination = mapped
                         if let raw, let fit = authored.view(of: raw), fit.target == page.pageRef?.dictionary {
-                            fittedDestinations.recordOutline(at: path, target: start + originalIndex, view: fit.parameters)
+                            preservedDestinations.recordOutline(at: path, target: start + originalIndex, view: fit.parameters)
                         }
                     }
                 }

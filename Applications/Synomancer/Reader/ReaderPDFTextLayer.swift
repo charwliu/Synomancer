@@ -25,7 +25,7 @@ struct ReaderPDFInsertedPages {
     fileprivate private(set) var links: [Int: [Link]] = [:]
     fileprivate private(set) var outlineLinks: [IndexPath: OutlineLink] = [:]
 
-    fileprivate var hasFittedDestinations: Bool { !links.isEmpty || !outlineLinks.isEmpty }
+    fileprivate var hasDestinationsToRestore: Bool { !links.isEmpty || !outlineLinks.isEmpty }
 
     init() {}
 
@@ -34,7 +34,7 @@ struct ReaderPDFInsertedPages {
     }
 
     mutating func append(document: PDFDocument, startingAt start: Int) {
-        let authored = ReaderPDFFittedDestinations(document)
+        let authored = ReaderPDFAuthoredDestinations(document)
         for index in 0..<document.pageCount {
             guard let page = document.page(at: index) else { continue }
             let annotations = page.annotations
@@ -43,9 +43,20 @@ struct ReaderPDFInsertedPages {
                 return Name(field: field, index: ordinal, bounds: widget.bounds)
             }
             if !names.isEmpty { fields[start + index] = names }
-            let destinations = Self.fitLinks(on: page, annotations: annotations, in: document,
-                                             authored: authored, start: start)
+            let destinations = Self.authoredLinks(on: page, in: document, authored: authored, start: start,
+                                                  includingFit: true)
             if !destinations.isEmpty { links[start + index] = destinations }
+        }
+    }
+
+    mutating func captureUnspecifiedLinks(in document: PDFDocument) throws {
+        let authored = ReaderPDFAuthoredDestinations(document)
+        for index in 0..<document.pageCount where links[index] == nil {
+            try Task.checkCancellation()
+            guard let page = document.page(at: index) else { continue }
+            let destinations = Self.authoredLinks(on: page, in: document, authored: authored, start: 0,
+                                                  includingFit: false)
+            if !destinations.isEmpty { links[index] = destinations }
         }
     }
 
@@ -59,14 +70,14 @@ struct ReaderPDFInsertedPages {
         return matching.first { $0.index == index }?.field ?? (matching.count == 1 ? matching[0].field : nil)
     }
 
-    private static func fitLinks(on page: PDFPage, annotations: [PDFAnnotation], in document: PDFDocument,
-                                 authored: ReaderPDFFittedDestinations, start: Int) -> [Link] {
+    private static func authoredLinks(on page: PDFPage, in document: PDFDocument,
+                                      authored: ReaderPDFAuthoredDestinations, start: Int, includingFit: Bool) -> [Link] {
         guard let source = page.pageRef, let dictionary = source.dictionary else { return [] }
         return withExtendedLifetime(source) {
             var originals: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(dictionary, "Annots", &originals), let originals else { return [] }
             let destinations = (0..<CGPDFArrayGetCount(originals)).compactMap {
-                index -> (index: Int, bounds: CGRect, fit: ReaderPDFFittedDestinations.View?)? in
+                index -> (index: Int, bounds: CGRect, view: ReaderPDFAuthoredDestinations.View?)? in
                 var item: CGPDFDictionaryRef?
                 var subtype: UnsafePointer<CChar>?
                 guard CGPDFArrayGetDictionary(originals, index, &item), let item,
@@ -74,25 +85,28 @@ struct ReaderPDFInsertedPages {
                       String(cString: subtype) == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
                 return (index, bounds, authored.view(of: item))
             }
-            guard destinations.contains(where: { $0.fit != nil }) else { return [] }
-            return annotations.enumerated().compactMap { index, link in
+            guard destinations.contains(where: { candidate in
+                candidate.view.map { includingFit || $0.isUnspecifiedXYZ } == true
+            }) else { return [] }
+            return page.annotations.enumerated().compactMap { index, link in
                 guard link.type == "Link", let target = link.destination?.page, target.document === document else { return nil }
                 let targetIndex = document.index(for: target)
                 guard (0..<document.pageCount).contains(targetIndex) else { return nil }
                 let matching = destinations.filter { $0.bounds.matches(link.bounds) }
                 guard let match = matching.first(where: { $0.index == index }) ?? (matching.count == 1 ? matching[0] : nil),
-                      let fit = match.fit, fit.target == target.pageRef?.dictionary
+                      let view = match.view, (includingFit || view.isUnspecifiedXYZ), view.target == target.pageRef?.dictionary
                 else { return nil }
-                return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: fit.parameters)
+                return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view.parameters)
             }
         }
     }
 }
 
-struct ReaderPDFFittedDestinations {
+struct ReaderPDFAuthoredDestinations {
     struct View {
         let target: CGPDFDictionaryRef
         let parameters: String
+        let isUnspecifiedXYZ: Bool
     }
 
     private let source: CGPDFDocument?
@@ -126,7 +140,7 @@ struct ReaderPDFFittedDestinations {
         guard let entry else { return nil }
         return withExtendedLifetime(source) {
             guard let destination = resolve(entry) else { return nil }
-            return Self.fitView(destination)
+            return Self.preservedView(destination)
         }
     }
 
@@ -192,7 +206,7 @@ struct ReaderPDFFittedDestinations {
         return result
     }
 
-    private static func fitView(_ destination: CGPDFArrayRef) -> View? {
+    private static func preservedView(_ destination: CGPDFArrayRef) -> View? {
         var target: CGPDFDictionaryRef?
         var name: UnsafePointer<CChar>?
         guard CGPDFArrayGetDictionary(destination, 0, &target), let target,
@@ -203,22 +217,27 @@ struct ReaderPDFFittedDestinations {
         case "Fit", "FitB": count = 0
         case "FitH", "FitBH", "FitV", "FitBV": count = 1
         case "FitR": count = 4
-        default: return nil // PDFKit exposes the complete XYZ destination.
+        case "XYZ": count = 3
+        default: return nil
         }
         guard CGPDFArrayGetCount(destination) == count + 2 else { return nil }
         var result = "/" + mode
+        var unspecified = false
         for index in 2..<(2 + count) {
             var value: CGFloat = 0
             if CGPDFArrayGetNumber(destination, index, &value), value.isFinite {
+                if mode == "XYZ", index == 4, value == 0 { unspecified = true }
                 result += " " + String(format: "%.16f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
             } else {
                 var value: CGPDFObjectRef?
-                guard count == 1, CGPDFArrayGetObject(destination, index, &value), let value,
+                guard count == 1 || mode == "XYZ", CGPDFArrayGetObject(destination, index, &value), let value,
                       CGPDFObjectGetType(value) == .null else { return nil }
+                unspecified = true
                 result += " null"
             }
         }
-        return View(target: target, parameters: result)
+        if mode == "XYZ", !unspecified { return nil }
+        return View(target: target, parameters: result, isUnspecifiedXYZ: mode == "XYZ")
     }
 }
 
@@ -253,10 +272,12 @@ enum ReaderPDFExportData {
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         let forms = try captureButtons(in: document, source: formSource)
         let labels = try ReaderPDFPageLabels.ranges(in: document)
-        if !forms.hasWidgets && labels.isEmpty && insertedPages?.hasFittedDestinations != true {
+        var navigation = insertedPages ?? ReaderPDFInsertedPages()
+        try navigation.captureUnspecifiedLinks(in: document)
+        if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore {
             guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
-            let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: insertedPages)
+            let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
             try data.write(to: url, options: .atomic)
         }
     }
@@ -276,16 +297,18 @@ enum ReaderPDFExportData {
             try output.restorePageLabels(labels)
             return try output.finish()
         }
+        var navigation = insertedPages ?? ReaderPDFInsertedPages()
+        try navigation.captureUnspecifiedLinks(in: document)
         return try representation(of: document, restoring: captureButtons(in: document, source: formSource),
-                                  labels: labels, options: options, insertedPages: insertedPages)
+                                  labels: labels, options: options, insertedPages: navigation)
     }
 
     private static func representation(of document: PDFDocument, restoring forms: PDFButtonAppearances,
                                        labels: [ReaderPDFPageLabels.LabelRange],
                                        options: [PDFDocumentWriteOption: Any] = [:],
-                                       insertedPages: ReaderPDFInsertedPages? = nil) throws -> Data {
+                                       insertedPages: ReaderPDFInsertedPages) throws -> Data {
         guard var bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
-        guard forms.hasWidgets || !labels.isEmpty || insertedPages?.hasFittedDestinations == true else { return bytes }
+        guard forms.hasWidgets || !labels.isEmpty || insertedPages.hasDestinationsToRestore else { return bytes }
         var output = try IncrementalPDF(source: bytes)
         if forms.hasWidgets {
             var links = try output.connectFormWidgets(insertedPages: insertedPages)
@@ -299,8 +322,8 @@ enum ReaderPDFExportData {
             _ = try output.restoreButtons(forms, canonicalWidgets: links.replacements)
             if output.hasChanges { output.normalizePDFKitAnnotations() }
         }
-        if let links = insertedPages?.links, !links.isEmpty { try output.restoreInsertedLinks(links) }
-        if let links = insertedPages?.outlineLinks, !links.isEmpty { try output.restoreMergedOutlineLinks(links) }
+        if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
+        if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
         return output.hasChanges ? try output.finish() : bytes
     }
@@ -1435,35 +1458,53 @@ private struct IncrementalPDF {
         }
     }
 
-    fileprivate mutating func restoreInsertedLinks(_ links: [Int: [ReaderPDFInsertedPages.Link]]) throws {
+    fileprivate mutating func restorePageLinks(_ links: [Int: [ReaderPDFInsertedPages.Link]]) throws {
         let pages = try pages()
         for (index, expected) in links.sorted(by: { $0.key < $1.key }) {
             try Task.checkCancellation()
             guard pages.indices.contains(index), let entry = pages[index].entries["Annots"],
                   case .array(let annotations) = try resolved(entry).kind else { throw ReaderFailure.unsupportedPDFEdit }
-            let candidates = try annotations.enumerated().compactMap { ordinal, annotation -> (Int, CGRect, PDFObjectReference)? in
+            let candidates = try annotations.enumerated().compactMap {
+                ordinal, annotation -> (ordinal: Int, bounds: CGRect, target: PDFObjectReference?)? in
                 let fields = try dictionary(annotation)
-                guard matchesName(fields["Subtype"], "Link"), let bounds = bounds(in: fields),
-                      let action = fields["A"], let values = try? dictionary(action), matchesName(values["S"], "GoTo"),
-                      let destination = values["D"], case .array(let coordinates) = try resolved(destination).kind,
-                      let first = coordinates.first, case .reference(let target) = first.kind else { return nil }
-                return (ordinal, bounds, target)
+                guard matchesName(fields["Subtype"], "Link"), let bounds = bounds(in: fields) else { return nil }
+                let destination: PDFValue?
+                if let action = fields["A"] {
+                    guard let values = try? dictionary(action), matchesName(values["S"], "GoTo") else { return nil }
+                    destination = values["D"]
+                } else { destination = fields["Dest"] }
+                guard let destination, case .array(let coordinates) = try resolved(destination).kind,
+                      let first = coordinates.first else { return nil }
+                if case .reference(let target) = first.kind { return (ordinal, bounds, target) }
+                // PDFKit can emit a placeholder name and omit the nulls in an authored XYZ array.
+                if case .name = first.kind, (2..<5).contains(coordinates.count), matchesName(coordinates[1], "XYZ") {
+                    return (ordinal, bounds, nil)
+                }
+                return nil
             }
             var used = Set<Int>()
             var rewritten: [Int: Data] = [:]
             for link in expected {
                 guard pages.indices.contains(link.target) else { throw ReaderFailure.unsupportedPDFEdit }
                 let target = pages[link.target].reference
-                let matches = candidates.filter { !used.contains($0.0) && $0.1.matches(link.bounds) && $0.2 == target }
-                guard let match = matches.first(where: { $0.0 == link.index }) ?? (matches.count == 1 ? matches[0] : nil)
+                let matching = candidates.filter { !used.contains($0.ordinal) && $0.bounds.matches(link.bounds) }
+                let matches = matching.filter { $0.target == target }
+                let byTarget = matches.first(where: { $0.ordinal == link.index }) ?? (matches.count == 1 ? matches[0] : nil)
+                let placeholder = matching.first { $0.target == nil && $0.ordinal == link.index }
+                guard let match = byTarget ?? placeholder
                 else { throw ReaderFailure.unsupportedPDFEdit }
-                let ordinal = match.0
+                let ordinal = match.ordinal
                 used.insert(ordinal)
                 let annotation = annotations[ordinal]
-                var fields = try dictionary(annotation).mapValues(raw)
-                // PDFKit constructs a new XYZ action when rebinding a copied link to its destination page.
-                fields["A"] = Data("<< /S /GoTo /D [\(target.token) \(link.view)] >>".utf8)
-                fields.removeValue(forKey: "Dest")
+                let original = try dictionary(annotation)
+                var fields = original.mapValues(raw)
+                let destination = Data("[\(target.token) \(link.view)]".utf8)
+                if let action = original["A"] {
+                    var values = try dictionary(action).mapValues(raw)
+                    values["D"] = destination
+                    fields["A"] = serialize(values)
+                    fields.removeValue(forKey: "Dest")
+                } else { fields["Dest"] = destination }
                 if case .reference(let reference) = annotation.kind {
                     appended[reference] = serialize(fields)
                 } else {
