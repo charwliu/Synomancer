@@ -21097,7 +21097,14 @@ struct ReaderLibraryTests {
             <nav epub:type="page-list"><ol><li><a href="chapter-2.xhtml#\(pixels)">42</a></li></ol></nav>
             <nav epub:type="region-based"><ol><li><a href="chapter-2.xhtml#\(percent)"></a></li>
             <li><a href="chapter-2.xhtml#xywh=pixel:9999,20,10,20">Damaged panel</a></li>
-            <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a></li>
+            <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a><ol>
+              <li><a href="chapter-2.xhtml#\(circle)">Balloon</a></li>
+              <li><a href="chapter-2.xhtml#xywh=0,0,0,0">Conversation</a><ol>
+                <li><a href="chapter-2.xhtml#\(triangle)"></a></li>
+                <li><a href="chapter.xhtml">Whole-page detail</a></li>
+              </ol></li>
+              <li><a href="chapter-2.xhtml#\(pixels)">Full artwork detail</a></li>
+            </ol></li>
             <li><a href="chapter-2.xhtml#\(named)">Named SVG region</a></li>
             <li><a href="chapter-2.xhtml#\(triangle)">Polygonal panel</a></li>
             <li><a href="chapter-2.xhtml#\(circle)">Circular panel</a></li>
@@ -21234,6 +21241,34 @@ struct ReaderLibraryTests {
         session.navigate("next", "")
         for _ in 0..<150 where writes.count == ordinaryTurnStart { try await Task.sleep(for: .milliseconds(10)) }
         precondition(session.layout?.chapter.reference.path == "chapter-2.xhtml" && writes.count == ordinaryTurnStart + 1)
+        let balloon = session.outline.first { $0.label == "Balloon" }!
+        let conversation = session.outline.first { $0.label == "Conversation" }!
+        let numbered = session.outline.first { $0.label == "Region 3.2.1" }!
+        let wholePage = session.outline.first { $0.label == "Whole-page detail" }!
+        let sameAsParent = session.outline.first { $0.label == "Full artwork detail" }!
+        precondition(balloon.depth == 2 && conversation.depth == 2 && conversation.href == nil)
+        precondition(numbered.depth == 3 && numbered.href != nil && wholePage.depth == 3)
+        precondition(sameAsParent.depth == 2 && sameAsParent.id != panels[1].id)
+        let fullSheet = CGRect(x: 0, y: 0, width: 1, height: 1)
+        try await present({ session.navigate("location", balloon.href!) }, region: circularRegion)
+        precondition(session.isReadingPanels && session.progress?.chapterID == balloon.id)
+        try await present({ session.turnWithArrow(false) }, region: polygonalRegion)
+        precondition(session.progress?.chapterID == numbered.id)
+        try await present({ session.turnWithArrow(false) }, region: fullSheet, verifyPartial: true)
+        precondition(session.progress?.chapterID == wholePage.id && writes.last?.resource == "chapter.xhtml")
+        try await present({ session.turnWithArrow(false) }, region: clipped)
+        precondition(session.progress?.chapterID == sameAsParent.id)
+        try await present({ session.turnWithArrow(false) }, region: namedRegion)
+        try await present({ session.turnWithArrow(true) }, region: clipped)
+        precondition(session.progress?.chapterID == sameAsParent.id)
+        try await present({ session.turnWithArrow(true) }, region: fullSheet)
+        try await present({ session.navigate("back", "") }, region: nil)
+        precondition(!session.isReadingPanels && session.layout?.chapter.reference.path == "chapter-2.xhtml")
+        try await present({ session.navigate("forward", "") }, region: fullSheet)
+        precondition(session.progress?.chapterID == wholePage.id)
+        try await present({ session.turnWithArrow(false) }, region: clipped)
+        precondition(session.progress?.chapterID == sameAsParent.id)
+        print("Nested EPUB regions preserved outline depth, detailed sequence across sheets and history restoration")
         print("EPUB panel reading followed authored order, RTL input, viewport confirmation, cancellation and return to page reading")
         print("Fixed EPUB regions fit rectangles, circles, polygons and transformed SVG shapes with confirmed visibility and history")
     }

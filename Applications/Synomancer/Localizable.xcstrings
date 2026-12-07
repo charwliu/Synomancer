@@ -5699,6 +5699,22 @@
         }
       }
     },
+    "Region %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "区域 %@"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "區域 %@"
+          }
+        }
+      }
+    },
     "Regular" : {
 
     },
