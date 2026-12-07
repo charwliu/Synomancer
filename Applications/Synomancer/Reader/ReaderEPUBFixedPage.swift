@@ -1030,7 +1030,9 @@ struct ReaderEPUBFixedPage {
 
     private static func ownsFixedBox(_ element: ReaderEPUBChapter.Element, style: [String: String]) -> Bool {
         fixedBoxes.contains(element.name) || ["absolute", "relative", "fixed"].contains(style["position"]?.lowercased() ?? "")
-            || ["block", "flex", "-webkit-flex", "inline-block", "inline-flex", "-webkit-inline-flex", "inline-table", "grid"].contains(style["display"] ?? "") || (element.name == "math" && element.attributes["display"] == "block")
+            || ["block", "flex", "-webkit-flex", "inline-block", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(style["display"] ?? "")
+            || ReaderEPUBGridLayout.Display(style["display"]) != nil
+            || (element.name == "math" && element.attributes["display"] == "block")
     }
 
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
@@ -1181,7 +1183,8 @@ struct ReaderEPUBFixedPage {
             if element.name == "canvas" { return false }
             guard ReaderEPUBWritingMode.supportsCSS(in: style) else { return false }
             if let display = style["display"], !["none", "block", "inline", "inline-block"].contains(display),
-               display != tableDisplay[element.name], isSVG || !["flex", "-webkit-flex", "inline-flex", "-webkit-inline-flex", "inline-table", "grid"].contains(display) { return false }
+               display != tableDisplay[element.name], isSVG || (ReaderEPUBGridLayout.Display(display) == nil
+                && !["flex", "-webkit-flex", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(display)) { return false }
             let position = style["position"]?.lowercased()
             if let position, !["static", "absolute", "relative", "fixed"].contains(position) { return false }
             if !isSVG {
@@ -1884,12 +1887,27 @@ struct ReaderEPUBFixedPage {
             }
         }
 
+        fileprivate struct BoxBaselines {
+            var first: CGFloat?
+            var last: CGFloat?
+
+            mutating func append(_ baselines: Self, shiftedBy shift: CGFloat = 0) {
+                if first == nil, let baseline = baselines.first { first = baseline + shift }
+                if let baseline = baselines.last { last = baseline + shift }
+            }
+        }
+
+        fileprivate struct GridRepeatAxes {
+            var width: Bool
+            var height: Bool
+        }
+
         struct BoxLayout {
             let flowSize: CGSize
             let paint: [BoxPaint]
             let boxSize: CGSize
-            /// Distance from the box's line-over edge to its last normal-flow baseline.
-            var lastBaseline: CGFloat? = nil
+            /// Distances from the box's line-over edge to its source baselines.
+            fileprivate var baselines = BoxBaselines()
 
             var height: CGFloat { flowSize.height }
             var layers: [Layer] { BoxPaint.inPaintOrder(paint) }
@@ -1907,6 +1925,7 @@ struct ReaderEPUBFixedPage {
             let reference: CGSize
             let widthDefinite: Bool
             let heightDefinite: Bool
+            fileprivate var gridRepeatAxes: GridRepeatAxes? = nil
         }
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
@@ -1930,7 +1949,7 @@ struct ReaderEPUBFixedPage {
             let verticalSizing = authoredMode != .horizontal
             let inVerticalCell = cellBlockSize != nil && parentMode != .horizontal
             let flexContainer = ["flex", "-webkit-flex", "inline-flex", "-webkit-inline-flex"].contains(style["display"] ?? "")
-            let gridContainer = style["display"] == "grid"
+            let gridContainer = ReaderEPUBGridLayout.Display(style["display"]) != nil
             let fillsPage = element.name == "html" || element.name == "body" || embeddedRoot
             let opacity = svgOpacity(style["opacity"] ?? (svgHost ? element.attributes["opacity"] : nil),
                                      inheriting: parentOpacity) ?? 1
@@ -2117,7 +2136,7 @@ struct ReaderEPUBFixedPage {
                 if !layers.isEmpty { contents.append(BoxPaint(phase: .content, layers: layers)) }
             }
             var used = CGSize.zero
-            var lastBaseline: CGFloat?
+            var baselines = BoxBaselines()
             var tableGrid: CGRect?
             if let reference = element.image, let intrinsic {
                 let frame = !positionsObject && resources.legacyPageImage == element.path
@@ -2163,9 +2182,11 @@ struct ReaderEPUBFixedPage {
             } else if gridContainer, let result = try gridBox(element, style: style, frame: contentFrame,
                     widthDefinite: !fitsVerticalText, heightDefinite: requiredHeight != nil || fillsPage || vertical,
                     containing: nextContaining, fixedBlock: nextFixedBlock, clip: drawingClip,
-                    link: link, resources: resources, mode: mode, em: em, opacity: opacity, measureOnly: measureOnly) {
+                    link: link, resources: resources, mode: mode, em: em, opacity: opacity, measureOnly: measureOnly,
+                    reportsInlineBaseline: reportsInlineBaseline, repeatAxes: allocation?.gridRepeatAxes) {
                 used = result.flowSize
                 contents = result.paint
+                baselines.append(result.baselines, shiftedBy: vertical ? contentInsets.right : contentInsets.top)
             } else {
                 var offset = element.range.lowerBound
                 func remaining() -> CGRect {
@@ -2210,8 +2231,10 @@ struct ReaderEPUBFixedPage {
                             let baseline = CGPoint(x: origin.x, y: available.height - origin.y)
                             return ReaderEPUBLayout.makeLine(line, baseline: baseline, mode: mode).bounds
                         }
-                        if reportsInlineBaseline, let end = origins.last {
-                            lastBaseline = x + outerWidth - available.minX - end.x
+                        if reportsInlineBaseline {
+                            let lineOver = x + outerWidth - available.minX
+                            baselines.append(.init(first: origins.first.map { lineOver - $0.x },
+                                                   last: origins.last.map { lineOver - $0.x }))
                         }
                         let widthUsed = mode == .verticalRightToLeft ? available.width - (rects.map(\.minX).min() ?? 0)
                             : (rects.map(\.maxX).max() ?? 0)
@@ -2232,9 +2255,12 @@ struct ReaderEPUBFixedPage {
                         let frame = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: size.height, using: setter)
                         let count = CFArrayGetCount(CTFrameGetLines(frame))
                         if count > 0 {
-                            var origin = CGPoint.zero
-                            CTFrameGetLineOrigins(frame, CFRange(location: count - 1, length: 1), &origin)
-                            lastBaseline = rect.maxY - origin.y - y
+                            var firstOrigin = CGPoint.zero
+                            var lastOrigin = CGPoint.zero
+                            CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 1), &firstOrigin)
+                            CTFrameGetLineOrigins(frame, CFRange(location: count - 1, length: 1), &lastOrigin)
+                            let lineOver = rect.maxY - y
+                            baselines.append(.init(first: lineOver - firstOrigin.y, last: lineOver - lastOrigin.y))
                         }
                     }
                     if !measureOnly { appendContent([Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)]) }
@@ -2251,9 +2277,12 @@ struct ReaderEPUBFixedPage {
                     if !measureOnly { contents += result.paint }
                     let childMode = ReaderEPUBWritingMode.authored(ReaderEPUBWritingMode.cssValue(in: child.style)) ?? mode
                     if reportsInlineBaseline, (mode == .horizontal) == (childMode == .horizontal),
-                       !["absolute", "fixed"].contains(child.style["position"] ?? ""), let baseline = result.lastBaseline {
-                        let childOver = mode == .verticalRightToLeft ? flow.maxX : flow.minX + result.flowSize.width
-                        lastBaseline = (vertical ? x + outerWidth - childOver : flow.minY - y) + baseline
+                       !["absolute", "fixed"].contains(child.style["position"] ?? ""), result.baselines.first != nil {
+                        let edge = edges("margin", style: child.style, width: flow.width, em: filterStyle(for: child.element).em)
+                        let childOver = mode == .verticalRightToLeft ? flow.maxX - edge.right
+                            : flow.minX + edge.left + result.boxSize.width
+                        baselines.append(result.baselines,
+                                         shiftedBy: vertical ? x + outerWidth - childOver : flow.minY + edge.top - y)
                     }
                     advance(result.flowSize)
                 }
@@ -2281,8 +2310,8 @@ struct ReaderEPUBFixedPage {
                             containing: nextContaining, fixedBlock: nextFixedBlock,
                             clip: drawingClip, link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
                         if !measureOnly { contents += layout.paint }
-                        if reportsInlineBaseline, let baseline = layout.lastBaseline {
-                            lastBaseline = (vertical ? x + outerWidth - flow.maxX : flow.minY - y) + baseline
+                        if reportsInlineBaseline {
+                            baselines.append(layout.baselines, shiftedBy: vertical ? x + outerWidth - flow.maxX : flow.minY - y)
                         }
                         advance(layout.flowSize)
                     } else {
@@ -2318,7 +2347,7 @@ struct ReaderEPUBFixedPage {
             let boxSize = CGSize(width: boxWidth, height: boxHeight)
             let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
                                                        height: margin.top + boxHeight + margin.bottom)
-            if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize, lastBaseline: lastBaseline) }
+            if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize, baselines: baselines) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
@@ -2344,7 +2373,7 @@ struct ReaderEPUBFixedPage {
                                      svgHost: svgHost, embeddedRoot: embeddedRoot, fittedImage: fittedImage,
                                      appliesCSSFilter: appliesCSSFilter, transform: transform, fixed: fixed,
                                      fixedPath: fixedBlock.path, contents: &contents)
-            return BoxLayout(flowSize: flowExtent, paint: paint, boxSize: boxSize, lastBaseline: lastBaseline)
+            return BoxLayout(flowSize: flowExtent, paint: paint, boxSize: boxSize, baselines: baselines)
         }
 
         private struct BoxSurface {
@@ -2593,9 +2622,10 @@ struct ReaderEPUBFixedPage {
                 let style = css.svgDeclarations(for: element)
                 let link = element.link ?? inherited
                 let display = style["display"] ?? ""
-                let explicit = ["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table", "inline"].contains(display)
+                let inlineGrid = ReaderEPUBGridLayout.Display(display) == .inline
+                let explicit = inlineGrid || ["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table", "inline"].contains(display)
                 let replaced = element.name == "img" || element.name == "svg" || element.image != nil
-                let atomic = !element.isFormula && (["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(display)
+                let atomic = !element.isFormula && (inlineGrid || ["inline-block", "inline-flex", "-webkit-inline-flex", "inline-table"].contains(display)
                     || (replaced && (display.isEmpty || display == "inline")))
                 if atomic, style["display"] != "none", style["visibility"] != "hidden",
                    !["absolute", "fixed"].contains(style["position"] ?? ""), resources.legacyPageImage != element.path {
@@ -2762,21 +2792,33 @@ struct ReaderEPUBFixedPage {
                 let intrinsic = element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
                 let specified = authoredLength(specifiedInline, relative: childVertical ? available.height : available.width,
                                                em: metrics.em, definite: childVertical ? heightDefinite : widthDefinite)
-                let fallback = specified == nil && intrinsic == nil
-                    ? automaticInlineSize(of: child, em: metrics.em, mode: childMode, resources: boxResources) : nil
+                let isGrid = ReaderEPUBGridLayout.Display(style["display"]) == .inline
+                let gridSizing: InlineGridSizing?
+                if isGrid, intrinsic == nil {
+                    gridSizing = try measureInlineGrid(child, mode: childMode, available: available.size, margins: margins,
+                        preferred: specified, definite: .init(width: widthDefinite, height: heightDefinite),
+                        resources: boxResources, em: metrics.em)
+                } else { gridSizing = nil }
+                let fallback = gridSizing?.borderInline ?? (specified == nil && intrinsic == nil
+                    ? automaticInlineSize(of: child, em: metrics.em, mode: childMode, resources: boxResources) : nil)
                 let sizing = FlexAllocation(width: childVertical ? nil : fallback, height: childVertical ? fallback : nil,
-                                            reference: available.size, widthDefinite: widthDefinite, heightDefinite: heightDefinite)
+                                            reference: available.size, widthDefinite: widthDefinite, heightDefinite: heightDefinite,
+                                            gridRepeatAxes: gridSizing?.repeatAxes)
                 let measured = try box(element, flow: paragraphBox, containing: containing, clip: clip, link: child.link,
                                        resources: boxResources, parentOpacity: opacity, measureOnly: true, parentMode: mode,
                                        fixedBlock: fixedBlock, allocation: sizing, reportsInlineBaseline: true)
                 let bounds = measured.boxSize
                 let allocation = FlexAllocation(width: bounds.width, height: bounds.height, reference: available.size,
-                                                 widthDefinite: widthDefinite, heightDefinite: heightDefinite)
+                                                 widthDefinite: widthDefinite, heightDefinite: heightDefinite,
+                                                 gridRepeatAxes: gridSizing?.repeatAxes)
                 let alignment = css.nonInheritedValue(style["vertical-align"], for: "vertical-align", at: element) ?? "baseline"
                 let across = vertical ? margins.left + bounds.width + margins.right : margins.top + bounds.height + margins.bottom
                 let crossExtent = max(0, across)
-                let defaultBaseline = if let value = measured.lastBaseline, intrinsic == nil, vertical == childVertical,
-                    [nil, "visible"].contains(style["overflow"]) { value + (vertical ? margins.right : margins.top) }
+                let baselineSource = isGrid
+                    ? (style["baseline-source"] == "last" ? measured.baselines.last : measured.baselines.first)
+                    : measured.baselines.last
+                let defaultBaseline = if let value = baselineSource, intrinsic == nil, vertical == childVertical,
+                    isGrid || [nil, "visible"].contains(style["overflow"]) { value + (vertical ? margins.right : margins.top) }
                     else { vertical ? crossExtent / 2 : crossExtent }
                 let baseline: CGFloat
                 switch alignment {
@@ -2845,8 +2887,11 @@ struct ReaderEPUBFixedPage {
                 textRect = frameRect
                 extent = frameRect.size
             }
-            let baseline = rawLines.last.map { vertical ? available.maxX - $0.baseline.x : $0.baseline.y - textRect.minY }
-            guard !measureOnly else { return .init(flowSize: extent, paint: [], boxSize: extent, lastBaseline: baseline) }
+            func baseline(of line: ReaderEPUBLayout.Line) -> CGFloat {
+                vertical ? available.maxX - line.baseline.x : line.baseline.y - textRect.minY
+            }
+            let baselines = BoxBaselines(first: rawLines.first.map(baseline), last: rawLines.last.map(baseline))
+            guard !measureOnly else { return .init(flowSize: extent, paint: [], boxSize: extent, baselines: baselines) }
             let lines = ReaderEPUBLayout.inlineLines(rawLines, projection: .init(spans: spans))
             var paint: [BoxPaint] = [.init(phase: .content, layers: [.init(content: .inlineText(lines, textRect), clip: clip, link: link)])]
             let byOffset = Dictionary(uniqueKeysWithValues: boxes.map { ($0.offset, $0) })
@@ -2874,7 +2919,7 @@ struct ReaderEPUBFixedPage {
                                      parentOpacity: opacity, parentMode: mode, fixedBlock: fixedBlock, allocation: item.allocation)
                 paint += layout.paint
             }
-            return .init(flowSize: extent, paint: paint, boxSize: extent, lastBaseline: baseline)
+            return .init(flowSize: extent, paint: paint, boxSize: extent, baselines: baselines)
         }
 
         private struct FlowItem {
@@ -3125,15 +3170,109 @@ struct ReaderEPUBFixedPage {
             return .init(flowSize: extent, paint: paint, boxSize: extent)
         }
 
-        private func gridBox(_ owner: ReaderEPUBChapter.Element, style: [String: String], frame: CGRect,
-                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, fixedBlock: FixedBlock,
-                             clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
-                             mode: ReaderEPUBWritingMode, em: CGFloat, opacity: CGFloat, measureOnly: Bool) throws -> BoxLayout? {
+        private struct InlineGridSizing {
+            let borderInline: CGFloat
+            let repeatAxes: GridRepeatAxes
+        }
+
+        private func measureInlineGrid(_ child: InlineChild, mode: ReaderEPUBWritingMode, available: CGSize,
+                                       margins: ReaderEPUBBoxInsets, preferred: CGFloat?, definite: GridRepeatAxes,
+                                       resources: Resources, em: CGFloat) throws -> InlineGridSizing? {
+            let style = child.style
+            let axes = ReaderEPUBTableAxes(mode: mode, rightToLeft: clips.rightToLeft(child.element, style: style))
+            let reference = axes.transpose(available)
+            let marginSize = axes.dimensions(margins)
+            let padding = edges("padding", style: style, width: available.width, em: em)
+            let borders = ReaderEPUBBoxBorder.insets(for: ReaderEPUBBoxBorder.resolve(style) { filterStyle(for: child.element) })
+            let decoration = axes.transpose(CGSize(width: padding.left + padding.right + borders.left + borders.right,
+                                                   height: padding.top + padding.bottom + borders.top + borders.bottom))
+            let borderBox = style["box-sizing"] == "border-box"
+            let inlineProperty = axes.vertical ? "height" : "width"
+            let blockProperty = axes.vertical ? "width" : "height"
+            let inlineDefinite = axes.vertical ? definite.height : definite.width
+            let blockDefinite = axes.vertical ? definite.width : definite.height
+            func declaredSize(_ value: String?, reference: CGFloat, definite: Bool) -> CGFloat? {
+                guard let value, definite || !value.contains("%"),
+                      let result = ReaderEPUBCSSMeasurement(value, nonnegative: true, allowsViewportUnits: true)?
+                        .resolve(relative: reference, em: em, viewport: size), result.isFinite else { return nil }
+                return min(32_768, result)
+            }
+            func borderSize(_ content: CGFloat, decoration: CGFloat) -> CGFloat {
+                max(decoration, content + (borderBox ? 0 : decoration))
+            }
+            let cross = declaredSize(style[blockProperty] ?? style["block-size"] ?? child.element.attributes[blockProperty],
+                                     reference: reference.height, definite: blockDefinite)
+            let repeatAxes = GridRepeatAxes(width: axes.vertical ? cross != nil : preferred != nil,
+                                            height: axes.vertical ? preferred != nil : cross != nil)
+            let borderInline: CGFloat
+            if let preferred {
+                borderInline = borderSize(preferred, decoration: decoration.width)
+            } else {
+                let innerBlock = cross.map { borderSize($0, decoration: decoration.height) - decoration.height }
+                guard let plan = try gridPlan(child.element, style: style, axes: axes, inline: nil, block: innerBlock,
+                                              repeatAxes: repeatAxes, resources: resources, em: em) else { return nil }
+                let columns = plan.placed.columns
+                let lower = plan.columns.layout(columns, contributions: plan.columnSizes, minimumContent: true).extent
+                let upper = plan.columns.layout(columns, contributions: plan.columnSizes).extent
+                let room = max(0, reference.width - marginSize.width - decoration.width)
+                let contentSize: CGFloat
+                switch style[inlineProperty] ?? style["inline-size"] {
+                case "min-content": contentSize = lower
+                case "max-content": contentSize = upper
+                default: contentSize = max(lower, min(upper, room))
+                }
+                borderInline = decoration.width + contentSize
+            }
+            let minimum = declaredSize(style["min-" + inlineProperty] ?? style["min-inline-size"],
+                                       reference: reference.width, definite: inlineDefinite)
+                .map { borderSize($0, decoration: decoration.width) } ?? decoration.width
+            let maximum = declaredSize(style["max-" + inlineProperty] ?? style["max-inline-size"],
+                                       reference: reference.width, definite: inlineDefinite)
+                .map { borderSize($0, decoration: decoration.width) } ?? .infinity
+            return InlineGridSizing(borderInline: max(minimum, min(maximum, borderInline)), repeatAxes: repeatAxes)
+        }
+
+        private struct GridAxisSizing {
+            let available: CGFloat?
+            let explicit: ReaderEPUBGridLayout.TrackList
+            let automatic: [ReaderEPUBGridLayout.Track]
+            let count: Int
+            let names: [String: [Int]]
+            let gap: CGFloat
+            let alignment: String?
+
+            func layout(_ range: Range<Int>, contributions: [ReaderEPUBGridLayout.Contribution], minimumContent: Bool = false)
+                -> ReaderEPUBGridLayout.Axis {
+                ReaderEPUBGridLayout.size(range, explicit: explicit.tracks, explicitCount: count, automatic: automatic,
+                                          gap: gap, available: available, alignment: alignment, contributions: contributions,
+                                          autoFit: explicit.autoFit, minimumContent: minimumContent)
+            }
+        }
+
+        private struct GridPlan {
+            let parts: [FlowItem]
+            let positioned: [ReaderEPUBChapter.Element]
+            let placed: ReaderEPUBGridLayout.Placement
+            let measurements: [GridItem]
+            let columns: GridAxisSizing
+            let rows: GridAxisSizing
+            let columnSizes: [ReaderEPUBGridLayout.Contribution]
+
+            static func placement(_ style: [String: String], columns: GridAxisSizing, rows: GridAxisSizing)
+                -> ReaderEPUBGridLayout.Item {
+                .init(columns: .init(.init(style["grid-column-start"]), .init(style["grid-column-end"]),
+                                     explicit: columns.count, names: columns.names),
+                      rows: .init(.init(style["grid-row-start"]), .init(style["grid-row-end"]),
+                                  explicit: rows.count, names: rows.names))
+            }
+        }
+
+        private func gridPlan(_ owner: ReaderEPUBChapter.Element, style: [String: String], axes: ReaderEPUBTableAxes,
+                              inline: CGFloat?, block: CGFloat?, repeatAxes: GridRepeatAxes?,
+                              resources: Resources, em: CGFloat) throws -> GridPlan? {
             typealias Grid = ReaderEPUBGridLayout
-            let axes = ReaderEPUBTableAxes(mode: mode, rightToLeft: clips.rightToLeft(owner, style: style))
-            let reference = axes.transpose(frame.size)
-            let inline = (axes.vertical ? heightDefinite : widthDefinite) ? reference.width : nil
-            let block = (axes.vertical ? widthDefinite : heightDefinite) ? reference.height : nil
+            let repeatsInline = axes.vertical ? repeatAxes?.height != false : repeatAxes?.width != false
+            let repeatsBlock = axes.vertical ? repeatAxes?.width != false : repeatAxes?.height != false
             func lengthValue(_ value: String?, reference: CGFloat?, font: CGFloat) -> CGFloat? {
                 guard let value, reference != nil || !value.contains("%"),
                       let length = ReaderEPUBCSSMeasurement(value, allowsViewportUnits: true)?
@@ -3144,10 +3283,10 @@ struct ReaderEPUBFixedPage {
             let template = Grid.Template(style["grid-template-areas"])
             let columnGap = max(0, lengthValue(style["column-gap"], reference: inline, font: em) ?? 0)
             let rowGap = max(0, lengthValue(style["row-gap"], reference: block, font: em) ?? 0)
-            let columnTracks = Grid.TrackList(style["grid-template-columns"], available: inline, gap: columnGap) {
+            let columnTracks = Grid.TrackList(style["grid-template-columns"], available: repeatsInline ? inline : nil, gap: columnGap) {
                 lengthValue($0, reference: inline, font: em)
             }
-            let rowTracks = Grid.TrackList(style["grid-template-rows"], available: block, gap: rowGap) {
+            let rowTracks = Grid.TrackList(style["grid-template-rows"], available: repeatsBlock ? block : nil, gap: rowGap) {
                 lengthValue($0, reference: block, font: em)
             }
             let autoColumns = Grid.TrackList(style["grid-auto-columns"], permitsRepeat: false) { lengthValue($0, reference: inline, font: em) }
@@ -3157,14 +3296,12 @@ struct ReaderEPUBFixedPage {
             let columnNames = template.addingLines(to: columnTracks.lines, inColumns: true)
             let rowNames = template.addingLines(to: rowTracks.lines, inColumns: false)
             let (parts, positioned) = flowItems(of: owner, properties: Grid.properties)
-            func placement(_ declarations: [String: String]) -> Grid.Item {
-                .init(columns: .init(.init(declarations["grid-column-start"]), .init(declarations["grid-column-end"]),
-                                     explicit: columnCount, names: columnNames),
-                      rows: .init(.init(declarations["grid-row-start"]), .init(declarations["grid-row-end"]),
-                                  explicit: rowCount, names: rowNames))
-            }
-            guard let placed = try Grid.place(parts.map { placement($0.style) }, columns: columnCount, rows: rowCount,
-                                              flow: style["grid-auto-flow"]) else { return nil }
+            let column = GridAxisSizing(available: inline, explicit: columnTracks, automatic: autoColumns.tracks,
+                                        count: columnCount, names: columnNames, gap: columnGap, alignment: style["justify-content"])
+            let row = GridAxisSizing(available: block, explicit: rowTracks, automatic: autoRows.tracks,
+                                     count: rowCount, names: rowNames, gap: rowGap, alignment: style["align-content"])
+            let requested = parts.map { GridPlan.placement($0.style, columns: column, rows: row) }
+            guard let placed = try Grid.place(requested, columns: columnCount, rows: rowCount, flow: style["grid-auto-flow"]) else { return nil }
             let measurements = try parts.map { part in
                 try Task.checkCancellation()
                 return gridItem(part, axes: axes, inline: inline, resources: resources, font: em)
@@ -3178,9 +3315,26 @@ struct ReaderEPUBFixedPage {
                 let margin = item.inlineMargins.reduce(0) { $0 + $1.value }
                 return .init(span: area.columns, minimum: max(0, minimum + margin), preferred: max(0, content + margin))
             }
-            let columns = Grid.size(placed.columns, explicit: columnTracks.tracks, explicitCount: columnCount,
-                                    automatic: autoColumns.tracks, gap: columnGap, available: inline,
-                                    alignment: style["justify-content"], contributions: columnSizes, autoFit: columnTracks.autoFit)
+            return GridPlan(parts: parts, positioned: positioned, placed: placed, measurements: measurements,
+                            columns: column, rows: row, columnSizes: columnSizes)
+        }
+
+        private func gridBox(_ owner: ReaderEPUBChapter.Element, style: [String: String], frame: CGRect,
+                             widthDefinite: Bool, heightDefinite: Bool, containing: CGRect, fixedBlock: FixedBlock,
+                             clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
+                             mode: ReaderEPUBWritingMode, em: CGFloat, opacity: CGFloat, measureOnly: Bool,
+                             reportsInlineBaseline: Bool, repeatAxes: GridRepeatAxes?) throws -> BoxLayout? {
+            typealias Grid = ReaderEPUBGridLayout
+            let axes = ReaderEPUBTableAxes(mode: mode, rightToLeft: clips.rightToLeft(owner, style: style))
+            let reference = axes.transpose(frame.size)
+            let inline = (axes.vertical ? heightDefinite : widthDefinite) ? reference.width : nil
+            let block = (axes.vertical ? widthDefinite : heightDefinite) ? reference.height : nil
+            guard let plan = try gridPlan(owner, style: style, axes: axes, inline: inline, block: block,
+                                          repeatAxes: repeatAxes, resources: resources, em: em) else { return nil }
+            let parts = plan.parts
+            let placed = plan.placed
+            let measurements = plan.measurements
+            let columns = plan.columns.layout(placed.columns, contributions: plan.columnSizes)
             var items: [(item: GridItem, x: CGFloat, width: CGFloat, height: CGFloat)] = []
             var rowSizes: [Grid.Contribution] = []
             for ((part, area), measurement) in zip(zip(parts, placed.areas), measurements) {
@@ -3221,14 +3375,24 @@ struct ReaderEPUBFixedPage {
                 rowSizes.append(.init(span: area.rows, minimum: extent, preferred: extent))
                 items.append((item, x, width, height))
             }
-            let rows = Grid.size(placed.rows, explicit: rowTracks.tracks, explicitCount: rowCount,
-                                 automatic: autoRows.tracks, gap: rowGap, available: block,
-                                 alignment: style["align-content"], contributions: rowSizes, autoFit: rowTracks.autoFit)
+            let rows = plan.rows.layout(placed.rows, contributions: rowSizes)
             let logicalSize = CGSize(width: columns.extent, height: rows.extent)
             let extent = axes.transpose(logicalSize)
-            guard !measureOnly else { return .init(flowSize: extent, paint: [], boxSize: extent) }
+            let first = reportsInlineBaseline ? placed.areas.indices.min { lhs, rhs in
+                let a = placed.areas[lhs], b = placed.areas[rhs]
+                return (a.rows.lowerBound, a.columns.lowerBound, lhs) < (b.rows.lowerBound, b.columns.lowerBound, rhs)
+            } : nil
+            let last = reportsInlineBaseline ? placed.areas.indices.max { lhs, rhs in
+                let a = placed.areas[lhs], b = placed.areas[rhs]
+                return (a.rows.upperBound, a.columns.upperBound, lhs) < (b.rows.upperBound, b.columns.upperBound, rhs)
+            } : nil
+            var baselines = BoxBaselines()
+            if measureOnly, first == nil { return .init(flowSize: extent, paint: [], boxSize: extent) }
             var paint: [BoxPaint] = []
-            for ((part, area), sizes) in zip(zip(parts, placed.areas), items) {
+            for (index, entry) in zip(zip(parts, placed.areas), items).enumerated() {
+                let ((part, area), sizes) = entry
+                let contributes = index == first || index == last
+                guard !measureOnly || contributes else { continue }
                 try Task.checkCancellation()
                 let column = columns.bounds(area.columns)
                 let row = rows.bounds(area.rows)
@@ -3242,26 +3406,40 @@ struct ReaderEPUBFixedPage {
                 let y = row.origin + item.offset(in: row.size, using: height, margins: item.blockMargins, alignment: alignment)
                 let rect = axes.physical(CGRect(x: sizes.x, y: y, width: sizes.width, height: height),
                                          in: logicalSize, at: frame.origin)
+                var itemBaselines = BoxBaselines()
                 if let element = part.element {
                     let allocation = FlexAllocation(width: rect.width, height: rect.height,
                         reference: axes.transpose(CGSize(width: column.size, height: row.size)),
                         widthDefinite: true, heightDefinite: true)
+                    let reports = contributes && item.ownInlineIsHorizontal == (mode == .horizontal)
                     let result = try box(element, flow: rect, containing: containing, clip: clip, link: link, resources: resources,
-                                         parentOpacity: opacity, parentMode: mode, fixedBlock: fixedBlock, allocation: allocation)
+                                         parentOpacity: opacity, measureOnly: measureOnly, parentMode: mode, fixedBlock: fixedBlock,
+                                         allocation: allocation, reportsInlineBaseline: reports)
+                    itemBaselines = result.baselines
                     paint += result.paint
                 } else {
                     let range = resources.layoutRange(part.range)
                     if !range.isEmpty, !rect.isEmpty {
-                        paint.append(.init(phase: .content, layers: [.init(content: .text(range, rect, mode), clip: clip, link: link)]))
+                        if !measureOnly {
+                            paint.append(.init(phase: .content, layers: [.init(content: .text(range, rect, mode), clip: clip, link: link)]))
+                        }
+                        if contributes { itemBaselines = gridTextBaselines(range, in: rect, mode: mode) }
                     }
                 }
+                if contributes {
+                    let over = axes.vertical ? frame.minX + extent.width - rect.maxX : rect.minY - frame.minY
+                    let synthesized = axes.vertical ? rect.width / 2 : rect.height
+                    if index == first { baselines.first = over + (itemBaselines.first ?? synthesized) }
+                    if index == last { baselines.last = over + (itemBaselines.last ?? synthesized) }
+                }
             }
+            if measureOnly { return .init(flowSize: extent, paint: [], boxSize: extent, baselines: baselines) }
             let staticFrame = CGRect(origin: frame.origin, size: extent)
             let ownsContaining = ["relative", "absolute", "fixed"].contains(style["position"] ?? "")
                 || ReaderEPUBFixedPage.transformValue(style) != nil || filters.applies(style["filter"])
-            for element in positioned {
+            for element in plan.positioned {
                 let declarations = css.svgDeclarations(for: element)
-                let item = placement(declarations)
+                let item = GridPlan.placement(declarations, columns: plan.columns, rows: plan.rows)
                 var childContaining = containing
                 if ownsContaining, declarations["position"] == "absolute",
                    item.columns.start != nil || item.rows.start != nil {
@@ -3282,7 +3460,16 @@ struct ReaderEPUBFixedPage {
                                      resources: resources, parentOpacity: opacity, parentMode: mode, fixedBlock: fixedBlock)
                 paint += result.paint
             }
-            return .init(flowSize: extent, paint: paint, boxSize: extent)
+            return .init(flowSize: extent, paint: paint, boxSize: extent, baselines: baselines)
+        }
+
+        private func gridTextBaselines(_ range: Range<Int>, in rect: CGRect, mode: ReaderEPUBWritingMode) -> BoxBaselines {
+            let frame = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: size.height, using: setter)
+            let lines = ReaderEPUBLayout.framedColumn(frame, in: rect, mode: mode).lines
+            func distance(_ line: ReaderEPUBLayout.Line) -> CGFloat {
+                mode == .horizontal ? line.baseline.y - rect.minY : rect.maxX - line.baseline.x
+            }
+            return .init(first: lines.first.map(distance), last: lines.last.map(distance))
         }
 
         private struct GridItem {

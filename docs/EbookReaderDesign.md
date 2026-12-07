@@ -268,7 +268,7 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 的块级 CSS Grid 沿书稿的行内轴和块轴布置图文。支持固定长度、百分比、比例轨道、内在尺寸、`minmax()`、`fit-content()`、`grid` 简写和 `repeat()`。在确定尺寸的轴上，`auto-fill` 按原书内容盒可容纳的轨道数重复，`auto-fit` 在摆放完成后收起空轨道并保留网格线编号。网格线与命名区域可跨行跨列，自动摆放可沿行或列推进并填补空位。绝对定位的网格子项可使用所属容器的网格区域定位。SVG、图片和文字使用网格内的最终书页坐标绘制，适页与原尺寸使用同一布局，文字选择和书内链接保留原文位置。 [CSS Grid 规范](https://www.w3.org/TR/css-grid-1/)
 
-固定版式 XHTML 的横排与左右两种竖排正文都可在行内放置图片、`inline-block` 和 `inline-flex` 盒。竖排沿列方向换列，图片和 SVG 保持直立，盒内可另设书写方向。行内盒与周围文字一起断行，按作者的 `vertical-align` 和外边距定位。普通空白在每个行内盒边界各自合并，保留有明示空格的一侧和不可断行空格。盒中的图文随书页缩放，书内链接与选区使用最终坐标，原文引用仍使用原来的字符范围。 [CSS 行内盒与基线](https://www.w3.org/TR/CSS22/visudet.html#propdef-vertical-align)
+固定版式 XHTML 的横排与左右两种竖排正文都可在行内放置图片、`inline-block`、`inline-flex` 和 `inline-grid` 盒。竖排沿列方向换列，图片和 SVG 保持直立，盒内可另设书写方向。行内盒与周围文字一起断行，按作者的 `vertical-align` 和外边距定位。普通空白在每个行内盒边界各自合并，保留有明示空格的一侧和不可断行空格。行内网格按自身轨道的内在尺寸和正文可用空间决定行内尺寸，整盒参与换行或换列。默认使用网格的首基线，也可用 `baseline-source: last` 选择末基线。网格内图文随书页缩放，书内链接与选区使用最终坐标，原文引用仍使用原来的字符范围。 [行内盒基线](https://www.w3.org/TR/css-inline-3/#baseline-source) · [网格基线](https://www.w3.org/TR/css-grid-1/#grid-baselines)
 
 固定页的 SVG 图形、文字、渐变和滤镜，以及 XHTML 的前景色、背景、边框和阴影共用颜色解析。支持 148 个 CSS 命名色、带透明度的十六进制、传统和空格分隔的 RGB 与 HSL、HWB，以及 `color()` 的 sRGB、Display P3 和各自的线性空间。实色保留原色彩空间，由 Core Graphics 按输出设备转换。渐变和滤镜继续在各自指定的工作色彩空间内处理。绘制时按属性的继承结果解析 `currentColor`。 [CSS Color 4](https://www.w3.org/TR/css-color-4/)
 

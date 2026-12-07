@@ -10,6 +10,24 @@ struct ReaderEPUBGridLayout {
     ])
     private static let trackLimit = 256
 
+    enum Display {
+        case block, inline
+
+        init?(_ css: String?) {
+            switch css?.lowercased() {
+            case "grid": self = .block
+            case "inline-grid": self = .inline
+            case let value?:
+                let parts = ReaderEPUBCSS.words(in: value[...])
+                guard parts.count == 2, parts.contains("grid") else { return nil }
+                if parts.contains("block") { self = .block }
+                else if parts.contains("inline") { self = .inline }
+                else { return nil }
+            case nil: return nil
+            }
+        }
+    }
+
     static func abbreviation(_ property: String, value: String, pending: Bool) -> [String: String] {
         let keys: [String]
         switch property {
@@ -545,7 +563,7 @@ struct ReaderEPUBGridLayout {
 
     static func size(_ range: Range<Int>, explicit: [Track], explicitCount: Int, automatic: [Track], gap: CGFloat,
                      available: CGFloat?, alignment: String?, contributions: [Contribution],
-                     autoFit: Range<Int>? = nil) -> Axis {
+                     autoFit: Range<Int>? = nil, minimumContent: Bool = false) -> Axis {
         // Auto-fit preserves every explicit line. Only the sizes and adjoining gutters collapse.
         var unused = Set(autoFit ?? 0..<0)
         if let autoFit {
@@ -608,12 +626,14 @@ struct ReaderEPUBGridLayout {
 
         for item in sorted { grow(&bases, for: item, preferred: false) }
         var preferred = bases
-        for index in tracks.indices {
-            if case .fixed(let limit) = tracks[index].maximum { preferred[index] = max(preferred[index], limit) }
+        if !minimumContent {
+            for index in tracks.indices {
+                if case .fixed(let limit) = tracks[index].maximum { preferred[index] = max(preferred[index], limit) }
+            }
+            for item in sorted { grow(&preferred, for: item, preferred: true) }
         }
-        for item in sorted { grow(&preferred, for: item, preferred: true) }
         var sizes = bases
-        if let available {
+        if !minimumContent, let available {
             var extra = max(0, available - trackGap - sizes.reduce(0, +))
             var grows = sizes.indices.filter { preferred[$0] > sizes[$0] }
             while extra > 0.001, !grows.isEmpty {
@@ -641,7 +661,7 @@ struct ReaderEPUBGridLayout {
                 for index in frozen { leftover -= sizes[index] }
                 flexible.subtract(frozen)
             }
-        } else {
+        } else if !minimumContent {
             sizes = preferred
             var fraction: CGFloat = 0
             for index in tracks.indices {

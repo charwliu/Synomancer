@@ -953,14 +953,30 @@ final class ReaderEPUBLayout {
         return nil
     }
 
-    private func layoutHit(at coordinate: CGFloat, on line: Line) -> Int? {
+    private func layoutHit(at coordinate: CGFloat, on line: Line) -> (offset: Int, affinity: ReaderEPUBAffinity?)? {
         let candidate = CTLineGetStringIndexForPosition(line.line, CGPoint(x: coordinate, y: 0))
         guard candidate != kCFNotFound else { return nil }
-        if let projection = line.projection {
-            let raw = CTLineGetStringRange(line.line)
-            return projection.originalIndex(at: candidate, affinity: candidate == raw.location + raw.length ? .before : .after)
+        guard let projection = line.projection else {
+            return (min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound), nil)
         }
-        return min(max(candidate, line.layoutRange.lowerBound), line.layoutRange.upperBound)
+        // Core Text returns either adjacent caret when the tap is in the advance of an
+        // invisible inline box. Its reserved paper area is owned by the box, not the prose.
+        for run in CTLineGetGlyphRuns(line.line) as! [CTRun] {
+            let range = CTRunGetStringRange(run)
+            guard range.length == 1, range.location == candidate || range.location + 1 == candidate,
+                  projection.originalRange(for: range.location..<range.location + 1) == nil,
+                  (CTRunGetAttributes(run) as NSDictionary)[kCTRunDelegateAttributeName] != nil else { continue }
+            let width = CGFloat(CTRunGetTypographicBounds(run, CFRange(), nil, nil, nil))
+            if let interval = Self.caretBounds(on: line.line, range: range.location..<range.location + 1, width: width),
+               interval.lowerBound < coordinate, coordinate < interval.upperBound { return nil }
+        }
+        let raw = CTLineGetStringRange(line.line)
+        let atEnd = candidate == raw.location + raw.length
+        if let original = projection.originalIndex(at: candidate, affinity: atEnd ? .before : .after) {
+            return (original, atEnd ? .before : nil)
+        }
+        // The trailing caret of the preceding glyph can have the marker's local index.
+        return projection.originalIndex(at: candidate, affinity: .before).map { ($0, .before) }
     }
 
     private func textHit(at point: CGPoint, on line: Line) -> Hit? {
@@ -979,11 +995,13 @@ final class ReaderEPUBLayout {
             }
         }
         let coordinate = inlineCoordinate(point, on: line)
-        guard let offset = layoutHit(at: coordinate, on: line), text.alternative(at: offset) == nil else { return nil }
-        guard line.isFloatingCaption || !text.isConcealedCaption(at: offset) else { return nil }
-        guard let raw = line.stringIndex(offset, affinity: offset == line.layoutRange.upperBound ? .before : .after) else { return nil }
-        let affinity: ReaderEPUBAffinity = offset == line.layoutRange.upperBound ? .before
-            : Self.caretAffinity(on: line.line, at: raw, to: coordinate)
+        guard let hit = layoutHit(at: coordinate, on: line) else { return nil }
+        let offset = hit.offset
+        let ownership = hit.affinity == .before ? max(line.layoutRange.lowerBound, offset - 1) : offset
+        guard text.alternative(at: ownership) == nil, line.isFloatingCaption || !text.isConcealedCaption(at: ownership) else { return nil }
+        let edge = hit.affinity ?? (offset == line.layoutRange.upperBound ? .before : nil)
+        guard let raw = line.stringIndex(offset, affinity: edge ?? .after) else { return nil }
+        let affinity = edge ?? Self.caretAffinity(on: line.line, at: raw, to: coordinate)
         let source = text.sourceOffset(forLayout: offset)
         let logical = scalarBoundary(source, affinity: affinity)
         guard let point = chapter.text.sourcePoint(at: logical, affinity: affinity) else { return nil }
@@ -1158,8 +1176,8 @@ final class ReaderEPUBLayout {
         if text.hasImageAlternatives, page.table == nil, page.fixedDrawing == nil {
             for column in page.columns where column.bounds.contains(point) {
                 for line in column.lines where line.bounds.contains(point) {
-                    if let offset = layoutHit(at: inlineCoordinate(point, on: line), on: line),
-                       let alternative = text.alternative(at: offset) { return alternative.link }
+                    if let hit = layoutHit(at: inlineCoordinate(point, on: line), on: line),
+                       let alternative = text.alternative(at: hit.offset) { return alternative.link }
                 }
             }
         }

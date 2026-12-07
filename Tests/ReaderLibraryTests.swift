@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedPositionedBoxes(in: root)
         try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedGrid(in: root)
+        try await checkNativeEPUBFixedInlineGrid(in: root)
         try await checkNativeEPUBFixedGridRepetition(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
         try await checkNativeEPUBFixedInlineSpacing(in: root)
@@ -11670,6 +11671,185 @@ struct ReaderLibraryTests {
             precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
         }
         print("Fixed XHTML grid repeat preserved auto-fill, auto-fit, named lines, spanning items, gutters, and logical routes")
+    }
+
+    private static func checkNativeEPUBFixedInlineGrid(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=840,height=650"/>
+        <style>
+         .line { position:absolute; margin:0; font:22px serif; }
+         .badge { display:inline-grid; grid-template:34px 28px / 82px 46px; gap:6px 8px; padding:4px;
+                  border:2px solid black; margin:0 9px 0 7px; background:#bb2244; }
+         .mark { display:block; background:#2244ee; }
+         #first,#last { left:28px; width:520px; }
+         #first { top:25px; }
+         #last { top:121px; }
+         #lastGrid { display:inline grid; baseline-source:last; overflow:hidden; background:#bb4400; }
+         #wrap { left:28px; top:241px; width:172px; line-height:26px; }
+         #wrapGrid { display:inline-grid; grid-template:34px / 116px; background:#3377cc; vertical-align:top; }
+         #automatic { left:28px; top:343px; width:480px; }
+         #autoGrid { display:inline-grid; grid:repeat(auto-fill,18px) / repeat(auto-fill,minmax(20px,1fr));
+                     grid-auto-rows:50px; background:#8822aa; vertical-align:top; }
+         #auto1,#auto2 { width:76px; }
+         #auto2 { background:#00a46a; }
+         #cap { left:28px; top:442px; width:430px; }
+         #capGrid { display:inline-grid; box-sizing:border-box; inline-size:110px; max-inline-size:86px;
+                    padding:6px; grid:36px / minmax(0,1fr); background:#ffbe00; vertical-align:top; }
+         .vert { position:absolute; margin:0; width:215px; height:262px; font:22px serif; }
+         #vr { left:515px; top:24px; writing-mode:vertical-rl; }
+         #vl { left:515px; top:319px; writing-mode:vertical-lr; }
+         .vertGrid { display:inline-grid; grid:32px 35px / 48px 52px; gap:8px; padding:3px;
+                     background:#772daa; margin:3px 4px; }
+         #vertLeftGrid { background:#aa2977; }
+         #orthogonal { writing-mode:horizontal-tb; display:inline-grid; grid:30px / 56px; vertical-align:middle;
+                       background:#dd6600; }
+        </style></head><body>
+          <p class="line" id="first"><span id="firstBefore">Ink</span> <span class="badge" id="firstGrid">
+            <span id="firstLabel">Ink</span><a class="mark" id="firstArt" href="#firstLabel"></a><span id="firstTail">End</span>
+          </span> <span id="firstAfter">Ink</span></p>
+          <p class="line" id="last"><span id="lastBefore">Ink</span> <span class="badge" id="lastGrid">
+            <span id="lastLabel">Ink</span><a class="mark" id="lastArt" href="#lastTail"></a><span id="lastTail">Ink</span>
+          </span> <span id="lastAfter">Ink</span></p>
+          <p class="line" id="wrap"><span id="wrapBefore">Prelude text</span> <span id="wrapGrid">
+            <a class="mark" id="wrapArt" href="#wrapAfter"></a>
+          </span> <span id="wrapAfter">End</span></p>
+          <p class="line" id="automatic">Axis <span id="autoGrid">
+            <a class="mark" id="auto1" href="#auto1"></a><a class="mark" id="auto2" href="#auto2"></a>
+          </span> <span id="autoAfter">After</span></p>
+          <p class="line" id="cap">Cap <span id="capGrid"><a class="mark" id="capArt" href="#capArt"></a></span> End</p>
+          <p class="vert" id="vr"><span id="vrBefore">春</span><span class="vertGrid" id="vertRightGrid">
+            <span id="vrText">春</span><a class="mark" id="vrArt" href="#vrAfter"></a><span id="vrTail">冬</span>
+          </span><span id="vrAfter">春</span><span id="orthogonal">
+            <a class="mark" id="orthogonalArt" href="#vrBefore"></a>
+          </span></p>
+          <p class="vert" id="vl"><span id="vlBefore">春</span><span class="vertGrid" id="vertLeftGrid">
+            <span id="vlText">春</span><a class="mark" id="vlArt" href="#vlAfter"></a><span id="vlTail">冬</span>
+          </span><span id="vlAfter">春</span></p>
+        </body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML inline grid", chapterMarkup: markup, fixedLayout: true)
+        let canOpen = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(canOpen, "Fixed inline grid must open in the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 742, height: 590), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 840
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func textRect(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+                let bounds = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                precondition(!bounds.isEmpty, "Missing source text \(id)")
+                let line = sourceLine(id)
+                let point = line.mode == .horizontal
+                    ? CGPoint(x: bounds.midX, y: page.minY + (line.baseline.y - 7) * scale)
+                    : CGPoint(x: page.minX + line.baseline.x * scale, y: bounds.midY)
+                let character = layout.sourceCharacter(at: point, onPage: 0)
+                precondition(character.map(range.overlaps) == true,
+                             "Inline grid glyph \(id) at \(point) expected \(range), targeted \(String(describing: character))")
+                return bounds
+            }
+            func sourceLine(_ id: String) -> ReaderEPUBLayout.Line {
+                let range = chapter.element(withFragment: id)!.range
+                let line = layout.pages[0].columns.flatMap(\.lines).first { line in
+                    guard line.layoutRange.overlaps(range) else { return false }
+                    if let projection = line.projection { return projection.spans.contains { $0.original.overlaps(range) } }
+                    return true
+                }
+                precondition(line != nil, "Missing baseline for \(id)")
+                return line!
+            }
+            func baseline(_ id: String) -> CGPoint { sourceLine(id).baseline }
+            func regions(_ color: [UInt8], _ source: CGRect) -> [CGRect] {
+                let bounds = CGRect(x: page.minX + source.minX * scale, y: page.minY + source.minY * scale,
+                                    width: source.width * scale, height: source.height * scale).integral
+                var regions: [CGRect] = []
+                var current = CGRect.null
+                for y in Int(bounds.minY)..<Int(bounds.maxY) {
+                    var line = CGRect.null
+                    for x in Int(bounds.minX)..<Int(bounds.maxX) {
+                        let byte = y * bitmap.bytesPerRow + x * 4
+                        if (0..<3).allSatisfy({ pixels[byte + $0] == color[$0] }) {
+                            line = line.union(CGRect(x: x, y: y, width: 1, height: 1))
+                        }
+                    }
+                    if !line.isEmpty { current = current.union(line) }
+                    else if !current.isEmpty { regions.append(current); current = .null }
+                }
+                if !current.isEmpty { regions.append(current) }
+                return regions
+            }
+            func checkLink(_ swatch: CGRect, _ fragment: String) {
+                let target = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: fragment))
+                precondition(layout.graphicalLink(at: CGPoint(x: swatch.midX, y: swatch.midY), onPage: 0) == target,
+                             "Inline grid artwork lost its link to \(fragment)")
+            }
+            func checkSize(_ swatch: CGRect, _ width: CGFloat, _ height: CGFloat, _ id: String) {
+                precondition(abs(swatch.width / scale - width) < 2.5 && abs(swatch.height / scale - height) < 2.5,
+                             "Wrong size for \(id): \(swatch.width / scale) × \(swatch.height / scale)")
+            }
+            for (row, top, aligned, offset) in [("first", 23.0, "Label", "Tail"), ("last", 118.0, "Tail", "Label")] {
+                let before = textRect(row + "Before"), after = textRect(row + "After")
+                _ = textRect(row + aligned)
+                _ = textRect(row + offset)
+                let beforeY = baseline(row + "Before").y, afterY = baseline(row + "After").y
+                let gridY = baseline(row + aligned).y, otherY = baseline(row + offset).y
+                precondition(abs(beforeY - afterY) < 1.2 && abs(afterY - gridY) < 1.2,
+                             "Wrong \(row) baseline: \(beforeY), \(afterY), \(gridY)")
+                precondition(abs(gridY - otherY) > 29)
+                let region = CGRect(x: 27, y: top, width: 480, height: 93)
+                let art = regions([34, 68, 238], region).first!
+                checkSize(art, 46, 34, row + " row artwork")
+                checkLink(art, row + aligned)
+                let swatch = regions(row == "first" ? [187, 34, 68] : [187, 68, 0], region).reduce(CGRect.null) { $0.union($1) }
+                checkSize(swatch, 144, 76, row + " grid border interior")
+                precondition(before.midX < swatch.minX && swatch.maxX < after.midX)
+            }
+            let art = regions([34, 68, 238], CGRect(x: 27, y: 238, width: 173, height: 91)).first!
+            checkSize(art, 116, 34, "wrapped grid")
+            checkLink(art, "wrapAfter")
+            precondition(textRect("wrapBefore").midY < art.minY && textRect("wrapAfter").midY >= art.minY)
+            let a = regions([34, 68, 238], CGRect(x: 27, y: 340, width: 490, height: 84)).first!
+            let b = regions([0, 164, 106], CGRect(x: 27, y: 340, width: 490, height: 84)).first!
+            checkSize(a, 76, 18, "first automatic row")
+            checkSize(b, 76, 50, "implicit automatic row")
+            precondition(abs(a.minX - b.minX) < 1.2 && abs(a.maxY - b.minY) < 2.4)
+            checkLink(a, "auto1")
+            checkLink(b, "auto2")
+            let cap = regions([255, 190, 0], CGRect(x: 27, y: 439, width: 420, height: 72)).reduce(CGRect.null) { $0.union($1) }
+            checkSize(cap, 86, 48, "border-box maximum")
+            for (prefix, top, isRTL, fill) in [("vr", 22.0, true, [119, 45, 170]), ("vl", 315.0, false, [170, 41, 119])] {
+                let bounds = CGRect(x: 495, y: top, width: 240, height: 268)
+                let box = regions(fill.map(UInt8.init), bounds).reduce(CGRect.null) { $0.union($1) }
+                checkSize(box, 81, 114, prefix + " vertical grid")
+                let before = textRect(prefix + "Before"), after = textRect(prefix + "After"), label = textRect(prefix + "Text")
+                let nextColumn = textRect(prefix + "Tail")
+                let beforeX = baseline(prefix + "Before").x, afterX = baseline(prefix + "After").x
+                let gridX = baseline(prefix + "Text").x
+                precondition(abs(beforeX - afterX) < 1.4 && abs(beforeX - gridX) < 1.4)
+                precondition(before.midY < box.minY && box.maxY < after.midY)
+                precondition(isRTL ? nextColumn.midX < label.midX : nextColumn.midX > label.midX)
+                let swatches = regions([34, 68, 238], bounds)
+                let art = swatches.first { abs($0.width / scale - 32) < 2.5 && abs($0.height / scale - 52) < 2.5 }!
+                checkLink(art, prefix + "After")
+                let preceding = chapter.element(withFragment: prefix + "Before")!.range
+                for fraction in [0.22, 0.78] {
+                    let point = CGPoint(x: page.minX + beforeX * scale, y: before.minY + before.height * fraction)
+                    precondition(layout.sourceCharacter(at: point, onPage: 0).map(preceding.overlaps) == true,
+                                 "Lost caret on one side of a single glyph touching the grid marker")
+                }
+            }
+            let perpendicular = regions([34, 68, 238], CGRect(x: 492, y: 22, width: 240, height: 272))
+                .first { abs($0.width / scale - 56) < 2.5 }!
+            checkSize(perpendicular, 56, 30, "orthogonal inline grid")
+            checkLink(perpendicular, "vrBefore")
+        }
+        print("Fixed XHTML inline grid used intrinsic tracks, generated baselines, whitespace, wrap, vertical axes, and source hits")
     }
 
     private static func checkNativeEPUBFixedGrid(in root: URL) async throws {
