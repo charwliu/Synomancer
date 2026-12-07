@@ -120,37 +120,45 @@ struct ReaderEPUBPageView: View {
                 .accessibilityAddTraits(.isStaticText)
                 .accessibilityActions { pageActions() }
         } else {
-            ZStack(alignment: .topLeading) {
-                ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
-                    let element = Color.clear
-                        .frame(width: block.frame.width, height: block.frame.height)
-                        .accessibilityElement()
-                        .accessibilityLabel(Text(verbatim: block.label))
-                        .accessibilitySortPriority(Double(blocks.count - order))
-                        .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
-                    if case .image = block.id {
-                        element.accessibilityAddTraits(.isImage)
+            accessibleBlocks(blocks, in: viewport)
+                .accessibilityElement(children: .contain)
+        }
+    }
+
+    private func accessibleBlocks(_ blocks: [ReaderEPUBLayout.AccessibilityBlock], in viewport: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
+                let element = Color.clear
+                    .frame(width: block.frame.width, height: block.frame.height)
+                    .accessibilityElement()
+                    .accessibilityLabel(Text(verbatim: block.label))
+                    .accessibilitySortPriority(Double(blocks.count - order))
+                    .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
+                if case .image = block.id {
+                    element.accessibilityAddTraits(.isImage)
+                } else {
+                    let tableSource: Range<Int>? = switch block.id {
+                    case .cell(let source, _): source
+                    default: nil
+                    }
+                    let paragraph = element.accessibilityAddTraits(.isStaticText)
+                        .accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }
+                    if let level = block.headingLevel {
+                        paragraph.accessibilityAddTraits(.isHeader)
+                            .accessibilityHeading(Self.headingLevels[level - 1])
                     } else {
-                        let paragraph = element.accessibilityAddTraits(.isStaticText)
-                            .accessibilityActions { pageActions(in: block.source) }
-                        if let level = block.headingLevel {
-                            paragraph.accessibilityAddTraits(.isHeader)
-                                .accessibilityHeading(Self.headingLevels[level - 1])
-                        } else {
-                            paragraph
-                        }
+                        paragraph
                     }
                 }
             }
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .accessibilityElement(children: .contain)
         }
+        .frame(width: viewport.width, height: viewport.height, alignment: .topLeading)
     }
 
     private static let headingLevels: [AccessibilityHeadingLevel] = [.h1, .h2, .h3, .h4, .h5, .h6]
 
     @ViewBuilder
-    private func pageActions(in paragraph: Range<Int>? = nil) -> some View {
+    private func pageActions(in paragraph: Range<Int>? = nil, tableSource: Range<Int>? = nil) -> some View {
         if paragraph.map({ selection?.overlaps($0) == true }) ?? true {
             if let onTranslateSelection {
                 Button("Translate Selection", action: onTranslateSelection)
@@ -172,11 +180,12 @@ struct ReaderEPUBPageView: View {
                 Button(formula.formula.description) { onOpenFormula(formula) }
             }
         }
-        if paragraph == nil, let onOpenTable {
+        if let onOpenTable, paragraph == nil || tableSource != nil {
             if let table {
                 Button("Open Table") { onOpenTable(table.whole) }
             } else {
-                ForEach(layout.pages[index].inlineTables, id: \.whole.source) { table in
+                ForEach(layout.pages[index].inlineTables.filter { tableSource == nil || $0.whole.source == tableSource },
+                        id: \.whole.source) { table in
                     let caption = table.whole.cells.first(where: \.caption).map(layout.tableCellText) ?? ""
                     Button {
                         onOpenTable(table.whole)
@@ -280,22 +289,10 @@ struct ReaderEPUBPageView: View {
     }
 
     private func accessibleTable(size: CGSize, table: ReaderEPUBLayout.TablePage) -> some View {
-        let cells = table.fragment.cells.filter { !$0.repeatHeading && !$0.lines.isEmpty }
-        return platformPage(size: size)
+        platformPage(size: size)
             .accessibilityElement(children: .contain)
             .accessibilityChildren {
-                ZStack(alignment: .topLeading) {
-                    ForEach(Array(cells.enumerated()), id: \.element.source.path) { index, cell in
-                        Color.clear
-                            .frame(width: cell.rect.width, height: cell.rect.height)
-                            .accessibilityElement()
-                            .accessibilityLabel(Text(verbatim: layout.tableCellText(cell)))
-                            .accessibilityAddTraits(.isStaticText)
-                            .accessibilitySortPriority(Double(cells.count - index))
-                            .position(x: cell.rect.midX, y: cell.rect.midY)
-                    }
-                }
-                .frame(width: size.width, height: size.height, alignment: .topLeading)
+                accessibleBlocks(layout.accessibilityTableBlocks(table.fragment), in: CGRect(origin: .zero, size: size))
             }
     }
 

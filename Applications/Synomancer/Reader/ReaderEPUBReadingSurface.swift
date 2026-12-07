@@ -1467,9 +1467,19 @@ private struct ReaderEPUBTableDetail: View {
                     }
                     .accessibilityElement(children: .contain)
                     .accessibilityChildren {
-                        ForEach(table.cells.filter { !$0.lines.isEmpty }, id: \.source.path) { cell in
-                            Text(layout.tableCellText(cell))
+                        let blocks = layout.accessibilityTableBlocks(table)
+                        ZStack(alignment: .topLeading) {
+                            ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
+                                Color.clear
+                                    .frame(width: block.frame.width * scale, height: block.frame.height * scale)
+                                    .accessibilityElement()
+                                    .accessibilityLabel(Text(verbatim: block.label))
+                                    .accessibilityAddTraits(.isStaticText)
+                                    .accessibilitySortPriority(Double(blocks.count - order))
+                                    .position(x: block.frame.midX * scale, y: block.frame.midY * scale)
+                            }
                         }
+                        .frame(width: table.width * scale, height: table.height * scale, alignment: .topLeading)
                     }
                     .padding(margin)
                     .frame(minWidth: geometry.size.width)

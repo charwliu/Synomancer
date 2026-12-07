@@ -13583,6 +13583,10 @@ struct ReaderLibraryTests {
             for index in longPages.dropFirst() {
                 let fragment = layout.pages[index].table!.fragment
                 precondition(fragment.cells.contains { $0.source.id == "heading" && $0.repeatHeading })
+                let heading = chapter.element(withFragment: "heading")!
+                let blocks = layout.accessibilityTableBlocks(fragment)
+                precondition(!blocks.contains { $0.id == .cell(table: fragment.source, path: heading.path) })
+                precondition(blocks.allSatisfy { CGRect(x: 0, y: 0, width: fragment.width, height: fragment.height).contains($0.frame) })
                 precondition(fragment.cells.allSatisfy { cell in
                     cell.lines.allSatisfy {
                         $0.bounds.minX >= cell.rect.minX - 0.01 && $0.bounds.maxX <= cell.rect.maxX + 0.01
@@ -13693,6 +13697,10 @@ struct ReaderLibraryTests {
             precondition(layout.pages[pageIndices[1]].table!.fragment.cells.filter(\.repeatHeading).count >= 3)
             for pageIndex in pageIndices {
                 let fragment = layout.pages[pageIndex].table!.fragment
+                let spoken = layout.accessibilityTableBlocks(fragment)
+                let cells = fragment.cells.filter { !$0.repeatHeading && !$0.lines.isEmpty }
+                precondition(spoken.map(\.id) == cells.map { .cell(table: fragment.source, path: $0.source.path) })
+                precondition(spoken.map(\.frame) == cells.map(\.rect))
                 precondition(fragment.cells.allSatisfy { cell in
                     cell.lines.allSatisfy { $0.bounds.minY >= cell.rect.minY - 0.01 && $0.bounds.maxY <= cell.rect.maxY + 0.01 }
                 }, "A continuation clipped a cell line")
@@ -13719,6 +13727,19 @@ struct ReaderLibraryTests {
             let firstTable = layout.pages[pageIndices[0]].table!
             precondition(whole.source == firstTable.whole.source && whole.height > page.fragment.height)
             precondition(whole.cells.allSatisfy { !$0.repeatHeading })
+            let previewBlocks = layout.accessibilityTableBlocks(whole)
+            precondition(previewBlocks.first?.label == "December ledger"
+                         && previewBlocks.contains { $0.label == "Remarks, Batch A, 42" && $0.source == second })
+            let splitPath = cell("tall").element.path
+            let splitBlocks = pageIndices.flatMap { layout.accessibilityTableBlocks(layout.pages[$0].table!.fragment) }
+                .filter { $0.id == .cell(table: whole.source, path: splitPath) }
+            precondition(splitBlocks.count > 1)
+            precondition(zip(splitBlocks, splitBlocks.dropFirst()).allSatisfy { $0.source.upperBound <= $1.source.lowerBound })
+            let splitSpeech = splitBlocks.map(\.label).joined(separator: " ")
+            for number in 1...54 {
+                let item = String(format: "Ledger line %03d", number)
+                precondition(splitSpeech.components(separatedBy: item).count == 2, "Missing or duplicated spoken \(item)")
+            }
             let tableText = whole.cells.map(layout.tableCellText).joined(separator: "\n")
             precondition(tableText.contains("Ledger line 001") && tableText.contains("Ledger line 054"))
             precondition(tableText.contains("Single row continuation"))
@@ -13812,6 +13833,20 @@ struct ReaderLibraryTests {
         precondition(spread.tablePreview(at: CGPoint(x: betweenLine.midX, y: betweenLine.midY), onPage: index) == nil)
         precondition(spread.hit(at: point, onPage: index).map { target.contains($0.logicalOffset) } == true)
         precondition(spread.accessibilityText(onPage: index).contains("Industrial company, Revenue, 100 million"))
+        let blocks = spread.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: spreadSize))
+        let tableID = spreadPage.inlineTables[0].whole.source
+        let targetID = ReaderEPUBLayout.AccessibilityBlock.ID.cell(table: tableID,
+                                                                  path: inlineChapter.element(withFragment: "target")!.path)
+        let targetOrder = blocks.firstIndex { $0.id == targetID }!
+        let betweenOrder = blocks.firstIndex { $0.id == .text(between.lowerBound) }!
+        precondition(blocks.first?.id == .text(leading.lowerBound))
+        precondition(blocks[1].label == "Different accounting = Different results" && targetOrder < betweenOrder)
+        precondition(blocks[targetOrder].label == "Industrial company, Revenue, 100 million"
+                     && blocks[targetOrder].source == target && blocks[targetOrder].frame.contains(point))
+        precondition(blocks[betweenOrder + 1].label == "Operating costs" && Set(blocks.map(\.id)).count == blocks.count)
+        let crop = CGRect(x: point.x - 0.5, y: point.y - 0.5, width: 1, height: 1)
+        let cropped = spread.accessibilityBlocks(onPage: index, in: crop)
+        precondition(cropped.map(\.id) == [targetID] && cropped[0].frame == crop)
         let bitmap = FormulaBitmap.make(size: spreadSize)
         spread.draw(page: index, in: bitmap, selection: target)
         precondition(FormulaBitmap.hasInk(buffer: bitmap))

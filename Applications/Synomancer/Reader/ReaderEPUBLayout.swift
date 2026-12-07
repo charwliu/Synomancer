@@ -656,6 +656,7 @@ final class ReaderEPUBLayout {
         enum ID: Hashable {
             case text(Int)
             case image([Int])
+            case cell(table: Range<Int>, path: [Int])
         }
 
         let id: ID
@@ -669,8 +670,8 @@ final class ReaderEPUBLayout {
         guard let visible = logicalRange(onPage: index) else { return [] }
         let page = pages[index]
         let fixed = page.fixedDrawing
-        // Reflowed tables and unplaced image text retain their existing accessible labels.
-        guard fixed != nil || (page.image == nil && page.table == nil && page.inlineTables.isEmpty
+        // Dedicated table pages expose their cells in the scroll content's coordinate space.
+        guard fixed != nil || (page.image == nil && page.table == nil
                                && !text.hasImageAlternatives && !text.hasFloatingCaptions) else { return [] }
         var headings: [Int: Int] = [:]
         for element in chapter.elements where visible.contains(element.range.lowerBound) && !element.range.isEmpty {
@@ -681,40 +682,68 @@ final class ReaderEPUBLayout {
         }
         let source = chapter.text.string as NSString
         let paragraphs = chapter.text.paragraphs
-        let contents = fixed?.page.accessibilityContent(sourceLength: source.length) ?? [.text(visible)]
         var blocks: [AccessibilityBlock] = []
-        for content in contents {
-            switch content {
-            case .image(let graphic):
-                guard let fixed else { continue }
-                let exposed = graphic.bounds.applying(fixed.transform).intersection(viewport)
-                if !exposed.isEmpty {
-                    blocks.append(.init(id: .image(graphic.path), source: graphic.source, label: graphic.label,
-                                        frame: exposed, headingLevel: nil))
+        func appendParagraphs(in content: Range<Int>) -> Bool {
+            let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
+            for paragraph in paragraphs[start...] {
+                if paragraph.lowerBound >= content.upperBound { break }
+                let range = paragraph.clamped(to: content)
+                let label = text.accessibleSourceText(in: range, source: source)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if label.isEmpty { continue }
+                var frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
+                if frame.isEmpty, let fixed {
+                    // SVG page descriptions and elided text may have no selectable glyphs.
+                    frame = fixed.rect
                 }
-            case .text(let content):
-                let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
-                for paragraph in paragraphs[start...] {
-                    if paragraph.lowerBound >= content.upperBound { break }
-                    let range = paragraph.clamped(to: content)
-                    let label = text.accessibleSourceText(in: range, source: source)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if label.isEmpty { continue }
-                    var frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
-                    if frame.isEmpty, let fixed {
-                        // SVG page descriptions and elided text may have no selectable glyphs.
-                        frame = fixed.rect
-                    }
-                    guard !frame.isEmpty else { return [] }
-                    let exposed = frame.intersection(viewport)
+                guard !frame.isEmpty else { return false }
+                let exposed = frame.intersection(viewport)
+                if !exposed.isEmpty {
+                    blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: exposed,
+                                        headingLevel: headings[range.lowerBound]))
+                }
+            }
+            return true
+        }
+        if let fixed {
+            for content in fixed.page.accessibilityContent(sourceLength: source.length) {
+                switch content {
+                case .text(let range):
+                    guard appendParagraphs(in: range) else { return [] }
+                case .image(let graphic):
+                    let exposed = graphic.bounds.applying(fixed.transform).intersection(viewport)
                     if !exposed.isEmpty {
-                        blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: exposed,
-                                            headingLevel: headings[range.lowerBound]))
+                        blocks.append(.init(id: .image(graphic.path), source: graphic.source, label: graphic.label,
+                                            frame: exposed, headingLevel: nil))
                     }
                 }
             }
+        } else {
+            var offset = visible.lowerBound
+            for table in page.inlineTables {
+                let range = table.fragment.source.clamped(to: visible)
+                if offset < range.lowerBound, !appendParagraphs(in: offset..<range.lowerBound) { return [] }
+                blocks += accessibilityTableBlocks(table.fragment, origin: table.frame.origin, viewport: viewport.intersection(table.frame))
+                offset = max(offset, range.upperBound)
+            }
+            if offset < visible.upperBound, !appendParagraphs(in: offset..<visible.upperBound) { return [] }
         }
         return blocks
+    }
+
+    func accessibilityTableBlocks(_ fragment: ReaderEPUBTableLayout.Fragment, origin: CGPoint = .zero,
+                                  viewport: CGRect? = nil) -> [AccessibilityBlock] {
+        fragment.cells.compactMap { cell in
+            guard !cell.repeatHeading, let first = cell.lines.first, let last = cell.lines.last else { return nil }
+            let frame = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
+            let exposed = viewport.map { frame.intersection($0) } ?? frame
+            guard !exposed.isEmpty else { return nil }
+            let label = tableCellText(cell)
+            guard !label.isEmpty else { return nil }
+            let source = text.sourceOffset(forLayout: first.layoutRange.lowerBound)..<text.sourceOffset(forLayout: last.layoutRange.upperBound)
+            return .init(id: .cell(table: fragment.source, path: cell.source.path), source: source, label: label,
+                         frame: exposed, headingLevel: nil)
+        }
     }
 
     func logicalRange(onPage index: Int) -> Range<Int>? {
