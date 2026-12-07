@@ -562,9 +562,14 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     }
 
     struct Navigation: Sendable {
+        struct RegionRoute: Sendable {
+            let title: String?
+            let items: [NavigationItem]
+        }
+
         var contents: [NavigationItem] = []
         var pages: [NavigationItem] = []
-        var regions: [NavigationItem] = []
+        var regionRoutes: [RegionRoute] = []
     }
 
     func navigation() throws -> Navigation {
@@ -573,13 +578,12 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         if let navigationPath, let document = try optionalNavigationDocument(at: navigationPath) {
             result.contents = Self.htmlNavigation("toc", in: document, from: navigationPath)
             result.pages = Self.htmlNavigation("page-list", in: document, from: navigationPath)
-            if dataNavigationPath == nil || dataNavigationPath == navigationPath {
-                result.regions = Self.regionItems(in: document, from: navigationPath)
-            }
+            result.regionRoutes = Self.regionRoutes(in: document, from: navigationPath)
         }
         if let dataNavigationPath, dataNavigationPath != navigationPath,
            let document = try optionalNavigationDocument(at: dataNavigationPath) {
-            result.regions = Self.regionItems(in: document, from: dataNavigationPath)
+            let routes = Self.regionRoutes(in: document, from: dataNavigationPath)
+            if !routes.isEmpty { result.regionRoutes = routes }
         }
         if result.contents.isEmpty || result.pages.isEmpty,
            let ncxPath, let document = try optionalNavigationDocument(at: ncxPath) {
@@ -690,19 +694,16 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         Set((value ?? "").split(whereSeparator: \.isWhitespace).map(String.init))
     }
 
-    private static func navigationList(_ type: String, in document: ReaderEPUBMarkup.Node) -> ReaderEPUBMarkup.Node? {
-        document.firstDescendant { node in
-            node.name == "nav" && tokens(node.attributes["{http://www.idpf.org/2007/ops}type"]).contains(type)
-        }?.child("ol")
+    private static func isNavigation(_ node: ReaderEPUBMarkup.Node, type: String) -> Bool {
+        node.name == "nav" && tokens(node.attributes["{http://www.idpf.org/2007/ops}type"]).contains(type)
     }
 
     private static func htmlNavigation(_ type: String, in document: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {
-        guard let list = navigationList(type, in: document) else { return [] }
+        guard let list = document.firstDescendant(where: { isNavigation($0, type: type) })?.child("ol") else { return [] }
         return navItems(list, from: path)
     }
 
-    private static func regionItems(in document: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {
-        guard let list = navigationList("region-based", in: document) else { return [] }
+    private static func regionRoutes(in document: ReaderEPUBMarkup.Node, from path: String) -> [Navigation.RegionRoute] {
         func items(in list: ReaderEPUBMarkup.Node, prefix: String) -> [NavigationItem] {
             list.children.filter { $0.name == "li" }.enumerated().compactMap { index, item in
                 let ordinal = prefix + String(index + 1)
@@ -719,7 +720,20 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
                     : String(localized: "Region \(ordinal)")), target: target, children: children)
             }
         }
-        return items(in: list, prefix: "")
+        var routes: [Navigation.RegionRoute] = []
+        func collect(_ node: ReaderEPUBMarkup.Node) {
+            if isNavigation(node, type: "region-based") {
+                guard let list = node.child("ol") else { return }
+                let regions = items(in: list, prefix: "")
+                guard !regions.isEmpty else { return }
+                let title = node.attributes["title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                routes.append(Navigation.RegionRoute(title: title?.isEmpty == false ? title : nil, items: regions))
+                return
+            }
+            for child in node.children { collect(child) }
+        }
+        collect(document)
+        return routes
     }
 
     private static func navItems(_ list: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {

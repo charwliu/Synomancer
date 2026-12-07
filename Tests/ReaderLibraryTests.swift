@@ -6706,6 +6706,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedSVGViewportBookmarks(in: root)
         try await checkNativeEPUBRepeatedFixedTargets(in: root)
         try await checkNativeEPUBPageRegions(in: root)
+        try await checkNativeEPUBRegionRoutes(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
@@ -21274,6 +21275,109 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBRegionRoutes(in root: URL) async throws {
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=800,height=600"/></head>
+            <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="800" height="600">
+              <rect width="800" height="600" fill="sienna"/>
+            </svg></body></html>
+            """
+        let first = "xywh=percent:5,10,25,20"
+        let second = "xywh=percent:40,10,25,20"
+        let shared = "xywh=percent:5,60,25,20"
+        let note = "xywh=percent:10,12,15,12"
+        let contents = """
+            <nav epub:type="toc"><ol><li><a href="chapter.xhtml#\(shared)">Preview artwork</a></li></ol></nav>
+            <nav epub:type="region-based" title="Fallback"><ol><li><a href="chapter.xhtml">Fallback start</a></li></ol></nav>
+            """
+        let routes = """
+            <nav epub:type="region-based"><ol>
+              <li><a href="../chapter.xhtml#\(first)">First panel</a></li>
+              <li><a href="../chapter.xhtml#\(second)">Second panel</a></li>
+              <li><a href="../chapter.xhtml#\(shared)">Shared artwork</a></li>
+            </ol></nav>
+            <nav epub:type="region-based" title="Damaged route"><ol>
+              <li><a href="../chapter.xhtml#xywh=0,0,0,0"></a></li>
+            </ol></nav>
+            <section><nav epub:type="region-based" title="  Text only  "><ol>
+              <li><a href="../chapter.xhtml#\(shared)">Text start</a></li>
+              <li><a href="../chapter.xhtml#\(first)">Text ending</a><ol>
+                <li><a href="../chapter.xhtml#\(note)">Text note</a></li>
+              </ol></li>
+            </ol></nav></section>
+            <nav epub:type="region-based"><ol><li><a href="../chapter.xhtml#\(second)">One panel</a></li></ol></nav>
+            """
+        let file = try makeEPUB(in: root, name: "Fixed EPUB region routes", chapterMarkup: markup,
+                                navigationLists: contents, dataNavigationLists: routes, fixedLayout: true)
+        let navigation = try ReaderEPUBPackage(file: file).navigation()
+        precondition(navigation.contents.map(\.title) == ["Preview artwork"])
+        precondition(navigation.regionRoutes.map(\.title) == [nil, "Text only", nil])
+        precondition(navigation.regionRoutes.map { $0.items.count } == [3, 2, 1])
+        precondition(navigation.regionRoutes[1].items[1].children.first?.target?.path == "chapter.xhtml")
+        let fallbackFile = try makeEPUB(in: root, name: "Fixed EPUB incomplete guide", chapterMarkup: markup,
+                                        navigationLists: contents, dataNavigationLists: #"<nav epub:type="region-based"><ol/></nav>"#,
+                                        fixedLayout: true)
+        let fallback = try ReaderEPUBPackage(file: fallbackFile).navigation()
+        precondition(fallback.regionRoutes.map(\.title) == ["Fallback"])
+
+        let library = ReaderLibrary(root: root.appending(path: "EPUB route library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        let viewport = CGSize(width: 510, height: 430)
+        session.setViewport(viewport)
+        var writes: [ReaderLocation] = []
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        let expectedOutline = ["Preview artwork", "Panels", "Default Route", "First panel", "Second panel", "Shared artwork",
+                               "Text only", "Text start", "Text ending", "Text note", "Route 3", "One panel"]
+        precondition(session.outline.map(\.label) == expectedOutline)
+        precondition(session.outline.map(\.depth) == [0, 0, 1, 2, 2, 2, 1, 2, 2, 3, 1, 2])
+        func item(_ title: String) -> ReaderReflowOutlineItem { session.outline.first { $0.label == title }! }
+        func jump(_ title: String) { session.navigate("location", item(title).href!) }
+        func arrive(_ title: String, at selector: String, after action: () -> Void, line: UInt = #line) async throws {
+            let previous = session.presentation
+            let count = writes.count
+            let region = ReaderEPUBPageRegion(selector)!.normalized(in: CGSize(width: 800, height: 600))!
+            action()
+            for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.presentation != previous && writes.count == count, line: line)
+            let visible = CGRect(origin: session.fixedPanOffset()!, size: viewport)
+            precondition(session.layout!.configuration.focusedRegion == region &&
+                         session.layout!.showsFixedRegion(region, onPage: session.pageIndex, in: visible), line: line)
+            session.showReadingViewport(visible, for: session.presentation)
+            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == count + 1 && writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: region)
+                         && session.progress?.chapterID == item(title).id, line: line)
+        }
+        try await arrive("Shared artwork", at: shared) { jump("Preview artwork") }
+        precondition(!session.isReadingPanels)
+        try await arrive("First panel", at: first) { jump("First panel") }
+        precondition(!session.canGoToPreviousPage)
+        try await arrive("Second panel", at: second) { session.navigate("next", "") }
+        try await arrive("Shared artwork", at: shared) { session.navigate("next", "") }
+        let nextAfterDefault = try await session.previewPageTurn(right: true)
+        precondition(!session.canGoToNextPage && nextAfterDefault == nil)
+        try await arrive("Text start", at: shared) { jump("Text start") }
+        precondition(!session.canGoToPreviousPage && session.canGoToNextPage)
+        let alternate = try await session.previewPageTurn(right: true)!
+        try await arrive("Text ending", at: first) { precondition(session.commitPageTurn(alternate)) }
+        precondition(!session.canGoToNextPage)
+        try await arrive("Shared artwork", at: shared) { session.navigate("back", "") }
+        precondition(!session.canGoToNextPage)
+        try await arrive("Text ending", at: first) { session.navigate("forward", "") }
+        try await arrive("Text start", at: shared) { session.navigate("previous", "") }
+        precondition(!session.canGoToPreviousPage)
+        try await arrive("Text note", at: note) { jump("Text note") }
+        precondition(!session.canGoToNextPage)
+        try await arrive("Text start", at: shared) { session.navigate("previous", "") }
+        try await arrive("Text note", at: note) { session.navigate("next", "") }
+        try await arrive("One panel", at: second) { jump("One panel") }
+        precondition(!session.canGoToPreviousPage && !session.canGoToNextPage)
+        print("EPUB routes preserved authored titles and defaults, isolated sequence boundaries, and restored route and detail mode")
+    }
+
+    @MainActor
     private static func checkNativeEPUBRepeatedFixedTargets(in root: URL) async throws {
         let source = root.appending(path: "Repeated fixed target source")
         try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
@@ -26438,7 +26542,8 @@ struct ReaderLibraryTests {
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
-                                 notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil, ncx: String? = nil,
+                                 notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil,
+                                 dataNavigationLists: String? = nil, ncx: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
                                  fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false,
                                  coverImage: URL? = nil, svgImages: [String: String] = [:]) throws -> URL {
@@ -26469,6 +26574,7 @@ struct ReaderLibraryTests {
                 <item id="chapter" href="\(chapterPath)" media-type="\(chapterType)"/>
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                \(dataNavigationLists == nil ? "" : #"<item id="guide" href="guides/routes.xhtml" media-type="application/xhtml+xml" properties="data-nav"/>"#)
                 \(ncx == nil ? "" : #"<item id="ncx" href="book.ncx" media-type="application/x-dtbncx+xml"/>"#)
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
                 \(additionalFiles.enumerated().map { #"<item id="extra\#($0.offset)" href="\#($0.element)" media-type="application/xhtml+xml"/>"# }.joined())
@@ -26499,6 +26605,17 @@ struct ReaderLibraryTests {
             try makePublicationCover(cover)
         }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
+        if let dataNavigationLists {
+            try FileManager.default.createDirectory(at: source.appending(path: "guides"), withIntermediateDirectories: true)
+            let document = """
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                  <head><title>Regional navigation</title></head>
+                  <body>\(dataNavigationLists)</body>
+                </html>
+                """
+            try Data(document.utf8).write(to: source.appending(path: "guides/routes.xhtml"))
+            entries.append("guides/routes.xhtml")
+        }
         if let ncx {
             try Data(ncx.utf8).write(to: source.appending(path: "book.ncx"))
             entries.append("book.ncx")

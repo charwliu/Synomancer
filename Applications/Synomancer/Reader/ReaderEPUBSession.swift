@@ -6,6 +6,7 @@ import SwiftUI
 final class ReaderEPUBSession: ReaderReflowSession {
     fileprivate struct PanelStep: Equatable {
         let id: Int
+        let route: Int
         let detailed: Bool
     }
 
@@ -158,6 +159,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
     private var regionsEntries: [Entry] = []
+    private var panelRouteRanges: [Range<Int>] = []
     private var overviewPanelIDs: Set<Int> = []
     private var detailedPanelIDs: Set<Int> = []
     private var fixedIndexAnchorPaths: [Int: Set<[Int]>] = [:]
@@ -831,23 +833,29 @@ final class ReaderEPUBSession: ReaderReflowSession {
         return true
     }
 
-    private func nextPanel(after index: Int, forward: Bool, detailed: Bool) -> Int? {
-        let step = forward ? 1 : -1
-        let candidates = stride(from: index + step, to: forward ? regionsEntries.count : -1, by: step)
-        let sequence = detailed ? detailedPanelIDs : overviewPanelIDs
+    private func panelIndex(for panel: PanelStep) -> Int? {
+        guard panelRouteRanges.indices.contains(panel.route) else { return nil }
+        return panelRouteRanges[panel.route].first { regionsEntries[$0].item.id == panel.id }
+    }
+
+    private func nextPanel(after index: Int, on panel: PanelStep, forward: Bool) -> Int? {
+        let range = panelRouteRanges[panel.route]
+        let offset = forward ? 1 : -1
+        let candidates = stride(from: index + offset, to: forward ? range.upperBound : range.lowerBound - 1, by: offset)
+        let sequence = panel.detailed ? detailedPanelIDs : overviewPanelIDs
         return candidates.first { sequence.contains(regionsEntries[$0].item.id) }
     }
 
     private func canTurnPanel(forward: Bool) -> Bool {
         guard pendingJumpOrigin == nil, let panel = address?.panel,
-              let index = regionsEntries.firstIndex(where: { $0.item.id == panel.id }) else { return false }
-        return nextPanel(after: index, forward: forward, detailed: panel.detailed) != nil
+              let index = panelIndex(for: panel) else { return false }
+        return nextPanel(after: index, on: panel, forward: forward) != nil
     }
 
     private func preparePanelTurn(forward: Bool, source: UUID) async throws -> PageTurnPreview? {
         guard pendingJumpOrigin == nil, let package, let panel = address?.panel,
-              var index = regionsEntries.firstIndex(where: { $0.item.id == panel.id }) else { return nil }
-        while let next = nextPanel(after: index, forward: forward, detailed: panel.detailed) {
+              var index = panelIndex(for: panel) else { return nil }
+        while let next = nextPanel(after: index, on: panel, forward: forward) {
             index = next
             let entry = regionsEntries[index]
             guard let section = entry.section, let target = entry.target else { continue }
@@ -859,7 +867,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 let (layout, _) = try layout(for: chapter, package: package, plan: nil, region: region, panelID: entry.item.id)
                 try Task.checkCancellation()
                 guard layout.fixedPageBounds(onPage: 0) != nil else { continue }
-                let step = PanelStep(id: entry.item.id, detailed: panel.detailed)
+                let step = PanelStep(id: entry.item.id, route: panel.route, detailed: panel.detailed)
                 return PageTurnPreview(source: source, layout: layout, spread: nil, index: 0, offset: 0, panel: step)
             } catch is CancellationError {
                 throw CancellationError()
@@ -1439,8 +1447,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         case "forward": moveInHistory(.forward)
         case "location":
             if let target = destinations[value] {
-                let panel = regionsEntries.first { $0.item.href == value }.map {
-                    PanelStep(id: $0.item.id, detailed: $0.item.depth > 1)
+                var panel: PanelStep?
+                if let index = regionsEntries.firstIndex(where: { $0.item.href == value }),
+                   let route = panelRouteRanges.firstIndex(where: { $0.contains(index) }) {
+                    let topLevel = regionsEntries[panelRouteRanges[route].lowerBound].item.depth
+                    let item = regionsEntries[index].item
+                    panel = PanelStep(id: item.id, route: route, detailed: item.depth > topLevel)
                 }
                 open(target, panel: panel)
             }
@@ -1736,14 +1748,15 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         let entry = currentEntry(contentsEntries)
         let page = currentEntry(pageEntries)
-        let panel = address.region.flatMap { region in
-            regionsEntries.first { candidate in
-                candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region
-            }?.item
+        let currentPanelID = address.panel?.id ?? address.region.flatMap { region in
+            panelRouteRanges.first.flatMap { range in
+                regionsEntries[range].first { candidate in
+                    candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region
+                }?.item.id
+            }
         }
         let hasFollowingPanel = address.panel.flatMap { step in
-            regionsEntries.firstIndex { $0.item.id == step.id }
-                .flatMap { nextPanel(after: $0, forward: true, detailed: step.detailed) }
+            panelIndex(for: step).flatMap { nextPanel(after: $0, on: step, forward: true) }
         } != nil
         let atEnd = !hasFollowingPanel && pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
@@ -1765,7 +1778,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
            let sections = continuousSpine?.linear {
             location?.progression = atEnd ? 1 : Double(number - 1) / Double(sections.count)
         }
-        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: address.panel?.id ?? panel?.id ?? entry?.id, page: page?.label,
+        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: currentPanelID ?? entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
         if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
@@ -1840,9 +1853,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var regions: [Entry] = []
         flatten(navigation.contents, parent: [], into: &contents)
         flatten(navigation.pages, parent: nil, into: &printPages)
-        if !navigation.regions.isEmpty {
-            let panels = ReaderEPUBPackage.NavigationItem(title: String(localized: "Panels"), target: nil, children: navigation.regions)
+        panelRouteRanges = []
+        if !navigation.regionRoutes.isEmpty {
+            let panels = ReaderEPUBPackage.NavigationItem(title: String(localized: "Panels"), target: nil, children: [])
             flatten([panels], parent: nil, into: &regions)
+            for (index, route) in navigation.regionRoutes.enumerated() {
+                let titled = route.title != nil || navigation.regionRoutes.count > 1
+                if titled {
+                    let title = route.title ?? (index == 0 ? String(localized: "Default Route") : String(localized: "Route \(index + 1)"))
+                    let heading = ReaderEPUBPackage.NavigationItem(title: title, target: nil, children: [])
+                    flatten([heading], depth: 1, parent: nil, into: &regions)
+                }
+                let start = regions.count
+                flatten(route.items, depth: titled ? 2 : 1, parent: nil, into: &regions)
+                panelRouteRanges.append(start..<regions.count)
+            }
         }
         for path in chapterPaths {
             guard let sections = sectionsByPath[path.labels], sections.count == 1, let section = sections.first else { continue }
@@ -1865,18 +1890,21 @@ final class ReaderEPUBSession: ReaderReflowSession {
         regionsEntries = regions
         overviewPanelIDs = []
         detailedPanelIDs = []
-        var parentDepth: Int?
-        for (index, entry) in regions.enumerated() {
-            let depth = entry.item.depth
-            if let current = parentDepth, depth <= current { parentDepth = nil }
-            guard entry.section != nil, entry.target != nil else { continue }
-            // A label without a target leaves its first navigable descendants in the overview.
-            if parentDepth == nil {
-                overviewPanelIDs.insert(entry.item.id)
-                parentDepth = depth
-            }
-            if index + 1 == regions.count || regions[index + 1].item.depth <= depth {
-                detailedPanelIDs.insert(entry.item.id)
+        for range in panelRouteRanges {
+            var parentDepth: Int?
+            for index in range {
+                let entry = regions[index]
+                let depth = entry.item.depth
+                if let current = parentDepth, depth <= current { parentDepth = nil }
+                guard entry.section != nil, entry.target != nil else { continue }
+                // A label without a target leaves its first navigable descendants in the overview.
+                if parentDepth == nil {
+                    overviewPanelIDs.insert(entry.item.id)
+                    parentDepth = depth
+                }
+                if index + 1 == range.upperBound || regions[index + 1].item.depth <= depth {
+                    detailedPanelIDs.insert(entry.item.id)
+                }
             }
         }
         outline = (contents + regions).map(\.item)
