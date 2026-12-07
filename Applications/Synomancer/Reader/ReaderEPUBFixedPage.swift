@@ -1042,7 +1042,7 @@ struct ReaderEPUBFixedPage {
                 } else if ReaderEPUBMarkup.svgFlowBlocks.contains(element.name) || ReaderEPUBMarkup.svgFlowSpans.contains(element.name) {
                     guard flow else { return false }
                 }
-                if element.name == "path", let data = element.attributes["d"], path(data) == nil { return false }
+                if element.name == "path", let data = element.attributes["d"], !supportsPathDataSize(data) { return false }
                 let inherited = svgStyles[parent] ?? (maskContent == nil ? [:]
                     : ReaderEPUBSVGMasks.inheritedPaint(for: element, in: scope, keys: svgInheritedStyles))
                 let properties = svgProperties(element, css: style, inherited: inherited)
@@ -1332,7 +1332,7 @@ struct ReaderEPUBFixedPage {
     }
 
     private static func inlineTextPath(_ style: [String: String], em: CGFloat) -> TextPath? {
-        guard let outline = style["path"].flatMap(path) else { return nil }
+        guard let data = style["path"], let outline = svgPath(data, markers: nil) else { return nil }
         return TextPath(path: outline, startOffset: style["startOffset"], authorLength: nil,
                         em: em, reversed: style["side"] == "right")
     }
@@ -4721,7 +4721,7 @@ struct ReaderEPUBFixedPage {
                 }
             }
             vector = shape
-        case "path": vector = attributes["d"].flatMap { path($0, markers: markers) }
+        case "path": vector = svgPath(attributes["d"] ?? "", markers: markers)
         default: vector = nil
         }
 
@@ -4905,46 +4905,95 @@ struct ReaderEPUBFixedPage {
         return result
     }
 
-    private static let pathTokens = try! NSRegularExpression(pattern: #"[A-Za-z]|[+-]?(?:[0-9]*\.[0-9]+|[0-9]+\.?[0-9]*)(?:[eE][+-]?[0-9]+)?"#)
-
-    static func path(_ source: String) -> CGPath? {
-        path(source, markers: nil)
+    static func supportsPathDataSize(_ source: String) -> Bool {
+        source.utf8.count <= 256 * 1024
     }
 
-    private static func path(_ source: String, markers: ReaderEPUBSVGMarkers.Path?) -> CGPath? {
-        guard source.utf8.count <= 256 * 1024 else { return nil }
-        let string = source as NSString
-        let matches = pathTokens.matches(in: source, range: NSRange(location: 0, length: string.length))
-        var end = 0
-        for match in matches {
-            let gap = string.substring(with: NSRange(end..<match.range.location))
-            guard gap.allSatisfy({ $0.isWhitespace || $0 == "," }) else { return nil }
-            end = NSMaxRange(match.range)
-        }
-        guard string.substring(from: end).allSatisfy({ $0.isWhitespace || $0 == "," }) else { return nil }
-        var tokens = matches.map { string.substring(with: $0.range) }
-        guard tokens.first?.uppercased() == "M" else { return nil }
-        let path = CGMutablePath()
+    // CSS path() requires complete, valid geometry. SVG path data retains complete segments at an error.
+    static func path(_ source: String) -> CGPath? {
+        parsePath(source, markers: nil, recover: false)
+    }
+
+    private static func svgPath(_ source: String, markers: ReaderEPUBSVGMarkers.Path?) -> CGPath? {
+        parsePath(source, markers: markers, recover: true)
+    }
+
+    private struct PathDataScanner {
+        let bytes: [UInt8]
         var index = 0
+
+        var next: UInt8? { index < bytes.count ? bytes[index] : nil }
+
+        mutating func skipWhitespace() {
+            while let next, next == 32 || next == 9 || next == 10 || next == 13 { index += 1 }
+        }
+
+        mutating func consume(_ byte: UInt8) -> Bool {
+            guard next == byte else { return false }
+            index += 1
+            return true
+        }
+
+        mutating func command() -> Character? {
+            guard let next, (65...90).contains(next) || (97...122).contains(next) else { return nil }
+            index += 1
+            return Character(UnicodeScalar(next))
+        }
+
+        private mutating func skipDigits() -> Bool {
+            let start = index
+            while let next, (48...57).contains(next) { index += 1 }
+            return index > start
+        }
+
+        mutating func number() -> CGFloat? {
+            let start = index
+            _ = consume(43) || consume(45)
+            var hasDigits = skipDigits()
+            if consume(46) { hasDigits = skipDigits() || hasDigits }
+            guard hasDigits else { return nil }
+            if consume(69) || consume(101) {
+                _ = consume(43) || consume(45)
+                guard skipDigits() else { return nil }
+            }
+            guard let value = Double(String(decoding: bytes[start..<index], as: UTF8.self)), value.isFinite else { return nil }
+            return CGFloat(value)
+        }
+
+        mutating func flag() -> CGFloat? {
+            if consume(48) { return 0 }
+            if consume(49) { return 1 }
+            return nil
+        }
+    }
+
+    private static func parsePath(_ source: String, markers: ReaderEPUBSVGMarkers.Path?, recover: Bool) -> CGPath? {
+        guard supportsPathDataSize(source) else { return nil }
+        var scanner = PathDataScanner(bytes: Array(source.utf8))
+        let path = CGMutablePath()
+        func invalid() -> CGPath? { recover ? path : nil }
+        scanner.skipWhitespace()
+        guard let firstCommand = scanner.next, firstCommand == 77 || firstCommand == 109 else { return invalid() }
         var current = CGPoint.zero
         var first = CGPoint.zero
-        var command = ""
+        var command: Character = "M"
         var lastControl: CGPoint?
         var previous = ""
-        while index < tokens.count {
-            if tokens[index].first?.isLetter == true {
-                command = tokens[index]
-                index += 1
-            }
+        var values: [CGFloat] = []
+        values.reserveCapacity(7)
+        while scanner.next != nil {
+            let explicit = scanner.command()
+            if let explicit { command = explicit }
             let operation = command.uppercased()
-            let relative = command != operation
+            let relative = String(command) != operation
             if operation == "Z" {
                 path.closeSubpath()
                 markers?.close()
                 current = first
-                command = ""
+                command = " "
                 previous = operation
                 lastControl = nil
+                scanner.skipWhitespace()
                 continue
             }
             let count: Int
@@ -4954,25 +5003,24 @@ struct ReaderEPUBFixedPage {
             case "Q", "S": count = 4
             case "C": count = 6
             case "A": count = 7
-            default: return nil
+            default: return invalid()
             }
-            var values: [CGFloat] = []
+            values.removeAll(keepingCapacity: true)
             for parameter in 0..<count {
-                guard index < tokens.count else { return nil }
-                let token = tokens[index]
+                scanner.skipWhitespace()
+                if (explicit == nil || parameter > 0), scanner.consume(44) { scanner.skipWhitespace() }
                 if operation == "A", parameter == 3 || parameter == 4 {
-                    // Arc flags are single digits and can be adjacent to the next number.
-                    guard let flag = token.first, flag == "0" || flag == "1" else { return nil }
-                    values.append(flag == "1" ? 1 : 0)
-                    if token.count == 1 { index += 1 }
-                    else { tokens[index] = String(token.dropFirst()) }
+                    // Arc flags occupy one digit and can be packed together with the next number.
+                    guard let flag = scanner.flag() else { return invalid() }
+                    values.append(flag)
                 } else {
-                    let value: CGFloat?
-                    if operation == "A", parameter == 2 { value = textAngle(token[...]) }
-                    else { value = length(token) }
-                    guard let value else { return nil }
-                    values.append(value)
-                    index += 1
+                    guard let value = scanner.number() else { return invalid() }
+                    if operation == "A", parameter == 2 {
+                        values.append(value.truncatingRemainder(dividingBy: 360) * .pi / 180)
+                    } else {
+                        guard abs(value) <= 32_768 else { return invalid() }
+                        values.append(value)
+                    }
                 }
             }
             let base = relative ? current : .zero
@@ -5016,11 +5064,12 @@ struct ReaderEPUBFixedPage {
             case "A":
                 let end = point(5)
                 guard appendArc(to: path, from: current, end: end, radii: CGSize(width: values[0], height: values[1]),
-                                rotation: values[2], large: values[3] == 1, sweep: values[4] == 1, markers: markers) else { return nil }
+                                rotation: values[2], large: values[3] == 1, sweep: values[4] == 1, markers: markers) else { return invalid() }
                 current = end
-            default: return nil
+            default: return invalid()
             }
             previous = operation
+            scanner.skipWhitespace()
         }
         return path
     }

@@ -6647,6 +6647,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedImagePlacement(in: root)
         try await checkNativeFixedStackingContexts(in: root)
         try await checkNativeSVGImageViews(in: root)
+        try await checkNativeSVGPathRecovery(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -22753,6 +22754,103 @@ struct ReaderLibraryTests {
         precondition(measured[.init(path: "atlas.svg", fragment: "harbour")] == .measured(.init(width: 100, height: 100)))
         precondition(measured[.init(path: "atlas.svg", fragment: "strip")] == .measured(.init(width: 300, height: 60)))
         print("Native SVG named and explicit image views painted independently, kept links and previews, and measured by reference")
+    }
+
+    @MainActor
+    private static func checkNativeSVGPathRecovery(in root: URL) async throws {
+        for source in ["M10,10,,20,20", "M,10,10L20,20", "M10,10 L20,20,", "M10,10 L20,20 @ M0,0", "M10,10L5e,20"] {
+            precondition(ReaderEPUBFixedPage.path(source) == nil)
+        }
+        let numbers = ReaderEPUBFixedPage.path("M.5.6 L2e1+4e0 30-3 L4. 2.")!
+        precondition(numbers.currentPoint == CGPoint(x: 4, y: 2))
+        precondition(numbers.boundingBoxOfPath == CGRect(x: 0.5, y: -3, width: 29.5, height: 7))
+        let packedArc = ReaderEPUBFixedPage.path("M2 8a10 6 0 0119-4")!
+        precondition(abs(packedArc.currentPoint.x - 21) < 0.001 && abs(packedArc.currentPoint.y - 4) < 0.001)
+        precondition(ReaderEPUBFixedPage.path(String(repeating: " ", count: 256 * 1024 + 1)) == nil)
+
+        let artwork = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 350">
+          <rect width="560" height="350" fill="#ffffff"/>
+          <defs>
+            <clipPath id="local-clip"><path d="M205 30H300V100H205Z L 310"/></clipPath>
+            <marker id="arrow" markerUnits="userSpaceOnUse" markerWidth="20" markerHeight="20"
+                    refX="10" refY="10" orient="auto">
+              <path fill="#00ff00" d="M10 5L15 10 10 15 5 10Z @"/>
+            </marker>
+            <path id="text-rail" d="M230 235H480 L 490"/>
+          </defs>
+          <a href="chapter-2.xhtml"><path id="red-area" fill="#ff0000"
+             d="M20 30h140v70H20Z @ M165 30H190V100H165Z"/></a>
+          <a href="chapter-2.xhtml"><path d="" fill="#ff0000"/></a>
+          <a href="chapter-2.xhtml"><path d="L0 0 560 350" fill="#ff0000"/></a>
+          <a href="chapter-2.xhtml" clip-path="url(#local-clip)"><rect x="195" y="20" width="135" height="90" fill="#0000ff"/></a>
+          <a href="chapter-2.xhtml" clip-path="url(art.svg#external-clip)">
+            <rect x="375" y="20" width="145" height="100" fill="#ff00ff"/>
+          </a>
+          <path fill="none" stroke="#0000ff" stroke-width="6" marker-end="url(#arrow)"
+                d="M20 165 L70 165 120 165 150"/>
+          <path fill="none" stroke="#ff0000" stroke-width="6" d="M20 195H70,,120"/>
+          <image href="art.svg" x="385" y="145" width="140" height="55"/>
+          <text font-size="25"><textPath href="#text-rail">Text on recovered geometry</textPath></text>
+          <text x="20" y="285" font-size="24">Recovered SVG paths</text>
+        </svg>
+        """
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 140 55">
+          <defs>
+            <clipPath id="external-clip"><path d="M390 30H490V100H390Z A 1 1 0 2 0 510 100"/></clipPath>
+          </defs>
+          <path fill="#00ff00" d="M0 0H140V55H0Z L"/>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=560,height=350"/></head>
+          <body><p>Geometry destination</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG path recovery", chapterMarkup: artwork,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art.svg": external])
+        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opens, "An SVG syntax error must not invalidate a fixed-layout book")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
+        let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255]
+        let destinationLink = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 480, height: 300), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 560
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: ReaderEPUBChapter.Link? = nil) {
+                let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == expected, "Unexpected path pixel at \(x), \(y): \(actual), expected \(expected)")
+                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected link at \(x), \(y)")
+            }
+            check(80, 65, red, link: destinationLink)
+            check(175, 65, white)
+            check(270, 65, blue, link: destinationLink)
+            check(315, 65, white)
+            check(425, 65, magenta, link: destinationLink)
+            check(502, 65, white)
+            check(90, 165, blue)
+            check(120, 165, green)
+            check(142, 165, white)
+            check(46, 195, red)
+            check(93, 195, white)
+            check(440, 170, green)
+            precondition(layout.visibleText(onPage: 0).contains("Recovered SVG paths"))
+            let text = chapter.text.string as NSString
+            let original = Range(text.range(of: "Text on recovered"))!
+            let selection = layout.selectionRects(for: original, onPage: 0)
+            precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= frame.minX + 220 * scale })
+        }
+        print("Native SVG retained complete segments across malformed path data, clipping, markers, path text, and book links")
     }
 
     @MainActor

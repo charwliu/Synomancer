@@ -70,8 +70,8 @@ final class ReaderEPUBSVGClips {
         // The chapter preflight already checks elements from the reading document.
         if scope.chapter.reference.path == page.chapter.reference.path { return true }
         if !ReaderEPUBMarkup.svgTextRoots.contains(element.name) {
-            if element.name != "path" || style["d"] == nil { return true }
-            return ReaderEPUBFixedPage.svgShape(element, viewport: CGSize(width: 1, height: 1), attributes: style) != nil
+            guard element.name == "path", let data = style["d"] else { return true }
+            return ReaderEPUBFixedPage.supportsPathDataSize(data)
         }
         func supportsText(_ node: Element, style: [String: String]) -> Bool {
             guard ReaderEPUBFixedPage.supportsSVGText(node, properties: style, geometryOnly: true),
