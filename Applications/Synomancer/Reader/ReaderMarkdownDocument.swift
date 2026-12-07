@@ -987,23 +987,33 @@ extension ReaderMarkdownDocument {
         let raw = source as NSString
         guard (0...raw.length).contains(caret) else { return self }
         let line = Self.sourceLines(in: raw, covering: NSRange(location: caret, length: 0))
-        let ranges = blocks.map { block -> NSRange? in
-            let ranges = block.runs.compactMap(\.sourceRange)
-            guard let first = ranges.map(\.lowerBound).min(), let last = ranges.map(\.upperBound).max() else { return nil }
-            return Self.sourceLines(in: raw, covering: NSRange(first..<last))
-        }
+        let ranges = sourceLineRanges(in: raw)
         let selected = ranges.firstIndex { range in
             guard let range else { return false }
             return caret >= range.location && caret <= NSMaxRange(range)
         }
         let insertion = selected ?? ranges.firstIndex { ($0?.location ?? raw.length) > caret } ?? blocks.count
-        let revealed = selected.flatMap { ranges[$0] } ?? line
+        let active = selected.flatMap { ranges[$0] } ?? line
         if let selected {
             guard blocks[selected].isProse,
                   !ranges.indices.contains(where: { index in
-                      index != selected && ranges[index].map { NSIntersectionRange($0, revealed).length > 0 } == true
+                      index != selected && ranges[index].map { NSIntersectionRange($0, active).length > 0 } == true
                   }) else { return self }
         }
+        // Markdown omits blank lines from its parsed blocks. Keep the ones next to the active source
+        // so every inserted line break has a distinct caret position, even at the end of the note.
+        let previousEnd = ranges[..<insertion].compactMap { $0 }.map(NSMaxRange).max() ?? 0
+        var start = active.location
+        while start > previousEnd {
+            let previous = raw.lineRange(for: NSRange(location: start - 1, length: 0))
+            guard previous.location < start, previous.location >= previousEnd, NSMaxRange(previous) == start,
+                  raw.substring(with: previous).allSatisfy({ $0 == " " || $0 == "\t" || $0.isNewline }) else { break }
+            start = previous.location
+        }
+        if selected != nil, previousEnd > 0, start < active.location {
+            start = NSMaxRange(raw.lineRange(for: NSRange(location: start, length: 0)))
+        }
+        let revealed = NSRange(start..<NSMaxRange(active))
         var rendered = ""
         var projected: [Block] = []
         var offset = 0
@@ -1051,6 +1061,10 @@ extension ReaderMarkdownDocument {
 
     func displayCaret(for caret: Int) -> Int? {
         guard (0...source.utf16.count).contains(caret) else { return nil }
+        if let revealedSource, (revealedSource.location...NSMaxRange(revealedSource)).contains(caret),
+           let run = blocks.lazy.flatMap(\.runs).first(where: { $0.exact && $0.sourceRange == Range(revealedSource) }) {
+            return run.range.lowerBound + caret - revealedSource.location
+        }
         var nearest: (distance: Int, position: Int)?
         for run in blocks.lazy.flatMap(\.runs) {
             guard let range = run.sourceRange else { continue }
@@ -1083,6 +1097,10 @@ extension ReaderMarkdownDocument {
 
     func displaySelectionForModeSwitch(_ range: NSRange) -> NSRange? {
         guard Range(range, in: source) != nil else { return nil }
+        if range.length == 0, let revealedSource, (revealedSource.location...NSMaxRange(revealedSource)).contains(range.location),
+           let caret = displayCaret(for: range.location) {
+            return NSRange(location: caret, length: 0)
+        }
         return transferSelection(range, from: \.source, to: \.display)
     }
 
@@ -1139,7 +1157,7 @@ extension ReaderMarkdownDocument {
         return previous?.output ?? next?.output ?? 0
     }
 
-    func editingProse(in display: NSRange, replacement: String) -> ProseEdit? {
+    func editingProse(in display: NSRange, replacement: String, addingHTMLBreakAtLineEdge: Bool = false) -> ProseEdit? {
         guard let sourceRange = sourceSelection(for: display), let range = Range(sourceRange, in: source) else { return nil }
         let rendered = text as NSString
         if display.length > 0 {
@@ -1155,8 +1173,14 @@ extension ReaderMarkdownDocument {
         }
         guard !replacement.contains("\u{FFFC}") else { return nil }
         let newline = source.contains("\r\n") ? "\r\n" : "\n"
-        let insertion = replacement.replacingOccurrences(of: "\r\n", with: "\n")
+        var insertion = replacement.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n").replacingOccurrences(of: "\n", with: newline)
+        if addingHTMLBreakAtLineEdge, sourceRange.length == 0, insertion == newline {
+            var start = 0
+            var end = 0
+            (source as NSString).getLineStart(&start, end: nil, contentsEnd: &end, for: sourceRange)
+            if sourceRange.location == start || sourceRange.location == end { insertion += "<br>" }
+        }
         let updated = source.replacingCharacters(in: range, with: insertion)
         return ProseEdit(original: source, markdown: updated, caret: sourceRange.location + insertion.utf16.count)
     }
@@ -1195,6 +1219,14 @@ extension ReaderMarkdownDocument {
         let tail = max(start, NSMaxRange(source) - 1)
         text.getLineStart(nil, end: nil, contentsEnd: &last, for: NSRange(location: tail, length: 0))
         return NSRange(first..<last)
+    }
+
+    private func sourceLineRanges(in raw: NSString) -> [NSRange?] {
+        blocks.map { block in
+            let ranges = block.runs.compactMap(\.sourceRange)
+            guard let first = ranges.map(\.lowerBound).min(), let last = ranges.map(\.upperBound).max() else { return nil }
+            return Self.sourceLines(in: raw, covering: NSRange(first..<last))
+        }
     }
 }
 

@@ -2604,7 +2604,8 @@ private struct ReaderNoteEditor: View {
                                            selection: [NSRange(location: edit.caret, length: 0)])
         }, noteViewport: previewViewport, viewportRestoration: viewportRestoration,
                                   focusChanged: { if preview { editorFocusChanged($0) } })
-        .id(passage?.id)
+        // The passage can become stale on the first edit. Only a new navigation request should remount the editor.
+        .id(searchFocus?.id)
     }
 
     private func toggleTask(_ task: ReaderMarkdownDocument.TaskMarker, displayedSource: String) {

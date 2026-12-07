@@ -482,6 +482,7 @@ private struct ReaderMarkdownTextView {
     struct InputChange {
         let range: NSRange
         let replacement: String
+        var isReturnKey = false
 
         func matches(_ prior: String, revised: String) -> Bool {
             guard let source = Range(range, in: prior) else { return false }
@@ -557,9 +558,10 @@ private struct ReaderMarkdownTextView {
         guard let prose else { return nil }
         let accepted = proposed.flatMap { $0.matches(document.text, revised: text) ? $0 : nil }
         guard let change = accepted ?? InputChange.difference(from: document.text, to: text),
-              let edit = document.editingProse(in: change.range, replacement: change.replacement),
+              let edit = document.editingProse(in: change.range, replacement: change.replacement,
+                                               addingHTMLBreakAtLineEdge: change.isReturnKey),
               let result = prose.edit(edit) else { return nil }
-        return (result, result.displayCaret(for: edit.caret) ?? 0)
+        return (result, result.displayCaret(for: edit.caret) ?? result.displayViewportOffset(at: edit.caret))
     }
 
     private func reportSelection(_ range: NSRange, editing: Bool = false) {
@@ -968,7 +970,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
         func commit(_ view: TextView) {
             guard var settings, settings.prose != nil, !view.hasMarkedText(),
                   !settings.document.text.utf8.elementsEqual(view.string.utf8) else { return }
-            let result = settings.applyNativeText(view.string, proposed: proposed)
+            let change = proposed
+            let result = settings.applyNativeText(view.string, proposed: change)
             proposed = nil
             let selection: NSRange
             if let (projection, caret) = result {
@@ -977,7 +980,8 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
                 source = Data(projection.source.utf8)
                 self.settings = settings
             } else {
-                selection = settings.restoredSelection(fallback: NSRange(location: 0, length: 0))
+                let location = min(change?.range.location ?? view.selectedRange().location, settings.document.text.utf16.count)
+                selection = settings.restoredSelection(fallback: NSRange(location: location, length: 0))
             }
             let clip = view.enclosingScrollView?.contentView
             let origin = clip?.bounds.origin
@@ -1316,12 +1320,14 @@ extension ReaderMarkdownTextView: NSViewRepresentable {
 #else
 extension ReaderMarkdownTextView: UIViewRepresentable {
     @MainActor
-    final class Coordinator: NSObject, UITextViewDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UITextPasteDelegate {
         var settings: ReaderMarkdownTextView?
         let passageViewport = ReaderNoteViewport()
         var source: Data?
         var codeColors: [ReaderCodeSnippet: [ReaderCodeToken]] = [:]
         private var proposed: InputChange?
+        private var viewportBeforeReturn: CGPoint?
+        private var pastedLineBreak: NSRange?
         private var overlayLayoutPending = false
 
         func scheduleOverlays(in view: UITextView) {
@@ -1345,8 +1351,28 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
 
         func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
-            proposed = InputChange(range: range, replacement: text)
+            let isLineBreak = text.count == 1 && text.first?.isNewline == true
+            proposed = InputChange(range: range, replacement: text, isReturnKey: isLineBreak && pastedLineBreak != range)
+            viewportBeforeReturn = isLineBreak ? textView.contentOffset : nil
+            pastedLineBreak = nil
             return true
+        }
+
+        func textPasteConfigurationSupporting(_ supporting: any UITextPasteConfigurationSupporting,
+                                               combineItemAttributedStrings items: [NSAttributedString],
+                                               for textRange: UITextRange) -> NSAttributedString {
+            let combined = NSMutableAttributedString(string: "")
+            for item in items { combined.append(item) }
+            if let view = supporting as? UITextView, combined.string.count == 1, combined.string.first?.isNewline == true {
+                let start = view.offset(from: view.beginningOfDocument, to: textRange.start)
+                let end = view.offset(from: view.beginningOfDocument, to: textRange.end)
+                let range = NSRange(start..<end)
+                pastedLineBreak = range
+                Task { @MainActor [weak self] in
+                    if self?.pastedLineBreak == range { self?.pastedLineBreak = nil }
+                }
+            }
+            return combined
         }
 
         func textViewDidChange(_ textView: UITextView) {
@@ -1357,8 +1383,11 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
             guard var settings, settings.prose != nil, view.markedTextRange == nil,
                   !settings.document.text.utf8.elementsEqual(view.text.utf8) else { return }
             view.clearPressedSelection()
-            let result = settings.applyNativeText(view.text, proposed: proposed)
+            let change = proposed
+            let returnOrigin = viewportBeforeReturn
+            let result = settings.applyNativeText(view.text, proposed: change)
             proposed = nil
+            viewportBeforeReturn = nil
             let selection: NSRange
             if let (projection, caret) = result {
                 settings.updateProjection(projection)
@@ -1366,13 +1395,15 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
                 source = Data(projection.source.utf8)
                 self.settings = settings
             } else {
-                selection = settings.restoredSelection(fallback: NSRange(location: 0, length: 0))
+                let location = min(change?.range.location ?? view.selectedRange.location, settings.document.text.utf16.count)
+                selection = settings.restoredSelection(fallback: NSRange(location: location, length: 0))
             }
-            let origin = view.contentOffset
+            let origin = returnOrigin ?? view.contentOffset
             view.delegate = nil
             view.attributedText = settings.renderedText()
             view.selectedRange = selection
             view.delegate = self
+            if returnOrigin != nil { view.layoutManager.ensureLayout(for: view.textContainer) }
             view.setContentOffset(origin, animated: false)
             view.scrollRangeToVisible(selection)
             settings.reportSelection(selection)
@@ -1657,6 +1688,7 @@ extension ReaderMarkdownTextView: UIViewRepresentable {
         }
         view.backgroundColor = .clear
         view.delegate = context.coordinator
+        view.pasteDelegate = context.coordinator
         if viewport == nil {
             view.isScrollEnabled = false
             view.textContainerInset = .zero

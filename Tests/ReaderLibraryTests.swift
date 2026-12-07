@@ -7665,6 +7665,44 @@ struct ReaderLibraryTests {
             precondition(singleBreakPreview.blocks.last?.runs.first?.style.contains(.stronglyEmphasized) == true)
             let formulaAfterBreak = ReaderMarkdownDocument("甲" + gap + "<br>" + terminator + #"$\frac{1}{2}$"#)
             precondition(formulaAfterBreak.text == "甲\n\n\u{FFFC}" && formulaAfterBreak.hasRenderedMath)
+            let prefix = "前文\(terminator)\(terminator)"
+            let paragraph = "当前段落。"
+            let following = "\(terminator)\(terminator)下一段"
+            for (before, after) in [(prefix, paragraph + following), (prefix + paragraph, following), (prefix + paragraph, "")] {
+                var sourceCaret = before.utf16.count
+                var projection = ReaderMarkdownDocument(before + after).revealingProse(at: sourceCaret)
+                let edge = NSRange(location: projection.displayCaret(for: sourceCaret)!, length: 0)
+                let explicitBreak = projection.editingProse(in: edge, replacement: "\n", addingHTMLBreakAtLineEdge: true)!
+                let fragment = terminator + "<br>"
+                precondition(explicitBreak.markdown.utf8.elementsEqual((before + fragment + after).utf8))
+                precondition(explicitBreak.caret == sourceCaret + fragment.utf16.count)
+                let withBreak = ReaderMarkdownDocument(explicitBreak.markdown).revealingProse(at: explicitBreak.caret)
+                let breakCaret = withBreak.displayCaret(for: explicitBreak.caret)!
+                precondition(withBreak.sourceSelection(for: NSRange(location: breakCaret, length: 0))?.location == explicitBreak.caret)
+                func line(at displayCaret: Int, in projection: ReaderMarkdownDocument) -> Int {
+                    (projection.text as NSString).substring(to: displayCaret).filter(\.isNewline).count
+                }
+                let initialLine = line(at: projection.displayCaret(for: sourceCaret)!, in: projection)
+                for count in 1...2 {
+                    let caret = projection.displayCaret(for: sourceCaret)!
+                    let edit = projection.editingProse(in: NSRange(location: caret, length: 0), replacement: "\n")!
+                    precondition(edit.markdown.utf8.elementsEqual((before + String(repeating: terminator, count: count) + after).utf8))
+                    sourceCaret = edit.caret
+                    projection = ReaderMarkdownDocument(edit.markdown).revealingProse(at: sourceCaret)
+                    let newCaret = projection.displayCaret(for: sourceCaret)!
+                    precondition(line(at: newCaret, in: projection) == initialLine + count)
+                    precondition(projection.sourceSelection(for: NSRange(location: newCaret, length: 0))?.location == sourceCaret)
+                    precondition(projection.displaySelectionForModeSwitch(NSRange(location: sourceCaret, length: 0))?.location == newCaret)
+                }
+                let caret = projection.displayCaret(for: sourceCaret)!
+                let typed = projection.editingProse(in: NSRange(location: caret, length: 0), replacement: "新行")!
+                precondition(typed.markdown.utf8.elementsEqual((before + terminator + terminator + "新行" + after).utf8))
+            }
+            let middle = (prefix + "当前").utf16.count
+            let projection = ReaderMarkdownDocument(prefix + paragraph).revealingProse(at: middle)
+            let caret = NSRange(location: projection.displayCaret(for: middle)!, length: 0)
+            let edit = projection.editingProse(in: caret, replacement: "\n", addingHTMLBreakAtLineEdge: true)!
+            precondition(edit.markdown.utf8.elementsEqual((prefix + "当前" + terminator + "段落。").utf8))
         }
         print("Live Markdown prose edits preserved inline syntax, CRLF, CJK, caret positions, formulas and fenced blocks")
     }
