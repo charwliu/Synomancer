@@ -294,6 +294,11 @@ final class ReaderEPUBSVGClips {
         var transform = transform
         return path.copy(using: &transform) ?? CGMutablePath()
     }
+
+    static func basicShape(_ value: String, in view: CGRect, coordinates: ReaderEPUBClipCoordinates) -> CGPath? {
+        guard value.contains("("), let basic = ReaderEPUBBasicClip(value) else { return nil }
+        return basic.path(in: .svg(fill: view, stroke: view, viewport: view), margin: nil, coordinates: coordinates)
+    }
 }
 
 private struct ReaderEPUBBasicClip {

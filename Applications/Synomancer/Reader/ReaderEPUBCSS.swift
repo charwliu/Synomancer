@@ -131,7 +131,7 @@ struct ReaderEPUBCSS {
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-        "inline-size", "block-size", "shape-inside", "shape-subtract", "white-space",
+        "inline-size", "block-size", "shape-inside", "shape-subtract", "shape-padding", "shape-margin", "white-space",
         "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
         "border-collapse", "border-spacing", "caption-side"])
         .union(ReaderEPUBBoxBorder.properties)
@@ -324,6 +324,12 @@ struct ReaderEPUBCSS {
             } else {
                 values[key] = rebase(value, from: declaration.path)
             }
+        }
+        for key in ["shape-inside", "shape-subtract"] {
+            guard let declaration = declarations[key], declaration.path != chapter.reference.path else { continue }
+            values[key] = Self.components(declaration.value[...], separatedBy: ",").map { component in
+                Self.words(in: component).map { rebase($0, from: declaration.path) }.joined(separator: " ")
+            }.joined(separator: ", ")
         }
         if let filter = declarations["filter"], filter.path != chapter.reference.path, filter.value.utf8.count <= 16_384 {
             var rest = filter.value.drop(while: \.isWhitespace)

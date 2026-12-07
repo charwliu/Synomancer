@@ -5,7 +5,7 @@ import Foundation
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "paint-order", "text-anchor", "direction", "dominant-baseline"])
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "text-anchor", "text-align", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
     private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
     private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties)
@@ -1123,7 +1123,6 @@ struct ReaderEPUBFixedPage {
               element.name == "text" || ((properties["transform"] == nil || properties["transform"] == "none")
                                        && properties["display"] != "none" && properties["visibility"] != "hidden"
                                        && properties["visibility"] != "collapse"),
-              ["shape-inside", "shape-subtract"].allSatisfy({ properties[$0] == nil }),
               svgCoordinates.allSatisfy({ key in
                   properties[key].map { value in
                       let list = textList(value)
@@ -2869,13 +2868,17 @@ struct ReaderEPUBFixedPage {
             let mode = ReaderEPUBTypography.svgWritingMode(in: text, at: styledRange.lowerBound)
             let multiline = source.range(of: "\n", options: [], range: NSRange(sourceRange)).location != NSNotFound
             let box = viewBox ?? CGRect(origin: .zero, size: viewport)
-            let wrapping: InlineWrap?
-            if let value = style["inline-size"], styledRange.lowerBound < text.length,
+            var wrapping: InlineWrap?
+            var shape: ShapeFlow?
+            if styledRange.lowerBound < text.length,
                !nodes.contains(where: { $0.0.name == "textpath" }) {
                 let font = text.attribute(.init(kCTFontAttributeName as String), at: styledRange.lowerBound, effectiveRange: nil)
                 let em = font.map { CTFontGetSize($0 as! CTFont) } ?? 16
-                wrapping = InlineWrap(value, style: style, mode: mode, viewport: box.size, em: em)
-            } else { wrapping = nil }
+                shape = try shapeFlow(style, view: box, em: em, mode: mode)
+                if shape == nil, let value = style["inline-size"] {
+                    wrapping = InlineWrap(value, style: style, mode: mode, viewport: box.size, em: em)
+                }
+            }
             var shiftedBaseline = false
             if styledRange.upperBound <= text.length {
                 text.enumerateAttribute(ReaderEPUBTypography.svgBaselineOffset, in: NSRange(styledRange)) { value, _, stop in
@@ -2885,7 +2888,7 @@ struct ReaderEPUBFixedPage {
                     }
                 }
             }
-            if wrapping != nil || mode != .horizontal || multiline || shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
+            if wrapping != nil || shape != nil || mode != .horizontal || multiline || shiftedBaseline || !opacitySpans.isEmpty || nodes.contains(where: { node, _, values in
                 node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
@@ -2893,7 +2896,7 @@ struct ReaderEPUBFixedPage {
                 let (positioned, chunks, inlineClip, markers) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
                                                                    source: source, text: text, layoutRange: layoutRange,
                                                                    transform: transform, clip: clip, link: link,
-                                                                   viewBox: box, mode: mode, wrapping: wrapping, ellipsis: ellipsis,
+                                                                   viewBox: box, mode: mode, wrapping: wrapping, shape: shape, ellipsis: ellipsis,
                                                                    bitmapClips: asClip ? bitmapClips : nil)
                 var layers = positioned
                 var opacityRanges: [(Range<Int>, CGFloat)] = []
@@ -3139,6 +3142,8 @@ struct ReaderEPUBFixedPage {
         private struct LineRange {
             let drawing: Range<Int>
             let alignmentEnd: Int
+            var origin: CGPoint? = nil
+            var justificationWidth: CGFloat? = nil
         }
 
         private struct OverflowMarker {
@@ -3146,9 +3151,131 @@ struct ReaderEPUBFixedPage {
             let hidden: [Range<Int>]
         }
 
-        private static func wrappedLines(_ range: Range<Int>, width: CGFloat, typesetter: CTTypesetter,
-                                         text: NSAttributedString, source: NSString, vertical: Bool) throws -> [LineRange] {
-            guard !range.isEmpty else { return [.init(drawing: range, alignmentEnd: range.upperBound)] }
+        private struct ShapeFlow {
+            let areas: [CGPath]
+            let anchor: CGFloat
+            let rightToLeft: Bool
+            let justifies: Bool
+        }
+
+        private struct FlowContour {
+            let path: CGPath
+            let edges: [(top: CGPoint, bottom: CGPoint)]
+
+            init(_ path: CGPath) {
+                self.path = path
+                var edges: [(CGPoint, CGPoint)] = []
+                var first: CGPoint?
+                var current: CGPoint?
+                func addEdge(to point: CGPoint) {
+                    if let current, current != point {
+                        edges.append(current.y <= point.y ? (current, point) : (point, current))
+                    }
+                    current = point
+                }
+                path.flattened(threshold: 0.01).applyWithBlock { raw in
+                    let element = raw.pointee
+                    switch element.type {
+                    case .moveToPoint:
+                        if let first { addEdge(to: first) }
+                        first = element.points[0]
+                        current = first
+                    case .addLineToPoint: addEdge(to: element.points[0])
+                    case .closeSubpath: if let first { addEdge(to: first) }
+                    default: break
+                    }
+                }
+                if let first { addEdge(to: first) }
+                self.edges = edges
+            }
+
+            func spans(in band: CGRect) -> [Range<CGFloat>] {
+                // Between projections of the contour edges, a vertical segment stays on the same
+                // side of the boundary through the entire line band. Ignore ties at its top and bottom.
+                let cuts: [Range<CGFloat>] = edges.compactMap { top, bottom in
+                    guard top.y < band.maxY - 0.00001, bottom.y > band.minY + 0.00001 else { return nil }
+                    if top.y == bottom.y { return min(top.x, bottom.x)..<max(top.x, bottom.x) }
+                    let ratio = (bottom.x - top.x) / (bottom.y - top.y)
+                    let x1 = top.x + (max(band.minY, top.y) - top.y) * ratio
+                    let x2 = top.x + (min(band.maxY, bottom.y) - top.y) * ratio
+                    return min(x1, x2)..<max(x1, x2)
+                }.sorted { $0.lowerBound < $1.lowerBound }
+                var start = band.minX
+                var spans: [Range<CGFloat>] = []
+                func append(to end: CGFloat) {
+                    if end - start > 0.00001, path.contains(CGPoint(x: (start + end) / 2, y: band.midY)) {
+                        spans.append(start..<end)
+                    }
+                }
+                for cut in cuts {
+                    append(to: min(cut.lowerBound, band.maxX))
+                    start = max(start, cut.upperBound)
+                }
+                append(to: band.maxX)
+                return spans
+            }
+        }
+
+        private func shapeFlow(_ style: [String: String], view: CGRect, em: CGFloat,
+                               mode: ReaderEPUBWritingMode) throws -> ShapeFlow? {
+            guard let inside = style["shape-inside"], inside.utf8.count <= 16_384 else { return nil }
+            let rtl = mode == .horizontal && style["direction"] == "rtl"
+            let coords = ReaderEPUBClipCoordinates(pageViewport: chapter.fixedPageSize ?? view.size, em: em, rightToLeft: rtl)
+            func shapes(_ value: String) -> [Substring] {
+                ReaderEPUBCSS.components(value[...], separatedBy: ",").flatMap { ReaderEPUBCSS.words(in: $0) }
+            }
+            func outline(_ value: Substring) -> (CGPath, [String: String])? {
+                if let url = ReaderEPUBCSS.address(in: value), url.rest.isEmpty {
+                    guard let reference = textPathSource(url.url, in: chapter, css: css, resources: svgResources),
+                          let path = svgShape(reference.element, viewport: view.size, attributes: reference.properties),
+                          let map = svgTransform(reference.element, style: reference.properties, view: view,
+                                                 em: em, cssTransform: reference.authoredTransform, shape: path,
+                                                 pageViewport: coords.pageViewport) else { return nil }
+                    let rule: CGPathFillRule = reference.properties["fill-rule"] == "evenodd" ? .evenOdd : .winding
+                    return (ReaderEPUBSVGClips.map(path.normalized(using: rule), through: map), reference.properties)
+                }
+                guard let path = ReaderEPUBSVGClips.basicShape(String(value), in: view, coordinates: coords) else { return nil }
+                return (path, [:])
+            }
+            func inset(_ path: CGPath, by distance: CGFloat) -> CGPath {
+                guard distance != 0, !path.isEmpty else { return path }
+                let edge = path.copy(strokingWithWidth: abs(distance) * 2, lineCap: .round, lineJoin: .round, miterLimit: 1)
+                return distance > 0 ? path.subtracting(edge) : path.union(edge)
+            }
+            var areas: [CGPath] = []
+            let padding = max(0, length(style["shape-padding"], em: em) ?? 0)
+            for token in shapes(inside).prefix(64) {
+                try Task.checkCancellation()
+                if let (path, _) = outline(token) { areas.append(inset(path, by: padding)) }
+            }
+            guard !areas.isEmpty else { return nil }
+            var exclusions: CGPath = CGMutablePath()
+            if let subtract = style["shape-subtract"], subtract.utf8.count <= 16_384 {
+                for token in shapes(subtract).prefix(64) {
+                    try Task.checkCancellation()
+                    if let (path, properties) = outline(token) {
+                        let margin = max(0, length(properties["shape-margin"] ?? style["shape-margin"], em: em) ?? 0)
+                        exclusions = exclusions.union(inset(path, by: -margin))
+                    }
+                }
+            }
+            if !exclusions.isEmpty { areas = areas.map { $0.subtracting(exclusions) } }
+            let alignment = style["text-align"]
+            let anchor: CGFloat = switch alignment {
+            case "center": 0.5
+            case "left": 0
+            case "right": 1
+            case "end": rtl ? 0 : 1
+            default: rtl ? 1 : 0
+            }
+            return ShapeFlow(areas: areas, anchor: anchor, rightToLeft: rtl, justifies: alignment == "justify")
+        }
+
+        private typealias LineBreaker = (Int, CGFloat, Bool) throws -> (line: LineRange, next: Int)?
+
+        private static func lineBreaker(for range: Range<Int>, typesetter: CTTypesetter,
+                                        text: NSAttributedString, source: NSString, vertical: Bool) throws -> LineBreaker {
+            guard !range.isEmpty else { return { _, _, _ in nil } }
             typealias Space = ReaderEPUBTextBuilder.SVGWhitespace
             typealias Policy = ReaderEPUBTypography.SVGWrapPolicy
             func whitespace(at offset: Int) -> Space {
@@ -3220,14 +3347,21 @@ struct ReaderEPUBFixedPage {
             try Task.checkCancellation()
             let breaks = available.sorted()
             let fallback = emergency.sorted()
-            var lines: [LineRange] = []
-            var start = range.lowerBound
-            var next = breaks.startIndex
-            var nextFallback = fallback.startIndex
-            while start < range.upperBound {
+            return { start, width, allowOverflow in
+                guard start < range.upperBound else { return nil }
                 try Task.checkCancellation()
-                while next < breaks.count, breaks[next] <= start { next += 1 }
-                while nextFallback < fallback.count, fallback[nextFallback] <= start { nextFallback += 1 }
+                func afterStart(in candidates: [Int]) -> Int {
+                    var lower = 0
+                    var upper = candidates.count
+                    while lower < upper {
+                        let middle = (lower + upper) / 2
+                        if candidates[middle] <= start { lower = middle + 1 }
+                        else { upper = middle }
+                    }
+                    return lower
+                }
+                let next = afterStart(in: breaks)
+                let nextFallback = afterStart(in: fallback)
                 // The final authored boundary is always available, even for an overlong unbreakable word.
                 let first = breaks[next]
                 var measurements: [Int: CGFloat] = [:]
@@ -3244,16 +3378,123 @@ struct ReaderEPUBFixedPage {
                     end = candidate
                 } else if let candidate = try lastFittingBreak(in: fallback, from: nextFallback, before: first, fits: fits) {
                     end = candidate
+                } else if !allowOverflow {
+                    return nil
                 } else if nextFallback < fallback.count, fallback[nextFallback] < first {
                     // Advance by a whole grapheme even if it is wider than the available measure.
                     end = fallback[nextFallback]
                 } else {
                     end = first
                 }
-                lines.append(lineRange(from: start, to: end))
-                start = end
+                return (lineRange(from: start, to: end), end)
+            }
+        }
+
+        private static func wrappedLines(_ range: Range<Int>, width: CGFloat, typesetter: CTTypesetter,
+                                         text: NSAttributedString, source: NSString, vertical: Bool) throws -> [LineRange] {
+            guard !range.isEmpty else { return [.init(drawing: range, alignmentEnd: range.upperBound)] }
+            let nextLine = try lineBreaker(for: range, typesetter: typesetter, text: text, source: source, vertical: vertical)
+            var lines: [LineRange] = []
+            var start = range.lowerBound
+            while let next = try nextLine(start, width, true) {
+                lines.append(next.line)
+                start = next.next
             }
             return lines
+        }
+
+        private static func shapeLines(_ hardLines: [Range<Int>], shape: ShapeFlow, axes: CGAffineTransform,
+                                       mode: ReaderEPUBWritingMode, typesetter: CTTypesetter,
+                                       text: NSAttributedString, source: NSString) throws -> [LineRange] {
+            let vertical = mode != .horizontal
+            let reverse = mode == .verticalLeftToRight
+            let advance: CGFloat = reverse ? -1 : 1
+            var paragraph = 0
+            var offset = hardLines[0].lowerBound
+            var nextLine = try lineBreaker(for: hardLines[0], typesetter: typesetter, text: text, source: source, vertical: vertical)
+            var result: [LineRange] = []
+            // Very large authored transforms can leave long stretches that contain no available text line.
+            var remainingBands = 32_768
+            for path in shape.areas {
+                try Task.checkCancellation()
+                let area = ReaderEPUBSVGClips.map(path, through: axes.inverted())
+                let bounds = area.boundingBoxOfPath
+                guard !bounds.isEmpty, !bounds.isInfinite else { continue }
+                let contour = FlowContour(area)
+                var start = reverse ? bounds.maxY : bounds.minY
+                var lastEmpty: CGFloat?
+                while paragraph < hardLines.count, remainingBands > 0 {
+                    remainingBands -= 1
+                    try Task.checkCancellation()
+                    let hardLine = hardLines[paragraph]
+                    func fitBand(at begin: CGFloat) throws -> (lines: [LineRange], end: Int, height: CGFloat)? {
+                        var metrics = lineMetrics(nil, at: offset..<offset, in: text, vertical: vertical)
+                        while true {
+                            let height = max(1, metrics.above + metrics.below)
+                            let far = begin + advance * height
+                            guard far >= bounds.minY - 0.001, far <= bounds.maxY + 0.001 else { return nil }
+                            guard !hardLine.isEmpty else { return ([], offset, height) }
+                            let band = CGRect(x: bounds.minX, y: min(begin, far), width: bounds.width, height: height)
+                            let spans = contour.spans(in: band)
+                            let ordered = shape.rightToLeft ? Array(spans.reversed()) : spans
+                            var actual = metrics
+                            var next = offset
+                            var lines: [LineRange] = []
+                            for span in ordered where next < hardLine.upperBound {
+                                let width = span.upperBound - span.lowerBound
+                                guard let fitted = try nextLine(next, width, false) else { continue }
+                                var row = fitted.line
+                                let line = row.drawing.isEmpty ? nil
+                                    : CTTypesetterCreateLine(typesetter, CFRange(location: row.drawing.lowerBound, length: row.drawing.count))
+                                let measure = lineMetrics(line, at: row.drawing, in: text, vertical: vertical)
+                                actual.above = max(actual.above, measure.above)
+                                actual.below = max(actual.below, measure.below)
+                                row.origin = CGPoint(x: span.lowerBound + width * shape.anchor, y: begin + advance * metrics.above)
+                                if shape.justifies, !vertical, fitted.next < hardLine.upperBound { row.justificationWidth = width }
+                                lines.append(row)
+                                next = fitted.next
+                            }
+                            // Larger type can increase the row height and narrow the available spans.
+                            if actual.above <= metrics.above + 0.001, actual.below <= metrics.below + 0.001 {
+                                return (lines, next, height)
+                            }
+                            metrics = actual
+                        }
+                    }
+                    guard var row = try fitBand(at: start) else { break }
+                    if row.lines.isEmpty, !hardLine.isEmpty {
+                        lastEmpty = start
+                        start += advance * max(1, row.height / 4)
+                        continue
+                    }
+                    if var empty = lastEmpty {
+                        // Find the contour's first usable line band between the original probes.
+                        while abs(start - empty) > 0.025 {
+                            let middle = (empty + start) / 2
+                            if let fitted = try fitBand(at: middle), !fitted.lines.isEmpty {
+                                start = middle
+                                row = fitted
+                            } else {
+                                empty = middle
+                            }
+                        }
+                        lastEmpty = nil
+                    }
+                    result.append(contentsOf: row.lines)
+                    offset = row.end
+                    start += advance * row.height
+                    if offset >= hardLine.upperBound {
+                        paragraph += 1
+                        if paragraph < hardLines.count {
+                            offset = hardLines[paragraph].lowerBound
+                            nextLine = try lineBreaker(for: hardLines[paragraph], typesetter: typesetter,
+                                                       text: text, source: source, vertical: vertical)
+                        }
+                    }
+                }
+                if paragraph == hardLines.count || remainingBands == 0 { break }
+            }
+            return result
         }
 
         private static func lastFittingBreak(in breaks: [Int], from first: Int, before limit: Int,
@@ -3307,11 +3548,12 @@ struct ReaderEPUBFixedPage {
                                            typesetter: CTTypesetter, source: NSString, text: NSAttributedString,
                                            layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
                                            link: ReaderEPUBChapter.Link?, viewBox: CGRect,
-                                           mode: ReaderEPUBWritingMode, wrapping: InlineWrap?,
+                                           mode: ReaderEPUBWritingMode, wrapping: InlineWrap?, shape: ShapeFlow?,
                                            ellipsis: NSAttributedString?, bitmapClips: BitmapGlyphClips?)
             throws -> ([Layer], [Range<Int>], CGPath?, [OverflowMarker]) {
             let viewport = viewBox.size
             let vertical = mode != .horizontal
+            let automaticallyWrapped = wrapping != nil || shape != nil
             // Work in inline/cross coordinates so anchoring, text length and path layout share the same logic.
             let axes = vertical ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
             let range = layoutRange(sourceRange)
@@ -3347,7 +3589,7 @@ struct ReaderEPUBFixedPage {
             }
             var textPaths: [Int: (path: TextPath, stretches: Bool)] = [:]
             var lengths: [TextLength] = []
-            for (nodeIndex, (node, bounds, style)) in nodes.enumerated() {
+            for (nodeIndex, (node, bounds, style)) in nodes.enumerated() where shape == nil {
                 try Task.checkCancellation()
                 let start = insertionIndex(for: bounds.lowerBound)
                 let end = insertionIndex(for: bounds.upperBound)
@@ -3412,7 +3654,10 @@ struct ReaderEPUBFixedPage {
             var previousBelow: CGFloat = 0
             let layoutSource = text.string as NSString
             let lines: [LineRange]
-            if let wrapping {
+            if let shape {
+                lines = try Self.shapeLines(hardLines, shape: shape, axes: axes, mode: mode, typesetter: typesetter,
+                                            text: text, source: layoutSource)
+            } else if let wrapping {
                 lines = try hardLines.flatMap {
                     try Self.wrappedLines($0, width: wrapping.width, typesetter: typesetter,
                                           text: text, source: layoutSource, vertical: vertical)
@@ -3423,8 +3668,11 @@ struct ReaderEPUBFixedPage {
             for (lineIndex, row) in lines.enumerated() {
                 try Task.checkCancellation()
                 let actual = row.drawing
-                let line = actual.isEmpty ? nil : CTTypesetterCreateLine(typesetter, CFRange(location: actual.lowerBound, length: actual.count))
-                if lines.count > 1 {
+                var line = actual.isEmpty ? nil : CTTypesetterCreateLine(typesetter, CFRange(location: actual.lowerBound, length: actual.count))
+                if let original = line, let width = row.justificationWidth {
+                    line = CTLineCreateJustifiedLine(original, 1, Double(width)) ?? original
+                }
+                if shape == nil, lines.count > 1 {
                     let metrics = Self.lineMetrics(line, at: actual, in: text, vertical: vertical)
                     if lineIndex > 0 { lineOffset += previousBelow + metrics.above }
                     previousBelow = metrics.below
@@ -3597,14 +3845,14 @@ struct ReaderEPUBFixedPage {
                 let beginsLine = activeLine != text.lineIndex
                 if beginsLine {
                     try finishChunk()
-                    cursor = CGPoint(x: blockOrigin.x, y: blockOrigin.y + text.blockOffset)
+                    cursor = lines[text.lineIndex].origin ?? CGPoint(x: blockOrigin.x, y: blockOrigin.y + text.blockOffset)
                     activePath = nil
                     activeLine = text.lineIndex
                 }
                 cursor.x += text.carry.x
                 cursor.y += text.carry.y
                 let pathChanged = activePath != entry.path
-                let startsPositionedChunk = wrapping == nil && (entry.x != nil || (entry.y != nil && entry.path == nil))
+                let startsPositionedChunk = !automaticallyWrapped && (entry.x != nil || (entry.y != nil && entry.path == nil))
                 if chunk.isEmpty || pathChanged || startsPositionedChunk {
                     let trailing = enclosing.isNull ? cursor.x
                         : (anchorDirection ? enclosing.minX : enclosing.maxX)
@@ -3616,12 +3864,12 @@ struct ReaderEPUBFixedPage {
                     } else {
                         cursor.x = trailing
                     }
-                    anchorDirection = wrapping?.rightToLeft ?? entry.rightToLeft
+                    anchorDirection = shape?.rightToLeft ?? wrapping?.rightToLeft ?? entry.rightToLeft
                     let alignment = wrapping?.anchor ?? entry.anchor
-                    anchor = anchorDirection ? 1 - alignment : alignment
+                    anchor = shape?.anchor ?? (anchorDirection ? 1 - alignment : alignment)
                     lineStart = text.pivot
                     lengthShift = text.shift
-                    if wrapping == nil {
+                    if !automaticallyWrapped {
                         cursor.x = entry.x ?? cursor.x
                         if activePath == nil, let cross = entry.y {
                             cursor.y = cross
@@ -3639,7 +3887,10 @@ struct ReaderEPUBFixedPage {
             }
             try finishChunk()
             var inlineClip: CGPath?
-            if let wrapping, wrapping.clips, !layers.isEmpty {
+            if let shape, !layers.isEmpty {
+                let area = shape.areas.reduce(CGMutablePath() as CGPath) { $0.union($1) }
+                inlineClip = ReaderEPUBSVGClips.map(area, through: transform)
+            } else if let wrapping, wrapping.clips, !layers.isEmpty {
                 var map = axes.concatenating(transform)
                 let inverse = map.inverted()
                 let crossBounds = clip.isInfinite ? layers.reduce(CGRect.null) { bounds, layer in

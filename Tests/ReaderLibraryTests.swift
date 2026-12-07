@@ -6590,6 +6590,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGWhitespace(in: root)
         try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGEllipsis(in: root)
+        try await checkNativeEPUBSVGShapeFlow(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -12876,6 +12877,132 @@ struct ReaderLibraryTests {
             precondition(redBounds(x: 265..<301, y: 183..<206).isNull)
         }
         print("Native SVG ellipsis followed visual text direction, paint, clipping and original source ranges")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGShapeFlow(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 390" font-family="Menlo" font-size="20">
+          <style>@import url("styles/layout.css");</style>
+          <defs>
+            <rect id="second-frame" x="145" y="28" width="150" height="62"/>
+            <path id="cutout" d="M30 107 H302 V175 H30 Z M127 96 H189 V182 H127 Z" fill-rule="evenodd"/>
+            <rect id="vertical-rl" x="335" y="128" width="72" height="46"/>
+            <rect id="vertical-lr" x="434" y="128" width="72" height="46"/>
+            <rect id="rtl-frame" x="346" y="28" width="160" height="32"/>
+            <rect id="rtl-hole" x="403" y="24" width="46" height="40"/>
+          </defs>
+          <rect width="550" height="390" fill="#fff6df"/>
+          <rect x="48" y="28" width="64" height="29" fill="none" stroke="#b09e6b"/>
+          <rect x="145" y="28" width="150" height="62" fill="none" stroke="#b09e6b"/>
+          <path d="M30 107 H302 V175 H30 Z M127 107 V175 M189 107 V175" fill="none" stroke="#b09e6b"/>
+          <rect x="155" y="100" width="51" height="83" fill="#ecdfb7"/>
+          <circle cx="130" cy="277" r="77" fill="none" stroke="#b09e6b"/>
+          <rect x="335" y="128" width="72" height="46" fill="none" stroke="#b09e6b"/>
+          <rect x="434" y="128" width="72" height="46" fill="none" stroke="#b09e6b"/>
+          <rect x="346" y="28" width="160" height="32" fill="none" stroke="#b09e6b"/>
+          <rect x="403" y="28" width="46" height="32" fill="#ecdfb7"/>
+          <text class="multiple" x="999" y="999" fill="#bb2525"><tspan id="first">A1 A2</tspan> <tspan id="second">A3 A4 A5 A6 A7</tspan></text>
+          <text class="split" fill="#234fa8"><tspan id="left">AA BB</tspan> <tspan id="right">CC DD</tspan> <tspan id="below">EE FF</tspan></text>
+          <text class="rtl" direction="rtl" fill="#8943a1"><tspan id="rtlFirst">אבגד</tspan> <tspan id="rtlSecond">הוזח</tspan></text>
+          <text class="circle" fill="#0d7049"><tspan id="circleFirst">HI</tspan>&#10;<tspan id="circleBody">JJ KK LL MM NN OO PP QQ RR SS</tspan></text>
+          <text class="column-rl" writing-mode="vertical-rl" fill="#0d7049"><tspan id="vr1">山海</tspan><tspan id="vr2">風雨</tspan><tspan id="vr3">日月</tspan><tspan id="overflow">天地</tspan></text>
+          <text class="column-lr" writing-mode="vertical-lr" fill="#8943a1"><tspan id="vl1">白雲</tspan><tspan id="vl2">水火</tspan><tspan id="vl3">雷電</tspan></text>
+          <text x="245" y="224" fill="#bb2525" style="shape-inside: url(#missing); inline-size: 61px; line-height: 28px"><tspan id="fallback">VV WW</tspan> <tspan id="fallbackNext">XX</tspan></text>
+          <text class="justify" fill="#234fa8"><tspan id="justifyFirst">I1 I2 I3 I4</tspan> <tspan id="justifyLast">I5 I6</tspan></text>
+        </svg>
+        """
+        let stylesheet = """
+        text { line-height: 28px; }
+        .multiple { shape-inside: url(../frames.svg#first-frame) url(#second-frame); inline-size: 18px; }
+        .split { shape-inside: url(#cutout); shape-padding: 5px; shape-subtract: polygon(155px 100px, 206px 100px, 206px 183px, 155px 183px); shape-margin: 4px; }
+        .rtl { shape-inside: url(#rtl-frame); shape-subtract: url(#rtl-hole); }
+        .circle { shape-inside: circle(77px at 130px 277px); shape-padding: 8px; text-align: center; white-space: pre-line; }
+        .column-rl { shape-inside: url(#vertical-rl); line-height: 24px; }
+        .column-lr { shape-inside: url(#vertical-lr); line-height: 24px; }
+        .justify { shape-inside: polygon(348px 263px, 498px 263px, 498px 328px, 348px 328px); text-align: justify; }
+        """
+        let region = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 550 390">
+          <rect id="first-frame" width="64" height="29" transform="translate(48 28)"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG text shape flow", chapterMarkup: svg,
+                                stylesheet: stylesheet, stylesheetPath: "styles/layout.css", fixedLayout: true,
+                                svgChapter: true, svgImages: ["frames.svg": region])
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let plain = chapter.text.string as NSString
+        func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        let requested = plain.range(of: "CC", options: [], range: NSRange(source("right")))
+        let selection = Range(requested)!
+        let selector = chapter.selector(for: selection)!
+        precondition(chapter.logicalRange(for: selector) == selection)
+        precondition(chapter.searchPassages().contains { $0.contains("山海風雨日月天地") })
+
+        var anchor: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 659, height: 469), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 550
+            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0) }
+            func extent(_ id: String) -> CGRect {
+                let rect = boxes(id).reduce(CGRect.null) { $0.union($1) }
+                return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
+                              width: rect.width / scale, height: rect.height / scale)
+            }
+            func close(_ actual: CGFloat, _ expected: CGFloat, _ label: String) {
+                precondition(abs(actual - expected) < 1, "\(label): expected \(expected), got \(actual)")
+            }
+            close(extent("first").minX, 48, "Shape coordinates from a book-local SVG")
+            close(extent("second").minX, 145, "Flow into the next declared shape")
+            close(extent("left").minX, 35, "Shape padding")
+            close(extent("right").minX, 210, "Margins and exclusions")
+            close(extent("left").midY, extent("right").midY, "Two spans on the same line")
+            close(extent("below").midY - extent("left").midY, 28, "Next split line")
+            close(extent("rtlFirst").maxX, 506, "RTL reads the right span first")
+            close(extent("rtlSecond").maxX, 403, "RTL continues in the left span")
+            close(extent("rtlFirst").midY, extent("rtlSecond").midY, "RTL split line")
+            close(extent("circleFirst").midX, 130, "Circle centered text")
+            precondition(extent("circleBody").minY > 207 && extent("circleBody").maxY < 354)
+            close(extent("vr1").midX - extent("vr2").midX, 24, "Right-to-left vertical flow")
+            close(extent("vr2").midX - extent("vr3").midX, 24, "Final vertical column")
+            close(extent("vl2").midX - extent("vl1").midX, 24, "Left-to-right vertical flow")
+            close(extent("vl3").midX - extent("vl2").midX, 24, "Final left-to-right column")
+            precondition(boxes("overflow").isEmpty)
+            close(extent("fallback").minX, 245, "Missing shape falls back to inline measure")
+            close(extent("fallbackNext").midY - extent("fallback").midY, 28, "Fallback wrap")
+            close(extent("justifyFirst").maxX, 498, "Justified line reaches the far edge")
+            precondition(extent("justifyLast").maxX < 415)
+
+            let letter = selection.lowerBound..<(selection.lowerBound + 1)
+            let cell = layout.selectionRects(for: letter, onPage: 0).first!
+            let hit = layout.sourceCharacter(at: CGPoint(x: cell.midX, y: cell.midY), onPage: 0)
+            precondition(hit == letter)
+            let point = layout.fixedTextPoint(for: letter.lowerBound, onPage: 0)!
+            if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
+            anchor = point
+            let hole = CGPoint(x: page.minX + 166 * scale, y: cell.midY)
+            precondition(layout.sourceCharacter(at: hole, onPage: 0) == nil)
+
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas)
+            let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            func blue(in interval: Range<Int>) -> Bool {
+                (118..<166).contains { row in
+                    interval.contains { column in
+                        let i = Int(page.minY + CGFloat(row) * scale) * canvas.bytesPerRow
+                            + Int(page.minX + CGFloat(column) * scale) * 4
+                        return bytes[i] < 65 && (62...110).contains(bytes[i + 1]) && bytes[i + 2] > 145
+                    }
+                }
+            }
+            precondition(blue(in: 35..<119) && blue(in: 211..<291))
+            precondition(!blue(in: 128..<210), "Paint must leave the hole and the shape subtraction blank")
+        }
+        print("Native SVG flowed through transformed book-local shapes, holes, exclusions and vertical columns")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {
