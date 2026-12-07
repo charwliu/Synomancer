@@ -6712,6 +6712,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSpreadRegions(in: root)
         try await checkNativeEPUBSavedPanel(in: root)
         try await checkNativeFixedReadingOrder(in: root)
+        try await checkStandaloneSVGMixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -22225,6 +22226,101 @@ struct ReaderLibraryTests {
         }
         print("Native fixed reading order aligned turns, spreads, page counts and scrubbing while preserving direct auxiliary locations")
         print("Mixed books retained continuous scrolling and visible fixed-page points across reopen in all three writing modes")
+    }
+
+    @MainActor
+    private static func checkStandaloneSVGMixedReadingOrder(in root: URL) async throws {
+        let name = "Standalone SVG mixed reading order"
+        let source = root.appending(path: name)
+        let svg = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="10 20 360 240">
+              <a href="chapter-2.xhtml#continuation"><rect x="60" y="70" width="70" height="40" fill="#1db646"/></a>
+              <text id="caption" x="110" y="180">Original vector caption</text>
+            </svg>
+            """
+        _ = try makeEPUB(in: root, name: name,
+            chapterMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body style="writing-mode:vertical-rl">
+                  <p>原稿前的正文。</p>
+                </body></html>
+                """,
+            additionalChapters: [
+                #"<html xmlns="http://www.w3.org/1999/xhtml"><body><p id="continuation">Following chapter.</p></body></html>"#
+            ],
+            svgImages: ["artwork.svg": svg, "diagram.svg": """
+                <svg xmlns="http://www.w3.org/2000/svg" width="100%" height="180">
+                  <rect x="10" y="10" width="270" height="140" fill="#354fa0"/>
+                </svg>
+                """])
+        let opf = source.appending(path: "book.opf")
+        let manifest = #"<item id="source-artwork" href="artwork.foreign" media-type="application/example" fallback="vector0"/>"#
+        let items = #"<itemref idref="chapter"/><itemref idref="source-artwork"/><itemref idref="vector1" properties="rendition:layout-reflowable"/>"#
+        let contents = try String(contentsOf: opf, encoding: .utf8)
+            .replacingOccurrences(of: "</manifest>", with: manifest + "</manifest>")
+            .replacingOccurrences(of: #"<itemref idref="chapter"/>"#, with: items)
+        try contents.write(to: opf, atomically: true, encoding: .utf8)
+        try Data("Foreign content with an SVG fallback".utf8).write(to: source.appending(path: "artwork.foreign"))
+        let file = root.appending(path: "Mixed standalone SVG.epub")
+        try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png",
+            "chapter.xhtml", "chapter-2.xhtml", "artwork.foreign", "artwork.svg", "diagram.svg"])
+
+        let publication = try ReaderEPUBPackage(file: file)
+        precondition(publication.spine.count == 4 &&
+                     publication.spine.map { publication.isFixedPage($0) } == [false, true, true, false])
+        let art = try publication.chapter(at: 1)
+        let diagram = try publication.chapter(at: 2)
+        let viewport = CGSize(width: 640, height: 490)
+        let paginated = ReaderWebAppearance(columns: .single, fixedZoom: .actualSize)
+        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: paginated)
+        let page = try ReaderEPUBLayout(package: publication, chapter: art, configuration: configuration)
+        let second = try ReaderEPUBLayout(package: publication, chapter: diagram, configuration: configuration)
+        let bounds = page.fixedPageBounds(onPage: 0)!
+        let spot = CGPoint(x: bounds.minX + 85, y: bounds.minY + 70)
+        precondition(bounds.size == CGSize(width: 360, height: 240) &&
+                     second.fixedPageBounds(onPage: 0)?.size == CGSize(width: 300, height: 180))
+        precondition(page.graphicalLink(at: spot, onPage: 0) ==
+                     .book(.init(path: "chapter-2.xhtml", fragment: "continuation")))
+        let bitmap = FormulaBitmap.make(size: page.pages[0].size)
+        page.draw(page: 0, in: bitmap)
+        let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+        let pixel = Int(spot.y) * bitmap.bytesPerRow + Int(spot.x) * 4
+        precondition(pixels[pixel] < 80 && pixels[pixel + 1] > 140 && pixels[pixel + 2] < 110)
+        let caption = art.element(withFragment: "caption")!.range
+        precondition(!page.selectionRects(for: caption, onPage: 0).isEmpty &&
+                     art.selector(for: caption).flatMap(art.logicalRange(for:)) == caption)
+
+        let library = ReaderLibrary(root: root.appending(path: "Mixed standalone SVG library"))
+        let book = try await library.importBook(from: file)
+        let settings = ReaderWebAppearance(flow: .scrolled, columns: .single, fixedZoom: .actualSize)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(viewport)
+        var position: ReaderLocation?
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
+                           location: { if $2 { position = $0 } }, restored: nil, external: { _ in })
+        for _ in 0..<200 where !session.continuousLayouts.contains(where: { $0.chapter.spineIndex == 1 }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let focus = ReaderPagePoint(x: 0.25, y: 0.6)
+        session.pageScrolled(to: .init(section: 1, page: 0), visibleOffset: nil, visibleFixedPoint: focus, reachedScrollEnd: false)
+        guard let position else { preconditionFailure("No saved standalone SVG viewport") }
+        precondition(position.resource == "artwork.svg" && position.pagePoint == focus &&
+                     position.spineID == publication.spine[1].fixedLocationID)
+        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { reopened.stop() }
+        reopened.setViewport(CGSize(width: 380, height: 500))
+        await reopened.open(file: file, book: book, edition: nil, initialPosition: position, appearance: settings,
+                            location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(reopened.layout?.chapter.spineIndex == 1 && reopened.fixedPagePoint == focus &&
+                     reopened.continuousWritingMode == .verticalRightToLeft)
+        for index in [2, 3, 2, 1, 0] {
+            for _ in 0..<200 where !reopened.continuousLayouts.contains(where: { $0.chapter.spineIndex == index }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            reopened.pageScrolled(to: .init(section: index, page: 0), visibleOffset: nil, reachedScrollEnd: false)
+            precondition(reopened.layout?.chapter.spineIndex == index, "Could not scroll to spine item \(index)")
+        }
+        print("Standalone SVG spine documents rendered, supported links, and retained mixed-book scroll and resume")
     }
 
     @MainActor

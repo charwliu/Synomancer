@@ -547,6 +547,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     }
 
     func isFixedLayout(_ item: SpineItem) -> Bool {
+        // Standalone SVG spine documents retain their graphics coordinate system.
+        if contentResource(for: item)?.mediaType == "image/svg+xml" { return true }
         if item.properties.contains("rendition:layout-reflowable") { return false }
         if item.properties.contains("rendition:layout-pre-paginated") { return true }
         return layout == "pre-paginated" || (layout == nil && legacyFixedLayout)

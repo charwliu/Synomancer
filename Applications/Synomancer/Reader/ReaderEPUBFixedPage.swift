@@ -998,6 +998,10 @@ struct ReaderEPUBFixedPage {
                 guard size.width <= 32_768, size.height <= 32_768 else { return nil }
                 return size
             }
+            if !embeddedSVG {
+                return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
+                    ?? CGSize(width: width ?? 300, height: height ?? 150)
+            }
         }
         return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
     }
