@@ -279,11 +279,8 @@ final class ReaderEPUBSVGFilters {
 
         func draw(in context: CGContext, limit: Int?,
                   source: (CGContext, CGFloat, Int) -> Void) {
-            guard !bounds.isEmpty, bounds.intersects(context.boundingBoxOfClipPath) else { return }
+            guard !bounds.isEmpty, bounds.intersects(context.boundingBoxOfClipPath), let first = passes.first else { return }
             let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
-            let width = region.width * hypot(device.a, device.b)
-            let height = region.height * hypot(device.c, device.d)
-            guard width.isFinite, height.isFinite, width > 0, height > 0, let first = passes.first else { return }
             // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
             let work = passes.reduce(0) { total, pass in
                 total + max(1, pass.steps.reduce(0) { cost, step in
@@ -292,10 +289,8 @@ final class ReaderEPUBSVGFilters {
                 })
             }
             let budget = min(limit ?? 2_097_152, 12_582_912 / (work + 4))
-            guard budget > 0 else { return }
-            let density = min(1, 4096 / width, 4096 / height, sqrt(CGFloat(budget) / width / height))
-            let raster = RasterGrid(region: region, width: max(1, Int(width * density)),
-                                    height: max(1, Int(height * density)), linearRGB: first.linearRGB)
+            guard let raster = RasterGrid.bounded(region: region, device: device, budget: budget, linearRGB: first.linearRGB)
+            else { return }
             let graphic = raster.render(in: first.region) { bitmap in
                 bitmap.concatenate(transform.inverted())
                 source(bitmap, max(raster.scaleX, raster.scaleY), budget / 2)
@@ -358,6 +353,20 @@ final class ReaderEPUBSVGFilters {
         let region: CGRect
     }
 
+    static func drawBlurredShape(_ path: CGPath, color: CGColor, deviation: CGFloat, in context: CGContext,
+                                 region: CGRect, limit: Int?) {
+        let budget = min(limit ?? 2_097_152, 2_097_152)
+        guard let raster = RasterGrid.bounded(region: region, device: context.userSpaceToDeviceSpaceTransform,
+                                              budget: budget, linearRGB: false) else { return }
+        let source = raster.render(in: region) { bitmap in
+            bitmap.setFillColor(color)
+            bitmap.addPath(path)
+            bitmap.fillPath()
+        }
+        let result = raster.blur(source, deviation: CGSize(width: deviation, height: deviation))
+        raster.draw(result, in: context)
+    }
+
     private struct RasterGrid {
         let region: CGRect
         let width: Int
@@ -366,6 +375,15 @@ final class ReaderEPUBSVGFilters {
         var scaleX: CGFloat { CGFloat(width) / region.width }
         var scaleY: CGFloat { CGFloat(height) / region.height }
         private var pixels: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+
+        static func bounded(region: CGRect, device: CGAffineTransform, budget: Int, linearRGB: Bool) -> Self? {
+            let width = region.width * hypot(device.a, device.b)
+            let height = region.height * hypot(device.c, device.d)
+            guard width.isFinite, height.isFinite, width > 0, height > 0, budget > 0 else { return nil }
+            let density = min(1, 4096 / width, 4096 / height, sqrt(CGFloat(budget) / width / height))
+            return Self(region: region, width: max(1, Int(width * density)), height: max(1, Int(height * density)),
+                        linearRGB: linearRGB)
+        }
 
         func workingSpace(linearRGB: Bool) -> Self {
             RasterGrid(region: region, width: width, height: height, linearRGB: linearRGB)
@@ -662,7 +680,7 @@ final class ReaderEPUBSVGFilters {
             return sourceGrid.render(in: output) { sourceGrid.draw(filtered, in: $0) }
         }
 
-        private func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
+        func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
             guard let image else { return nil }
             // Three box convolutions approximate a Gaussian independently on each axis.
             // The SVG input outside the filter region is transparent black.

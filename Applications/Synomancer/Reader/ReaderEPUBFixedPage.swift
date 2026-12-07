@@ -19,12 +19,13 @@ struct ReaderEPUBFixedPage {
         case positionedImage(PositionedImage)
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
+        case boxShadow(ReaderEPUBBoxShadow)
         case vector(Vector)
         case embedded(Embedded)
 
         func contains(_ point: CGPoint) -> Bool {
             switch self {
-            case .text, .positionedText, .fill, .embedded: return false
+            case .text, .positionedText, .fill, .boxShadow, .embedded: return false
             case .graphicText(_, let cell): return cell.contains(point)
             case .image(_, let rect): return rect.contains(point)
             case .positionedImage(let image):
@@ -457,7 +458,7 @@ struct ReaderEPUBFixedPage {
 
         var graphicBounds: CGRect {
             switch content {
-            case .text, .positionedText: return .null
+            case .text, .positionedText, .boxShadow: return .null
             case .graphicText(_, let cell): return visibleBounds(of: cell, transform: .identity)
             case .fill(_, let rect), .image(_, let rect): return visibleBounds(of: rect, transform: .identity)
             case .positionedImage(let image):
@@ -474,6 +475,7 @@ struct ReaderEPUBFixedPage {
         }
 
         private var graphicPaintBounds: CGRect {
+            if case .boxShadow(let shadow) = content { return visibleBounds(of: shadow.bounds, transform: .identity) }
             let shape = graphicBounds
             guard case .vector(let vector) = content, !vector.markerBounds.isEmpty else { return shape }
             return shape.union(visibleBounds(of: vector.markerBounds, transform: .identity))
@@ -664,6 +666,7 @@ struct ReaderEPUBFixedPage {
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)
+            case .boxShadow(let shadow): shadow.draw(in: context, limit: limit)
             case .vector(let vector): vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
             }
             context.restoreGState()
@@ -1772,6 +1775,20 @@ struct ReaderEPUBFixedPage {
                 Layer.clip(&contents, to: box.path(for: .content))
             } else if clipsOverflow, corners.isRounded || paddingBox != paddingFrame {
                 Layer.clip(&contents, to: box.path(for: .padding))
+            }
+            if let shadowValue = style["box-shadow"], shadowValue.lowercased() != "none" {
+                let metrics = filterStyle(for: element)
+                let shadows = ReaderEPUBBoxShadow.resolve(shadowValue, border: rect, insets: insets, corners: corners,
+                                                         em: metrics.em, viewport: size, currentColor: metrics.color)
+                let collapsedCell = cellHeight != nil && inheritedTableProperty("border-collapse", at: element, style: style) == "collapse"
+                    && ["td", "th"].contains(element.name)
+                var outside: [Layer] = []
+                for shadow in shadows where shadow.inset || !collapsedCell {
+                    let layer = Layer(content: .boxShadow(shadow), clip: clip, link: nil)
+                    if shadow.inset { decoration.append(layer) }
+                    else { outside.append(layer) }
+                }
+                decoration = outside + decoration
             }
             for (path, color) in ReaderEPUBBoxBorder.paints(for: borders, in: rect, corners: corners) where !path.isEmpty {
                 let fill = Vector.Paint(path: path, source: .color(color))

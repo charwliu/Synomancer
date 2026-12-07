@@ -6573,6 +6573,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedTableBorders(in: root)
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
+        try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
@@ -10703,6 +10704,101 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG conditional artwork preserved language and extension alternatives, original CFI paths, drawing, links, selection and search")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedXHTMLBoxShadows(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/>
+          <style>
+            body { margin:0; color:#b0173b; }
+            #layered { position:absolute; left:40px; top:55px; width:110px; height:70px; border-radius:16px;
+                       box-shadow:18px 12px, #123f95 24px 18px 0 2px, 39px 22px 0 -5px #000; }
+            #sunken { position:absolute; left:230px; top:55px; width:100px; height:80px; padding:8px;
+                      border:6px solid #013828; border-radius:22px; background:#fff0d2;
+                      box-shadow:7px 8px 0 4px #941080 inset, inset -6px -4px 0 3px #0064a8; }
+            #blur { position:absolute; left:40px; top:195px; width:90px; height:56px; background:white;
+                    --soft:0 26px 16px 3px rgb(32, 64, 128); box-shadow:var(--soft); box-shadow:10% 0 black; }
+            #inner-blur { position:absolute; left:160px; top:220px; width:65px; height:65px;
+                          background:white; box-shadow:inset 0 0 12px 8px #1e764e; }
+            #rotated { position:absolute; left:245px; top:210px; width:80px; height:50px; overflow:hidden;
+                       transform-origin:0 0; transform:translateX(125px) rotate(90deg);
+                       background:#cedc96; -webkit-box-shadow:20px 0 #dd7400; }
+            #picture { position:absolute; left:420px; top:210px; width:72px; height:62px; border-radius:12px;
+                       box-shadow:18px 8px 0 3px #6933a0; }
+            #clip { position:absolute; left:420px; top:55px; width:100px; height:98px;
+                    overflow:hidden; border-radius:12px; opacity:.5; }
+            #child { position:absolute; left:70px; top:22px; width:18px; height:30px; box-shadow:25px 12px 0 14px blue; }
+          </style></head><body>
+          <div id="layered">Shadow specimen</div><div id="sunken"></div>
+          <div id="blur"></div><div id="inner-blur"></div><div id="rotated"></div>
+          <a href="chapter-2.xhtml#destination"><img id="picture" src="cover.png" alt="Linked cover"/></a>
+          <div id="clip"><div id="child"></div></div>
+        </body></html>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/></head>
+          <body><p id="destination">Shadow destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed XHTML shadows", chapterMarkup: markup,
+                                additionalChapters: [next], fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let image = chapter.element(withFragment: "picture")!
+        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 480, height: 324), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 540
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let actual = pixel(x, y)
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 9 },
+                             "Unexpected shadow pixel at \(x),\(y) with \(zoom): \(actual) expected \(rgb)")
+            }
+            let white = [255, 255, 255]
+            check(132, 101, white)
+            check(156, 112, [176, 23, 59])
+            check(173, 112, [18, 63, 149])
+            check(181, 112, [0, 0, 0])
+            check(190, 112, white)
+            check(232, 103, [1, 56, 40])
+            check(241, 110, [148, 16, 128])
+            check(347, 68, [148, 16, 128])
+            check(345, 118, [0, 100, 168])
+            check(310, 110, [255, 240, 210])
+            let near = pixel(85, 265)[0], edge = pixel(85, 280)[0], far = pixel(85, 290)[0]
+            precondition(near < 80 && (115...190).contains(edge) && (205...248).contains(far),
+                         "Wrong outer blur profile: \(near), \(edge), \(far)")
+            check(85, 310, white)
+            precondition(pixel(162, 250)[0] < 85 && pixel(172, 250)[0] > 180)
+            check(193, 250, white)
+            check(345, 301, [221, 116, 0])
+            check(400, 250, white)
+            check(510, 102, [127, 127, 255])
+            check(525, 102, white)
+            check(501, 247, [105, 51, 160])
+            precondition(layout.graphicalLink(at: point(460, 237), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(501, 247), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(501, 247), onPage: 0) == nil)
+            let anchor = layout.fixedGraphicPoint(for: image)!
+            precondition(abs(anchor.x - 456.0 / 540) < 0.001 && abs(anchor.y - 241.0 / 360) < 0.001)
+        }
+        print("Fixed XHTML shadows preserved list order, spread and rounded knockouts, blur, transforms, clipping, links and graphic anchors")
     }
 
     @MainActor
@@ -16354,7 +16450,8 @@ struct ReaderLibraryTests {
         let third = """
         <meta name="viewport" content="width=520,height=430"><img recindex="0001"
            style="position:absolute;left:22px;top:35px;width:120px;height:240px">
-        <svg style="position:absolute;left:240px;top:40px" width="160" height="140" viewBox="0 0 160 140">
+        <svg style="position:absolute;left:240px;top:40px;box-shadow:14px 8px 0 2px #4b2063"
+             width="160" height="140" viewBox="0 0 160 140">
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -16427,6 +16524,7 @@ struct ReaderLibraryTests {
                 return (0..<3).map { Int(vectorBytes[offset + $0]) }
             }
             precondition(vectorPixel(268, 70) == [8, 189, 113] && vectorPixel(365, 145) == [255, 255, 255])
+            precondition(vectorPixel(410, 110) == [75, 32, 99])
         }
 
         let library = ReaderLibrary(root: root.appending(path: "Fixed Legacy MOBI library"))
@@ -16553,7 +16651,8 @@ struct ReaderLibraryTests {
         let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
         let leading = """
         <div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>
-        <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70" style="position:absolute;left:25px;top:310px">
+        <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70"
+             style="position:absolute;left:25px;top:310px;-webkit-box-shadow:13px 6px 0 1px #4b2063">
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>
@@ -16693,6 +16792,8 @@ struct ReaderLibraryTests {
                 let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
                 let artwork = Int(rect.minY + 330 * scale) * bitmap.bytesPerRow + Int(rect.minX + 50 * scale) * 4
                 precondition([pixels[artwork], pixels[artwork + 1], pixels[artwork + 2]] == [0, 103, 192])
+                let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
+                precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
                 var red = 0
                 var changed = 0

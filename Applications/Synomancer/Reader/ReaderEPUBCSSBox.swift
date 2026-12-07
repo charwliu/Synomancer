@@ -81,6 +81,19 @@ struct ReaderEPUBBoxCorners {
         return (inner, reduced)
     }
 
+    func spreadPath(by distance: CGFloat, in rect: CGRect, offset: CGSize) -> CGPath {
+        let spread = ReaderEPUBBoxInsets(top: -distance, right: -distance, bottom: -distance, left: -distance)
+        let bounds = spread.inset(rect).offsetBy(dx: offset.width, dy: offset.height)
+        func adjusted(_ radius: CGFloat) -> CGFloat {
+            if distance > 0, radius < distance {
+                let ratio = radius / distance - 1
+                return radius + distance * (1 + ratio * ratio * ratio)
+            }
+            return max(0, radius + distance)
+        }
+        return Self(horizontal: horizontal.map(adjusted), vertical: vertical.map(adjusted), size: bounds.size).path(in: bounds)
+    }
+
     static func vertices(of rect: CGRect) -> [CGPoint] {
         [CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
          CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)]

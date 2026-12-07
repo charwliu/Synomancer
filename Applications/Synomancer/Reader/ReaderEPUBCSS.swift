@@ -119,7 +119,7 @@ struct ReaderEPUBCSS {
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
-        "background-origin", "background-clip",
+        "background-origin", "background-clip", "box-shadow",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect",
@@ -689,6 +689,7 @@ struct ReaderEPUBCSS {
             let property = switch custom ? name : name.lowercased() {
             case "-webkit-transform": "transform"
             case "-webkit-transform-origin": "transform-origin"
+            case "-webkit-box-shadow": "box-shadow"
             case let standard: standard
             }
             guard custom || properties.contains(property) else { continue }
@@ -698,6 +699,7 @@ struct ReaderEPUBCSS {
             guard custom || !value.isEmpty else { continue }
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
+            if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker"
                 || property == "border-radius" || ReaderEPUBBoxBorder.isShorthand(property))
             for (key, component) in expandShorthand(property, value: value) {
