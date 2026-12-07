@@ -6588,6 +6588,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedCompositing(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
+        try await checkNativeEPUBSVGStaticAnimations(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try await checkNativeEPUBReflowVerticalTables(in: root)
@@ -10974,6 +10975,83 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG conditional artwork preserved language and extension alternatives, original CFI paths, drawing, links, selection and search")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGStaticAnimations(in root: URL) async throws {
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="240">
+          <defs><path id="motion" d="M0 0 L100 0"/></defs>
+          <a href="chapter-2.xhtml#destination">
+            <rect id="swatch" x="20" y="20" width="60" height="40" fill="#147825">
+              <animate attributeName="x" values="120;160" begin="0s" dur="1s"/>
+              <animateColor attributeName="fill" to="red" begin="0s" dur="1s"/>
+              <animateMotion begin="0s" dur="1s"><mpath href="#motion"/></animateMotion>
+            </rect>
+          </a>
+          <switch>
+            <set href="#swatch" attributeName="visibility" to="hidden" begin="0s"/>
+            <rect x="110" y="20" width="60" height="40" fill="#473ca0"/>
+          </switch>
+          <image x="200" y="20" width="60" height="40" href="art/animated.svg"/>
+          <discard href="#swatch" begin="0s"/>
+          <text id="inscription" x="20" y="110"><set attributeName="fill" to="transparent"/>Static inscription</text>
+        </svg>
+        """
+        let artwork = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="60" height="40">
+          <rect width="60" height="40" fill="#bb6011">
+            <animateTransform attributeName="transform" type="translate" to="100 0" begin="0s" dur="1s"/>
+          </rect>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=320,height=240"/></head>
+          <body><svg xmlns="http://www.w3.org/2000/svg" width="320" height="240">
+            <text id="destination" x="20" y="110"><set attributeName="visibility" to="hidden"/>Inline destination</text>
+          </svg></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native static SVG animation", chapterMarkup: markup,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/animated.svg": artwork])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Animation declarations must not reject static fixed-layout artwork")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let inscription = chapter.element(withFragment: "inscription")!
+        let source = chapter.text.sourcePoint(at: inscription.range.lowerBound, affinity: .after)
+        precondition(source == ReaderEPUBPoint(path: [12, 3], offset: 0))
+        precondition(chapter.logicalRange(for: chapter.selector(for: inscription.range)!) == inscription.range)
+        precondition(chapter.searchPassages().contains("Static inscription"))
+        let second = try book.chapter(at: 1)
+        let secondRange = second.element(withFragment: "destination")!.range
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 270, height: 205),
+                appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 320
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            for (x, expected) in [(40, [20, 120, 37]), (140, [71, 60, 160]), (230, [187, 96, 17]), (280, [255, 255, 255])] {
+                let sample = point(CGFloat(x), 35)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                precondition((0..<3).map { Int(pixels[offset + $0]) } == expected, "Incorrect base-state artwork at x=\(x)")
+            }
+            let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+            precondition(layout.graphicalLink(at: point(40, 35), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(140, 35), onPage: 0) == nil)
+            precondition(!layout.selectionRects(for: inscription.range, onPage: 0).isEmpty)
+            let inline = try ReaderEPUBLayout(package: book, chapter: second, configuration: configuration)
+            precondition(!inline.selectionRects(for: secondRange, onPage: 0).isEmpty)
+        }
+        print("Native SVG drew static animation artwork at both zooms and preserved links, selection and original CFI offsets")
     }
 
     @MainActor

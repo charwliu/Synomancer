@@ -434,7 +434,10 @@ struct ReaderEPUBChapterBuilder {
         "noscript", "param", "rp", "script", "select", "template", "textarea", "video"
     ]
 
-    private static let nonGraphicSVGChildren: Set<String> = ["defs", "desc", "metadata", "script", "style", "title", "view"]
+    private static let svgAnimationElements: Set<String> = [
+        "animate", "animatecolor", "animatemotion", "animatetransform", "discard", "set"
+    ]
+    private static let nonGraphicSVGChildren = svgAnimationElements.union(["defs", "desc", "metadata", "script", "style", "title", "view"])
     private static let svgExtensions: Set<String> = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"]
 
     private static func normalizedLanguage(_ value: String) -> String {
@@ -460,6 +463,8 @@ struct ReaderEPUBChapterBuilder {
         try Task.checkCancellation()
         let name = node.name.lowercased()
         guard !Self.ignored.contains(name) else { return }
+        if Self.svgAnimationElements.contains(name),
+           node.namespace == nil || node.namespace == ReaderEPUBMarkup.svgNamespace { return }
         if name == "style" || name == "link" {
             readHeadContent(node)
         } else {
@@ -482,6 +487,8 @@ struct ReaderEPUBChapterBuilder {
         guard !Self.ignored.contains(name), node.attributes["hidden"] == nil else { return }
 
         let isSVG = node.namespace == ReaderEPUBMarkup.svgNamespace || (node.namespace == nil && (name == "svg" || inherited.inSVG))
+        // Draw the authored base state. The parent still counts animation elements for source CFIs.
+        if isSVG, Self.svgAnimationElements.contains(name) { return }
         let embedsMarkup = name == "foreignobject"
         if embedsMarkup, !isSVG || !inherited.fixedMarkup || inherited.inSVGDefinitions { return }
         let evaluatesSVGConditions = isSVG && inherited.fixedMarkup
