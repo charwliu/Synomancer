@@ -177,7 +177,7 @@ struct ReaderEPUBBoxBorder: Equatable {
             switch component {
             case .width: return !token.hasSuffix("%") && width(token, em: 16) != nil
             case .style: return Style(rawValue: token) != nil
-            case .color: return token == "currentcolor" || ReaderEPUBCSSGradient.resolvedColor(token) != nil
+            case .color: return token == "currentcolor" || ReaderEPUBCSSColor.resolve(token) != nil
             }
         }
         if let component = Component(rawValue: String(property.dropFirst("border-".count))) {
@@ -223,7 +223,7 @@ struct ReaderEPUBBoxBorder: Equatable {
             let width = style[Self.key(side, .width)].flatMap { Self.width($0, em: metrics?.em ?? 16) }
                 ?? (authored == nil && fallback > 0 ? fallback : 3)
             guard width > 0 || lineStyle == .hidden else { continue }
-            let color = ReaderEPUBCSSGradient.resolvedColor(style[Self.key(side, .color)])
+            let color = ReaderEPUBCSSColor.resolve(style[Self.key(side, .color)])
                 ?? metrics?.color ?? CGColor(gray: 0, alpha: 1)
             result[side] = Self(width: width, style: lineStyle, color: color)
         }

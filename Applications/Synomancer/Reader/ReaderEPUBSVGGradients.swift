@@ -341,10 +341,10 @@ final class ReaderEPUBSVGGradients {
         let colors = stops.map { stop -> Stop in
             let root = clonesStops ? stop.path : nil
             let style = stop.attributes.merging(stopScope.declarations(for: stop, instanceRoot: root)) { _, value in value }
-            let color = if style["stop-color"] == "currentColor" {
-                style["color"].flatMap { $0 == "inherit" || $0 == "currentColor" ? nil : $0 } ?? inherited["color"]
+            let color = if ReaderEPUBCSSColor.isCurrent(style["stop-color"]) {
+                style["color"].flatMap { $0 == "inherit" || ReaderEPUBCSSColor.isCurrent($0) ? nil : $0 } ?? inherited["color"]
             } else { style["stop-color"] }
-            let rgb = ReaderEPUBFixedPage.color(color) ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
+            let rgb = ReaderEPUBCSSColor.resolve(color) ?? CGColor(srgbRed: 0, green: 0, blue: 0, alpha: 1)
             let alpha = ReaderEPUBFixedPage.svgOpacity(style["stop-opacity"], inheriting: 1) ?? 1
             let position = ReaderEPUBFixedPage.length(stop.attributes["offset"], relative: 1) ?? 0
             offset = max(offset, min(1, position))
@@ -366,7 +366,7 @@ final class ReaderEPUBSVGGradients {
         while let element = scope.chapter.element(at: path) {
             let style = scope.css.declarations(for: element)
             for key in ["color", "color-interpolation"] where values[key] == nil {
-                if let value = style[key] ?? element.attributes[key], value != "inherit", value != "currentColor" {
+                if let value = style[key] ?? element.attributes[key], value != "inherit", !ReaderEPUBCSSColor.isCurrent(value) {
                     values[key] = value
                 }
             }

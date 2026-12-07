@@ -20,8 +20,8 @@ struct ReaderEPUBBoxShadow {
                 let token = String(word).lowercased()
                 if token == "inset", !inset {
                     inset = true
-                } else if !hasColor, token == "currentcolor" || ReaderEPUBCSSGradient.resolvedColor(token) != nil {
-                    color = token == "currentcolor" ? nil : ReaderEPUBCSSGradient.resolvedColor(token)
+                } else if !hasColor, token == "currentcolor" || ReaderEPUBCSSColor.resolve(token) != nil {
+                    color = token == "currentcolor" ? nil : ReaderEPUBCSSColor.resolve(token)
                     hasColor = true
                 } else {
                     guard !finishedLengths, !token.contains("%"), lengths.count < 4 else { return nil }

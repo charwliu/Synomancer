@@ -130,7 +130,7 @@ struct ReaderEPUBCSSBackground {
             case "background-attachment": return ["scroll", "local", "fixed"].contains(normalized)
             case "background-origin", "background-clip": return box(normalized) != nil
             case "background-color":
-                return values.count == 1 && (normalized == "currentcolor" || ReaderEPUBCSSGradient.resolvedColor(normalized) != nil)
+                return values.count == 1 && (normalized == "currentcolor" || ReaderEPUBCSSColor.resolve(normalized) != nil)
             default: return true
             }
         }
@@ -194,7 +194,7 @@ struct ReaderEPUBCSSBackground {
             } else if ["scroll", "fixed", "local"].contains(lower) {
                 guard result["background-attachment"] == nil else { return nil }
                 result["background-attachment"] = lower
-            } else if lower == "currentcolor" || ReaderEPUBCSSGradient.resolvedColor(lower) != nil {
+            } else if lower == "currentcolor" || ReaderEPUBCSSColor.resolve(lower) != nil {
                 guard result["background-color"] == nil else { return nil }
                 result["background-color"] = String(token)
             } else {

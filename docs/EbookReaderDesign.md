@@ -246,6 +246,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 可叠放背景色、书包内图像和 CSS 渐变。每层独立解析定位、尺寸、重复和裁剪，按作者指定的顺序绘制。内嵌与外部样式表的图像引用按声明文件解析。背景可按元素布局盒或固定页视口定位，圆角和变换沿用固定页的原生绘制。可点击的背景图片按实际图块命中，图块间隙保留页面原有点击行为。 [CSS 背景规范](https://www.w3.org/TR/css-backgrounds-3/#backgrounds)
 
+固定页的 SVG 图形、文字、渐变和滤镜，以及 XHTML 的前景色、背景、边框和阴影共用颜色解析。支持 148 个 CSS 命名色、带透明度的十六进制、传统和空格分隔的 RGB 与 HSL、HWB，以及 `color()` 的 sRGB、Display P3 和各自的线性空间。实色保留原色彩空间，由 Core Graphics 按输出设备转换。渐变和滤镜继续在各自指定的工作色彩空间内处理。绘制时按属性的继承结果解析 `currentColor`。 [CSS Color 4](https://www.w3.org/TR/css-color-4/)
+
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)

@@ -6575,6 +6575,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
+        try await checkNativeEPUBFixedCSSColors(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
@@ -10533,22 +10534,22 @@ struct ReaderLibraryTests {
         let table = ReaderEPUBTable(element: element("shared"), children: children)!
         let model = ReaderEPUBTableBorders(table: table, children: children, css: css, collapses: true,
                                            rightToLeft: false, spacing: CGSize(width: 10, height: 12)) {
-            (em: 16, color: ReaderEPUBCSSGradient.resolvedColor(css.declarations(for: $0)["color"]))
+            (em: 16, color: ReaderEPUBCSSColor.resolve(css.declarations(for: $0)["color"]))
         }
         let paints = model.collapsedPaints(columns: [0, 130, 308], rows: [0, 36, 82, 134], origin: .zero)
         func paint(_ x: CGFloat, _ y: CGFloat) -> CGColor? {
             paints.last(where: { $0.path.contains(CGPoint(x: x, y: y)) })?.color
         }
-        let purple = ReaderEPUBFixedPage.color("#840096")
+        let purple = ReaderEPUBCSSColor.resolve("#840096")
         precondition(model.spacing == .zero && paint(130, 61) == purple)
         precondition(paint(130, 112) == nil && paint(130, 18) == nil, "A hidden or spanning edge was painted")
         precondition(paint(130, 34) == nil && paint(129, 86) == nil, "An edge cap extended into a spanning cell")
-        precondition(paint(-1, -1) == ReaderEPUBFixedPage.color("#326eae"), "The outside corner was left open")
-        precondition(paint(64, 82) == nil && paint(182, 82) == ReaderEPUBFixedPage.color("#e36e00"),
+        precondition(paint(-1, -1) == ReaderEPUBCSSColor.resolve("#326eae"), "The outside corner was left open")
+        precondition(paint(64, 82) == nil && paint(182, 82) == ReaderEPUBCSSColor.resolve("#e36e00"),
                      "A border crossed a row span, or a dashed tie beat a solid edge")
-        precondition(paint(64, 0) == ReaderEPUBFixedPage.color("#326eae"), "A row or table beat an equivalent cell border")
-        precondition(paint(64, 134) == ReaderEPUBFixedPage.color("#006e80"), "A shared edge lost its currentColor")
-        precondition(paint(160, 134) == ReaderEPUBFixedPage.color("#e36e00"))
+        precondition(paint(64, 0) == ReaderEPUBCSSColor.resolve("#326eae"), "A row or table beat an equivalent cell border")
+        precondition(paint(64, 134) == ReaderEPUBCSSColor.resolve("#006e80"), "A shared edge lost its currentColor")
+        precondition(paint(160, 134) == ReaderEPUBCSSColor.resolve("#e36e00"))
         precondition(model.insets(for: table.cells.first { $0.element.id == "merge" }!).right == 4)
         precondition(model.insets(for: table.cells.first { $0.element.id == "last" }!).left == 0)
 
@@ -10802,6 +10803,128 @@ struct ReaderLibraryTests {
             precondition(layout.imagePreview(at: point(290, 92), onPage: 0) == nil)
         }
         print("Fixed XHTML backgrounds preserved CSS cascade, layer and clip lists, gradient geometry, tile gaps and book-local links")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedCSSColors(in root: URL) async throws {
+        let page = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=390"/>
+            <style>
+              body { margin:0 }
+              .swatch { position:absolute; top:45px; width:80px; height:44px }
+              #named { left:35px; background-color:RebeccaPurple; background-color:rgb(1, 2%, 3) }
+              #border { left:135px; background:hsl(.5turn 100% 50%) padding-box;
+                       border:8px solid rgb(255 0 0 / 50%); box-sizing:border-box }
+              #gradient { left:235px; color:teal;
+                          background:linear-gradient(to right, CurrentColor 0 50%, hwb(120 0% 0% / 50%) 50%) }
+              #shadow { left:335px; background:lightgoldenrodyellow; box-shadow:12px 10px 0 2px hotpink }
+              #matte { left:445px; background:color(srgb 80% 60% 40%) }
+            </style>
+          </head>
+          <body><div style="position:absolute;left:35px;top:14px">Color specimen</div>
+            <div id="named" class="swatch"></div><div id="border" class="swatch"></div>
+            <div id="gradient" class="swatch"></div><div id="shadow" class="swatch"></div><div id="matte" class="swatch"></div>
+            <svg xmlns="http://www.w3.org/2000/svg" width="555" height="205" viewBox="0 0 555 205" style="position:absolute;left:20px;top:120px">
+              <defs>
+                <linearGradient id="art" color="steelblue">
+                  <stop offset="0" stop-color="CURRENTCOLOR"/><stop offset=".5" stop-color="currentcolor"/>
+                  <stop offset=".5" stop-color="hwb(0 75% 75%)"/><stop offset="1" stop-color="hwb(0 75% 75%)"/>
+                </linearGradient>
+                <filter id="filter" x="0" y="0" width="1" height="1" color="MEDIUMVIOLETRED"
+                            color-interpolation-filters="sRGB"><feFlood flood-color="currentcolor"/></filter>
+              </defs>
+              <g color="DODGERBLUE"><g color="CURRENTCOLOR">
+                <a href="chapter-2.xhtml#destination">
+                  <rect x="18" y="20" width="78" height="40" fill="CurrentColor"/>
+                </a>
+              </g></g>
+              <rect x="115" y="20" width="78" height="40" fill="color(display-p3 .45 .65 .3)"/>
+              <rect x="215" y="20" width="78" height="40" fill="color(srgb-linear .21404114 .050876 0)"/>
+              <rect x="315" y="20" width="78" height="40" fill="url(#art)"/>
+              <rect x="415" y="20" width="78" height="40" filter="url(#filter)"/>
+              <rect x="18" y="87" width="78" height="36" fill="url(#missing) lime"/>
+              <rect x="115" y="87" width="78" height="36" fill="#f008"/>
+              <rect x="215" y="87" width="78" height="36" fill="rgba(0%, 0%, 100%, 1)"/>
+              <rect x="315" y="87" width="78" height="36" fill="rgb(none calc(100 + 50) 0)"/>
+              <g color="Crimson">
+                <text x="25" y="164" font-size="33" fill="CURRENTcolor">Selectable scarlet</text>
+              </g>
+            </svg>
+          </body>
+        </html>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=390"/></head>
+          <body><p id="destination">Color destination</p></body>
+        </html>
+        """
+        let invalid = ["#12gf", "rgb(1, 2%, 3)", "rgb(1 2 3 0.5)", "rgb(1 2 3 / .5 / .3)",
+                       "hwb(120,0%,0%)", "rgb(10px 0 0)", "rgb(1,,2,3)", "color(display-p3 too dark here)"]
+        precondition(invalid.allSatisfy { ReaderEPUBCSSColor.resolve($0) == nil })
+        precondition(ReaderEPUBCSSColor.resolve("hsla(240deg 100% 50% / none)")?.alpha == 0)
+        let wide = ReaderEPUBCSSColor.resolve("color(display-p3-linear .5 .2 .1 / 25%)")
+        precondition(wide?.alpha == 0.25 && wide?.colorSpace?.name == CGColorSpace.extendedLinearDisplayP3)
+        let file = try makeEPUB(in: root, name: "Native fixed CSS colors", chapterMarkup: page,
+                                additionalChapters: [destination], fixedLayout: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let caption = (chapter.text.string as NSString).range(of: "Selectable scarlet")
+        precondition(caption.location != NSNotFound)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 529, height: 375), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func pixel(_ x: Int, _ y: Int) -> [Int] {
+                let offset = y * bitmap.bytesPerRow + x * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let sample = point(x, y)
+                let actual = pixel(Int(sample.x), Int(sample.y))
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 7 },
+                             "Fixed color at \(x),\(y) with \(zoom): \(actual), expected \(expected)")
+            }
+            check(70, 62, [102, 51, 153])
+            check(139, 63, [255, 127, 127])
+            check(170, 65, [0, 255, 255])
+            check(255, 65, [0, 128, 128])
+            check(300, 66, [127, 255, 127])
+            check(380, 65, [250, 250, 210])
+            check(425, 84, [255, 105, 180])
+            check(478, 66, [204, 153, 102])
+            check(65, 161, [30, 144, 255])
+            check(166, 161, [99, 167, 61])
+            check(263, 161, [128, 64, 0])
+            check(350, 161, [70, 130, 180])
+            check(395, 161, [128, 128, 128])
+            check(463, 161, [199, 21, 133])
+            check(50, 225, [0, 255, 0])
+            check(158, 225, [255, 119, 119])
+            check(250, 225, [0, 0, 255])
+            check(360, 225, [0, 150, 0])
+            let region = layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0)
+                .reduce(CGRect.null) { $0.union($1) }.integral
+            precondition(!region.isEmpty && region.width > 20)
+            let containsScarlet = (Int(region.minY)..<Int(region.maxY)).contains { y in
+                (Int(region.minX)..<Int(region.maxX)).contains { x in
+                    zip(pixel(x, y), [220, 20, 60]).allSatisfy { abs($0 - $1) <= 7 }
+                }
+            }
+            precondition(containsScarlet, "Selectable text must retain its authored color")
+            precondition(layout.graphicalLink(at: point(65, 161), onPage: 0) ==
+                         .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+        }
+        print("Fixed ebook colors matched names, wide and linear RGB, translucent paint, gradients, filters, borders and selectable text")
     }
 
     @MainActor
@@ -16675,7 +16798,7 @@ struct ReaderLibraryTests {
                         color-interpolation-filters="sRGB">
             <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
           </filter></defs>
-          <rect x="24" y="115" width="26" height="18" fill="#d92659" filter="url(#convolution)"/>
+          <rect x="24" y="115" width="26" height="18" fill="rgb(217 38 89)" filter="url(#convolution)"/>
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -16882,7 +17005,7 @@ struct ReaderLibraryTests {
                         color-interpolation-filters="sRGB">
             <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
           </filter></defs>
-          <rect x="24" y="47" width="30" height="16" fill="#d92659" filter="url(#convolution)"/>
+          <rect x="24" y="47" width="30" height="16" fill="rgb(217 38 89)" filter="url(#convolution)"/>
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>

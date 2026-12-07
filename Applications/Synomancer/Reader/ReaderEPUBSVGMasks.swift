@@ -603,6 +603,7 @@ final class ReaderEPUBSVGMasks {
             let path = Array(element.path.prefix(count))
             guard let ancestor = scope.chapter.element(at: path) else { continue }
             for (key, value) in scope.properties(of: ancestor) where keys.contains(key) && value != "inherit" {
+                if key == "color", ReaderEPUBCSSColor.isCurrent(value) { continue }
                 paint[key] = value
             }
         }
@@ -620,7 +621,7 @@ final class ReaderEPUBSVGMasks {
                 switch layer.source {
                 case .none: plan = nil
                 case .gradient(let gradient):
-                    let color = ReaderEPUBCSSGradient.resolvedColor(properties["color"]) ?? CGColor(gray: 0, alpha: 1)
+                    let color = ReaderEPUBCSSColor.resolve(properties["color"]) ?? CGColor(gray: 0, alpha: 1)
                     plan = .gradient(gradient, layer.mode ?? .alpha, layer.image, color)
                 case .url(let address):
                     if Self.targetsFragment(address) {

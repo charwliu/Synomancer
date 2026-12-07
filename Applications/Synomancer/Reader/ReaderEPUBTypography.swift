@@ -604,7 +604,7 @@ struct ReaderEPUBTypography {
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
             style.size = size
         }
-        if fixed, let color = values["color"], ReaderEPUBFixedPage.color(color) != nil { style.color = color }
+        if fixed, let color = values["color"], ReaderEPUBCSSColor.resolve(color) != nil { style.color = color }
         return style
     }
 
@@ -816,13 +816,13 @@ struct ReaderEPUBTypography {
         }
         let fillsWithSVG = ReaderEPUBFixedPage.isSVGPaintReference(style.svgFill)
         let color: String? = switch style.svgFill {
-        case "currentColor": style.color ?? "black"
+        case let fill? where ReaderEPUBCSSColor.isCurrent(fill): style.color ?? "black"
         case "none": "transparent"
         case _ where fillsWithSVG: "transparent"
         case let fill?: fill
         case nil: style.color
         }
-        let textColor = ReaderEPUBFixedPage.color(color)
+        let textColor = ReaderEPUBCSSColor.resolve(color)
             ?? (style.link ? linkColor(appearance.theme) : foreground(appearance.theme))
         let fill = style.svgFillOpacity == 1 ? textColor
             : textColor.copy(alpha: textColor.alpha * style.svgFillOpacity) ?? textColor

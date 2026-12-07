@@ -981,6 +981,11 @@ struct ReaderEPUBFixedPage {
         }
         let effect = css["vector-effect"] ?? attributes["vector-effect"]
         properties["vector-effect"] = effect == "inherit" ? inherited["vector-effect"] : effect
+        switch properties["color"]?.lowercased() {
+        case "currentcolor", "inherit", "unset", "revert", "revert-layer": properties["color"] = inherited["color"]
+        case "initial": properties["color"] = "black"
+        default: break
+        }
         if let order = properties["paint-order"], order == "inherit" || order == "unset" || order == "revert" {
             properties["paint-order"] = inherited["paint-order"]
         } else if let order = properties["paint-order"], order != "initial", Vector.PaintOperation.order(order) == nil {
@@ -1037,7 +1042,8 @@ struct ReaderEPUBFixedPage {
             let fallback = ReaderEPUBCSS.address(in: value[...])?.rest.trimmingCharacters(in: .whitespacesAndNewlines)
             let paint = fallback ?? value
             if paint == "none" || paint == "context-fill" || paint == "context-stroke" || fallback == "" { return true }
-            return color(paint == "currentColor" ? properties["color"] ?? "black" : paint) != nil
+            let value = ReaderEPUBCSSColor.isCurrent(paint) ? properties["color"] ?? "black" : paint
+            return ReaderEPUBCSSColor.resolve(value) != nil
         }
         guard svgOpacity(properties["fill-opacity"], inheriting: 1) != nil,
               svgOpacity(properties["stroke-opacity"], inheriting: 1) != nil else { return false }
@@ -1122,31 +1128,6 @@ struct ReaderEPUBFixedPage {
         guard let outline = style["path"].flatMap(path) else { return nil }
         return TextPath(path: outline, startOffset: style["startOffset"], authorLength: nil,
                         em: em, reversed: style["side"] == "right")
-    }
-
-    static func color(_ value: String?) -> CGColor? {
-        guard let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return nil }
-        let named = ["black": "000000", "white": "ffffff", "red": "ff0000", "green": "008000", "blue": "0000ff",
-                     "yellow": "ffff00", "gray": "808080", "grey": "808080", "orange": "ffa500", "purple": "800080"]
-        if raw == "transparent" { return CGColor(gray: 0, alpha: 0) }
-        if raw.hasPrefix("rgb"), let open = raw.firstIndex(of: "("), raw.hasSuffix(")") {
-            let parts = raw[raw.index(after: open)..<raw.index(before: raw.endIndex)].split(separator: ",")
-            guard (3...4).contains(parts.count) else { return nil }
-            let values = parts.enumerated().compactMap { index, part -> CGFloat? in
-                let token = part.trimmingCharacters(in: .whitespaces)
-                let percent = token.hasSuffix("%")
-                let value = percent ? String(token.dropLast()) : token
-                return length(value).map { min(1, max(0, $0 / (percent ? 100 : index == 3 ? 1 : 255))) }
-            }
-            guard values.count == parts.count else { return nil }
-            return CGColor(srgbRed: values[0], green: values[1], blue: values[2], alpha: values.count == 4 ? values[3] : 1)
-        }
-        guard var digits = raw.hasPrefix("#") ? String(raw.dropFirst()) : named[raw] else { return nil }
-        if digits.count == 3 || digits.count == 4 { digits = digits.map { "\($0)\($0)" }.joined() }
-        guard digits.count == 6 || digits.count == 8, let bits = UInt32(digits, radix: 16) else { return nil }
-        let rgba = digits.count == 6 ? (bits << 8) | 255 : bits
-        func channel(_ shift: Int) -> CGFloat { CGFloat((rgba >> shift) & 255) / 255 }
-        return CGColor(srgbRed: channel(24), green: channel(16), blue: channel(8), alpha: channel(0))
     }
 
     static func length(_ source: String?, relative: CGFloat = 0, em: CGFloat = 16) -> CGFloat? {
@@ -1545,7 +1526,7 @@ struct ReaderEPUBFixedPage {
                 if let size = length(style["font-size"] ?? ancestor.attributes["font-size"], relative: em, em: em), size > 0 {
                     em = size
                 }
-                if let color = ReaderEPUBCSSGradient.resolvedColor(style["color"] ?? ancestor.attributes["color"]) {
+                if let color = ReaderEPUBCSSColor.resolve(style["color"] ?? ancestor.attributes["color"]) {
                     foreground = color
                 }
             }
@@ -1775,8 +1756,8 @@ struct ReaderEPUBFixedPage {
                 let backgrounds = css.backgrounds(for: element)
                 let metrics = filterStyle(for: element)
                 let currentColor = metrics.color ?? CGColor(gray: 0, alpha: 1)
-                let fill = style["background-color"]?.lowercased() == "currentcolor"
-                    ? currentColor : color(style["background-color"])
+                let fill = ReaderEPUBCSSColor.isCurrent(style["background-color"])
+                    ? currentColor : ReaderEPUBCSSColor.resolve(style["background-color"])
                 if let fill, fill.alpha > 0 {
                     let bounds = box.rect(for: backgrounds.colorClip)
                     decoration = [Layer(content: .fill(fill, bounds), clip: clip, link: nil)]
@@ -1830,11 +1811,11 @@ struct ReaderEPUBFixedPage {
             if element.name != "svg" {
                 var maskStyle = style
                 if style["mask-image"]?.localizedCaseInsensitiveContains("currentcolor") == true,
-                   ReaderEPUBCSSGradient.resolvedColor(style["color"]) == nil {
+                   ReaderEPUBCSSColor.resolve(style["color"]) == nil {
                     for depth in (0..<element.path.count).reversed() {
                         guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))),
                               let color = css.declarations(for: ancestor)["color"],
-                              ReaderEPUBCSSGradient.resolvedColor(color) != nil else { continue }
+                              ReaderEPUBCSSColor.resolve(color) != nil else { continue }
                         maskStyle["color"] = color
                         break
                     }
@@ -1958,7 +1939,7 @@ struct ReaderEPUBFixedPage {
             }
             for row in table.rows.indices {
                 let style = css.declarations(for: table.rows[row])
-                if style["visibility"] != "hidden", let fill = color(style["background-color"]) {
+                if style["visibility"] != "hidden", let fill = ReaderEPUBCSSColor.resolve(style["background-color"]) {
                     let span = trackSpan(rows, row..<row + 1, spacing: borders.spacing.height)
                     let rect = CGRect(x: frame.minX + borders.spacing.width, y: frame.minY + span.lowerBound,
                                       width: frame.width - 2 * borders.spacing.width, height: span.upperBound - span.lowerBound)
@@ -2404,7 +2385,8 @@ struct ReaderEPUBFixedPage {
             if paint == "context-fill" || paint == "context-stroke" {
                 return try contextPaint?(String(paint.dropFirst("context-".count)), ink.applying(transform), opacity, chain)
             }
-            guard let color = color(paint == "currentColor" ? currentColor ?? "black" : paint) else { return nil }
+            let value = ReaderEPUBCSSColor.isCurrent(paint) ? currentColor ?? "black" : paint
+            guard let color = ReaderEPUBCSSColor.resolve(value) else { return nil }
             return .color(color.copy(alpha: color.alpha * opacity) ?? color)
         }
 

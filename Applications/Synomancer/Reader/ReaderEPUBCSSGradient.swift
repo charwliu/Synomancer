@@ -161,43 +161,8 @@ struct ReaderEPUBCSSGradient {
     }
 
     private static func color(_ source: String) -> StopColor? {
-        let token = source.lowercased()
-        if token == "currentcolor" { return .current }
-        if let color = ReaderEPUBFixedPage.color(token) { return .value(color) }
-        guard let open = token.firstIndex(of: "("), token.hasSuffix(")") else { return nil }
-        let name = token[..<open]
-        let args = token[token.index(after: open)..<token.index(before: token.endIndex)]
-            .split(whereSeparator: { $0.isWhitespace || $0 == "," || $0 == "/" })
-        guard (3...4).contains(args.count) else { return nil }
-        func value(_ input: Substring, scale: Double) -> Double? {
-            let percent = input.hasSuffix("%")
-            guard let number = Double(percent ? input.dropLast() : input), number.isFinite else { return nil }
-            return min(1, max(0, number / (percent ? 100 : scale)))
-        }
-        guard let alpha = args.count == 4 ? value(args[3], scale: 1) : 1 else { return nil }
-        if ["rgb", "rgba"].contains(name) {
-            guard let r = value(args[0], scale: 255), let g = value(args[1], scale: 255),
-                  let b = value(args[2], scale: 255) else { return nil }
-            return .value(CGColor(srgbRed: r, green: g, blue: b, alpha: alpha))
-        }
-        if ["hsl", "hsla"].contains(name) {
-            let hue = angle(String(args[0])).map { Double($0) / (2 * .pi) } ?? Double(args[0]).map { $0 / 360 }
-            guard let hue, hue.isFinite, args[1].hasSuffix("%"), args[2].hasSuffix("%"),
-                  let saturation = value(args[1], scale: 1), let lightness = value(args[2], scale: 1) else { return nil }
-            let hueTurns = hue - floor(hue)
-            let amplitude = saturation * min(lightness, 1 - lightness)
-            func channel(_ offset: Double) -> Double {
-                let k = (offset + hueTurns * 12).truncatingRemainder(dividingBy: 12)
-                return lightness - amplitude * max(-1, min(k - 3, 9 - k, 1))
-            }
-            return .value(CGColor(srgbRed: channel(0), green: channel(8), blue: channel(4), alpha: alpha))
-        }
-        return nil
-    }
-
-    static func resolvedColor(_ source: String?) -> CGColor? {
-        guard let source, case .value(let color) = color(source.trimmingCharacters(in: .whitespacesAndNewlines)) else { return nil }
-        return color
+        if ReaderEPUBCSSColor.isCurrent(source) { return .current }
+        return ReaderEPUBCSSColor.resolve(source).map(StopColor.value)
     }
 
     private final class Ramp {

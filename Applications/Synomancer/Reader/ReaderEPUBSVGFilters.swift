@@ -1063,7 +1063,7 @@ final class ReaderEPUBSVGFilters {
             if let length = cssLength(token, em: em) {
                 lengths.append(length)
             } else if paint == nil {
-                paint = token.lowercased() == "currentcolor" ? current : ReaderEPUBCSSGradient.resolvedColor(token)
+                paint = ReaderEPUBCSSColor.isCurrent(token) ? current : ReaderEPUBCSSColor.resolve(token)
                 guard paint != nil else { return nil }
             } else { return nil }
         }
@@ -1130,10 +1130,12 @@ final class ReaderEPUBSVGFilters {
 
     private func parse(_ element: Element, in scope: ReaderEPUBSVGResources.Scope, attributes: [String: String]) -> Definition? {
         var style = scope.properties(of: element)
-        for key in ["color-interpolation-filters", "color"] where style[key] == nil || style[key] == "inherit" {
+        for key in ["color-interpolation-filters", "color"]
+            where style[key] == nil || style[key] == "inherit" || ReaderEPUBCSSColor.isCurrent(style[key]) {
             style[key] = (0..<element.path.count).reversed().lazy
                 .compactMap { scope.chapter.element(at: Array(element.path.prefix($0))) }
-                .compactMap { scope.properties(of: $0)[key] }.first { $0 != "inherit" }
+                .compactMap { scope.properties(of: $0)[key] }
+                .first { $0 != "inherit" && !ReaderEPUBCSSColor.isCurrent($0) }
         }
         guard let units = Units(rawValue: attributes["filterUnits"] ?? "objectBoundingBox"),
               let primitiveUnits = Units(rawValue: attributes["primitiveUnits"] ?? "userSpaceOnUse"),
@@ -1419,10 +1421,12 @@ final class ReaderEPUBSVGFilters {
 
     private static func floodColor(_ values: [String: String], inherited: [String: String]) -> CGColor? {
         let paint = values["flood-color"] ?? "black"
-        let value = paint.lowercased() == "currentcolor" ? values["color"] ?? inherited["color"] ?? "black" : paint
+        let color = ReaderEPUBCSSColor.isCurrent(paint)
+            ? ReaderEPUBCSSColor.resolve(values["color"]) ?? ReaderEPUBCSSColor.resolve(inherited["color"]) ?? CGColor(gray: 0, alpha: 1)
+            : ReaderEPUBCSSColor.resolve(paint)
         let inheritedOpacity = ReaderEPUBFixedPage.svgOpacity(inherited["flood-opacity"], inheriting: 1) ?? 1
-        guard let color = ReaderEPUBFixedPage.color(value),
-              let opacity = ReaderEPUBFixedPage.svgOpacity(values["flood-opacity"], inheriting: inheritedOpacity) else { return nil }
+        guard let color, let opacity = ReaderEPUBFixedPage.svgOpacity(values["flood-opacity"], inheriting: inheritedOpacity)
+        else { return nil }
         return color.copy(alpha: color.alpha * opacity)
     }
 }
