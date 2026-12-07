@@ -361,9 +361,15 @@ struct ReaderEPUBChapter: Sendable {
 
 extension ReaderEPUBPackage {
     func chapter(at spineIndex: Int) throws -> ReaderEPUBChapter {
+        guard spine.indices.contains(spineIndex), let resource = contentResource(for: spine[spineIndex]) else {
+            throw ReaderEPUBError.invalidPackage
+        }
+        return try chapter(at: spineIndex, using: resource)
+    }
+
+    func chapter(at spineIndex: Int, using resource: Resource) throws -> ReaderEPUBChapter {
         try Task.checkCancellation()
-        guard spine.indices.contains(spineIndex), let resource = contentResource(for: spine[spineIndex]),
-              let reference = resource.reference, let data = try data(for: reference) else {
+        guard let reference = resource.reference, let data = try data(for: reference) else {
             throw ReaderEPUBError.invalidPackage
         }
         var builder = ReaderEPUBChapterBuilder(reference: reference)
@@ -374,7 +380,11 @@ extension ReaderEPUBPackage {
         }
         let mediaType = resource.mediaType
         let root = try ReaderEPUBMarkup.readChapter(data, mediaType: mediaType)
-        let fixed = isFixedLayout(item)
+        if mediaType == "image/svg+xml",
+           root.name != "svg" || (root.namespace != nil && root.namespace != ReaderEPUBMarkup.svgNamespace) {
+            throw ReaderEPUBError.invalidPackage
+        }
+        let fixed = isFixedLayout(item, using: resource)
         try builder.read(root, publicationLanguage: language, fixedMarkup: fixed,
                          stylesheetPublication: self)
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,

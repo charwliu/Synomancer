@@ -396,7 +396,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
     private let archive: ReaderEPUBArchive
     private let svgImagePaths: Set<String>
-    private let spineContent: [String: Resource]
+    private var spineContent: [Int: Resource] = [:]
     private let navigationPath: String?
     private let dataNavigationPath: String?
     private let ncxPath: String?
@@ -520,8 +520,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
                              properties: Self.tokens(item.attributes["properties"]))
         }
         guard !self.spine.isEmpty else { throw ReaderEPUBError.invalidPackage }
-        self.spineContent = try Self.resolveSpineContent(self.spine, resources: resources, in: archive)
         svgImagePaths = Set(resources.values.filter { $0.mediaType == "image/svg+xml" }.compactMap { $0.reference?.path })
+        spineContent = try resolveSpineContent()
     }
 
     func data(for reference: ReaderEPUBReference, limit: Int = ReaderEPUBArchive.resourceLimit) throws -> Data? {
@@ -543,12 +543,19 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     }
 
     func contentResource(for item: SpineItem) -> Resource? {
-        spineContent[item.resource.id]
+        item.cfiSteps.last.flatMap { spineContent[$0.index] }
     }
 
     func isFixedLayout(_ item: SpineItem) -> Bool {
+        isFixedLayout(item, using: contentResource(for: item))
+    }
+
+    func isFixedLayout(_ item: SpineItem, using resource: Resource?) -> Bool {
         // Standalone SVG spine documents retain their graphics coordinate system.
-        if contentResource(for: item)?.mediaType == "image/svg+xml" { return true }
+        resource?.mediaType == "image/svg+xml" || declaredFixedLayout(item)
+    }
+
+    private func declaredFixedLayout(_ item: SpineItem) -> Bool {
         if item.properties.contains("rendition:layout-reflowable") { return false }
         if item.properties.contains("rendition:layout-pre-paginated") { return true }
         return layout == "pre-paginated" || (layout == nil && legacyFixedLayout)
@@ -616,33 +623,56 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     private static let dublinCore = "http://purl.org/dc/elements/1.1/"
     private static let contentTypes: Set<String> = ["application/xhtml+xml", "text/html"]
 
-    private static func resolveSpineContent(_ spine: [SpineItem], resources: [String: Resource], in archive: ReaderEPUBArchive)
-        throws -> [String: Resource]
-    {
-        var matches: [String: Resource] = [:]
-        var visited: Set<String> = []
-        for item in spine where !visited.contains(item.resource.id) {
+    private struct SpineCandidate: Hashable {
+        let id: String
+        let fixed: Bool
+        let width: CGFloat?
+        let height: CGFloat?
+    }
+
+    private func resolveSpineContent() throws -> [Int: Resource] {
+        var results: [Int: Resource] = [:]
+        var matches: [SpineCandidate: Resource] = [:]
+        var visited: Set<SpineCandidate> = []
+        for (index, item) in spine.enumerated() {
             var candidate: Resource? = item.resource
-            var chain: [String] = []
+            var chain: [SpineCandidate] = []
             var match: Resource?
+            let viewport = fixedViewportFallback(for: item)
+            let declaredFixed = declaredFixedLayout(item)
             while let resource = candidate {
                 try Task.checkCancellation()
+                let key = SpineCandidate(id: resource.id, fixed: declaredFixed, width: viewport?.width, height: viewport?.height)
                 // A previously visited resource has either been resolved or is part of this chain.
-                guard visited.insert(resource.id).inserted else {
-                    match = matches[resource.id]
+                guard visited.insert(key).inserted else {
+                    match = matches[key]
                     break
                 }
-                chain.append(resource.id)
+                chain.append(key)
+                let fallback = resource.fallbackID.flatMap { resources[$0] }
                 if let reference = resource.reference, archive.hasContent(reference.path),
-                   contentTypes.contains(resource.mediaType) || resource.mediaType.hasPrefix("image/") {
+                   Self.contentTypes.contains(resource.mediaType) || resource.mediaType.hasPrefix("image/"),
+                   fallback == nil || canRender(resource, at: index, reference: reference) {
                     match = resource
                     break
                 }
-                candidate = resource.fallbackID.flatMap { resources[$0] }
+                candidate = fallback
             }
-            if let match { for id in chain { matches[id] = match } }
+            if let match, let position = item.cfiSteps.last?.index {
+                for key in chain { matches[key] = match }
+                results[position] = match
+            }
         }
-        return matches
+        try Task.checkCancellation()
+        return results
+    }
+
+    private func canRender(_ resource: Resource, at index: Int, reference: ReaderEPUBReference) -> Bool {
+        if resource.mediaType.hasPrefix("image/"), resource.mediaType != "image/svg+xml" {
+            return ReaderEPUBLayout.isDecodableRasterImage(reference, in: self)
+        }
+        guard let chapter = try? chapter(at: index, using: resource) else { return false }
+        return !chapter.fixedMarkup || ReaderEPUBLayout.supportsFixedMarkup(chapter, in: self)
     }
 
     private static func xml(_ path: String, in archive: ReaderEPUBArchive) throws -> ReaderEPUBMarkup.Node? {

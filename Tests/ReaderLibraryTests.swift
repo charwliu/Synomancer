@@ -6577,6 +6577,7 @@ struct ReaderLibraryTests {
         try Data(contentsOf: valid).prefix(58).write(to: prefix)
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
         try await checkNativeEPUBNavigationRecovery(in: root)
+        try await checkNativeEPUBManifestFallbacks(in: root)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBAuthoredHeadingBreak(in: root)
@@ -23654,6 +23655,94 @@ struct ReaderLibraryTests {
         precondition(ReaderEPUBReference(href: "../../outside.xhtml", from: "OPS/book.opf") == nil)
         precondition(ReaderEPUBReference(href: "%2e%2e/%2foutside.xhtml", from: "OPS/book.opf") == nil)
         print("Native EPUB 2 and 3 archive, spine, NCX, navigation, path and resource checks passed")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBManifestFallbacks(in root: URL) async throws {
+        let name = "Renderable EPUB manifest fallbacks"
+        let artwork = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 240">
+              <rect x="0" y="0" width="360" height="240" fill="#efc051"/>
+              <text id="label" x="42" y="75">Author's static artwork</text>
+            </svg>
+            """
+        let unsupported = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 240">
+              <rect width="360" height="240" style="mask-image:image-set(url(cover.png) 1x)"/>
+            </svg>
+            """
+        _ = try makeEPUB(in: root, name: name,
+            chapterMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body><p id="paragraph">Shared reflowable text.</p></body></html>
+                """, svgImages: ["alternate.svg": artwork, "unsupported.svg": unsupported])
+        let source = root.appending(path: name)
+        let opf = source.appending(path: "book.opf")
+        let manifest = """
+            <item id="broken" href="broken.png" media-type="image/png" fallback="vector1"/>
+            <item id="cycle-a" href="cycle-a.bin" media-type="application/example" fallback="cycle-b"/>
+            <item id="cycle-b" href="cycle-b.bin" media-type="application/example" fallback="cycle-a"/>
+            """
+        let spine = """
+            <itemref idref="broken"/>
+            <itemref idref="chapter"/>
+            <itemref idref="chapter" properties="rendition:layout-pre-paginated"/>
+            <itemref idref="chapter" id="dimensioned" properties="rendition:layout-pre-paginated"/>
+            <itemref idref="cover"/>
+            <itemref idref="cycle-a" linear="no"/>
+            """
+        let packageText = try String(contentsOf: opf, encoding: .utf8)
+            .replacingOccurrences(of: "</manifest>", with: manifest + "</manifest>")
+            .replacingOccurrences(of: #"<itemref idref="chapter"/>"#, with: spine)
+            .replacingOccurrences(of: #"<item id="vector1" "#, with: #"<item fallback="vector0" id="vector1" "#)
+            .replacingOccurrences(of: #"<item id="chapter" "#, with: #"<item fallback="vector0" id="chapter" "#)
+            .replacingOccurrences(of: #"<item id="cover" "#, with: #"<item fallback="chapter" id="cover" "#)
+            .replacingOccurrences(of: "</metadata>", with:
+                ##"<meta property="rendition:viewport" refines="#dimensioned">width=410,height=250</meta></metadata>"##)
+        try packageText.write(to: opf, atomically: true, encoding: .utf8)
+        for path in ["broken.png", "cycle-a.bin", "cycle-b.bin"] {
+            try Data("Unreadable as a native page".utf8).write(to: source.appending(path: path))
+        }
+        let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png", "chapter.xhtml",
+                       "alternate.svg", "unsupported.svg", "broken.png", "cycle-a.bin", "cycle-b.bin"]
+        let file = root.appending(path: "Manifest fallback spine.epub")
+        try zipEPUB(file, source: source, entries: entries)
+        let publication = try ReaderEPUBPackage(file: file)
+        let resources = publication.spine.map { publication.contentResource(for: $0)?.id }
+        precondition(resources == ["vector0", "chapter", "vector0", "chapter", "cover", nil], "\(resources)")
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let first = try publication.chapter(at: 0)
+        let repeated = try publication.chapter(at: 2)
+        let firstRange = first.element(withFragment: "label")!.range
+        let repeatedRange = repeated.element(withFragment: "label")!.range
+        precondition(first.reference == repeated.reference)
+        precondition(first.selector(for: firstRange).flatMap(first.logicalRange(for:)) == firstRange)
+        precondition(first.selector(for: firstRange).flatMap(repeated.logicalRange(for:)) == nil)
+        precondition(repeated.selector(for: repeatedRange).flatMap(repeated.logicalRange(for:)) == repeatedRange)
+        let sized = try publication.chapter(at: 3)
+        precondition(sized.fixedMarkup && sized.fixedPageSize == CGSize(width: 410, height: 250))
+        let cover = try publication.chapter(at: 4)
+        precondition(cover.imagePage?.path == "cover.png")
+
+        let library = ReaderLibrary(root: root.appending(path: "Manifest fallback library"))
+        do {
+            _ = try await library.importBook(from: file)
+            preconditionFailure("A spine cycle without any usable resource must fail import")
+        } catch ReaderFailure.invalidFormat {}
+        // Open the same publication choices with the intentionally unusable spine item removed.
+        try packageText.replacingOccurrences(of: #"<itemref idref="cycle-a" linear="no"/>"#, with: "")
+            .write(to: opf, atomically: true, encoding: .utf8)
+        let readable = root.appending(path: "Readable manifest fallbacks.epub")
+        try zipEPUB(readable, source: source, entries: entries)
+        let book = try await library.importBook(from: readable)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 540, height: 460))
+        await session.open(file: readable, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(session.layout?.chapter.spineIndex == 0 && session.layout?.chapter.reference.path == "alternate.svg")
+        precondition(session.layout?.visibleText(onPage: 0).contains("Author's static artwork") == true)
+        print("Native EPUB manifest fallback skipped corrupt and unrenderable pages, honored each spine context and stopped cycles")
     }
 
     @MainActor
