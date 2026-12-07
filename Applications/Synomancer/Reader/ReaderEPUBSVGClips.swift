@@ -53,7 +53,8 @@ final class ReaderEPUBSVGClips {
                 if child.name == "use" {
                     guard let target = geometryReference(child, in: scope) else { return false }
                     let variables = scope.css.computedVariables(for: child)
-                    let targetStyle = scope.properties(of: target, instanceRoot: target.path, instanceVariables: variables)
+                    let targetStyle = scope.properties(of: target, instanceRoot: target.path, instanceVariables: variables,
+                                                       instancePathData: style["d"])
                     return ReaderEPUBFixedPage.supportsSVGTransform(target, style: targetStyle)
                         && supports(targetStyle["clip-path"], in: scope, visited: next)
                         && supportsGeometry(target, style: targetStyle, in: scope, instanceRoot: target.path, instanceVariables: variables)
@@ -143,7 +144,8 @@ final class ReaderEPUBSVGClips {
         let reference = element.name == "use" ? geometryReference(element, in: scope) : nil
         let geometry = reference ?? element
         let shapeStyle = reference.map {
-            scope.properties(of: $0, instanceRoot: $0.path, instanceVariables: scope.css.computedVariables(for: element))
+            scope.properties(of: $0, instanceRoot: $0.path, instanceVariables: scope.css.computedVariables(for: element),
+                                instancePathData: style["d"])
         } ?? style
         guard style["display"] != "none", shapeStyle["display"] != "none",
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "hidden",

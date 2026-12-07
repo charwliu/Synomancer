@@ -6648,6 +6648,7 @@ struct ReaderLibraryTests {
         try await checkNativeFixedStackingContexts(in: root)
         try await checkNativeSVGImageViews(in: root)
         try await checkNativeSVGPathRecovery(in: root)
+        try await checkNativeCSSSVGPathData(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -22851,6 +22852,107 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= frame.minX + 220 * scale })
         }
         print("Native SVG retained complete segments across malformed path data, clipping, markers, path text, and book links")
+    }
+
+    @MainActor
+    private static func checkNativeCSSSVGPathData(in root: URL) async throws {
+        let stylesheet = #"""
+        .restyled { d: path("M25 30H105V90H25Z") !important; d: path("M25 30L105"); }
+        #fallback { d: path("M150 35 L240 35; broken"); }
+        #hidden { d: none; }
+        #invalid-variable { d: var(--missing); }
+        #escaped { d: "\4d 520 30H610V90H520Z"; }
+        #stencil { d: path("M30 160H110V220H30Z"); }
+        #text-rail { d: path("M245 307H575"); }
+        """#
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="95" height="60" viewBox="0 0 95 60">
+          <style>
+            #external-tile { d: var(--tile, path('M0 0H95V60H0Z')); }
+          </style>
+          <path id="external-tile" fill="#00ff00"/>
+        </svg>
+        """
+        let artwork = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=640,height=400"/><link rel="stylesheet" href="styles/geometry.css"/></head>
+          <body style="background:#ffffff">
+            <svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+              <defs>
+                <path id="instance" style="d:inherit"/>
+                <clipPath id="clip"><path id="stencil" d="M105 140H150V235H105Z"/></clipPath>
+                <path id="text-rail" d="M20 362H575"/>
+              </defs>
+              <a href="chapter-2.xhtml">
+                <path class="restyled" style="d:none" d="M25 103H105V134H25Z" fill="#ff0000"/>
+              </a>
+              <path id="fallback" d="M150 30H240V90H150Z" fill="#0000ff"/>
+              <path id="hidden" d="M270 30H345V90H270Z" fill="#ff0000"/>
+              <path id="invalid-variable" d="M380 30H475V90H380Z" fill="#ff0000"/>
+              <path id="escaped" fill="#00ffff"/>
+              <a href="chapter-2.xhtml">
+                <rect x="20" y="150" width="126" height="80" clip-path="url(#clip)" fill="#0000ff"/>
+                <use href="#instance" style="d:path('M174 160H254V220H174Z');fill:#ff0000"/>
+              </a>
+              <use href="art.svg#external-tile" x="287" y="160" style="--tile:path('M0 0H65V60H0Z')"/>
+              <g style="d:path('M418 160H508V220H418Z')">
+                <path d="M40 50H80V80H40Z" style="d:inherit;fill:#ff00ff"/>
+                <path d="M528 160H608V220H528Z" fill="#0000ff"/>
+              </g>
+              <text font-size="24"><textPath href="#text-rail">Style-defined path text</textPath></text>
+              <text x="24" y="350" font-size="24">CSS SVG path sample</text>
+            </svg>
+          </body>
+        </html>
+        """#
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=400"/></head>
+          <body><p>Styled path destination</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native CSS SVG paths", chapterMarkup: artwork, additionalChapters: [destination],
+                                stylesheet: stylesheet, stylesheetPath: "styles/geometry.css", fixedLayout: true,
+                                svgImages: ["art.svg": external])
+        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opens)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
+        let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255], cyan: [UInt8] = [0, 255, 255]
+        let target = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 528, height: 330), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 640
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: ReaderEPUBChapter.Link? = nil) {
+                let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == expected, "Unexpected styled path pixel at \(x), \(y): \(actual), expected \(expected)")
+                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected styled path link at \(x), \(y)")
+            }
+            check(65, 60, red, link: target)
+            check(65, 115, white)
+            check(190, 60, blue)
+            check(310, 60, white)
+            check(425, 60, white)
+            check(565, 60, cyan)
+            check(75, 190, blue, link: target)
+            check(126, 190, white)
+            check(216, 190, red, link: target)
+            check(318, 190, green)
+            check(365, 190, white)
+            check(450, 190, magenta)
+            check(565, 190, blue)
+            let textRange = Range((chapter.text.string as NSString).range(of: "Style-defined path text"))!
+            let selection = layout.selectionRects(for: textRange, onPage: 0)
+            precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= frame.minX + 240 * scale })
+            precondition(layout.visibleText(onPage: 0).contains("CSS SVG path sample"))
+        }
+        print("Native SVG CSS d shared computed geometry for shapes, external uses, clipping, text and links")
     }
 
     @MainActor

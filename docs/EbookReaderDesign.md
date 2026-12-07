@@ -280,6 +280,8 @@ SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支�
 
 SVG 路径支持紧凑数字、指数和相邻弧标志。路径数据遇到语法错误时，绘制截至错误前的最后一段完整线段，后续图形和正文继续显示。空路径不绘制。书页、书包内 SVG、裁剪、路径文字和点按命中共用解析出的几何。CSS `path(...)` 继续要求完整有效的路径。 [SVG 路径解析与错误处理](https://www.w3.org/TR/SVG2/paths.html#PathDataErrorHandling)
 
+固定版式 SVG 的 `d` 几何可由行内样式或书包内样式表指定。有效的 `path(...)` 或路径字符串按 CSS 层叠覆盖原属性，支持自定义属性、显式继承和 `none`。声明语法无效时沿用层叠中优先级较低的有效几何。变量展开后仍无效的几何按初始值处理。引用实例、裁剪、路径文字和书内链接共用计算后的图形。 [SVG d 几何属性](https://www.w3.org/TR/SVG2/paths.html#TheDProperty) · [CSS d 属性](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/d)
+
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)
 
 固定版式书页和书包内独立 SVG 支持 `switch` 条件分支。阅读器按文档顺序选取符合系统语言和所需扩展的第一个图形分支。语言支持区域和文字子标签匹配，扩展支持静态 XHTML 与 MathML。绘制、选区、链接和正文检索共用选中的分支，保留该分支在原件中的 CFI 路径。重启后系统语言发生变化时，阅读器按当前语言重新建立正文索引。 [SVG 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing)

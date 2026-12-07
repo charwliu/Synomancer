@@ -123,7 +123,7 @@ struct ReaderEPUBCSS {
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
         "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
-        "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
+        "d", "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect", "shape-rendering", "pointer-events",
         "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
@@ -299,10 +299,14 @@ struct ReaderEPUBCSS {
     }
 
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
-                         instanceVariables: Variables = [:]) -> [String: String] {
+                         instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
         let declarations = resolved(for: element, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
                                     includePresentationAttributes: element.namespace == ReaderEPUBMarkup.svgNamespace)
         var values = declarations.mapValues(\.value)
+        if values["d"] == "inherit" {
+            values["d"] = inheritedSVGPathData(for: element, instanceRoot: instanceRoot,
+                                               instanceVariables: instanceVariables, instancePathData: instancePathData)
+        }
         func rebase(_ value: Substring, from path: String, acceptsImageData: Bool = false) -> String {
             guard let address = Self.address(in: value), !address.url.hasPrefix("#") else { return String(value) }
             if acceptsImageData, ReaderEPUBReference.isDataURL(address.url) { return String(value) }
@@ -351,6 +355,21 @@ struct ReaderEPUBCSS {
             if rest.isEmpty { values["filter"] = tokens.joined(separator: " ") }
         }
         return values
+    }
+
+    private func inheritedSVGPathData(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?,
+                                      instanceVariables: Variables, instancePathData: String?) -> String {
+        var path = element.path
+        while true {
+            if path == instanceRoot { return instancePathData ?? "" }
+            guard !path.isEmpty else { return "" }
+            path.removeLast()
+            guard let parent = chapter.element(at: path) else { return "" }
+            let style = resolved(for: parent, instanceRoot: instanceRoot, instanceVariables: instanceVariables,
+                                 includePresentationAttributes: parent.namespace == ReaderEPUBMarkup.svgNamespace)
+            guard let value = style["d"]?.value else { return parent.attributes["d"] ?? "" }
+            if value != "inherit" { return value }
+        }
     }
 
     static func filterFunction(in text: Substring) -> (name: String, arguments: Substring, rest: Substring)? {
@@ -485,6 +504,7 @@ struct ReaderEPUBCSS {
             if ["object-fit", "object-position"].contains(key),
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
             if key == "z-index", value.map(Self.validZIndex) != true { value = "auto" }
+            if key == "d" { value = value.flatMap(Self.svgPathDeclaration) ?? "" }
             if value == nil, includePresentationAttributes,
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
@@ -710,6 +730,61 @@ struct ReaderEPUBCSS {
         }
     }
 
+    private static func svgPathDeclaration(_ value: String) -> String? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch value.lowercased() {
+        case "inherit": return "inherit"
+        case "none", "initial", "unset", "revert", "revert-layer": return ""
+        default: break
+        }
+        let argument: Substring
+        if let first = value.first, first == "\"" || first == "'" {
+            argument = value[...]
+        } else {
+            guard let function = filterFunction(in: value[...]), function.name == "path", function.rest.isEmpty else { return nil }
+            argument = function.arguments
+        }
+        guard let data = quotedSVGPathData(argument), ReaderEPUBFixedPage.path(data) != nil else { return nil }
+        return data
+    }
+
+    private static func quotedSVGPathData(_ value: Substring) -> String? {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard ReaderEPUBFixedPage.supportsPathDataSize(value), let quote = value.unicodeScalars.first,
+              quote == "\"" || quote == "'" else { return nil }
+        var rest = value.unicodeScalars.dropFirst()
+        var data = String.UnicodeScalarView()
+        let newlines: Set<Unicode.Scalar> = ["\n", "\r", "\u{c}"]
+        while let scalar = rest.popFirst() {
+            if scalar == quote { return rest.isEmpty ? String(data) : nil }
+            if newlines.contains(scalar) { return nil }
+            guard scalar == "\\" else {
+                data.append(scalar)
+                continue
+            }
+            guard let escaped = rest.first else { return nil }
+            if newlines.contains(escaped) {
+                rest.removeFirst()
+                if escaped == "\r", rest.first == "\n" { rest.removeFirst() }
+                continue
+            }
+            let hex = rest.prefix(6).prefix(while: { "0123456789abcdefABCDEF".unicodeScalars.contains($0) })
+            if hex.isEmpty {
+                data.append(rest.removeFirst())
+            } else {
+                rest.removeFirst(hex.count)
+                guard let codePoint = UInt32(String(hex), radix: 16), codePoint != 0,
+                      let decoded = Unicode.Scalar(codePoint) else { return nil }
+                if let next = rest.first, next == " " || next == "\t" || newlines.contains(next) {
+                    rest.removeFirst()
+                    if next == "\r", rest.first == "\n" { rest.removeFirst() }
+                }
+                data.append(decoded)
+            }
+        }
+        return nil
+    }
+
     private static func validPaintOrder(_ value: String) -> Bool {
         ["inherit", "initial", "unset", "revert"].contains(value) || ReaderEPUBFixedPage.Vector.PaintOperation.order(value) != nil
     }
@@ -771,6 +846,10 @@ struct ReaderEPUBCSS {
             if important { value = value.dropLast("!important".count).trimmingCharacters(in: .whitespacesAndNewlines) }
             guard custom || !value.isEmpty else { continue }
             let usesVariables = mayUseVariables(value)
+            if property == "d", !usesVariables {
+                guard let pathData = svgPathDeclaration(value) else { continue }
+                value = pathData
+            }
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }

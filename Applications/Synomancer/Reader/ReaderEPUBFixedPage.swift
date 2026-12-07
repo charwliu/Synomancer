@@ -1042,10 +1042,10 @@ struct ReaderEPUBFixedPage {
                 } else if ReaderEPUBMarkup.svgFlowBlocks.contains(element.name) || ReaderEPUBMarkup.svgFlowSpans.contains(element.name) {
                     guard flow else { return false }
                 }
-                if element.name == "path", let data = element.attributes["d"], !supportsPathDataSize(data) { return false }
                 let inherited = svgStyles[parent] ?? (maskContent == nil ? [:]
                     : ReaderEPUBSVGMasks.inheritedPaint(for: element, in: scope, keys: svgInheritedStyles))
                 let properties = svgProperties(element, css: style, inherited: inherited)
+                if element.name == "path", let data = properties["d"], !supportsPathDataSize(data) { return false }
                 guard clips.supports(properties["clip-path"]) else { return false }
                 if !ReaderEPUBSVGGradients.elementNames.contains(element.name), element.name != "pattern",
                    !supportsSVGTransform(element, style: properties,
@@ -1738,6 +1738,7 @@ struct ReaderEPUBFixedPage {
             var nonScalingStroke: Bool
             var paintScopes: [String: PaintScope]
             let variables: ReaderEPUBCSS.Variables
+            var pathData: String? = nil
         }
 
         private struct PaintScope {
@@ -2542,7 +2543,8 @@ struct ReaderEPUBFixedPage {
             try Task.checkCancellation()
             if !resourceChain.isEmpty { try resources.consumeResourceNode() }
             let declarations = css.svgDeclarations(for: element, instanceRoot: instance?.root,
-                                                   instanceVariables: instance?.variables ?? [:])
+                                                   instanceVariables: instance?.variables ?? [:],
+                                                   instancePathData: instance?.pathData)
             var style = svgProperties(element, css: declarations, inherited: inherited)
             let instanceRoot = instance?.root == element.path
             let isSymbol = element.name == "symbol"
@@ -2707,7 +2709,7 @@ struct ReaderEPUBFixedPage {
                 }
                 let clone = UseInstance(root: target.element.path, ancestors: ancestors + [(element, hostDeclarations)], frame: frame,
                                         nonScalingStroke: style["vector-effect"] == "non-scaling-stroke", paintScopes: paintScopes,
-                                        variables: variables)
+                                        variables: variables, pathData: style["d"])
                 let content = try composer.svgNode(target.element, transform: position, clip: clip, inherited: inherited, link: link,
                     viewport: viewport, resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
                     resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint, instance: clone)
