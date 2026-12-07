@@ -8,6 +8,7 @@ enum ReaderRecordKind: String, Codable, Sendable {
     case notebook, notePlacement, noteTag, noteTagLink, notePin
 
     var isFileRevision: Bool { self == .pdfRevision || self == .epubRevision }
+    var tracksCollectionLifecycle: Bool { self == .collection || self == .membership }
     var isAIHistory: Bool { self == .aiTurn || self == .aiClosure }
     var isNoteTagOrPin: Bool { self == .noteTag || self == .noteTagLink || self == .notePin }
     var isNoteOrganization: Bool {
@@ -665,6 +666,10 @@ final class ReaderDatabase {
             return
         }
         if kind.isAIHistory, try !acceptsAIRecord(kind: kind, id: id, payload: payload) { return }
+        if kind.tracksCollectionLifecycle {
+            try writeCollectionChange(payload, kind: kind, id: id)
+            return
+        }
         try writePayload(payload, kind: kind, id: id)
         try recordChange(kind, id: id)
         if kind == .aiClosure { try retireAIConversation(try JSONDecoder().decode(ReaderAIConversationClosure.self, from: payload)) }
@@ -1070,6 +1075,10 @@ final class ReaderDatabase {
     }
 
     func remove(_ kind: ReaderRecordKind, id: String) throws {
+        if kind.tracksCollectionLifecycle {
+            try writeCollectionChange(nil, kind: kind, id: id)
+            return
+        }
         try writePayload(nil, kind: kind, id: id)
         try recordChange(kind, id: id)
     }
@@ -1449,10 +1458,11 @@ final class ReaderDatabase {
             }
         }
         // A catalog replay of our own send acknowledges its version without merging away a later local edit.
-        if try settleSubmittedChange(change, systemFields: remote.systemFields) != nil { return }
+        if let accepted = try settleSubmittedChange(change, systemFields: remote.systemFields),
+           accepted || !resolvingConflict || !kind.tracksCollectionLifecycle { return }
         let versionSeen = try cloudVersion(kind: kind, id: id)
         guard versionSeen != change.version else { return }
-        if try stalePDFAnnotation(change, comparedTo: versionSeen) {
+        if try stalePDFAnnotation(change, comparedTo: versionSeen) || staleCollectionChange(change, comparedTo: versionSeen) {
             if resolvingConflict {
                 // Refresh the server write token without replacing the newer authoritative version.
                 try withStatement("UPDATE reader_cloud_base SET system_fields = ?3 WHERE kind = ?1 AND id = ?2") {
@@ -1480,13 +1490,28 @@ final class ReaderDatabase {
                 } else if kind.isFileRevision {
                     payload = try ReaderCloudMerge.keepingRevisionCitationSources(in: payload, from: local.payload, kind: kind)
                 }
-                try writePayload(payload, kind: kind, id: id)
-                if ReaderCloudMerge.equivalent(payload, change.payload) {
-                    try clearPending(local)
-                } else if !ReaderCloudMerge.equivalent(payload, local.payload)
-                            || kind.isNoteOrganization
-                            || (kind == .pdfMark && supersedesPDFAnnotationVersion(change.version, local.version)) {
-                    try recordChange(kind, id: id, after: change.version)
+                if kind.tracksCollectionLifecycle {
+                    let newerLifecycle = ReaderCollectionVersion.epoch(of: local) > ReaderCollectionVersion.epoch(of: change)
+                    let versionedLocal = ReaderCollectionVersion.decode(local.version)
+                    let versionedRemote = ReaderCollectionVersion.decode(change.version)
+                    let stampLegacy = !newerLifecycle && versionedRemote == nil && (versionedLocal != nil
+                        || versionSeen.flatMap(ReaderCollectionVersion.decode) != nil)
+                    let needsNewSequence = !newerLifecycle && versionedRemote != nil
+                        && ((versionedRemote?.sequence ?? 0), change.version) > ((versionedLocal?.sequence ?? 0), local.version)
+                    if !newerLifecycle, ReaderCloudMerge.equivalent(payload, change.payload), !stampLegacy {
+                        try writePayload(payload, kind: kind, id: id)
+                        try clearPending(local)
+                    } else if !ReaderCloudMerge.equivalent(payload, local.payload) || stampLegacy || needsNewSequence {
+                        try writeCollectionChange(payload, kind: kind, id: id, after: change.version)
+                    }
+                } else {
+                    try writePayload(payload, kind: kind, id: id)
+                    if ReaderCloudMerge.equivalent(payload, change.payload) {
+                        try clearPending(local)
+                    } else if !ReaderCloudMerge.equivalent(payload, local.payload) || kind.isNoteOrganization
+                        || (kind == .pdfMark && supersedesPDFAnnotationVersion(change.version, local.version)) {
+                        try recordChange(kind, id: id, after: change.version)
+                    }
                 }
                 // A replay can produce the same copy ID after a user has removed that copy.
                 if let conflict = merged.conflict,
@@ -1513,8 +1538,15 @@ final class ReaderDatabase {
                 let previous = try recordPayload(table: "reader_records", kind: kind, id: id)
                 payload = try ReaderCloudMerge.noteOrganizationPayload(kind, local: previous, remote: payload)
             }
-            try writePayload(payload, kind: kind, id: id)
-            if !ReaderCloudMerge.equivalent(payload, change.payload) { try recordChange(kind, id: id) }
+            let changedPayload = !ReaderCloudMerge.equivalent(payload, change.payload)
+            let stampLegacyCollection = kind.tracksCollectionLifecycle && ReaderCollectionVersion.decode(change.version) == nil
+                && versionSeen.flatMap(ReaderCollectionVersion.decode) != nil
+            if kind.tracksCollectionLifecycle && (changedPayload || stampLegacyCollection) {
+                try writeCollectionChange(payload, kind: kind, id: id, after: change.version)
+            } else {
+                try writePayload(payload, kind: kind, id: id)
+                if changedPayload { try recordChange(kind, id: id) }
+            }
         }
         try writeCloudBase(change, systemFields: remote.systemFields)
         if kind == .aiClosure, let payload = change.payload {
@@ -1663,12 +1695,43 @@ final class ReaderDatabase {
         return counter >= (ReaderPDFAnnotationVersion.counter(of: pending) ?? 0)
     }
 
+    private func staleCollectionChange(_ change: ReaderPendingChange, comparedTo current: String?) throws -> Bool {
+        guard change.kind.tracksCollectionLifecycle, let current else { return false }
+        let base = try recordPayload(table: "reader_cloud_values", kind: change.kind, id: change.id)
+        let confirmed = ReaderPendingChange(kind: change.kind, id: change.id, version: current, payload: base)
+        let currentEpoch = ReaderCollectionVersion.epoch(of: confirmed)
+        let incomingEpoch = ReaderCollectionVersion.epoch(of: change)
+        if incomingEpoch != currentEpoch { return incomingEpoch < currentEpoch }
+        guard let previous = ReaderCollectionVersion.decode(current), let incoming = ReaderCollectionVersion.decode(change.version)
+        else { return false }
+        return (incoming.sequence, change.version) < (previous.sequence, current)
+    }
+
+    private func nextCollectionVersion(_ kind: ReaderRecordKind, id: String, present: Bool, after serverVersion: String?) throws -> String {
+        let known = try [(pendingVersion(kind: kind, id: id), "reader_records"),
+                         (cloudVersion(kind: kind, id: id), "reader_cloud_values")].compactMap { version, table in
+            guard let version else { return nil as ReaderPendingChange? }
+            return ReaderPendingChange(kind: kind, id: id, version: version,
+                                       payload: try recordPayload(table: table, kind: kind, id: id))
+        }
+        return try ReaderCollectionVersion.next(present: present, after: known, serverVersion: serverVersion)
+    }
+
+    private func writeCollectionChange(_ payload: Data?, kind: ReaderRecordKind, id: String, after serverVersion: String? = nil) throws {
+        let version = try nextCollectionVersion(kind, id: id, present: payload != nil, after: serverVersion)
+        try writePayload(payload, kind: kind, id: id)
+        try writePending(kind, id: id, version: version)
+    }
+
     @discardableResult
     private func recordChange(_ kind: ReaderRecordKind, id: String, after extraVersion: String? = nil) throws -> String {
         let version: String
         if kind == .pdfMark {
             let known = try [pendingVersion(kind: kind, id: id), cloudVersion(kind: kind, id: id), extraVersion]
             version = try ReaderPDFAnnotationVersion.next(after: known.compactMap { $0 })
+        } else if kind.tracksCollectionLifecycle {
+            let present = try recordPayload(table: "reader_records", kind: kind, id: id) != nil
+            version = try nextCollectionVersion(kind, id: id, present: present, after: extraVersion)
         } else {
             version = UUID().uuidString
         }

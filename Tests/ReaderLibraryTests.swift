@@ -27765,12 +27765,40 @@ struct ReaderLibraryTests {
         let allBooks = try await ipad.snapshot().books
         precondition(Set(allBooks.map(\.id)) == Set(identifiers))
 
+        let lateMove = ReaderRemoteRecord(change: staleMove, systemFields: Data([6]))
+        let tombstone = ReaderRemoteRecord(change: removal, systemFields: Data([7]))
+        let lateLegacyMove = ReaderRemoteRecord(change: legacyMove, systemFields: Data([11]))
+        let reopenedMac = ReaderLibrary(root: root.appending(path: "Mac"))
+        let reopenedIPad = ReaderLibrary(root: root.appending(path: "iPad"))
+        for (device, records) in [(reopenedMac, [lateMove, tombstone, lateLegacyMove]),
+                                  (reopenedIPad, [tombstone, lateLegacyMove, lateMove])] {
+            for step: UInt8 in [12, 13] {
+                _ = try await device.applyCloudCatalogPage(records, account: "collection", checkpoint: Data([step]))
+                let received = try await order(device)
+                let pending = try await device.pendingCloudChanges()
+                precondition(received == afterRemoval && pending.isEmpty, "An old move restored a removed member")
+            }
+        }
+
         try await ipad.addBooks([identifiers[2]], to: collection.id)
         let readded = try await change(ipad, only: members[2])
         try await send(readded, from: ipad, to: mac, step: 8)
         let macReadded = try await order(mac)
         let ipadReadded = try await order(ipad)
         precondition(macReadded == afterRemoval + [identifiers[2]] && ipadReadded == macReadded)
+
+        for (device, records) in [(mac, [lateMove, tombstone, lateLegacyMove]),
+                                  (ipad, [tombstone, lateLegacyMove, lateMove])] {
+            _ = try await device.applyCloudCatalogPage(records, account: "collection", checkpoint: Data([14]))
+            let received = try await order(device)
+            let pending = try await device.pendingCloudChanges()
+            precondition(received == ipadReadded && pending.isEmpty, "An earlier lifetime replaced a re-added member")
+        }
+        try await ipad.resolveCloudConflict(tombstone)
+        let rebasedEntry = try await change(ipad, only: members[2])
+        let rebasedUpload = try await ipad.cloudUpload(for: rebasedEntry)
+        precondition(rebasedEntry.payload == readded.payload && rebasedUpload?.systemFields == tombstone.systemFields)
+        try await send(rebasedEntry, from: ipad, to: mac, step: 15)
 
         // Drop the first book onto the last. Only the dragged member is uploaded.
         guard let downward = ReaderCollectionOrder.Placement(dragging: identifiers[3], onto: identifiers[2],
@@ -27791,12 +27819,20 @@ struct ReaderLibraryTests {
         let afterNoOps = try await ipad.pendingCloudChanges().filter { $0.kind == .membership }
         precondition(afterNoOps.isEmpty)
 
-        let deleted = ReaderPendingChange(kind: .collection, id: collection.id, version: "deleted-collection", payload: nil)
-        _ = try await ipad.applyCloudCatalogPage([.init(change: deleted, systemFields: Data([10]))],
-                                                account: "collection", checkpoint: Data([10]))
-        let withoutCollection = try await ipad.snapshot()
-        precondition(withoutCollection.collections.isEmpty && withoutCollection.entries.isEmpty
-                     && Set(withoutCollection.books.map(\.id)) == Set(identifiers))
+        try await mac.renameCollection(collection, name: "Offline Rename")
+        try await ipad.deleteCollection(collection.id)
+        let rename = try await mac.pendingCloudChanges().first { $0.kind == .collection }!
+        let deleted = try await ipad.pendingCloudChanges().first { $0.kind == .collection }!
+        try await send(deleted, from: ipad, to: mac, step: 16)
+        let lateRename = ReaderRemoteRecord(change: rename, systemFields: Data([17]))
+        let deletedRecord = ReaderRemoteRecord(change: deleted, systemFields: Data([16]))
+        for (device, records) in [(mac, [lateRename, deletedRecord]), (ipad, [deletedRecord, lateRename])] {
+            _ = try await device.applyCloudCatalogPage(records, account: "collection", checkpoint: Data([18]))
+            _ = try await device.applyCloudCatalogPage([lateRename], account: "collection", checkpoint: Data([19]))
+            let withoutCollection = try await device.snapshot()
+            precondition(withoutCollection.collections.isEmpty && withoutCollection.entries.isEmpty
+                         && Set(withoutCollection.books.map(\.id)) == Set(identifiers))
+        }
         let backup = try await ipad.freezeBackup()
         precondition(backup.catalog.records.allSatisfy { $0.kind != .membership })
 

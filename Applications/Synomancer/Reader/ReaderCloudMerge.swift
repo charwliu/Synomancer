@@ -23,6 +23,10 @@ enum ReaderCloudMerge {
               !change.version.isEmpty, change.version.utf8.count <= 100,
               change.payload?.count ?? 0 <= maximumPayloadBytes
         else { throw ReaderFailure.invalidCloudData }
+        if change.kind.tracksCollectionLifecycle, change.version.hasPrefix(ReaderCollectionVersion.prefix) {
+            guard let version = ReaderCollectionVersion.decode(change.version),
+                  version.epoch.isMultiple(of: 2) == (change.payload != nil) else { throw ReaderFailure.invalidCloudData }
+        }
         guard let payload = change.payload else { return }
         let decoder = JSONDecoder()
         let id: String
@@ -160,6 +164,11 @@ enum ReaderCloudMerge {
             guard ours.bookID == theirs.bookID else { throw ReaderFailure.invalidCloudData }
             return Result(payload: ours.number > theirs.number ? local.payload : remote.payload)
         }
+        if local.kind.tracksCollectionLifecycle {
+            let ours = ReaderCollectionVersion.epoch(of: local)
+            let theirs = ReaderCollectionVersion.epoch(of: remote)
+            if ours != theirs { return Result(payload: ours > theirs ? local.payload : remote.payload) }
+        }
         if equivalent(local.payload, remote.payload) { return Result(payload: remote.payload) }
         if base != nil, equivalent(local.payload, base) {
             let payload = if local.kind == .book {
@@ -180,7 +189,6 @@ enum ReaderCloudMerge {
         let localWins = local.version > remote.version
         if local.kind.isFileRevision { return Result(payload: remote.payload ?? local.payload) }
         guard let localPayload = local.payload, let remotePayload = remote.payload else {
-            // An explicit re-add based on the current tombstone takes the normal save path.
             if let remaining = local.payload ?? remote.payload, keepsConflict(local.kind),
                base != nil, !equivalent(remaining, base) {
                 let version = local.payload == nil ? remote.version : local.version
