@@ -260,6 +260,8 @@ SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支�
 
 固定版式 SVG 按文档内和书包内样式表的 `white-space` 规则处理空格及显式换行，并支持旧书的 `xml:space`。保留的换行在横排中向下推进，在竖排中沿作者指定的列方向推进，按 `line-height` 设置间距。每行独立应用文字对齐，逐字坐标、路径文字和裁剪共用原生字形。书内定位和选取保留对应字符的原文偏移。 [SVG 多行文字](https://www.w3.org/TR/SVG2/text.html#TextLayoutPreFormatted) · [CSS 空白处理](https://www.w3.org/TR/css-text-3/#white-space-property)
 
+固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
+
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
 
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)

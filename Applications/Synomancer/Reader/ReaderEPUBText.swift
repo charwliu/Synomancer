@@ -123,14 +123,23 @@ struct ReaderEPUBText: Sendable {
 }
 
 struct ReaderEPUBTextBuilder {
-    enum SVGWhitespace {
-        case normal, preformatted, preLine, xmlDefault, xmlPreserve
+    enum SVGWhitespace: Int {
+        case normal, noWrap, preformatted, preWrap, breakSpaces, preLine, xmlDefault, xmlPreserve
+
+        var wraps: Bool { self != .preformatted && self != .noWrap }
+        var hangsAtLineEnd: Bool { self == .preWrap || self == .xmlPreserve }
+        var preservesSpaces: Bool {
+            self == .preformatted || self == .preWrap || self == .breakSpaces || self == .xmlPreserve
+        }
 
         static func resolve(css: String?, xml: String?, inherited: Self) -> Self {
             switch css?.lowercased() {
-            case "pre", "pre-wrap", "break-spaces": return .preformatted
+            case "pre": return .preformatted
+            case "pre-wrap": return .preWrap
+            case "break-spaces": return .breakSpaces
             case "pre-line": return .preLine
-            case "normal", "nowrap", "initial": return .normal
+            case "nowrap": return .noWrap
+            case "normal", "initial": return .normal
             case "inherit", "unset": return inherited
             default:
                 switch xml {
@@ -186,14 +195,14 @@ struct ReaderEPUBTextBuilder {
     }
 
     mutating func appendSVG(_ value: String, at path: [Int], mode: SVGWhitespace, onPath: Bool) throws {
-        if mode == .normal || (onPath && mode == .preLine) {
+        if mode == .normal || mode == .noWrap || (onPath && mode == .preLine) {
             try append(value, at: path, preservingWhitespace: false)
             return
         }
         // Preserve the original source offsets when a line feed or tab is changed or discarded.
         let input = value as NSString
         let separators = CharacterSet(charactersIn: mode == .xmlPreserve ? "\r\n\u{000C}\t" : "\r\n\u{000C}")
-        let preserve = mode == .preformatted || mode == .xmlPreserve
+        let preserve = mode.preservesSpaces
         var start = 0
         while start < input.length {
             try Task.checkCancellation()

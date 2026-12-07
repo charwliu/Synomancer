@@ -6588,6 +6588,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
+        try await checkNativeEPUBSVGInlineWrap(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -12669,6 +12670,103 @@ struct ReaderLibraryTests {
         let inlineText = try inlineBook.chapter(at: 0).text.string
         precondition(inlineText == "A  B\nC")
         print("Native SVG preserved authored spaces, forced horizontal and vertical lines, zoomed source selection, path text and glyph clips")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGInlineWrap(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 400" font-family="Menlo" font-size="20">
+          <style>@import url("layout.css");</style>
+          <rect width="540" height="400" fill="#fff6df"/>
+          <path d="M24 128 H514" stroke="#c7a562" stroke-width="2"/>
+          <text class="words" x="44" y="45" textLength="280" fill="#bb2525"><tspan id="a" x="400" y="360">AA BB</tspan> <tspan id="b" x="400" y="360" dx="80" rotate="65">CC DD</tspan> <tspan id="c">EE</tspan></text>
+          <text class="words" x="225" y="45" text-anchor="middle" fill="#2554aa"><tspan id="d">FF GG</tspan> <tspan id="e">HH</tspan></text>
+          <text class="words" x="485" y="45" direction="rtl"><tspan id="rtl1">אבג</tspan> <tspan id="rtl2">דהו</tspan></text>
+          <text class="columns" x="335" y="163" writing-mode="vertical-rl" fill="#19814f"><tspan id="v1">山海</tspan><tspan id="v2">風雨</tspan><tspan id="v3">日月</tspan></text>
+          <text class="columns" x="400" y="163" writing-mode="vertical-lr" fill="#99328b"><tspan id="w1">天地</tspan><tspan id="w2">水火</tspan><tspan id="w3">雷雲</tspan></text>
+          <text x="44" y="173" style="inline-size: 35px; white-space: nowrap"><tspan id="wide">ABCDE FG</tspan></text>
+          <text x="44" y="215" style="inline-size: 35px; text-overflow: clip" fill="#bb2525"><tspan id="clipStart">AB</tspan><tspan id="clipEnd">CDE</tspan></text>
+          <text x="44" y="255" style="inline-size: 35px; overflow-wrap: anywhere; line-height: 27px"><tspan id="g">AB</tspan><tspan id="h">CD</tspan><tspan id="i">EF</tspan></text>
+          <text x="160" y="175" style="inline-size: 0"><tspan>J</tspan><tspan id="unwrapped" x="225">K</tspan></text>
+        </svg>
+        """
+        let stylesheet = """
+        .words { inline-size: 68px; line-height: 32px; }
+        .columns { inline-size: 11%; line-height: 35px; }
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG automatic wrapping", chapterMarkup: svg,
+                                stylesheet: stylesheet, fixedLayout: true, svgChapter: true)
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        let selector = chapter.selector(for: source("b"))!
+        precondition(chapter.logicalRange(for: selector) == source("b"))
+        var anchor: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 650, height: 492), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 540
+            func extent(_ id: String) -> CGRect {
+                let rects = layout.selectionRects(for: source(id), onPage: 0)
+                precondition(!rects.isEmpty, "Missing wrapped SVG geometry for \(id)")
+                let union = rects.reduce(CGRect.null) { $0.union($1) }
+                return CGRect(x: (union.minX - page.minX) / scale, y: (union.minY - page.minY) / scale,
+                              width: union.width / scale, height: union.height / scale)
+            }
+            func close(_ actual: CGFloat, _ expected: CGFloat, _ label: String) {
+                precondition(abs(actual - expected) < 1, "\(label): expected \(expected), got \(actual)")
+            }
+            close(extent("a").minX, 44, "Initial x")
+            close(extent("b").minX, 44, "Wrapped tspan x")
+            close(extent("c").minX, 44, "Final line x")
+            close(extent("b").midY - extent("a").midY, 32, "First line-height")
+            close(extent("c").midY - extent("b").midY, 32, "Second line-height")
+            close(extent("d").midX, 225, "Centered first line")
+            close(extent("e").midX, 225, "Centered second line")
+            close(extent("rtl1").maxX, 485, "RTL start edge")
+            close(extent("rtl2").maxX, 485, "RTL wrapped start edge")
+            precondition(extent("rtl2").midY > extent("rtl1").midY)
+            close(extent("v1").midX - extent("v2").midX, 35, "Right-to-left columns")
+            close(extent("v2").midX - extent("v3").midX, 35, "Right-to-left third column")
+            close(extent("w2").midX - extent("w1").midX, 35, "Left-to-right columns")
+            close(extent("w3").midX - extent("w2").midX, 35, "Left-to-right third column")
+            close(extent("v1").minY, extent("v2").minY, "Shared vertical origin")
+            precondition(extent("wide").width > 80 && extent("wide").height < 30)
+            close(extent("clipStart").midY, extent("clipEnd").midY, "Unbreakable overflowing word")
+            precondition(extent("clipEnd").maxX <= 79.1)
+            close(extent("h").midY - extent("g").midY, 27, "Emergency wrap")
+            close(extent("i").midY - extent("h").midY, 27, "Emergency wrap at final line")
+            close(extent("unwrapped").minX, 225, "Zero measure preserves tspan placement")
+
+            let plain = chapter.text.string as NSString
+            let firstLetter = plain.range(of: "C", options: [], range: NSRange(source("b"))).location
+            precondition(firstLetter != NSNotFound)
+            let character = firstLetter..<(firstLetter + 1)
+            let rect = layout.selectionRects(for: character, onPage: 0).first!
+            let hit = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            precondition(hit == character)
+            let point = layout.fixedTextPoint(for: character.lowerBound, onPage: 0)!
+            if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
+            anchor = point
+
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas)
+            let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            func hasRed(x: Range<Int>, y: Range<Int>) -> Bool {
+                y.contains { row in
+                    x.contains { column in
+                        let i = Int(page.minY + CGFloat(row) * scale) * canvas.bytesPerRow
+                            + Int(page.minX + CGFloat(column) * scale) * 4
+                        return (160...205).contains(bytes[i]) && bytes[i + 1] < 55 && bytes[i + 2] < 55
+                    }
+                }
+            }
+            precondition(hasRed(x: 43..<113, y: 61..<80) && hasRed(x: 43..<79, y: 200..<218))
+            precondition(!hasRed(x: 81..<113, y: 200..<218), "The SVG wrap clip must apply to painted ink")
+        }
+        print("Native SVG wrapped horizontally and vertically, honored inline overflow and preserved zoomed source hits")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {

@@ -37,12 +37,21 @@ struct ReaderEPUBTypography {
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
     static let svgLineHeight = NSAttributedString.Key("SynomancerSVGTextLineHeight")
+    static let svgWhitespace = NSAttributedString.Key("SynomancerSVGWhitespace")
+    static let svgWrapPolicy = NSAttributedString.Key("SynomancerSVGWrapPolicy")
     static let svgUprightGlyph = NSAttributedString.Key("SynomancerSVGUprightGlyph")
     private static let svgOrientation = NSAttributedString.Key("SynomancerSVGTextOrientation")
     private static let verticalVariants = try! NSRegularExpression(pattern: #"^[\p{vo=U}\p{vo=Tu}\p{vo=Tr}]"#)
 
     private enum SVGTextOrientation: String {
         case mixed, upright, sideways
+    }
+
+    struct SVGWrapPolicy: OptionSet, Sendable {
+        let rawValue: Int
+        static let breakAll = Self(rawValue: 1)
+        static let keepAll = Self(rawValue: 2)
+        static let emergency = Self(rawValue: 4)
     }
     private static let svgStrokeProperties: Set<String> = [
         "stroke", "stroke-width", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
@@ -154,6 +163,8 @@ struct ReaderEPUBTypography {
         var svgStroke: [String: String] = [:]
         var svgBaseline = SVGBaselineStyle()
         var svgOrientation = SVGTextOrientation.mixed
+        var svgWhitespace = ReaderEPUBTextBuilder.SVGWhitespace.normal
+        var svgWrapPolicy: SVGWrapPolicy = []
     }
 
     private struct StyledElement {
@@ -721,6 +732,28 @@ struct ReaderEPUBTypography {
             style.underline = inherited.underline
         }
         apply(values, to: &style, inherited: inherited, baseSize: baseSize)
+        if fixed {
+            let xmlSpace = element.attributes["xml:space"] ?? element.attributes["{http://www.w3.org/XML/1998/namespace}space"]
+            style.svgWhitespace = .resolve(css: values["white-space"], xml: xmlSpace, inherited: inherited.svgWhitespace)
+            switch (values["overflow-wrap"] ?? values["word-wrap"])?.lowercased() {
+            case "anywhere", "break-word": style.svgWrapPolicy.insert(.emergency)
+            case "initial", "normal": style.svgWrapPolicy.remove(.emergency)
+            default: break
+            }
+            switch values["word-break"]?.lowercased() {
+            case "break-all":
+                style.svgWrapPolicy.remove(.keepAll)
+                style.svgWrapPolicy.insert(.breakAll)
+            case "keep-all":
+                style.svgWrapPolicy.remove(.breakAll)
+                style.svgWrapPolicy.insert(.keepAll)
+            case "break-word":
+                style.svgWrapPolicy.subtract([.keepAll, .breakAll])
+                style.svgWrapPolicy.insert(.emergency)
+            case "initial", "normal": style.svgWrapPolicy.subtract([.keepAll, .breakAll])
+            default: break
+            }
+        }
         if svg, element.name != "text", inherited.svgBaseline.inText { style.mode = inherited.mode }
         if svg, let authoredSize = values["font-size"],
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
@@ -969,6 +1002,8 @@ struct ReaderEPUBTypography {
         if style.svgBaseline.inText {
             attributes[svgBaselineOffset] = style.svgBaseline.offset
             attributes[svgLineHeight] = style.svgBaseline.lineHeight.points(in: font)
+            attributes[svgWhitespace] = style.svgWhitespace.rawValue
+            attributes[svgWrapPolicy] = style.svgWrapPolicy.rawValue
             attributes[localWritingMode] = mode.rawValue
             attributes[svgOrientation] = mode == .horizontal ? "horizontal" : style.svgOrientation.rawValue
         }
