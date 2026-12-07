@@ -386,6 +386,8 @@ iPad 模拟器从书库打开含投影的固定页样书，通过截图核对原
 
 固定页的 `feImage` 可将书包内位图、独立 SVG 或 SVG 元素片段用作滤镜输入。独立图片按步骤视口和 `preserveAspectRatio` 放置，相对地址按滤镜定义所在文件解析。图形片段在 `primitiveUnits` 坐标中绘制，带独立视口的符号按步骤的尺寸放置。输入图像按滤镜的像素预算栅格化到 sRGB，输出受步骤区域及整个滤镜区域裁剪，可作为命名结果交给后续步骤。后续步骤各自使用指定的工作色彩空间。失效、网络及循环引用按透明输入处理。滤镜图像中的正文和链接留在素材内，点击仍对应原图形。 [SVG 图像滤镜](https://www.w3.org/TR/filter-effects-1/#feImageElement)
 
+固定页原生支持 `feDiffuseLighting` 和 `feSpecularLighting`。以输入 alpha 作为表面高度，用 SVG Sobel 核计算边角和内部的法线，再按远光、点光或聚光的方向与强度计算颜色。`lighting-color` 和 `currentColor` 在步骤的工作色彩空间转换。采样间隔与光源位置遵循 `primitiveUnits`。漫反射为不透明图像，镜面反射的 alpha 取三个颜色通道的最大值。结果继续受滤镜区域裁剪，并可通过命名结果与原图合成。 [SVG 光照滤镜](https://www.w3.org/TR/filter-effects-1/#feDiffuseLightingElement)
+
 固定页可用 `feTurbulence` 生成可复现的分形噪声或湍流纹理。种子、横纵基础频率、倍频层数和工作色彩空间取自书稿，`primitiveUnits` 决定纹理采用用户坐标还是对象包围盒。平铺接缝模式按参考图块调整横纵频率。滤镜像素预算按倍频层数分配，逐像素累计最多 12 层，以适配 8 位滤镜缓冲区。 `feTile` 按 SVG 坐标和输入步骤的起点、尺寸逐像素重复图块，保留图块中的透明部分。像素网格按比例缩放时，相邻的不透明图块仍连续。纹理结果可交给位移贴图等后续步骤。 [SVG 湍流纹理](https://www.w3.org/TR/filter-effects-1/#feTurbulenceElement) · [SVG 滤镜图块](https://www.w3.org/TR/filter-effects-1/#feTileElement)
 
 Mac 适页和原尺寸回归对照独立噪声计算，核对两种纹理、对象包围盒坐标、图块相位、位移和链接几何。iPad 模拟器从书库打开同一样书，逐像素检查缩放下跨多个图块的纯色色带，并验证点按原图形可进入目标页。

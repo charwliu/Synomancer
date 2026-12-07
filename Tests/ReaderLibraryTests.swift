@@ -6614,6 +6614,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGSpatialFilters(in: root)
         try await checkNativeEPUBSVGConvolution(in: root)
         try await checkNativeEPUBSVGFilterImages(in: root)
+        try await checkNativeEPUBSVGLighting(in: root)
         try await checkNativeEPUBSVGTextures(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGPackagedFilters(in: root)
@@ -13018,7 +13019,7 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
         }
         let unsupported = svg.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"5 0\"/>",
-                                                   with: "<feDiffuseLighting><feDistantLight/></feDiffuseLighting>")
+                                                   with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"wrap\"/>")
         let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
                                    fixedLayout: true, svgChapter: true)
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
@@ -13262,6 +13263,129 @@ struct ReaderLibraryTests {
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Native SVG convolution matched asymmetric kernels, region clipping, three edge modes, premultiplied alpha and fixed page links")
+    }
+
+    private static func checkNativeEPUBSVGLighting(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
+          <style>.colored-light { lighting-color: currentColor; }</style>
+          <defs color="#166bce">
+            <filter id="flat" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting class="colored-light" in="SourceAlpha">
+                <feDistantLight elevation="90"/>
+              </feDiffuseLighting>
+            </filter>
+            <filter id="specular" x="0" y="0" width="1" height="1">
+              <feSpecularLighting specularConstant=".5" specularExponent="8" lighting-color="#ff0080">
+                <feDistantLight elevation="90"/>
+              </feSpecularLighting>
+            </filter>
+            <filter id="point" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting surfaceScale="1">
+                <fePointLight x="244" y="100" z="26"/>
+              </feDiffuseLighting>
+            </filter>
+            <filter id="spot" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting lighting-color="#ffa000">
+                <feSpotLight x="363" y="100" z="49" pointsAtX="363" pointsAtY="100" pointsAtZ="1"
+                    specularExponent="8" limitingConeAngle="18"/>
+              </feDiffuseLighting>
+            </filter>
+            <filter id="linear" x="0" y="0" width="1" height="1" color-interpolation-filters="linearRGB">
+              <feDiffuseLighting diffuseConstant=".5">
+                <feDistantLight elevation="90"/>
+              </feDiffuseLighting>
+            </filter>
+            <linearGradient id="height"><stop offset="0" stop-opacity="0"/><stop offset="1"/></linearGradient>
+            <linearGradient id="height-y" x2="0" y2="1" href="#height"/>
+            <filter id="slope" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting surfaceScale="40" kernelUnitLength="4 6"><feDistantLight azimuth="180"/></feDiffuseLighting>
+            </filter>
+            <filter id="reverse" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting surfaceScale="40" kernelUnitLength="4 6"><feDistantLight azimuth="0"/></feDiffuseLighting>
+            </filter>
+            <filter id="y-slope" x="0" y="0" width="1" height="1">
+              <feDiffuseLighting surfaceScale="40" kernelUnitLength="4 6"><feDistantLight azimuth="270"/></feDiffuseLighting>
+            </filter>
+          </defs>
+          <text x="30" y="29" font-size="18">Lighting specimen</text>
+          <rect x="30" y="60" width="80" height="80" filter="url(#flat)"/>
+          <rect x="122" y="60" width="70" height="80" fill="#0000ff"/>
+          <rect x="122" y="60" width="70" height="80" filter="url(#specular)"/>
+          <rect x="204" y="60" width="80" height="80" filter="url(#point)"/>
+          <rect x="313" y="60" width="100" height="80" filter="url(#spot)"/>
+          <rect x="454" y="60" width="80" height="80" filter="url(#linear)"/>
+          <rect x="30" y="206" width="80" height="80" fill="url(#height)" filter="url(#slope)"/>
+          <rect x="122" y="206" width="80" height="80" fill="url(#height)" filter="url(#reverse)"/>
+          <rect x="214" y="206" width="80" height="80" fill="url(#height-y)" filter="url(#y-slope)"/>
+          <a href="chapter-2.xhtml#destination">
+            <rect x="340" y="206" width="160" height="80" filter="url(art/light.svg#boxed)"/>
+          </a>
+        </svg>
+        """
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <filter id="boxed" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox"
+              color-interpolation-filters="sRGB" lighting-color="#25997a">
+            <feDiffuseLighting x=".25" y=".125" width=".5" height=".75" lighting-color="inherit"
+                surfaceScale="1" kernelUnitLength=".02 .05" result="lamp">
+              <fePointLight x=".5" y=".5" z="1.25"/>
+            </feDiffuseLighting>
+            <feComposite in="lamp" in2="SourceAlpha" operator="in"/>
+          </filter>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=350"/></head>
+          <body><p id="destination">Lighting destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG lighting", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/light.svg": external])
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 520, height: 330), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 600, y: page.minY + y * page.height / 350)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 7) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "SVG lighting at \(x),\(y) with \(zoom): \(actual), expected \(expected)")
+            }
+            check(65, 100, [22, 107, 206])
+            check(157, 100, [128, 0, 191])
+            check(244, 100, [255, 255, 255])
+            check(274, 100, [163, 163, 163])
+            check(363, 100, [255, 160, 0])
+            check(373, 100, [211, 132, 0])
+            check(388, 100, [0, 0, 0])
+            check(494, 100, [188, 188, 188])
+            check(65, 246, [180, 180, 180])
+            check(65, 208, [180, 180, 180], tolerance: 13)
+            check(156, 246, [0, 0, 0])
+            check(254, 246, [180, 180, 180])
+            check(420, 246, [37, 153, 122])
+            check(383, 246, [27, 112, 89])
+            check(372, 246, [255, 255, 255])
+            check(420, 211, [255, 255, 255])
+            precondition(layout.graphicalLink(at: point(420, 246), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(505, 246), onPage: 0) == nil)
+        }
+        print("Native SVG lighting matched distant, point and spot lighting, Sobel slopes, specular alpha, color spaces and clipped links")
     }
 
     private static func checkNativeEPUBSVGFilterImages(in root: URL) async throws {
@@ -13775,7 +13899,7 @@ struct ReaderLibraryTests {
             <filter id="cycle" href="#loop"/><filter id="loop" href="#cycle"/>
             <filter id="isolated" href="../other.svg#paint"/>
             <filter id="empty"/><filter id="keep"><feOffset/></filter>
-            <filter id="unknown"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
+            <filter id="unknown"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
             <rect id="shape" width="15" height="15"/>
           </defs>
         </svg>
@@ -14371,7 +14495,7 @@ struct ReaderLibraryTests {
             <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
             <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
           </defs>
-          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
         </svg>
         """
         let blocked = """
@@ -14943,7 +15067,7 @@ struct ReaderLibraryTests {
             <clipPath id="letters"><text font-size="50" font-family="Helvetica"><textPath href="#slope">Stamp</textPath></text></clipPath>
             <clipPath id="strip"><rect x="172" y="302" width="252" height="84"/></clipPath>
           </defs>
-          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
         </svg>
         """
         let second = """
@@ -16104,7 +16228,7 @@ struct ReaderLibraryTests {
             fixedLayout: true, svgChapter: true,
             svgImages: ["asset.svg": """
                 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
-                  <defs><filter id="effect"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter></defs>
+                  <defs><filter id="effect"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter></defs>
                   <rect width="80" height="80" filter="url(#effect)"/>
                 </svg>
                 """])
@@ -16151,7 +16275,7 @@ struct ReaderLibraryTests {
             <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
           </defs>
           <filter id="soften" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
         </svg>
         """
         let neighbor = """
@@ -16539,7 +16663,7 @@ struct ReaderLibraryTests {
             <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
             <text id="wrong">External definition prose</text>
           </g></defs>
-          <filter id="decoration"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
+          <filter id="decoration"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
         </svg>
         """
         let svg = """
@@ -20476,7 +20600,7 @@ struct ReaderLibraryTests {
         check(filteredBitmap, .init(x: 100, y: 50), red)
 
         let unsupported = filtered.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"3\"/>",
-                                                         with: "<feDiffuseLighting><feDistantLight/></feDiffuseLighting>")
+                                                         with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"wrap\"/>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)

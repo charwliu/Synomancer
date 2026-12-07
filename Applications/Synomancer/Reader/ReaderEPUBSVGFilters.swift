@@ -45,6 +45,7 @@ final class ReaderEPUBSVGFilters {
         case passthrough
         case blur(CGSize)
         case convolution(Convolution)
+        case lighting(Lighting)
         case morphology(radius: CGSize, dilates: Bool)
         case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
         case offset(CGSize)
@@ -63,6 +64,7 @@ final class ReaderEPUBSVGFilters {
             switch self {
             case .turbulence(let noise): return max(1, noise.octaves)
             case .convolution(let kernel): return max(1, kernel.taps.count * (kernel.spacing == nil ? 1 : 4))
+            case .lighting(let light): return light.spacing == nil ? 12 : 36
             case .image: return 2
             default: return 1
             }
@@ -114,6 +116,41 @@ final class ReaderEPUBSVGFilters {
         let edge: Edge
         let preserveAlpha: Bool
         var spacing: CGSize?
+    }
+
+    fileprivate struct Lighting {
+        enum Source {
+            case distant(SIMD3<Double>)
+            case point(SIMD3<Double>)
+            case spot(position: SIMD3<Double>, axis: SIMD3<Double>, exponent: Double, cutoff: Double)
+
+            func ray(at position: SIMD3<Double>) -> (direction: SIMD3<Double>, strength: Double) {
+                switch self {
+                case .distant(let direction):
+                    return (direction, 1)
+                case .point(let light):
+                    return (Lighting.normalized(light - position), 1)
+                case let .spot(light, axis, exponent, cutoff):
+                    let direction = Lighting.normalized(light - position)
+                    let alignment = min(1, simd_dot(-direction, axis))
+                    let strength = alignment > 0 && alignment >= cutoff ? pow(alignment, exponent) : 0
+                    return (direction, strength)
+                }
+            }
+        }
+
+        let source: Source
+        let color: CGColor
+        let surfaceScale: Double
+        let constant: Double
+        let specularExponent: Double?
+        let spacing: CGSize?
+        var objectBounds: CGRect?
+
+        static func normalized(_ vector: SIMD3<Double>) -> SIMD3<Double> {
+            let length = simd_length(vector)
+            return length > 0 && length.isFinite ? vector / length : .zero
+        }
     }
 
     fileprivate struct Noise {
@@ -468,6 +505,9 @@ final class ReaderEPUBSVGFilters {
         var scaleX: CGFloat { CGFloat(width) / region.width }
         var scaleY: CGFloat { CGFloat(height) / region.height }
         private var pixels: CGRect { CGRect(x: 0, y: 0, width: width, height: height) }
+        private var colorSpace: CGColorSpace {
+            CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
+        }
 
         static func bounded(region: CGRect, device: CGAffineTransform, budget: Int, linearRGB: Bool) -> Self? {
             let width = region.width * hypot(device.a, device.b)
@@ -483,7 +523,6 @@ final class ReaderEPUBSVGFilters {
         }
 
         private func bitmap() -> CGContext? {
-            let colorSpace = CGColorSpace(name: linearRGB ? CGColorSpace.linearSRGB : CGColorSpace.sRGB)!
             return CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                              space: colorSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
                                  | CGBitmapInfo.byteOrder32Big.rawValue)
@@ -526,6 +565,8 @@ final class ReaderEPUBSVGFilters {
                 return render(in: output) { draw(blur(inputs[0].image, deviation: deviation), in: $0) }
             case .convolution(let kernel):
                 return convolve(inputs[0], kernel: kernel, output: output)
+            case .lighting(let light):
+                return illuminate(inputs[0], light: light, output: output)
             case let .morphology(radius, dilates):
                 return morphology(inputs[0].image, radius: radius, dilates: dilates, output: output)
             case let .displacement(scale, horizontal, vertical):
@@ -707,6 +748,124 @@ final class ReaderEPUBSVGFilters {
             guard let filtered = target.makeImage() else { return nil }
             if output == region { return filtered }
             return render(in: output) { draw(filtered, in: $0) }
+        }
+
+        private struct LightingSamples {
+            let before: Convolution.Sample
+            let center: Convolution.Sample
+            let after: Convolution.Sample
+            let beforeWeight: Double
+            let afterWeight: Double
+            let derivative: Double
+
+            init(_ index: Int, step: CGFloat, within range: Range<Int>) {
+                let inside = range.contains(index)
+                let edge: Convolution.Edge = inside ? .duplicate : .none
+                center = Convolution.Sample(CGFloat(index), within: range, edge: edge)
+                before = Convolution.Sample(CGFloat(index) - step, within: range, edge: edge)
+                after = Convolution.Sample(CGFloat(index) + step, within: range, edge: edge)
+                beforeWeight = inside && index == range.lowerBound ? 0 : 1
+                afterWeight = inside && index == range.upperBound - 1 ? 0 : 1
+                let sides = beforeWeight + afterWeight
+                derivative = sides == 0 ? 0 : 2 / sides
+            }
+
+            var smoothingWeight: Double { 2 + beforeWeight + afterWeight }
+            var lower: Convolution.Sample { beforeWeight == 0 ? center : before }
+            var upper: Convolution.Sample { afterWeight == 0 ? center : after }
+        }
+
+        private func illuminate(_ input: Raster, light: Lighting, output: CGRect) -> CGImage? {
+            guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
+                  let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
+                  let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self),
+                  let components = light.color.converted(to: colorSpace, intent: .defaultIntent, options: nil)?.components
+            else { return nil }
+            let extent = pixelRect(output)
+            guard !extent.isEmpty else { return nil }
+            let basis = light.objectBounds ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+            guard !basis.isEmpty else { return render(in: output) { draw(input.image, in: $0) } }
+            let densityX = basis.width * scaleX
+            let densityY = basis.height * scaleY
+            let spacing = light.spacing ?? CGSize(width: 1 / densityX, height: 1 / densityY)
+            let stepX = spacing.width * densityX
+            let stepY = spacing.height * densityY
+            guard stepX.isFinite, stepY.isFinite else { return render(in: output) { draw(input.image, in: $0) } }
+            let xRange = Int(extent.minX)..<Int(extent.maxX)
+            let yRange = Int(extent.minY)..<Int(extent.maxY)
+            let inputExtent = input.region.isEmpty ? .null : pixelRect(input.region)
+            let horizontal: [LightingSamples]
+            let vertical: [LightingSamples]
+            if let image = input.image, !inputExtent.isEmpty {
+                source.draw(image, in: pixels)
+                let inputX = Int(inputExtent.minX)..<Int(inputExtent.maxX)
+                let inputY = Int(inputExtent.minY)..<Int(inputExtent.maxY)
+                horizontal = xRange.map { LightingSamples($0, step: stepX, within: inputX) }
+                vertical = yRange.map { LightingSamples($0, step: stepY, within: inputY) }
+            } else {
+                horizontal = []
+                vertical = []
+            }
+            func alpha(_ x: Int, _ y: Int) -> Double {
+                guard x >= 0, y >= 0 else { return 0 }
+                return Double(sourceBytes[y * source.bytesPerRow + 4 * x + 3]) / 255
+            }
+            func sample(_ x: Convolution.Sample, _ y: Convolution.Sample) -> Double {
+                func scanline(_ row: Int) -> Double {
+                    let left = alpha(x.lower, row)
+                    return x.fraction == 0 ? left : left + (alpha(x.upper, row) - left) * Double(x.fraction)
+                }
+                let top = scanline(y.lower)
+                return y.fraction == 0 ? top : top + (scanline(y.upper) - top) * Double(y.fraction)
+            }
+            let eye = SIMD3<Double>(0, 0, 1)
+            let rgb = SIMD3<Double>(Double(components[0]), Double(components[1]), Double(components[2]))
+            for (row, y) in yRange.enumerated() {
+                let targetRow = targetBytes.advanced(by: y * target.bytesPerRow)
+                let pointY = Double((region.minY - basis.minY) / basis.height + (CGFloat(y) + 0.5) / densityY)
+                for (column, x) in xRange.enumerated() {
+                    var normal = eye
+                    var depth = 0.0
+                    if !horizontal.isEmpty, light.surfaceScale != 0 {
+                        let h = horizontal[column]
+                        let v = vertical[row]
+                        let topLeft = sample(h.lower, v.lower)
+                        let topRight = sample(h.upper, v.lower)
+                        let bottomLeft = sample(h.lower, v.upper)
+                        let bottomRight = sample(h.upper, v.upper)
+                        // The side and center weights give the SVG Sobel kernels at edges and corners.
+                        let dx = (topRight - topLeft) * v.beforeWeight
+                            + 2 * (sample(h.upper, v.center) - sample(h.lower, v.center))
+                            + (bottomRight - bottomLeft) * v.afterWeight
+                        let dy = (bottomLeft - topLeft) * h.beforeWeight
+                            + 2 * (sample(h.center, v.upper) - sample(h.center, v.lower))
+                            + (bottomRight - topRight) * h.afterWeight
+                        normal = Lighting.normalized(SIMD3(
+                            -light.surfaceScale * dx * h.derivative / v.smoothingWeight / Double(spacing.width),
+                            -light.surfaceScale * dy * v.derivative / h.smoothingWeight / Double(spacing.height), 1))
+                        depth = light.surfaceScale * alpha(x, y)
+                    }
+                    let pointX = Double((region.minX - basis.minX) / basis.width + (CGFloat(x) + 0.5) / densityX)
+                    let ray = light.source.ray(at: SIMD3(pointX, pointY, depth))
+                    let response: Double
+                    if let exponent = light.specularExponent {
+                        let halfway = Lighting.normalized(ray.direction + eye)
+                        response = ray.direction == .zero ? 0 : pow(max(0, simd_dot(normal, halfway)), exponent)
+                    } else {
+                        response = max(0, simd_dot(normal, ray.direction))
+                    }
+                    let channels = rgb * (response * ray.strength * light.constant)
+                    let pixel = targetRow.advanced(by: 4 * x)
+                    for channel in 0..<3 {
+                        pixel[channel] = UInt8((Self.unit(Float(channels[channel])) * 255).rounded())
+                    }
+                    // The specular RGB is already premultiplied by its maximum channel.
+                    pixel[3] = light.specularExponent == nil ? 255 : max(pixel[0], pixel[1], pixel[2])
+                }
+            }
+            guard let illuminated = target.makeImage() else { return nil }
+            if output == region { return illuminated }
+            return render(in: output) { draw(illuminated, in: $0) }
         }
 
         private func texture(_ noise: Noise, output: CGRect, tile: CGRect) -> CGImage? {
@@ -953,6 +1112,9 @@ final class ReaderEPUBSVGFilters {
             case .convolution(var kernel):
                 kernel.spacing = kernel.spacing.map(dimensions)
                 operation = .convolution(kernel)
+            case .lighting(var light):
+                if filter.primitiveUnits == .objectBoundingBox { light.objectBounds = bounds }
+                operation = .lighting(light)
             case let .morphology(radius, dilates):
                 operation = .morphology(radius: dimensions(radius), dilates: dilates)
             case let .displacement(scale, horizontal, vertical):
@@ -1248,6 +1410,10 @@ final class ReaderEPUBSVGFilters {
                 switch child.name {
                 case "feconvolvematrix":
                     operation = Self.convolution(values)
+                case "fediffuselighting", "fespecularlighting":
+                    guard let light = Self.lighting(values, inherited: style, specular: child.name == "fespecularlighting",
+                                                    descendants: descendants, in: scope) else { return nil }
+                    operation = .lighting(light)
                 case "fetile":
                     operation = .tile
                 case "fegaussianblur":
@@ -1301,7 +1467,8 @@ final class ReaderEPUBSVGFilters {
                 default: return nil
                 }
             }
-            guard ["femerge", "fecomponenttransfer"].contains(child.name) || descendants.isEmpty else { return nil }
+            guard ["femerge", "fecomponenttransfer", "fediffuselighting", "fespecularlighting"].contains(child.name)
+                || descendants.isEmpty else { return nil }
             if let result = values["result"]?.trimmingCharacters(in: .whitespacesAndNewlines),
                !result.isEmpty, result != "SourceGraphic", result != "SourceAlpha" { names[result] = primitives.count }
             let effectiveColorSpace = stepColorSpace == "inherit" ? colorSpace : stepColorSpace
@@ -1343,6 +1510,61 @@ final class ReaderEPUBSVGFilters {
         let spacing = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
         return .convolution(.init(columns: columns, rows: rows, targetX: targetX, targetY: targetY, taps: taps,
                                   bias: Float(bias), edge: edge, preserveAlpha: preserve == "true", spacing: spacing))
+    }
+
+    private static func lighting(_ values: [String: String], inherited: [String: String], specular: Bool,
+                                 descendants: [Element], in scope: ReaderEPUBSVGResources.Scope) -> Lighting? {
+        let constantKey = specular ? "specularConstant" : "diffuseConstant"
+        guard descendants.count == 1, let node = descendants.first, node.namespace == ReaderEPUBMarkup.svgNamespace,
+              scope.children[node.path, default: []].allSatisfy(Self.descriptive),
+              let surface = number(values["surfaceScale"] ?? values["surfacescale"] ?? "1"),
+              let constant = number(values[constantKey] ?? values[constantKey.lowercased()] ?? "1"), constant >= 0
+        else { return nil }
+        let exponent: Double?
+        if specular {
+            guard let value = number(values["specularExponent"] ?? values["specularexponent"] ?? "1") else { return nil }
+            exponent = min(128, max(1, Double(value)))
+        } else {
+            exponent = nil
+        }
+        let spacing: CGSize?
+        if let length = values["kernelUnitLength"] ?? values["kernelunitlength"] {
+            guard let size = sizePair(length, defaultValue: 0) else { return nil }
+            spacing = size.width > 0 && size.height > 0 ? size : nil
+        } else {
+            spacing = nil
+        }
+        var paint = values["lighting-color"] ?? "white"
+        if paint == "inherit" { paint = inherited["lighting-color"] ?? "white" }
+        let color = ReaderEPUBCSSColor.isCurrent(paint)
+            ? ReaderEPUBCSSColor.resolve(values["color"]) ?? ReaderEPUBCSSColor.resolve(inherited["color"]) ?? CGColor(gray: 0, alpha: 1)
+            : ReaderEPUBCSSColor.resolve(paint)
+        guard let color, let source = lightSource(node) else { return nil }
+        return Lighting(source: source, color: color, surfaceScale: Double(surface), constant: Double(constant),
+                        specularExponent: exponent, spacing: spacing)
+    }
+
+    private static func lightSource(_ node: Element) -> Lighting.Source? {
+        let values = node.attributes
+        func component(_ key: String, default fallback: String = "0") -> Double? {
+            number(values[key] ?? values[key.lowercased()] ?? fallback).map { Double($0) }
+        }
+        if node.name == "fedistantlight" {
+            guard let azimuth = component("azimuth"), let elevation = component("elevation") else { return nil }
+            let a = azimuth * Double.pi / 180
+            let e = elevation * Double.pi / 180
+            return .distant(SIMD3(cos(a) * cos(e), sin(a) * cos(e), sin(e)))
+        }
+        guard let x = component("x"), let y = component("y"), let z = component("z") else { return nil }
+        let position = SIMD3(x, y, z)
+        if node.name == "fepointlight" { return .point(position) }
+        guard node.name == "fespotlight",
+              let targetX = component("pointsAtX"), let targetY = component("pointsAtY"), let targetZ = component("pointsAtZ"),
+              let exponent = component("specularExponent", default: "1"),
+              let angle = component("limitingConeAngle", default: "90") else { return nil }
+        let axis = Lighting.normalized(SIMD3(targetX, targetY, targetZ) - position)
+        return .spot(position: position, axis: axis, exponent: min(128, max(0, exponent)),
+                     cutoff: cos(min(90, max(0, angle)) * Double.pi / 180))
     }
 
     private static func colorMatrix(_ properties: [String: String]) -> Operation? {

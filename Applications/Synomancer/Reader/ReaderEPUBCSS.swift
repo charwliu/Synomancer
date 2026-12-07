@@ -127,7 +127,7 @@ struct ReaderEPUBCSS {
         "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
-        "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
+        "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
         "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
