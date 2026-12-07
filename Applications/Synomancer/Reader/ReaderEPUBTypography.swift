@@ -1,8 +1,21 @@
 import CoreText
 import Foundation
 
-enum ReaderEPUBWritingMode: Equatable {
+enum ReaderEPUBWritingMode: String {
     case horizontal, verticalRightToLeft, verticalLeftToRight
+
+    static func cssValue(in declarations: [String: String]) -> String? {
+        (declarations["writing-mode"] ?? declarations["-epub-writing-mode"] ?? declarations["-webkit-writing-mode"])?.lowercased()
+    }
+
+    static func authored(_ value: String?) -> Self? {
+        switch value {
+        case "vertical-rl", "tb-rl": return .verticalRightToLeft
+        case "vertical-lr", "tb-lr": return .verticalLeftToRight
+        case "horizontal-tb", "lr-tb", "initial": return .horizontal
+        default: return nil
+        }
+    }
 
     var progression: CTFrameProgression {
         switch self {
@@ -15,6 +28,7 @@ enum ReaderEPUBWritingMode: Equatable {
 
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
+    private static let fixedWritingMode = NSAttributedString.Key("SynomancerFixedWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
     private static let svgStrokeProperties: Set<String> = [
@@ -199,6 +213,9 @@ struct ReaderEPUBTypography {
             var style = Self.resolvedStyle(for: element, declarations: declarations, inherited: inherited,
                                            fixed: chapter.fixedMarkup, baseSize: baseSize)
             if chapter.fixedMarkup {
+                if element.namespace == ReaderEPUBMarkup.svgNamespace, element.name != "foreignobject" {
+                    style.mode = .horizontal
+                }
                 Self.resolveSVGBaseline(for: element, declarations: declarations, inherited: inherited, style: &style,
                     font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded) },
                     height: { baseline, font in
@@ -267,7 +284,8 @@ struct ReaderEPUBTypography {
         horizontalBlocks = blocks
         let horizontalRanges = blocks.map(\.element.range)
         var stylesByRange: [[Int]: Style] = [:]
-        let defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+        var defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+        if chapter.fixedMarkup { defaults[Self.fixedWritingMode] = writingMode.rawValue }
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         let definitionOutput = NSMutableAttributedString(string: chapter.fixedMarkup ? chapter.svgDefinitionText.string : "",
@@ -279,7 +297,9 @@ struct ReaderEPUBTypography {
             stylesByRange[element.path] = item.style
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
             if definitionRange != nil || (!element.range.isEmpty && item.style != parent) {
-                var attributes = Self.attributes(for: item.style, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+                let runMode = chapter.fixedMarkup ? item.style.mode : writingMode
+                var attributes = Self.attributes(for: item.style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
+                if chapter.fixedMarkup { attributes[Self.fixedWritingMode] = runMode.rawValue }
                 // The inline language and font may change without changing the paragraph's alignment.
                 if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
                     attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
@@ -298,23 +318,37 @@ struct ReaderEPUBTypography {
                 }
             }
         }
+        let verticalForms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
+        var fixedHorizontal: [Range<Int>] = []
+        var hasFixedVertical = false
+        if chapter.fixedMarkup {
+            output.enumerateAttribute(verticalForms, in: NSRange(location: 0, length: output.length)) { value, range, _ in
+                if value as? Bool == true { hasFixedVertical = true }
+                else { fixedHorizontal.append(range.location..<(range.location + range.length)) }
+            }
+        }
         rubyGroups = try chapter.rubyReadings.map { reading in
             try Task.checkCancellation()
             let start = reading.base.lowerBound
             let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
             let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
             let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
+            let vertical = chapter.fixedMarkup
+                ? output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
+                : mode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
             let annotation = NSAttributedString(string: reading.text.string, attributes: [
                 .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
-                .init(kCTVerticalFormsAttributeName as String): mode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
+                verticalForms: vertical
             ])
             return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
                         baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
         }
-        if writingMode != .horizontal { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
-        combinedText = if writingMode != .horizontal, !chapter.fixedMarkup, !combinationScopes.isEmpty {
-            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
+        let excluded = chapter.fixedMarkup ? fixedHorizontal : horizontalRanges
+        let hasVertical = chapter.fixedMarkup ? hasFixedVertical : writingMode != .horizontal
+        if hasVertical { Self.orientVerticalRuns(in: output, excluding: excluded) }
+        combinedText = if hasVertical, !combinationScopes.isEmpty {
+            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: excluded)
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
@@ -368,6 +402,13 @@ struct ReaderEPUBTypography {
             try format(root, inherited: hostStyle, paragraph: nil)
             return result
         }
+    }
+
+    func fixedTextMode(at offset: Int) -> ReaderEPUBWritingMode? {
+        guard offset >= 0, attributed.length > 0,
+              let value = attributed.attribute(Self.fixedWritingMode, at: min(offset, attributed.length - 1),
+                                               effectiveRange: nil) as? String else { return nil }
+        return ReaderEPUBWritingMode(rawValue: value)
     }
 
     func imageAlternative(_ value: String, at offset: Int, mode: ReaderEPUBWritingMode? = nil) -> NSMutableAttributedString {
@@ -763,12 +804,7 @@ struct ReaderEPUBTypography {
         case "end": style.alignment = style.direction == .rightToLeft ? .left : .right
         default: break
         }
-        switch (declarations["writing-mode"] ?? declarations["-epub-writing-mode"] ?? declarations["-webkit-writing-mode"])?.lowercased() {
-        case "vertical-rl", "tb-rl": style.mode = .verticalRightToLeft
-        case "vertical-lr", "tb-lr": style.mode = .verticalLeftToRight
-        case "horizontal-tb", "lr-tb": style.mode = .horizontal
-        default: break
-        }
+        style.mode = ReaderEPUBWritingMode.authored(ReaderEPUBWritingMode.cssValue(in: declarations)) ?? style.mode
         if let combine = declarations["text-combine-upright"] ?? declarations["-epub-text-combine"] ?? declarations["-webkit-text-combine"] {
             if ["none", "initial"].contains(combine.lowercased()) { style.combination = nil }
             else if let value = Combination(combine) { style.combination = value }

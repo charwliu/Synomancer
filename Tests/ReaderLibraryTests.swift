@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try checkNativeEPUBFixedPages(in: root)
+        try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
@@ -11761,6 +11762,140 @@ struct ReaderLibraryTests {
         precondition(portrait.columnCount == 2)
         print("Native EPUB tables follow text in available columns and rotation anchors start a page")
         print("Native EPUB table grid, multi-row headings, merged cells, oversized row fragments, right-column hits and CFI round-trip passed")
+    }
+
+    private static func checkNativeEPUBFixedVertical(in root: URL) async throws {
+        let mixed = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head><meta name="viewport" content="width=600,height=380"/>
+          <style>
+            body { margin: 0; font-size: 24px; }
+            p { margin: 0; }
+            #title { position: absolute; left: 36px; top: 17px; width: 280px; font-family: sans-serif; }
+            #right { position: absolute; left: 317px; top: 72px; block-size: 210px; inline-size: 206px;
+                writing-mode: vertical-rl; background: #f4eadc; padding: 8px; }
+            #left { position: absolute; left: 40px; top: 72px; width: 235px; height: 206px;
+                -epub-writing-mode: vertical-lr; background: #e4eff7; padding: 8px; }
+            #right p, #left p { margin-left: 6px; margin-right: 6px; }
+            #number { text-combine-upright: all; }
+            #small { position: absolute; left: 350px; top: 300px; width: 115px; height: 48px; writing-mode: vertical-lr; }
+          </style>
+        </head><body>
+          <div id="title">Fixed vertical specimen</div>
+          <div id="right">
+            <p id="rightFirst">海岸から<ruby>明日<rt>あす</rt></ruby>の光を眺めて歩く</p>
+            <p><a href="chapter-2.xhtml#destination" id="jump">次の章へ</a>　<span id="number">12</span>頁</p>
+          </div>
+          <div id="left">
+            <p id="leftFirst">静かな港に夕暮れの風が吹く</p>
+            <p id="leftNext">船は岸辺に戻る</p>
+          </div>
+          <div id="small">朝の丘を越えて遠くの山まで歩き続ける</div>
+          <svg xmlns="http://www.w3.org/2000/svg" width="215" height="75" viewBox="0 0 215 75"
+               style="position:absolute;left:40px;top:298px;">
+            <text id="svg-label" x="0" y="25" font-size="20">SVG label</text>
+            <foreignObject x="116" y="0" width="84" height="68" style="writing-mode:vertical-rl;">
+              <p xmlns="http://www.w3.org/1999/xhtml" id="foreign">紺色の帆</p>
+            </foreignObject>
+          </svg>
+        </body></html>
+        """
+        let inherited = """
+        <html xmlns="http://www.w3.org/1999/xhtml" style="writing-mode:vertical-lr">
+          <head><meta name="viewport" content="width=600,height=380"/></head>
+          <body style="margin:22px;font-size:23px">
+            <p id="destination" style="margin:0 10px">書内の行き先</p>
+            <p id="following" style="margin:0 10px">次の縦書き段落</p>
+            <div id="horizontal" style="position:absolute;left:270px;top:140px;width:220px;writing-mode:horizontal-tb">Horizontal caption</div>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed vertical XHTML", chapterMarkup: mixed,
+                                additionalChapters: [inherited], fixedLayout: true)
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        let next = try package.chapter(at: 1)
+        let jump = chapter.element(withFragment: "jump")!.range
+        let anchor = ReaderEPUBAnchor.location(in: chapter, range: jump, revision: "fixed-vertical",
+            spineID: package.spine[0].resource.id, sectionCount: 2)!
+        let reading = chapter.rubyReadings.first!
+        let ruby = ReaderEPUBChapter.RubySearchMatch(path: reading.path, base: reading.base, range: 0..<reading.text.length)
+        let destination = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 495, height: 355), appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
+            let second = try ReaderEPUBLayout(package: package, chapter: next, configuration: config)
+            precondition(layout.chapter.isFixedPage && second.chapter.isFixedPage)
+            let modes = layout.pages[0].columns.flatMap(\.lines).map(\.mode)
+            precondition(modes.contains(.verticalLeftToRight) && modes.contains(.verticalRightToLeft) && modes.contains(.horizontal))
+            let sheet = layout.fixedPageBounds(onPage: 0)!
+            let scale = sheet.width / 600
+            func sourcePoint(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: sheet.minX + x * scale, y: sheet.minY + y * scale)
+            }
+            func rects(_ id: String, in layout: ReaderEPUBLayout) -> [CGRect] {
+                let range = layout.chapter.element(withFragment: id)!.range
+                let rects = layout.selectionRects(for: range, onPage: 0)
+                precondition(!rects.isEmpty, "Missing fixed text geometry for \(id) at \(zoom)")
+                return rects
+            }
+            let title = rects("title", in: layout)
+            precondition(title[0].width > title[0].height * 4)
+            let right = rects("rightFirst", in: layout)
+            let left = rects("leftFirst", in: layout)
+            precondition(right.count >= 2 && right[0].midX > right.last!.midX, "\(right)")
+            precondition(left.count >= 2 && left[0].midX < left.last!.midX, "\(left)")
+            precondition(right[0].midX > sourcePoint(460, 0).x && left[0].midX < sourcePoint(100, 0).x)
+            let followingLeft = rects("leftNext", in: layout)
+            let rightLink = rects("jump", in: layout)
+            precondition(followingLeft[0].midX > left.last!.midX && rightLink[0].midX < right.last!.midX)
+            let hit = layout.hit(at: CGPoint(x: rightLink[0].midX, y: rightLink[0].minY + 6 * scale), onPage: 0)
+            precondition(hit.map {
+                jump.contains($0.logicalOffset) && chapter.link(at: $0.logicalOffset, affinity: $0.affinity) == destination
+            } == true)
+            let resolved = ReaderEPUBAnchor.resolve(anchor, in: chapter, revision: "fixed-vertical", requiringExactAnchor: true)
+            precondition(resolved == jump)
+            let rubyRects = layout.rubySearchRects(for: ruby, onPage: 0)
+            precondition(!rubyRects.isEmpty)
+            let rubyBase = layout.selectionRects(for: reading.base, onPage: 0)
+            precondition(rubyRects[0].midX > rubyBase[0].midX)
+            let number = chapter.element(withFragment: "number")!.range
+            let firstDigit = layout.selectionRects(for: number.lowerBound..<(number.lowerBound + 1), onPage: 0).first!
+            let secondDigit = layout.selectionRects(for: (number.lowerBound + 1)..<number.upperBound, onPage: 0).first!
+            precondition(firstDigit.midX < secondDigit.midX && abs(firstDigit.midY - secondDigit.midY) < scale)
+            let small = rects("small", in: layout)
+            precondition(small.allSatisfy { $0.maxY <= sourcePoint(0, 348).y + 1 })
+            let foreign = rects("foreign", in: layout)
+            precondition(foreign[0].midX > sourcePoint(155, 0).x && foreign[0].height > foreign[0].width)
+            let svgLabel = rects("svg-label", in: layout)[0]
+            precondition(svgLabel.width > svgLabel.height * 3)
+            let b = second.fixedPageBounds(onPage: 0)!
+            let inheritedColumn = rects("destination", in: second)[0]
+            let nextColumn = rects("following", in: second)[0]
+            let caption = rects("horizontal", in: second)[0]
+            precondition(inheritedColumn.midX < nextColumn.midX && caption.width > caption.height * 4)
+            precondition(abs(caption.minX - (b.minX + b.width * 270 / 600)) < 3)
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            let selected = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            layout.draw(page: 0, in: selected, selection: jump)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
+            let rect = rightLink[0].integral
+            var ink = 0
+            var highlight = 0
+            for y in Int(rect.minY)..<Int(rect.maxY) {
+                for x in Int(rect.minX)..<Int(rect.maxX) {
+                    let i = y * bitmap.bytesPerRow + x * 4
+                    if bytes[i] < 110 && bytes[i + 1] < 170 { ink += 1 }
+                    if abs(Int(bytes[i + 2]) - Int(highlights[i + 2])) > 15 { highlight += 1 }
+                }
+            }
+            precondition(ink > 10 && highlight > 20, "Fixed vertical link drawing and selection \(ink) \(highlight)")
+        }
+        print("Native fixed XHTML drew both vertical block directions, ruby, mixed text, foreignObject, anchors and links")
     }
 
     private static func checkNativeEPUBFixedPages(in root: URL) throws {
@@ -17348,6 +17483,9 @@ struct ReaderLibraryTests {
         let third = """
         <meta name="viewport" content="width=520,height=430"><img recindex="0001"
            style="position:absolute;left:22px;top:35px;width:120px;height:240px">
+        <div id="vertical" style="position:absolute;left:28px;top:290px;width:110px;height:97px;-epub-writing-mode:vertical-lr;font-size:20px">
+          &#27923;&#36794;&#30340;&#23567;&#33337;&#22238;&#28207;
+        </div>
         <svg style="position:absolute;left:240px;top:40px;box-shadow:14px 8px 0 2px #4b2063"
              width="160" height="140" viewBox="0 0 160 140">
           <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="108" width="54" height="31"
@@ -17429,6 +17567,10 @@ struct ReaderLibraryTests {
 
             let vectorPage = try ReaderEPUBLayout(package: package, chapter: last, configuration: configuration)
             let vectorBounds = vectorPage.fixedPageBounds(onPage: 0)!
+            let verticalRange = last.element(withFragment: "vertical")!.range
+            let vertical = vectorPage.selectionRects(for: verticalRange, onPage: 0)
+            precondition(vertical.count >= 2 && vertical[0].midX < vertical.last!.midX)
+            precondition(vectorPage.pages[0].columns.flatMap(\.lines).contains { $0.mode == .verticalLeftToRight })
             let vectorScale = vectorBounds.width / 520
             let vectorBitmap = FormulaBitmap.make(size: vectorPage.pages[0].size)
             vectorPage.draw(page: 0, in: vectorBitmap)
@@ -17571,6 +17713,9 @@ struct ReaderLibraryTests {
         let cover = #"<img style="position:absolute;left:0;top:0;width:640px;height:480px;" src="kindle:embed:0001?mime=image/png" alt="Cover illustration"/>"#
         let leading = """
         <div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>
+        <div id="vertical" style="position:absolute;left:490px;top:78px;width:102px;height:99px;writing-mode:vertical-rl;font-size:21px">
+          早朝の航路を照らす灯
+        </div>
         <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70"
              style="position:absolute;left:25px;top:310px;-webkit-box-shadow:13px 6px 0 1px #4b2063">
           <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="43" width="54" height="24"
@@ -17716,6 +17861,10 @@ struct ReaderLibraryTests {
                 let sheet = try ReaderEPUBLayout(package: package, chapter: leading, configuration: config)
                 let rect = sheet.fixedPageBounds(onPage: 0)!
                 let text = sheet.selectionRects(for: range, onPage: 0).first!
+                let written = leading.element(withFragment: "vertical")!.range
+                let vertical = sheet.selectionRects(for: written, onPage: 0)
+                precondition(vertical.count >= 2 && vertical[0].midX > vertical.last!.midX)
+                precondition(sheet.pages[0].columns.flatMap(\.lines).contains { $0.mode == .verticalRightToLeft })
                 let scale = rect.width / 640
                 precondition(abs((text.minX - rect.minX) / scale - 110) < 1)
                 precondition(abs((text.minY - rect.minY) / scale - 116) < 4)

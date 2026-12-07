@@ -78,8 +78,8 @@ final class ReaderEPUBSVGImages {
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
-        layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, canvas in
-            ReaderEPUBFixedPage.drawTextFrame(range, in: rect, using: layout.text, context: canvas)
+        layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, mode, canvas in
+            ReaderEPUBFixedPage.drawTextFrame(range, in: rect, mode: mode, using: layout.text, context: canvas)
         } drawImage: { reference, frame, canvas, _, isSVGImageElement in
             guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
                   traversal.remainingImages > 0 else { return }

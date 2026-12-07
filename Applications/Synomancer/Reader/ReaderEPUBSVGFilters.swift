@@ -32,8 +32,8 @@ final class ReaderEPUBSVGFilters {
                 drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true)
             case let .fragment(layers, setter):
                 ReaderEPUBFixedPage.drawLayers(layers, in: context, scale: scale, maskPixels: budget,
-                    drawText: { _, range, rect, canvas in
-                        ReaderEPUBFixedPage.drawTextFrame(range, in: rect, using: setter, context: canvas)
+                    drawText: { _, range, rect, mode, canvas in
+                        ReaderEPUBFixedPage.drawTextFrame(range, in: rect, mode: mode, using: setter, context: canvas)
                     }, drawImage: drawImage)
             }
         }

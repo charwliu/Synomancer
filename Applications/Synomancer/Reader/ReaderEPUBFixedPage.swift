@@ -13,7 +13,7 @@ struct ReaderEPUBFixedPage {
     static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
 
     enum Content {
-        case text(Range<Int>, CGRect)
+        case text(Range<Int>, CGRect, ReaderEPUBWritingMode)
         case positionedText(PositionedText)
         case graphicText(PositionedText, cell: CGPath)
         case image(ReaderEPUBReference, CGRect)
@@ -433,7 +433,7 @@ struct ReaderEPUBFixedPage {
             guard !skipsPainting else { return .null }
             let ink: CGRect
             switch content {
-            case .text(_, let rect): ink = rect.intersection(clip)
+            case .text(_, let rect, _): ink = rect.intersection(clip)
             case .positionedText(let text), .graphicText(let text, _):
                 let (path, transform) = text.cellOutline
                 let glyphs = ReaderEPUBSVGClips.map(path, through: transform).boundingBoxOfPath
@@ -644,13 +644,20 @@ struct ReaderEPUBFixedPage {
         self.usesBlending = usesBlending
     }
 
-    typealias DrawText = ([Int], Range<Int>, CGRect, CGContext) -> Void
+    typealias DrawText = ([Int], Range<Int>, CGRect, ReaderEPUBWritingMode, CGContext) -> Void
     typealias DrawImage = (ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void
 
-    static func drawTextFrame(_ range: Range<Int>, in rect: CGRect, using setter: CTFramesetter, context: CGContext) {
-        let bounds = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
-        let frame = CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
-                                             CGPath(rect: bounds, transform: nil), nil)
+    static func textFrame(_ range: Range<Int>, in rect: CGRect, mode: ReaderEPUBWritingMode,
+                          height: CGFloat, using setter: CTFramesetter) -> CTFrame {
+        let bounds = CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
+        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
+        return CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
+                                        CGPath(rect: bounds, transform: nil), attributes)
+    }
+
+    static func drawTextFrame(_ range: Range<Int>, in rect: CGRect, mode: ReaderEPUBWritingMode,
+                              using setter: CTFramesetter, context: CGContext) {
+        let frame = textFrame(range, in: rect, mode: mode, height: 0, using: setter)
         context.saveGState()
         context.clip(to: rect)
         context.scaleBy(x: 1, y: -1)
@@ -675,13 +682,13 @@ struct ReaderEPUBFixedPage {
             context.saveGState()
             context.clip(to: layer.clip)
             switch layer.content {
-            case let .text(range, rect):
-                drawText?([index], range, rect, context)
+            case let .text(range, rect, mode):
+                drawText?([index], range, rect, mode, context)
             case .embedded(let embedded):
                 context.concatenate(embedded.transform)
                 let density = max(hypot(embedded.transform.a, embedded.transform.b), hypot(embedded.transform.c, embedded.transform.d))
                 let nestedText: DrawText? = drawText.map { text in
-                    { address, range, rect, canvas in text([index] + address, range, rect, canvas) }
+                    { address, range, rect, mode, canvas in text([index] + address, range, rect, mode, canvas) }
                 }
                 drawLayers(embedded.layers, in: context, scale: scale * density, maskPixels: limit,
                            drawText: nestedText, drawImage: drawImage)
@@ -867,6 +874,7 @@ struct ReaderEPUBFixedPage {
             return target.path
         })
         var svgStyles: [[Int]: [String: String]] = [:]
+        var writingModes: [[Int]: ReaderEPUBWritingMode] = [:]
         var svgViewports: [[Int]: CGSize] = [:]
         var svgTextPaths = Set<[Int]>()
         var clipDefinitions = Set<[Int]>()
@@ -970,9 +978,19 @@ struct ReaderEPUBFixedPage {
                 }
             }
             if element.name == "canvas" { return false }
-            if ["writing-mode", "-epub-writing-mode", "-webkit-writing-mode"].contains(where: {
-                style[$0].map { !["horizontal-tb", "lr-tb"].contains($0) } == true
-            }) { return false }
+            let authoredMode = ReaderEPUBWritingMode.cssValue(in: style)
+            let declaredMode = ReaderEPUBWritingMode.authored(authoredMode)
+            if let authoredMode, declaredMode == nil, !["inherit", "unset", "revert", "revert-layer"].contains(authoredMode) {
+                return false
+            }
+            let mode = declaredMode ?? writingModes[parent] ?? .horizontal
+            if isSVG && element.name != "foreignobject" {
+                if let declaredMode, declaredMode != .horizontal { return false }
+                writingModes[element.path] = .horizontal
+            } else {
+                writingModes[element.path] = mode
+                if element.name == "table", mode != .horizontal { return false }
+            }
             if let display = style["display"], !["none", "block", "inline", "inline-block"].contains(display),
                display != tableDisplay[element.name] { return false }
             if let position = style["position"], !["static", "absolute", "relative"].contains(position) { return false }
@@ -1574,22 +1592,29 @@ struct ReaderEPUBFixedPage {
         }
 
         struct BoxLayout {
-            let height: CGFloat
+            let flowSize: CGSize
             let layers: [Layer]
-            let boxHeight: CGFloat
+            let boxSize: CGSize
+
+            var height: CGFloat { flowSize.height }
         }
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
                  link inherited: ReaderEPUBChapter.Link?, resources: Resources, parentOpacity: CGFloat = 1,
                  cellHeight: CGFloat? = nil, cellInsets: ReaderEPUBTableBorders.Insets = .init(), measureOnly: Bool = false,
-                 embeddedRoot: Bool = false) throws -> BoxLayout {
+                 embeddedRoot: Bool = false, parentMode: ReaderEPUBWritingMode = .horizontal) throws -> BoxLayout {
             try Task.checkCancellation()
-            let style = embeddedRoot ? [:] : css.svgDeclarations(for: element)
+            let declarations = css.svgDeclarations(for: element)
+            let style = embeddedRoot ? [:] : declarations
             guard style["display"] != "none", style["visibility"] != "hidden" else {
-                return BoxLayout(height: 0, layers: [], boxHeight: 0)
+                return BoxLayout(flowSize: .zero, layers: [], boxSize: .zero)
             }
             let transformValue = element.name != "svg" ? ReaderEPUBFixedPage.transformValue(style) : nil
             let svgHost = element.name == "svg"
+            let mode: ReaderEPUBWritingMode = svgHost ? .horizontal
+                : ReaderEPUBWritingMode.authored(ReaderEPUBWritingMode.cssValue(in: declarations)) ?? parentMode
+            let vertical = mode != .horizontal
+            let fillsPage = element.name == "html" || element.name == "body" || embeddedRoot
             let opacity = svgOpacity(style["opacity"] ?? (svgHost ? element.attributes["opacity"] : nil),
                                      inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
@@ -1629,8 +1654,10 @@ struct ReaderEPUBFixedPage {
             let alternative = element.name == "img" && intrinsic == nil
                 ? element.attributes["alt"].flatMap(Self.normalizedLabel).map { resources.alternativeText($0, element.range.lowerBound) }
                 : nil
-            let width = embeddedRoot ? nil : length(style["width"] ?? element.attributes["width"], relative: base.width, em: em)
-            let height = embeddedRoot ? nil : length(style["height"] ?? element.attributes["height"], relative: base.height, em: em)
+            let widthValue = style["width"] ?? style[vertical ? "block-size" : "inline-size"] ?? element.attributes["width"]
+            let heightValue = style["height"] ?? style[vertical ? "inline-size" : "block-size"] ?? element.attributes["height"]
+            let width = embeddedRoot ? nil : length(widthValue, relative: base.width, em: em)
+            let height = embeddedRoot ? nil : length(heightValue, relative: base.height, em: em)
             let insetWidth = contentInsets.left + contentInsets.right
             let insetHeight = contentInsets.top + contentInsets.bottom
             let borderBox = style["box-sizing"] == "border-box"
@@ -1650,19 +1677,18 @@ struct ReaderEPUBFixedPage {
                     return padding.left + padding.right + borders.left + borders.right
                 }
             }
-            let outerWidth = if cellHeight != nil { flow.width }
+            let provisionalWidth = if cellHeight != nil { flow.width }
                 else if let tableWidth = columns?.last { tableWidth + horizontalSpacing + insetWidth }
                 else if let width { max(insetWidth, width + (borderBox ? 0 : insetWidth)) }
                 else if let intrinsic {
                     height.map { max(0, $0 - (borderBox ? insetHeight : 0)) * intrinsic.width / intrinsic.height }
                         .map { $0 + insetWidth } ?? intrinsic.width + insetWidth
                 } else { max(insetWidth, maxWidth) }
-            let widthForText = max(0, outerWidth - insetWidth)
-            let inferredHeight = intrinsic.map { widthForText * $0.height / $0.width }
+            let inferredHeight = intrinsic.map { max(0, provisionalWidth - insetWidth) * $0.height / $0.width }
             let alternativeHeight = alternative.map { value in
                 let setter = CTFramesetterCreateWithAttributedString(value)
                 let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, CFRange(), nil,
-                    CGSize(width: widthForText, height: CGFloat.greatestFiniteMagnitude), nil)
+                    CGSize(width: max(0, provisionalWidth - insetWidth), height: CGFloat.greatestFiniteMagnitude), nil)
                 return ceil(measured.height) + insetHeight
             }
             let requiredHeight = height.map { max(insetHeight, $0 + (borderBox ? 0 : insetHeight)) }
@@ -1670,23 +1696,27 @@ struct ReaderEPUBFixedPage {
                 ?? (absolute && top != nil && bottom != nil
                     ? max(0, base.height - (top ?? 0) - (bottom ?? 0) - margin.top - margin.bottom) : nil)
                 ?? alternativeHeight
-            let x = base.minX + margin.left + (absolute ? (left ?? right.map { base.width - outerWidth - $0 - margin.left - margin.right } ?? 0)
-                : relative ? (left ?? -(right ?? 0)) : 0)
-            let transformedHeight: CGFloat?
-            if transformValue != nil, !measureOnly {
-                if let requiredHeight, table == nil, cellHeight == nil {
-                    transformedHeight = requiredHeight
-                } else {
-                    // The transform origin and positioned descendants need the used height of auto-sized boxes.
-                    transformedHeight = try box(element, flow: flow, containing: containing, clip: inheritedClip, link: inherited,
-                                                resources: resources, parentOpacity: parentOpacity, cellHeight: cellHeight,
-                                                cellInsets: cellInsets, measureOnly: true, embeddedRoot: embeddedRoot).boxHeight
-                }
-            } else { transformedHeight = nil }
+            let fitsVerticalText = vertical && !fillsPage && cellHeight == nil && width == nil && intrinsic == nil
+                && !(absolute && left != nil && right != nil)
+            let needsUsedHeight = transformValue != nil && (requiredHeight == nil || table != nil || cellHeight != nil)
+            let measurement = if !measureOnly, fitsVerticalText || needsUsedHeight {
+                try box(element, flow: flow, containing: containing, clip: inheritedClip, link: inherited,
+                        resources: resources, parentOpacity: parentOpacity, cellHeight: cellHeight,
+                        cellInsets: cellInsets, measureOnly: true, embeddedRoot: embeddedRoot, parentMode: parentMode).boxSize
+            } else { nil as CGSize? }
+            let outerWidth = fitsVerticalText ? (measurement?.width ?? provisionalWidth) : provisionalWidth
+            let widthForText = max(0, outerWidth - insetWidth)
+            let startX = parentMode == .verticalRightToLeft ? base.maxX - margin.right - outerWidth : base.minX + margin.left
+            let x = if absolute, let left { base.minX + margin.left + left }
+                else if absolute, let right { base.maxX - margin.right - outerWidth - right }
+                else { startX + (relative ? left ?? -(right ?? 0) : 0) }
+            let transformedHeight = transformValue != nil && !measureOnly ? (measurement?.height ?? requiredHeight) : nil
             let y = base.minY + margin.top + (absolute
                 ? (top ?? bottom.map { base.height - (transformedHeight ?? requiredHeight ?? 0) - $0 - margin.top - margin.bottom } ?? 0)
                 : relative ? (top ?? -(bottom ?? 0)) : 0)
-            let availableHeight = if cellHeight != nil || table != nil { max(base.maxY - y, size.height) }
+            let availableHeight = if vertical, let cellHeight, cellHeight > 0 { max(cellHeight, requiredHeight ?? 0) }
+                else if cellHeight != nil || table != nil { max(base.maxY - y, size.height) }
+                else if vertical { max(0, requiredHeight ?? (base.maxY - y - margin.bottom)) }
                 else { max(0, requiredHeight ?? max(base.maxY - y, size.height)) }
             let frame = CGRect(x: x, y: y, width: outerWidth, height: availableHeight)
             let contentFrame = CGRect(x: x + contentInsets.left, y: y + contentInsets.top, width: widthForText,
@@ -1701,8 +1731,9 @@ struct ReaderEPUBFixedPage {
                                            em: filterStyle(for: element).em, viewport: size)
                 let determinant = matrix.map { $0.a * $0.d - $0.b * $0.c } ?? 0
                 guard let matrix, determinant.isFinite, determinant != 0 else {
-                    let extent = absolute ? 0 : margin.top + transformedBox.height + margin.bottom
-                    return BoxLayout(height: extent, layers: [], boxHeight: transformedBox.height)
+                    let extent = absolute ? .zero : CGSize(width: outerWidth + margin.left + margin.right,
+                                                           height: transformedBox.height + margin.top + margin.bottom)
+                    return BoxLayout(flowSize: extent, layers: [], boxSize: transformedBox.size)
                 }
                 transform = matrix
                 // Lay out in author coordinates. The embedded layer applies the exact inherited clip after projection.
@@ -1718,70 +1749,114 @@ struct ReaderEPUBFixedPage {
             let establishesContainingBlock = absolute || relative || transformValue != nil || (appliesCSSFilter && element.name != "html")
             let nextContaining = establishesContainingBlock ? paddingFrame : containing
             var contents: [Layer] = []
-            var flowHeight: CGFloat = 0
+            var used = CGSize.zero
             if let reference = element.image, let intrinsic {
                 let frame = resources.legacyPageImage == element.path
                     ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
                 contents.append(Layer(content: .image(reference, frame), clip: drawingClip, link: link))
-                flowHeight = frame.height
+                used = frame.size
             } else if let alternative {
                 if measureOnly {
-                    flowHeight = contentFrame.height
+                    used = contentFrame.size
                 } else if let layer = Self.alternativeLayer(alternative, element: element, rect: contentFrame, clip: drawingClip, link: link) {
                     contents.append(layer)
-                    flowHeight = contentFrame.height
+                    used = contentFrame.size
                 }
             } else if element.name == "svg" {
                 if !measureOnly {
                     contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources,
                                        parentOpacity: parentOpacity, compositedByBox: true)
                 }
-                flowHeight = contentFrame.height
+                used = contentFrame.size
             } else if let table, let columns, let tableBorders {
                 let result = try tableBox(table, borders: tableBorders, columns: columns, frame: contentFrame, insets: contentInsets,
                                           minimumHeight: max(0, (requiredHeight ?? 0) - insetHeight),
                                           containing: nextContaining, clip: drawingClip,
                                           link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
-                flowHeight = result.height
+                used = CGSize(width: contentFrame.width, height: result.height)
                 contents = result.layers
             } else {
                 var groups: [(z: Int, layers: [Layer])] = []
                 var offset = element.range.lowerBound
+                func remaining() -> CGRect {
+                    switch mode {
+                    case .horizontal:
+                        return CGRect(x: contentFrame.minX, y: contentFrame.minY + used.height,
+                                      width: contentFrame.width, height: max(0, contentFrame.height - used.height))
+                    case .verticalRightToLeft:
+                        return CGRect(x: contentFrame.minX, y: contentFrame.minY,
+                                      width: max(0, contentFrame.width - used.width), height: contentFrame.height)
+                    case .verticalLeftToRight:
+                        return CGRect(x: contentFrame.minX + used.width, y: contentFrame.minY,
+                                      width: max(0, contentFrame.width - used.width), height: contentFrame.height)
+                    }
+                }
+                func advance(_ extent: CGSize) {
+                    if vertical {
+                        used.width += extent.width
+                        used.height = max(used.height, extent.height)
+                    } else {
+                        used.height += extent.height
+                        used.width = max(used.width, extent.width)
+                    }
+                }
                 func addText(until limit: Int) {
-                    guard offset < limit, contentFrame.width > 0 else { return }
+                    let available = remaining()
+                    guard offset < limit, !available.isEmpty else { return }
                     var first = offset
                     while first < limit, source.character(at: first) == 0x0a { first += 1 }
                     guard first < limit else { return }
                     let range = resources.layoutRange(first..<limit)
-                    let rangeCF = CFRange(location: range.lowerBound, length: range.count)
-                    let constraints = CGSize(width: contentFrame.width, height: max(0, contentFrame.height - flowHeight))
-                    let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, rangeCF, nil, constraints, nil)
-                    guard measured.height.isFinite, measured.height > 0 else { return }
-                    let height = min(constraints.height, ceil(measured.height) + 1)
-                    let rect = CGRect(x: contentFrame.minX, y: contentFrame.minY + flowHeight, width: contentFrame.width, height: height)
-                    if !measureOnly { groups.append((0, [Layer(content: .text(range, rect), clip: drawingClip, link: link)])) }
-                    flowHeight += height
+                    guard !range.isEmpty else { return }
+                    let rect: CGRect
+                    let extent: CGSize
+                    if vertical {
+                        let text = ReaderEPUBFixedPage.textFrame(range, in: available, mode: mode, height: size.height, using: setter)
+                        let lines = CTFrameGetLines(text) as! [CTLine]
+                        guard !lines.isEmpty else { return }
+                        var origins = [CGPoint](repeating: .zero, count: lines.count)
+                        CTFrameGetLineOrigins(text, CFRange(), &origins)
+                        let rects = zip(lines, origins).map { line, origin in
+                            let baseline = CGPoint(x: origin.x, y: available.height - origin.y)
+                            return ReaderEPUBLayout.makeLine(line, baseline: baseline, mode: mode).bounds
+                        }
+                        let widthUsed = mode == .verticalRightToLeft ? available.width - (rects.map(\.minX).min() ?? 0)
+                            : (rects.map(\.maxX).max() ?? 0)
+                        let width = min(available.width, max(1, ceil(widthUsed) + 1))
+                        rect = CGRect(x: mode == .verticalRightToLeft ? available.maxX - width : available.minX,
+                                      y: available.minY, width: width, height: available.height)
+                        extent = CGSize(width: width, height: min(available.height, ceil(rects.map(\.maxY).max() ?? 0)))
+                    } else {
+                        let rangeCF = CFRange(location: range.lowerBound, length: range.count)
+                        let measured = CTFramesetterSuggestFrameSizeWithConstraints(setter, rangeCF, nil, available.size, nil)
+                        guard measured.height.isFinite, measured.height > 0 else { return }
+                        rect = CGRect(origin: available.origin, size: CGSize(width: available.width,
+                                                              height: min(available.height, ceil(measured.height) + 1)))
+                        extent = rect.size
+                    }
+                    if !measureOnly { groups.append((0, [Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)])) }
+                    advance(extent)
                 }
                 for child in children[element.path, default: []] where ownsBox(child) {
                     addText(until: child.range.lowerBound)
                     offset = max(offset, child.range.upperBound)
-                    let start = CGPoint(x: contentFrame.minX, y: contentFrame.minY + flowHeight)
-                    let nextFlow = CGRect(origin: start, size: CGSize(width: contentFrame.width,
-                                                                    height: max(0, contentFrame.height - flowHeight)))
-                    let result = try box(child, flow: nextFlow, containing: nextContaining, clip: drawingClip, link: link,
-                                         resources: resources, parentOpacity: opacity, measureOnly: measureOnly)
+                    let result = try box(child, flow: remaining(), containing: nextContaining, clip: drawingClip, link: link,
+                                         resources: resources, parentOpacity: opacity, measureOnly: measureOnly, parentMode: mode)
                     if !measureOnly { groups.append((Int(css.declarations(for: child)["z-index"] ?? "") ?? 0, result.layers)) }
-                    flowHeight += result.height
+                    advance(result.flowSize)
                 }
                 addText(until: element.range.upperBound)
                 contents = groups.enumerated().sorted { ($0.element.z, $0.offset) < ($1.element.z, $1.offset) }.flatMap { $0.element.layers }
             }
-            let fillsPage = element.name == "html" || element.name == "body"
-            let naturalHeight = max(fillsPage ? base.maxY - y - margin.bottom : 0, flowHeight + insetHeight)
+            let naturalHeight = vertical && cellHeight == nil ? availableHeight
+                : max(fillsPage ? base.maxY - y - margin.bottom : 0, used.height + insetHeight)
             let boxHeight = if cellHeight != nil || table != nil { max(requiredHeight ?? 0, cellHeight ?? 0, naturalHeight) }
                 else { requiredHeight ?? naturalHeight }
-            let flowExtent = absolute ? 0 : margin.top + boxHeight + margin.bottom
-            if measureOnly { return BoxLayout(height: flowExtent, layers: [], boxHeight: boxHeight) }
+            let boxWidth = fitsVerticalText && measureOnly ? min(outerWidth, max(insetWidth, used.width + insetWidth)) : outerWidth
+            let boxSize = CGSize(width: boxWidth, height: boxHeight)
+            let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
+                                                       height: margin.top + boxHeight + margin.bottom)
+            if measureOnly { return BoxLayout(flowSize: flowExtent, layers: [], boxSize: boxSize) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
@@ -1915,7 +1990,7 @@ struct ReaderEPUBFixedPage {
                 let embedded = Embedded(transform: transform, bounds: ink, selectable: true, layers: layers)
                 layers = [Layer(content: .embedded(embedded), clip: inheritedClip, link: nil)]
             }
-            return BoxLayout(height: flowExtent, layers: layers, boxHeight: boxHeight)
+            return BoxLayout(flowSize: flowExtent, layers: layers, boxSize: boxSize)
         }
 
         private func inheritedTableProperty(_ property: String, at element: ReaderEPUBChapter.Element,

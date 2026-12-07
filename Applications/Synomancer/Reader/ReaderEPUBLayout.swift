@@ -316,7 +316,7 @@ final class ReaderEPUBLayout {
                 imageSizes[reference.path] = result ?? .zero
                 return result
             }
-            pages = [Self.fixedPage(authorPage, text: text.attributed, mode: writingMode, configuration: configuration)]
+            pages = [Self.fixedPage(authorPage, text: text.attributed, configuration: configuration)]
         } else if let reference = chapter.imagePage, let dimensions = try Self.imageSize(reference, in: package) {
             let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
             pages = [image]
@@ -1508,7 +1508,7 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, context in
+        fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, _, context in
             if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
         } drawImage: { reference, rect, context, decodeSize, svgImageElement in
             self.drawImage(.init(reference: reference, rect: rect), in: context,
@@ -2458,11 +2458,10 @@ final class ReaderEPUBLayout {
                     image: ImagePlacement(reference: reference, rect: placement.rect))
     }
 
-    private static func fixedPage(_ page: ReaderEPUBFixedPage, text: NSAttributedString, mode: ReaderEPUBWritingMode,
+    private static func fixedPage(_ page: ReaderEPUBFixedPage, text: NSAttributedString,
                                   configuration: Configuration) -> Page {
         let placement = fixedPlacement(page.size, configuration: configuration)
         let setter = CTFramesetterCreateWithAttributedString(text)
-        let attributes = [kCTFrameProgressionAttributeName: mode.progression.rawValue] as CFDictionary
         var columns: [Column] = []
         var textLayers: [[Int]: Column] = [:]
         ReaderEPUBFixedPage.forEachLayer(page.layers) { item in
@@ -2490,20 +2489,13 @@ final class ReaderEPUBLayout {
                 columns.append(column)
                 return
             }
-            guard case let .text(range, rect) = layer.content, !range.isEmpty else { return }
+            guard case let .text(range, rect, mode) = layer.content, !range.isEmpty else { return }
             let clip = rect.intersection(layer.clip)
             let crop = item.clip(in: rect)
             guard !clip.isEmpty, !crop.rect.isEmpty else { return }
-            let bounds = CGRect(x: rect.minX, y: page.size.height - rect.maxY, width: rect.width, height: rect.height)
-            let frame = CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: range.count),
-                                                 CGPath(rect: bounds, transform: nil), attributes)
-            let raw = CTFrameGetLines(frame) as! [CTLine]
-            guard !raw.isEmpty else { return }
-            var origins = [CGPoint](repeating: .zero, count: raw.count)
-            CTFrameGetLineOrigins(frame, CFRange(), &origins)
-            let lines = zip(raw, origins).map { line, origin in
-                makeLine(line, baseline: CGPoint(x: rect.minX + origin.x, y: rect.maxY - origin.y), mode: mode)
-            }
+            let frame = ReaderEPUBFixedPage.textFrame(range, in: rect, mode: mode, height: page.size.height, using: setter)
+            let lines = framedColumn(frame, in: rect, mode: mode).lines
+            guard !lines.isEmpty else { return }
             let column = Column(bounds: clip, lines: lines, frame: frame, transform: item.transform,
                                 clipInPage: crop.rect, clipPathInPage: crop.path)
             if item.selectable { columns.append(column) }
@@ -2837,7 +2829,8 @@ private struct ReaderEPUBLayoutText {
         for formula in chapter.formulas where !chapter.fixedMarkup || fixedMathRanges.contains(formula.range) {
             try Task.checkCancellation()
             let horizontal = horizontalBlock(at: formula.range.lowerBound)
-            let item = Self.formula(formula, in: attributed, mode: horizontal == nil ? mode : .horizontal,
+            let localMode = typography.fixedTextMode(at: formula.range.lowerBound) ?? (horizontal == nil ? mode : .horizontal)
+            let item = Self.formula(formula, in: attributed, mode: localMode,
                                     limit: attachmentLimit(in: horizontal), package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
         }
@@ -2858,7 +2851,8 @@ private struct ReaderEPUBLayoutText {
         for edit in ordered where edit.sourceOffset >= offset {
             output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
             let start = output.length
-            let localMode = edit.mode ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
+            let localMode = edit.mode ?? typography.fixedTextMode(at: edit.sourceOffset)
+                ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
             switch edit.value {
             case .lineBreak, .rubyJoiner:
                 let isJoiner = if case .rubyJoiner = edit.value { true } else { false }
@@ -2897,7 +2891,7 @@ private struct ReaderEPUBLayoutText {
                 var style = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
                 style[.init(kCTUnderlineColorAttributeName as String)] = style[.init(kCTForegroundColorAttributeName as String)]
                 output.append(Self.marker(ascent: group.em - group.descent, descent: group.descent, advance: group.em,
-                                          mode: mode, attributes: style))
+                                          mode: localMode, attributes: style))
             case .formula(var item):
                 item.layoutOffset = output.length
                 formulaMarks.append(item)
@@ -2910,7 +2904,7 @@ private struct ReaderEPUBLayoutText {
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
-        if mode != .horizontal {
+        if mode != .horizontal || chapter.fixedMarkup {
             let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
             let underline = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
             let clear = CGColor(gray: 0, alpha: 0)

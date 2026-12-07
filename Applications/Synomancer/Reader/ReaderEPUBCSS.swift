@@ -130,7 +130,7 @@ struct ReaderEPUBCSS {
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-        "inline-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
+        "inline-size", "block-size", "shape-inside", "shape-subtract", "white-space", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy", "rotate",
         "border-collapse", "border-spacing"])
         .union(ReaderEPUBBoxBorder.properties)
         .union(ReaderEPUBBoxCorners.properties)
