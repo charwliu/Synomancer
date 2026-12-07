@@ -275,6 +275,7 @@ struct ReaderLibraryTests {
         try await checkInsertedPDFFitDestinations(in: temporary.appending(path: "PDF Fit Navigation"), host: first)
         try await checkPDFNamedDestinations(in: temporary.appending(path: "PDF Named Navigation"), host: first)
         try await checkPDFUnspecifiedDestinations(in: temporary.appending(path: "PDF Unspecified Navigation"))
+        try await checkPDFRectangleNavigation()
         try await checkPDFThumbnailReorder(in: temporary.appending(path: "PDF Thumbnail Reorder"))
         try await checkPDFAnnotations(reopened, book: two, original: second)
         try await checkPrinting(original: second, book: two, in: temporary)
@@ -26882,6 +26883,85 @@ struct ReaderLibraryTests {
         let original = try Data(contentsOf: file)
         precondition(original == source)
         print("PDF snapshots, reorder, extract, split and merge preserved XYZ target pages, null operands and zero zoom")
+    }
+
+    @MainActor
+    private static func checkPDFRectangleNavigation() async throws {
+        _ = NSApplication.shared
+        let firstRegion = CGRect(x: 100, y: 140, width: 160, height: 120)
+        let secondRegion = CGRect(x: 40, y: 180, width: 120, height: 160)
+        let bytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Dests << /Article [4 0 R /FitR 40 180 160 340] >> >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Annots [6 0 R 7 0 R] /Contents 10 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Contents 10 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Rotate 90 /Contents 10 0 R >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 350 120 380] /A << /S /GoTo /D [4 0 R /FitR 100 140 260 260] >> >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 300 120 330] /Dest /Article >>",
+            "<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>",
+            "<< /Title (Rotated detail) /Parent 8 0 R /Dest [5 0 R /FitR 40 180 160 340] >>",
+            "<< /Length 0 >>\nstream\nendstream"
+        ])
+        let document = PDFDocument(data: bytes)!
+        let origin = document.page(at: 0)!
+        let window = NSWindow(contentRect: CGRect(x: 40, y: 40, width: 400, height: 480),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: window.contentView!.bounds)
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        view.document = document
+        view.displayMode = .singlePageContinuous
+        view.autoScales = false
+        view.minScaleFactor = 0.2
+        view.maxScaleFactor = 6
+        view.scaleFactor = 1.5
+        view.go(toReaderPage: origin)
+        window.displayIfNeeded()
+
+        func restore(_ target: ReaderPDFNavigationView.ReadingTarget) async -> ReaderPDFNavigationView.ReadingRestoreResult {
+            await withCheckedContinuation { continuation in
+                view.restoreReadingTarget(target) { continuation.resume(returning: $0) }
+            }
+        }
+
+        let initial = await restore(.page(origin))
+        precondition(initial == .visible)
+        let previous = ReaderPDFJumpHistory.Viewport(pageID: "origin", point: view.currentDestination?.point,
+                                                     scroll: view.scrollPosition(fingerprint: "fit"), scale: view.scaleFactor)
+        var requested: ReaderPDFNavigationView.ReadingTarget?
+        view.followInternalLink = { requested = view.readingTarget(for: $0) }
+        defer { view.followInternalLink = nil }
+
+        func follow(_ destination: PDFDestination, expected: CGRect, page: PDFPage) async {
+            requested = nil
+            view.perform(PDFActionGoTo(destination: destination))
+            guard case .fittedRectangle(let region, let destinationPage)? = requested else {
+                preconditionFailure("The PDF annotation did not resolve to its authored rectangle")
+            }
+            precondition(region == expected && destinationPage === page)
+            let result = await restore(.fittedRectangle(region, page: page))
+            precondition(result == .visible && abs(view.scaleFactor - 1.5) > 0.3)
+            let back = await restore(.history(previous, page: origin, fingerprint: "fit"))
+            precondition(back == .visible && abs(view.scaleFactor - 1.5) < 0.001)
+            precondition(view.scrollPosition(fingerprint: "fit").map { previous.scroll?.isNear($0) == true } == true)
+        }
+        let destination = document.page(at: 1)!
+        await follow(origin.annotations[0].destination!, expected: firstRegion, page: destination)
+        await follow(origin.annotations[1].destination!, expected: secondRegion, page: destination)
+
+        let outline = document.outlineRoot!.child(at: 0)!
+        guard case .fittedRectangle(let region, let rotated)? = view.readingTarget(for: outline.destination!, from: outline) else {
+            preconditionFailure("The PDF outline did not resolve to its authored rectangle")
+        }
+        precondition(region == secondRegion && rotated === document.page(at: 2))
+        let outcome = await restore(.fittedRectangle(region, page: rotated))
+        precondition(outcome == .visible)
+        let viewport = view.documentView!.enclosingScrollView!.contentView
+        let width = view.convert(viewport.bounds, from: viewport).width
+        precondition(abs(view.scaleFactor - width / region.height) < 0.03, "FitR must account for page rotation")
+        print("PDF FitR link actions and outline navigations fitted exact rectangles, including a rotated page and return zoom")
     }
 
     private static func makeLinkedPDF() -> Data {

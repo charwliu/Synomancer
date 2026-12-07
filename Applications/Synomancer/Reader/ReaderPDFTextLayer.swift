@@ -72,32 +72,15 @@ struct ReaderPDFInsertedPages {
 
     private static func authoredLinks(on page: PDFPage, in document: PDFDocument,
                                       authored: ReaderPDFAuthoredDestinations, start: Int, includingFit: Bool) -> [Link] {
-        guard let source = page.pageRef, let dictionary = source.dictionary else { return [] }
-        return withExtendedLifetime(source) {
-            var originals: CGPDFArrayRef?
-            guard CGPDFDictionaryGetArray(dictionary, "Annots", &originals), let originals else { return [] }
-            let destinations = (0..<CGPDFArrayGetCount(originals)).compactMap {
-                index -> (index: Int, bounds: CGRect, view: ReaderPDFAuthoredDestinations.View?)? in
-                var item: CGPDFDictionaryRef?
-                var subtype: UnsafePointer<CChar>?
-                guard CGPDFArrayGetDictionary(originals, index, &item), let item,
-                      CGPDFDictionaryGetName(item, "Subtype", &subtype), let subtype,
-                      String(cString: subtype) == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
-                return (index, bounds, authored.view(of: item))
-            }
-            guard destinations.contains(where: { candidate in
-                candidate.view.map { includingFit || $0.isUnspecifiedXYZ } == true
-            }) else { return [] }
-            return page.annotations.enumerated().compactMap { index, link in
-                guard link.type == "Link", let target = link.destination?.page, target.document === document else { return nil }
-                let targetIndex = document.index(for: target)
-                guard (0..<document.pageCount).contains(targetIndex) else { return nil }
-                let matching = destinations.filter { $0.bounds.matches(link.bounds) }
-                guard let match = matching.first(where: { $0.index == index }) ?? (matching.count == 1 ? matching[0] : nil),
-                      let view = match.view, (includingFit || view.isUnspecifiedXYZ), view.target == target.pageRef?.dictionary
-                else { return nil }
-                return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view.parameters)
-            }
+        let destinations = authored.links(on: page)
+        guard destinations.contains(where: { $0.view.map { includingFit || $0.isUnspecifiedXYZ } == true }) else { return [] }
+        return page.annotations.enumerated().compactMap { index, link in
+            guard link.type == "Link", let target = link.destination?.page, target.document === document else { return nil }
+            let targetIndex = document.index(for: target)
+            guard (0..<document.pageCount).contains(targetIndex),
+                  let view = ReaderPDFAuthoredDestinations.view(for: link, index: index, among: destinations),
+                  (includingFit || view.isUnspecifiedXYZ), view.target == target.pageRef?.dictionary else { return nil }
+            return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view.parameters)
         }
     }
 }
@@ -107,6 +90,13 @@ struct ReaderPDFAuthoredDestinations {
         let target: CGPDFDictionaryRef
         let parameters: String
         let isUnspecifiedXYZ: Bool
+        var fitRectangle: CGRect? = nil
+    }
+
+    fileprivate struct Link {
+        let index: Int
+        let bounds: CGRect
+        let view: View?
     }
 
     private let source: CGPDFDocument?
@@ -122,6 +112,64 @@ struct ReaderPDFAuthoredDestinations {
     }
 
     var outlineRoot: CGPDFDictionaryRef? { Self.dictionary(in: source?.catalog, key: "Outlines") }
+
+    fileprivate func links(on page: PDFPage) -> [Link] {
+        guard let source = page.pageRef, let dictionary = source.dictionary else { return [] }
+        return withExtendedLifetime(source) {
+            var annotations: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return [] }
+            return (0..<CGPDFArrayGetCount(annotations)).compactMap { index in
+                var item: CGPDFDictionaryRef?
+                var subtype: UnsafePointer<CChar>?
+                guard CGPDFArrayGetDictionary(annotations, index, &item), let item,
+                      CGPDFDictionaryGetName(item, "Subtype", &subtype), let subtype,
+                      String(cString: subtype) == "Link", let bounds = pdfAnnotationBounds(item) else { return nil }
+                return Link(index: index, bounds: bounds, view: view(of: item))
+            }
+        }
+    }
+
+    fileprivate static func view(for annotation: PDFAnnotation, index: Int, among links: [Link]) -> View? {
+        let matching = links.filter { $0.bounds.matches(annotation.bounds) }
+        return (matching.first { $0.index == index } ?? (matching.count == 1 ? matching[0] : nil))?.view
+    }
+
+    func fittedRectangle(for destination: PDFDestination, on sourcePage: PDFPage) -> CGRect? {
+        guard let target = destination.page, let document = target.document, sourcePage.document === document,
+              let match = sourcePage.annotations.enumerated().first(where: {
+                  $0.element.type == "Link" && $0.element.destination === destination
+              }), let view = Self.view(for: match.element, index: match.offset, among: links(on: sourcePage)),
+              view.target == target.pageRef?.dictionary else { return nil }
+        return view.fitRectangle
+    }
+
+    func fittedRectangle(for outline: PDFOutline, to target: PDFPage) -> CGRect? {
+        guard let document = target.document, outline.document === document,
+              let root = document.outlineRoot, var raw = outlineRoot else { return nil }
+        var path: [PDFOutline] = []
+        var current = outline
+        while current !== root {
+            guard path.count < 256, let parent = current.parent else { return nil }
+            path.append(current)
+            current = parent
+        }
+        return withExtendedLifetime(source) {
+            var visited = Set<CGPDFDictionaryRef>()
+            for entry in path.reversed() {
+                guard let first = Self.dictionary(in: raw, key: "First"), visited.insert(first).inserted else { return nil }
+                raw = first
+                for _ in 0..<entry.index {
+                    guard let next = Self.dictionary(in: raw, key: "Next"), visited.insert(next).inserted else { return nil }
+                    raw = next
+                }
+                var title: CGPDFStringRef?
+                guard CGPDFDictionaryGetString(raw, "Title", &title), let title,
+                      let label = CGPDFStringCopyTextString(title), label as String == entry.label else { return nil }
+            }
+            guard let view = view(of: raw), view.target == target.pageRef?.dictionary else { return nil }
+            return view.fitRectangle
+        }
+    }
 
     private static func dictionary(in parent: CGPDFDictionaryRef?, key: String) -> CGPDFDictionaryRef? {
         var value: CGPDFDictionaryRef?
@@ -223,9 +271,11 @@ struct ReaderPDFAuthoredDestinations {
         guard CGPDFArrayGetCount(destination) == count + 2 else { return nil }
         var result = "/" + mode
         var unspecified = false
+        var coordinates: [CGFloat] = []
         for index in 2..<(2 + count) {
             var value: CGFloat = 0
             if CGPDFArrayGetNumber(destination, index, &value), value.isFinite {
+                if mode == "FitR" { coordinates.append(value) }
                 if mode == "XYZ", index == 4, value == 0 { unspecified = true }
                 result += " " + String(format: "%.16f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
             } else {
@@ -237,7 +287,10 @@ struct ReaderPDFAuthoredDestinations {
             }
         }
         if mode == "XYZ", !unspecified { return nil }
-        return View(target: target, parameters: result, isUnspecifiedXYZ: mode == "XYZ")
+        let rectangle: CGRect? = if coordinates.count == 4, coordinates[0] < coordinates[2], coordinates[1] < coordinates[3] {
+            CGRect(x: coordinates[0], y: coordinates[1], width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1])
+        } else { nil }
+        return View(target: target, parameters: result, isUnspecifiedXYZ: mode == "XYZ", fitRectangle: rectangle)
     }
 }
 

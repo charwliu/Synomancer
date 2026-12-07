@@ -1568,8 +1568,8 @@ struct ReaderPDFView: View {
             if let root = document?.outlineRoot {
                 ForEach(0..<root.numberOfChildren, id: \.self) { index in
                     if let child = root.child(at: index) {
-                        ReaderPDFOutlineItem(item: child) { target in
-                            followInternalLink(target)
+                        ReaderPDFOutlineItem(item: child) { source, target in
+                            followInternalLink(target, from: source)
                             didNavigate()
                         }
                     }
@@ -2028,8 +2028,12 @@ struct ReaderPDFView: View {
     }
 
     private func followInternalLink(_ destination: PDFDestination) {
-        guard let document, let page = destination.page, page.document === document else { return }
-        jumpToConfirmedTarget(.destination(destination, page: page), in: document)
+        followInternalLink(destination, from: nil)
+    }
+
+    private func followInternalLink(_ destination: PDFDestination, from outline: PDFOutline?) {
+        guard let document, let target = pdfView.readingTarget(for: destination, from: outline) else { return }
+        jumpToConfirmedTarget(target, in: document)
     }
 
     private func currentViewport() -> ReaderPDFJumpHistory.Viewport? {
@@ -2039,7 +2043,8 @@ struct ReaderPDFView: View {
         guard pageIDs.indices.contains(index) else { return nil }
         let point = destination?.page === page ? destination?.point : nil
         let knownPoint = point.flatMap { $0.x.isFinite && $0.y.isFinite ? $0 : nil }
-        return .init(pageID: pageIDs[index], point: knownPoint, scroll: pdfView.scrollPosition(fingerprint: documentFingerprint))
+        return .init(pageID: pageIDs[index], point: knownPoint, scroll: pdfView.scrollPosition(fingerprint: documentFingerprint),
+                     scale: pdfView.scaleFactor)
     }
 
     private func goThroughHistory(back: Bool) {
@@ -3321,7 +3326,7 @@ private extension Notification.Name {
 private struct ReaderPDFOutlineItem: View {
     let item: PDFOutline
     var depth = 1
-    let navigate: (PDFDestination) -> Void
+    let navigate: (PDFOutline, PDFDestination) -> Void
 
     var body: some View {
         let destination = item.destination
@@ -3346,7 +3351,7 @@ private struct ReaderPDFOutlineItem: View {
             if let label { Text(label).monospacedDigit().foregroundStyle(.secondary) }
         }
         let button = Button {
-            if let destination { navigate(destination) }
+            if let destination { navigate(item, destination) }
         } label: {
             row.contentShape(Rectangle())
         }

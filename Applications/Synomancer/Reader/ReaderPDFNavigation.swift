@@ -53,9 +53,11 @@ struct ReaderPDFJumpHistory {
         let pageID: String
         let point: CGPoint?
         var scroll: ScrollPosition? = nil
+        var scale: CGFloat? = nil
 
         func isNear(_ other: Self) -> Bool {
             guard pageID == other.pageID else { return false }
+            if let scale, let otherScale = other.scale, abs(scale - otherScale) > 0.001 { return false }
             if let scroll, let otherScroll = other.scroll, scroll.hasSameGeometry(as: otherScroll) {
                 return scroll.isNear(otherScroll)
             }
@@ -264,13 +266,29 @@ final class ReaderPDFNavigationView: PDFView {
     enum ReadingTarget {
         case page(PDFPage, region: CGRect? = nil)
         case destination(PDFDestination, page: PDFPage)
+        case fittedRectangle(CGRect, page: PDFPage)
         case history(ReaderPDFJumpHistory.Viewport, page: PDFPage, fingerprint: String)
 
         var page: PDFPage {
             switch self {
-            case .page(let page, _), .destination(_, let page), .history(_, let page, _): page
+            case .page(let page, _), .destination(_, let page), .fittedRectangle(_, let page), .history(_, let page, _): page
             }
         }
+    }
+
+    func readingTarget(for destination: PDFDestination, from outline: PDFOutline? = nil) -> ReadingTarget? {
+        guard let document, let page = destination.page, page.document === document else { return nil }
+        let authored = ReaderPDFAuthoredDestinations(document)
+        let rectangle = if let outline {
+            authored.fittedRectangle(for: outline, to: page)
+        } else {
+            visiblePages.lazy.compactMap { authored.fittedRectangle(for: destination, on: $0) }.first
+        }
+        if let rectangle {
+            let area = rectangle.intersection(page.bounds(for: displayBox))
+            if !area.isEmpty { return .fittedRectangle(area, page: page) }
+        }
+        return .destination(destination, page: page)
     }
 
     private struct ReadingRestore {
@@ -1116,7 +1134,19 @@ final class ReaderPDFNavigationView: PDFView {
                 }
                 go(to: destination)
             }
+        case .fittedRectangle(let rectangle, _):
+            guard let zoom = rectangleScale(rectangle, on: page) else { return }
+            prepareNavigation {
+                applyNavigationScale(zoom)
+                go(to: rectangle, on: page)
+                layoutReadingViewport()
+                centerRectangle(rectangle, on: page)
+            }
         case .history(let viewport, _, let fingerprint):
+            if let scale = viewport.scale.flatMap(navigationScale), abs(scaleFactor - scale) > 0.001 {
+                prepareNavigation { applyNavigationScale(scale) }
+                layoutReadingViewport()
+            }
             if let scroll = viewport.scroll, restoreScroll(scroll, fingerprint: fingerprint) { return }
             if let point = viewport.point.flatMap({ readingPoint($0, on: page) }) {
                 prepareNavigation { go(to: PDFDestination(page: page, at: point)) }
@@ -1134,6 +1164,14 @@ final class ReaderPDFNavigationView: PDFView {
         case .destination(let destination, _):
             if let zoom = destinationZoom(destination), abs(scaleFactor - zoom) > 0.001 { return false }
             return isReadingPageVisible(page, region: readingRegion(around: destination.point, on: page))
+        case .fittedRectangle(let rectangle, _):
+            guard let zoom = rectangleScale(rectangle, on: page), abs(scaleFactor - zoom) < 0.001,
+                  let viewport = visibleReadingRect(on: page) else { return false }
+            let region = convert(rectangle, from: page).standardized
+            if region.width > viewport.width + 1 || region.height > viewport.height + 1 {
+                return viewport.contains(CGPoint(x: region.midX, y: region.midY))
+            }
+            return viewport.insetBy(dx: -1, dy: -1).contains(region)
         case .history(let viewport, _, let fingerprint):
             if let saved = viewport.scroll, let current = scrollPosition(fingerprint: fingerprint),
                current.hasSameGeometry(as: saved) {
@@ -1144,9 +1182,46 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     private func destinationZoom(_ destination: PDFDestination) -> CGFloat? {
-        let zoom = destination.zoom
+        navigationScale(destination.zoom)
+    }
+
+    private func navigationScale(_ zoom: CGFloat) -> CGFloat? {
         guard zoom.isFinite, zoom > 0, zoom != kPDFDestinationUnspecifiedValue else { return nil }
         return min(maxScaleFactor, max(minScaleFactor, zoom))
+    }
+
+    private func applyNavigationScale(_ zoom: CGFloat) {
+        beginManualZoom()
+        if autoScales { autoScales = false }
+        if abs(scaleFactor - zoom) > 0.001 { scaleFactor = zoom }
+    }
+
+    private func rectangleScale(_ rectangle: CGRect, on page: PDFPage) -> CGFloat? {
+        let viewport = fitViewportSize
+        let size = page.rotation.isMultiple(of: 180) ? rectangle.size : CGSize(width: rectangle.height, height: rectangle.width)
+        guard viewport.width > 0, viewport.height > 0, size.width > 0, size.height > 0 else { return nil }
+        return navigationScale(min(viewport.width / size.width, viewport.height / size.height))
+    }
+
+    private func centerRectangle(_ rectangle: CGRect, on page: PDFPage) {
+        guard let scrollView else { return }
+        let center = convert(CGPoint(x: rectangle.midX, y: rectangle.midY), from: page)
+        #if os(macOS)
+        let clip = scrollView.contentView
+        let point = clip.convert(center, from: self)
+        let size = clip.bounds.size
+        let desired = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2, width: size.width, height: size.height)
+        clip.scroll(to: clip.constrainBoundsRect(desired).origin)
+        scrollView.reflectScrolledClipView(clip)
+        #else
+        let point = scrollView.convert(center, from: self)
+        let size = scrollView.bounds.size
+        let inset = scrollView.adjustedContentInset
+        let maximumX = max(-inset.left, scrollView.contentSize.width - size.width + inset.right)
+        let maximumY = max(-inset.top, scrollView.contentSize.height - size.height + inset.bottom)
+        scrollView.setContentOffset(CGPoint(x: min(maximumX, max(-inset.left, point.x - size.width / 2)),
+                                            y: min(maximumY, max(-inset.top, point.y - size.height / 2))), animated: false)
+        #endif
     }
 
     private func readingPoint(_ point: CGPoint, on page: PDFPage) -> CGPoint? {
