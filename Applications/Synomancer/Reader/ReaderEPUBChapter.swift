@@ -15,6 +15,8 @@ struct ReaderEPUBChapter: Sendable {
     }
 
     struct Element: Sendable {
+        static let urlAttributes: Set<String> = ["action", "data", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
+
         let path: [Int]
         let name: String
         let namespace: String?
@@ -26,6 +28,7 @@ struct ReaderEPUBChapter: Sendable {
         let auxiliaryText: ReaderEPUBText?
         var range: Range<Int>
         var svgDefinitionRange: Range<Int>? = nil
+        var selectorURLAttributes: [String: String] = [:]
 
         var id: String? { attributes["id"] ?? attributes["xml:id"] }
         var isBlock: Bool { ReaderEPUBChapterBuilder.isBlock(name) }
@@ -611,9 +614,16 @@ struct ReaderEPUBChapterBuilder {
             try appendAuxiliary(node, path: path, to: &builder)
             auxiliaryText = builder.finish()
         }
-        var attributes = node.attributes.filter { key, _ in
+        var attributes: [String: String] = [:]
+        var selectorURLAttributes: [String: String] = [:]
+        for (key, value) in node.attributes {
             let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
-            return !local.hasPrefix("on") && !Self.urlAttributes.contains(local)
+            if ReaderEPUBChapter.Element.urlAttributes.contains(local) {
+                // Match authored URLs as strings without exposing them to the drawing attributes.
+                selectorURLAttributes[key] = value
+            } else if !local.hasPrefix("on") {
+                attributes[key] = value
+            }
         }
         if isSVG, let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"] {
             let local = ReaderEPUBReference(href: href, from: reference.path)
@@ -627,7 +637,8 @@ struct ReaderEPUBChapterBuilder {
         elements.append(.init(path: path, name: name, namespace: isSVG ? ReaderEPUBMarkup.svgNamespace : node.namespace,
                               attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
-                              image: artwork, auxiliaryText: auxiliaryText, range: start..<start))
+                              image: artwork, auxiliaryText: auxiliaryText, range: start..<start,
+                              selectorURLAttributes: selectorURLAttributes))
         guard includeSVGContent else { return }
         // The children address the case where the embedded artwork cannot be displayed.
         if name == "object", artwork != nil { return }
@@ -699,7 +710,6 @@ struct ReaderEPUBChapterBuilder {
         } else if block { text.finishParagraph() }
     }
 
-    private static let urlAttributes: Set<String> = ["action", "data", "formaction", "href", "ping", "poster", "src", "srcdoc", "srcset"]
     private static let xlinkHref = "{http://www.w3.org/1999/xlink}href"
 
     private mutating func readFormula(_ node: ReaderEPUBMarkup.Node, path: [Int], display: Bool,

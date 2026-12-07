@@ -6648,6 +6648,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGUse(in: root)
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
+        try await checkNativeEPUBCSSAttributeSelectors(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGImageSampling(in: root)
@@ -15789,6 +15790,102 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: literal.range, onPage: 0).isEmpty)
         }
         print("Native CSS variables preserved inheritance, cycles, shorthands, resource bases, SVG instance styles and hit geometry")
+    }
+
+    private static func checkNativeEPUBCSSAttributeSelectors(in root: URL) async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:L="http://www.w3.org/1999/xlink" width="300" height="150">
+          <style>
+            @import "styles/layout.css";
+            a[link|href] > rect { fill: magenta !important; }
+            rect[data-empty ^= ""] { fill: magenta !important; }
+            rect[data-label = "Élan" i] { fill: magenta !important; }
+            rect[data-kind = "case" s] { fill: magenta !important; }
+            rect[data-kind = "Case"] > { fill: magenta !important; }
+            rect[data-kind = "Case" { fill: magenta !important; }
+            rect.keep { height: 35px; }
+          </style>
+          <g data-panel="French">
+            <a L:href="chapter-2.xhtml#destination">
+              <rect id="art" class="panel" data-label="Panel &gt; notes, part; 1 ]" data-kind="Case" x="20" y="20" width="90" height="45"/>
+            </a>
+            <g><rect id="nested" class="panel" data-label="éLAN" data-empty="" x="120" y="20" width="45" height="45" fill="#285a96"/></g>
+          </g>
+          <rect id="fallback" class="keep" x="180" y="20" width="45" height="5" fill="#6250a0"/>
+        </svg>
+        """#
+        let stylesheet = #"""
+        @namespace link url("http://www.w3.org/1999/xlink");
+        @namespace unused "urn:unused";
+        g[data-panel=French] > a[link|href $= "#destination"] > rect[data-label = "Panel > notes, part; 1 ]"][data-kind],
+        .absent { fill: #178651; width: 60px; }
+        [data-label *= "notes, part"] { fill: #e06040; }
+        .panel { fill: #285a96; }
+        a[unused|href], a[|href] { fill: magenta !important; }
+        """#
+        let html = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:role="http://www.idpf.org/2007/ops">
+        <head><meta name="viewport" content="width=300,height=150"/>
+        <style>
+          @namespace pub "http://www.idpf.org/2007/ops";
+          section[lang |= fr] > p[data-type ^= attr][data-type $= tion] { color: #215386; }
+          asIDE[pub|type ~= footnote][*|type*="note"] { color: #178651; }
+          aside[|type] { color: magenta !important; }
+          p[title = "Match\2c rest" i] { font-size: 22px; }
+          section[data-mode] p { background-color: #edc454; }
+        </style></head>
+        <body><section lang="fr-CA" data-mode=""><p id="destination" data-type="attribution" title="match,rest">Sample attribution</p>
+        <aside id="note" role:type="chapter footnote">A fixed footnote</aside></section></body>
+        </html>
+        """#
+        let file = try makeEPUB(in: root, name: "Native EPUB attribute selectors", chapterMarkup: svg,
+                                additionalChapters: [html], stylesheet: stylesheet,
+                                stylesheetPath: "styles/layout.css", fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 240, height: 180), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 300
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let point = point(x, y)
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) < 6 },
+                             "CSS attribute selector at \(x), \(y): \(actual), expected \(expected)")
+            }
+            check(40, 47, [23, 134, 81])
+            check(95, 47, [255, 255, 255])
+            check(140, 47, [40, 90, 150])
+            check(200, 47, [98, 80, 160])
+            precondition(layout.graphicalLink(at: point(40, 47), onPage: 0)
+                         == .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+            precondition(layout.graphicalLink(at: point(95, 47), onPage: 0) == nil)
+        }
+        let textChapter = try publication.chapter(at: 1)
+        let css = ReaderEPUBCSS(chapter: textChapter, publication: publication)
+        let caption = textChapter.element(withFragment: "destination")!
+        let note = textChapter.element(withFragment: "note")!
+        let captionStyle = css.declarations(for: caption)
+        precondition(captionStyle["color"] == "#215386")
+        precondition(captionStyle["font-size"] == "22px")
+        precondition(captionStyle["background-color"] == "#edc454")
+        precondition(css.declarations(for: note)["color"] == "#178651")
+        let layout = try ReaderEPUBLayout(package: publication, chapter: textChapter,
+            configuration: .init(viewport: .init(width: 300, height: 150), appearance: .init(fixedZoom: .actualSize)))
+        precondition(!layout.selectionRects(for: caption.range, onPage: 0).isEmpty)
+        let selector = textChapter.selector(for: caption.range)
+        precondition(selector.flatMap(textChapter.logicalRange(for:)) == caption.range)
+        print("Native CSS attribute selectors positioned SVG artwork and styled fixed XHTML with scoped prefixes and stable links")
     }
 
     private static func checkNativeEPUBSVGArcs(in root: URL) async throws {

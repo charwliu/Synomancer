@@ -18,43 +18,164 @@ struct ReaderEPUBCSS {
         var shorthand: String? = nil
     }
 
+    private struct AttributeSelector {
+        enum Namespace {
+            case none
+            case any
+            case named(String)
+        }
+
+        enum Comparison: String {
+            case equal = "="
+            case word = "~="
+            case language = "|="
+            case prefix = "^="
+            case suffix = "$="
+            case substring = "*="
+        }
+
+        let name: String
+        let namespace: Namespace
+        let comparison: Comparison?
+        let value: String
+        let caseInsensitive: Bool
+
+        init?(_ source: Substring, namespaces: [String: String]) {
+            var text = source.drop(while: \.isWhitespace)
+            let head = text.first == "*" ? text.prefix(1) : text.prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+            text = text.dropFirst(head.count)
+            if text.first == "|", !text.hasPrefix("|=") {
+                switch head {
+                case "": namespace = .none
+                case "*": namespace = .any
+                default:
+                    guard let uri = namespaces[String(head)] else { return nil }
+                    namespace = .named(uri)
+                }
+                text = text.dropFirst()
+                let local = text.prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+                guard !local.isEmpty else { return nil }
+                name = String(local)
+                text = text.dropFirst(local.count)
+            } else {
+                guard !head.isEmpty, head != "*" else { return nil }
+                name = String(head)
+                namespace = .none
+            }
+            text = text.drop(while: \.isWhitespace)
+            if text.isEmpty {
+                comparison = nil
+                value = ""
+                caseInsensitive = false
+                return
+            }
+            let width = text.first == "=" ? 1 : 2
+            guard let operation = Comparison(rawValue: String(text.prefix(width))) else { return nil }
+            text = text.dropFirst(width).drop(while: \.isWhitespace)
+            let expected: String
+            let modifier: String
+            if let (quoted, remainder) = ReaderEPUBCSS.quotedCSSString(text) {
+                expected = quoted
+                modifier = remainder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            } else {
+                let identifier = text.prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+                guard !identifier.isEmpty else { return nil }
+                expected = String(identifier)
+                modifier = text.dropFirst(identifier.count).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            guard modifier.isEmpty || modifier == "i" || modifier == "s" else { return nil }
+            comparison = operation
+            caseInsensitive = modifier == "i"
+            value = caseInsensitive ? Self.asciiLowercase(expected) : expected
+        }
+
+        func matches(_ element: ReaderEPUBChapter.Element) -> Bool {
+            let attributes = ReaderEPUBChapter.Element.urlAttributes.contains(name.lowercased())
+                ? element.selectorURLAttributes : element.attributes
+            switch namespace {
+            case .none: return attributes[name].map(matchesValue) ?? false
+            case .named(let uri): return attributes["{\(uri)}\(name)"].map(matchesValue) ?? false
+            case .any:
+                return attributes[name].map(matchesValue) == true || attributes.contains { key, value in
+                    key.hasPrefix("{") && key.hasSuffix("}\(name)") && matchesValue(value)
+                }
+            }
+        }
+
+        private func matchesValue(_ raw: String) -> Bool {
+            guard let comparison else { return true }
+            let candidate = caseInsensitive ? Self.asciiLowercase(raw) : raw
+            switch comparison {
+            case .equal: return candidate == value
+            case .word:
+                return !value.isEmpty && candidate.split(whereSeparator: ReaderEPUBCSS.isCSSWhitespace).contains(Substring(value))
+            case .language: return candidate == value || candidate.hasPrefix(value + "-")
+            case .prefix: return !value.isEmpty && candidate.hasPrefix(value)
+            case .suffix: return !value.isEmpty && candidate.hasSuffix(value)
+            case .substring: return !value.isEmpty && candidate.contains(value)
+            }
+        }
+
+        private static func asciiLowercase(_ value: String) -> String {
+            String(decoding: value.utf8.map { (65...90).contains($0) ? $0 + 32 : $0 }, as: UTF8.self)
+        }
+    }
+
     private struct Compound {
         let tag: String?
         let id: String?
         let classes: [String]
+        let attributes: [AttributeSelector]
         let root: Bool
 
         var key: String { id.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
-        var specificity: Int { (id == nil ? 0 : 10_000) + (classes.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1) }
+        var specificity: Int {
+            (id == nil ? 0 : 10_000) + (classes.count + attributes.count + (root ? 1 : 0)) * 100 + (tag == nil ? 0 : 1)
+        }
 
-        init?(_ source: Substring) {
-            root = source.suffix(5).lowercased() == ":root"
-            let source = root ? source.dropLast(":root".count) : source
+        init?(_ source: Substring, namespaces: [String: String]) {
             var tag: String?
             var id: String?
             var classes: [String] = []
+            var attributes: [AttributeSelector] = []
+            var root = false
             var index = source.startIndex
             if source.first == "*" { source.formIndex(after: &index) }
             while index < source.endIndex {
                 let prefix = source[index]
+                if prefix == "[" {
+                    let body = source[source.index(after: index)...]
+                    guard let end = ReaderEPUBCSS.boundaries(in: body, for: ["]"]).first(where: { _ in true }),
+                          let attribute = AttributeSelector(body[..<end], namespaces: namespaces) else { return nil }
+                    attributes.append(attribute)
+                    index = source.index(after: end)
+                    continue
+                }
+                if prefix == ":", source[index...].prefix(5).lowercased() == ":root", !root {
+                    root = true
+                    index = source.index(index, offsetBy: 5)
+                    continue
+                }
                 let explicit = prefix == "." || prefix == "#"
                 let start = explicit ? source.index(after: index) : index
-                let end = source[start...].firstIndex(where: { $0 == "." || $0 == "#" }) ?? source.endIndex
-                let token = source[start..<end]
-                guard !token.isEmpty, token.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else { return nil }
+                let token = source[start...].prefix(while: ReaderEPUBCSS.isIdentifierCharacter)
+                guard !token.isEmpty else { return nil }
                 if prefix == "." { classes.append(String(token)) }
                 else if prefix == "#", id == nil { id = String(token) }
                 else if !explicit, index == source.startIndex { tag = token.lowercased() }
                 else { return nil }
-                index = end
+                index = token.endIndex
             }
             self.tag = tag
             self.id = id
             self.classes = classes
+            self.attributes = attributes
+            self.root = root
         }
 
         func matches(_ element: ReaderEPUBChapter.Element) -> Bool {
-            guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id else { return false }
+            guard !root || element.path.isEmpty, tag == nil || tag == element.name, id == nil || id == element.id,
+                  attributes.allSatisfy({ $0.matches(element) }) else { return false }
             guard !classes.isEmpty else { return true }
             let tokens = element.attributes["class"]?.split(whereSeparator: \.isWhitespace) ?? []
             return classes.allSatisfy { tokens.contains(Substring($0)) }
@@ -65,23 +186,29 @@ struct ReaderEPUBCSS {
         let terms: [Compound]
         let direct: [Bool]
 
-        init?(_ source: Substring) {
+        init?(_ source: Substring, namespaces: [String: String]) {
             var terms: [Compound] = []
             var direct: [Bool] = []
             var child = false
-            let parts = source.replacingOccurrences(of: ">", with: " > ").split(whereSeparator: \.isWhitespace)
-            for part in parts {
-                if part == ">" {
-                    guard !terms.isEmpty, !child else { return nil }
-                    child = true
-                } else {
-                    guard let term = Compound(part), terms.count < 16 else { return nil }
+            var start = source.startIndex
+            func append(_ part: Substring) -> Bool {
+                if !part.isEmpty {
+                    guard let term = Compound(part, namespaces: namespaces), terms.count < 16 else { return false }
                     if !terms.isEmpty { direct.append(child) }
                     terms.append(term)
                     child = false
                 }
+                return true
             }
-            guard !terms.isEmpty, !child else { return nil }
+            for index in ReaderEPUBCSS.boundaries(in: source, for: [">", " ", "\t", "\n", "\r", "\r\n", "\u{c}"], skippingBrackets: true) {
+                guard append(source[start..<index]) else { return nil }
+                if source[index] == ">" {
+                    guard !terms.isEmpty, !child else { return nil }
+                    child = true
+                }
+                start = source.index(after: index)
+            }
+            guard append(source[start...]), !terms.isEmpty, !child else { return nil }
             self.terms = terms
             self.direct = direct
         }
@@ -191,23 +318,33 @@ struct ReaderEPUBCSS {
             let path = index < paths.count ? paths[index] : chapter.reference.path
             let css = Self.withoutComments(source)
             var remainder = css[...]
-            while order < 4096, let opening = remainder.firstIndex(of: "{") {
-                let selectors = remainder[..<opening].trimmingCharacters(in: .whitespacesAndNewlines)
+            var namespaces: [String: String] = [:]
+            var beforeFirstRule = true
+            while order < 4096, let opening = Self.boundaries(in: remainder, for: ["{"]).first(where: { _ in true }) {
+                let selectors = remainder[..<opening]
                 remainder = remainder[remainder.index(after: opening)...]
                 guard let closing = Self.endOfBlock(remainder) else { break }
                 let declarations = remainder[..<closing]
                 remainder = remainder[remainder.index(after: closing)...]
-                // An at-rule without a block (for example @charset) may precede a normal rule.
-                let selectorList = selectors.split(separator: ";").last ?? ""
+                // Statements before the first rule may declare prefixes local to this stylesheet.
+                var start = selectors.startIndex
+                for end in Self.boundaries(in: selectors, for: [";"], skippingBrackets: true) {
+                    if beforeFirstRule, let (prefix, uri) = Self.attributeNamespace(selectors[start..<end]) {
+                        namespaces[prefix] = uri
+                    }
+                    start = selectors.index(after: end)
+                }
+                beforeFirstRule = false
+                let selectorList = selectors[start...].drop(while: Self.isCSSWhitespace)
                 if selectorList.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "@font-face" {
                     if faces.count < 256, let face = Self.fontFace(declarations, path: path, publication: publication) { faces.append(face) }
                     continue
                 }
-                guard !selectorList.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("@") else { continue }
+                guard !selectorList.hasPrefix("@") else { continue }
                 let values = Self.parse(declarations, path: path)
                 guard !values.isEmpty else { continue }
-                for part in selectorList.split(separator: ",") where order < 4096 {
-                    guard let selector = Selector(part), let last = selector.terms.last else { continue }
+                for part in Self.components(selectorList, separatedBy: ",", skippingBrackets: true) where order < 4096 {
+                    guard let selector = Selector(part, namespaces: namespaces), let last = selector.terms.last else { continue }
                     let weight = selector.terms.reduce(0) { $0 + $1.specificity }
                     indexed[last.key, default: []].append(Rule(selector: selector, declarations: values, specificity: weight, order: order))
                     order += 1
@@ -289,6 +426,24 @@ struct ReaderEPUBCSS {
 
     private static func withoutComments(_ css: String) -> String {
         css.replacingOccurrences(of: #"(?s)/\*.*?\*/"#, with: "", options: .regularExpression)
+    }
+
+    private static func attributeNamespace(_ statement: Substring) -> (String, String)? {
+        let text = statement.drop(while: isCSSWhitespace)
+        let keyword = "@namespace"
+        guard text.prefix(keyword.count).lowercased() == keyword else { return nil }
+        let afterKeyword = text.dropFirst(keyword.count)
+        guard let separator = afterKeyword.first, isCSSWhitespace(separator) else { return nil }
+        let declaration = afterKeyword.drop(while: isCSSWhitespace)
+        let prefix = declaration.prefix(while: isIdentifierCharacter)
+        let afterPrefix = declaration.dropFirst(prefix.count)
+        guard !prefix.isEmpty, let separator = afterPrefix.first, isCSSWhitespace(separator) else { return nil }
+        let resource = afterPrefix.drop(while: isCSSWhitespace)
+        if let (uri, rest) = quotedCSSString(resource), rest.allSatisfy(isCSSWhitespace), !uri.isEmpty {
+            return (String(prefix), uri)
+        }
+        guard let address = address(in: resource), address.rest.allSatisfy(isCSSWhitespace) else { return nil }
+        return (String(prefix), address.url)
     }
 
     private static func isScreen(_ media: String?) -> Bool {
@@ -1043,10 +1198,10 @@ struct ReaderEPUBCSS {
         return result
     }
 
-    static func components(_ source: Substring, separatedBy separator: Character) -> [Substring] {
+    static func components(_ source: Substring, separatedBy separator: Character, skippingBrackets: Bool = false) -> [Substring] {
         var start = source.startIndex
         var components: [Substring] = []
-        for index in boundaries(in: source, for: [separator]) {
+        for index in boundaries(in: source, for: [separator], skippingBrackets: skippingBrackets) {
             components.append(source[start..<index])
             start = source.index(after: index)
         }
@@ -1065,8 +1220,17 @@ struct ReaderEPUBCSS {
         return words
     }
 
-    private static func boundaries(in source: Substring, for separators: Set<Character>) -> some Sequence<String.Index> {
+    private static func isCSSWhitespace(_ character: Character) -> Bool {
+        switch character {
+        case " ", "\t", "\n", "\r", "\r\n", "\u{c}": return true
+        default: return false
+        }
+    }
+
+    private static func boundaries(in source: Substring, for separators: Set<Character>,
+                                   skippingBrackets: Bool = false) -> some Sequence<String.Index> {
         var depth = 0
+        var bracketDepth = 0
         var quote: Character?
         var escaped = false
         var iterator = source.indices.makeIterator()
@@ -1083,7 +1247,11 @@ struct ReaderEPUBCSS {
                     depth += 1
                 } else if character == ")" {
                     depth = max(0, depth - 1)
-                } else if depth == 0, separators.contains(character) {
+                } else if skippingBrackets, character == "[" {
+                    bracketDepth += 1
+                } else if skippingBrackets, character == "]" {
+                    bracketDepth = max(0, bracketDepth - 1)
+                } else if depth == 0, bracketDepth == 0, separators.contains(character) {
                     return index
                 }
             }
