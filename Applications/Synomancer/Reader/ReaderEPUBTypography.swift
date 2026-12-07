@@ -231,6 +231,18 @@ struct ReaderEPUBTypography {
     let authoredBlockBreaks: [Int]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
+    static func reflowWritingMode(in chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS) -> ReaderEPUBWritingMode {
+        let path = chapter.elements.first { $0.name == "body" }?.path ?? []
+        var style = Style()
+        style.size = 18
+        for depth in 0...path.count {
+            guard let element = chapter.element(at: Array(path.prefix(depth))) else { continue }
+            style = resolvedStyle(for: element, declarations: stylesheet.declarations(for: element),
+                                  inherited: style, fixed: false, baseSize: 18)
+        }
+        return style.mode
+    }
+
     init(chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS, appearance: ReaderWebAppearance,
          publication: (any ReaderReflowPublication)? = nil) throws {
         let baseSize = chapter.fixedMarkup ? 16.0 : 18.0

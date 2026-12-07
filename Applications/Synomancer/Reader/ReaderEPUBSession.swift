@@ -367,6 +367,16 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
+            if usesContinuousLayout, chapter.isFixedPage, let epub = package as? ReaderEPUBPackage {
+                let previous = linear.prefix { $0 < opening.section }.last { !epub.isFixedPage(epub.spine[$0]) }
+                let following = linear.first { $0 > opening.section && !epub.isFixedPage(epub.spine[$0]) }
+                if let neighbor = previous ?? following, let reflow = try? await loader.chapter(at: neighbor) {
+                    try Task.checkCancellation()
+                    guard id == sessionID else { return }
+                    continuousWritingMode = ReaderEPUBTypography.reflowWritingMode(
+                        in: reflow, stylesheet: ReaderEPUBCSS(chapter: reflow, publication: epub))
+                }
+            }
             if let partner = spreadPlan(for: chapter)?.sections.first(where: { $0 != opening.section }) {
                 let loaded = try? await loader.chapter(at: partner)
                 try Task.checkCancellation()
@@ -493,9 +503,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         chapter.isFixedPage ? spreadPlan(at: chapter.spineIndex) : nil
     }
 
+    private var usesContinuousLayout: Bool {
+        appearance.flow == .scrolled
+            && (continuousWritingMode != nil || (!usesFixedPageNumbers && continuousSpine?.linear.isEmpty == false))
+    }
+
     private func spreadPlan(at section: Int) -> ReaderEPUBSpread? {
-        guard viewport.width > 0, viewport.height > 0,
-              appearance.flow != .scrolled || continuousWritingMode == nil,
+        guard viewport.width > 0, viewport.height > 0, !usesContinuousLayout,
               let package, package.supportsFixedSpreads else { return nil }
         let columns = layoutConfiguration.columns
         if spreadPlansCache?.viewport != viewport || spreadPlansCache?.columns != columns {
@@ -601,8 +615,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func updateContinuousLayouts(_ current: ReaderEPUBLayout) {
-        guard appearance.flow == .scrolled, let package, let loader = chapterLoader, let continuousSpine,
-              !current.chapter.isFixedPage || continuousWritingMode != nil else {
+        guard appearance.flow == .scrolled, usesContinuousLayout || !current.chapter.isFixedPage,
+              let package, let loader = chapterLoader, let continuousSpine else {
             clearContinuousLayouts()
             return
         }
@@ -763,7 +777,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                      reachedScrollEnd: false, savesReadingPosition: false)
     }
 
-    func pageScrolled(to page: ReaderEPUBContinuousPageID, visibleOffset: Int?, reachedScrollEnd: Bool,
+    func pageScrolled(to page: ReaderEPUBContinuousPageID, visibleOffset: Int?, visibleFixedPoint: ReaderPagePoint? = nil,
+                      reachedScrollEnd: Bool,
                       savesReadingPosition: Bool = true) {
         guard ready, let next = continuousLayouts.first(where: { $0.chapter.spineIndex == page.section }),
               next.pages.indices.contains(page.page) else { return }
@@ -771,7 +786,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let crossing = page.section != address?.section || page.page != pageIndex
         // During a lazy layout pass, the visible page can briefly have no measured line.
         let offset = visibleOffset ?? (crossing ? start : address?.offset ?? start)
-        guard crossing || offset != address?.offset || reachedScrollEnd != continuousAtEnd else { return }
+        let point = next.chapter.isFixedPage ? visibleFixedPoint ?? (crossing ? nil : address?.point) : nil
+        guard crossing || offset != address?.offset || point != address?.point || reachedScrollEnd != continuousAtEnd else { return }
         let advance = page.section == address?.section ? page.page > pageIndex : page.section > (address?.section ?? -1)
         let selecting = selectionDrag != nil
         cancelNavigation()
@@ -781,7 +797,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         layout = next
         pageIndex = page.page
         chapter = next.chapter
-        address = Address(section: page.section, offset: offset)
+        address = Address(section: page.section, offset: offset, point: point)
         pendingJumpOrigin = nil
         fixed = next.chapter.isFixedPage
         continuousAtEnd = reachedScrollEnd
@@ -1910,9 +1926,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
                   let page = fixedSpread.layouts[focus.section] else { return nil }
             return (page, focus.point)
         }
-        guard let bounds = layout.fixedPageBounds(onPage: pageIndex) else { return nil }
-        let exposed = bounds.intersection(visible)
-        guard !exposed.isEmpty, let point = layout.imagePoint(at: CGPoint(x: exposed.midX, y: exposed.midY), onPage: pageIndex) else { return nil }
+        guard let point = layout.visibleFixedPoint(onPage: pageIndex, in: visible) else { return nil }
         return (layout, point)
     }
 

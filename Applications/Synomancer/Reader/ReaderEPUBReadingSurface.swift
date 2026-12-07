@@ -1109,7 +1109,8 @@ struct ReaderEPUBReadingSurface: View {
         guard let mode = session.continuousWritingMode else { return }
         let viewport = CGRect(origin: .zero, size: surfaceSize)
         let layouts = Dictionary(uniqueKeysWithValues: session.continuousLayouts.map { (ObjectIdentifier($0), $0) })
-        let visible = pageFrames.compactMap { key, rect -> (page: ContinuousPage, local: CGRect, tableOffset: CGFloat?)? in
+        typealias Exposure = (page: ContinuousPage, local: CGRect, tableOffset: CGFloat?)
+        let visible = pageFrames.compactMap { key, rect -> Exposure? in
             guard !key.tableContent, key.presentation == session.presentation,
                   let layout = layouts[key.layout], layout.pages.indices.contains(key.page) else { return nil }
             let frame = layout.continuousFrame(onPage: key.page, mode: mode).offsetBy(dx: rect.minX, dy: rect.minY)
@@ -1128,17 +1129,26 @@ struct ReaderEPUBReadingSurface: View {
             let right = $1.page.id
             return (left.section, left.page) < (right.section, right.page)
         }
+        func anchor(in item: Exposure) -> (offset: Int?, point: ReaderPagePoint?) {
+            let layout = item.page.layout
+            if layout.chapter.isFixedPage {
+                return (nil, layout.visibleFixedPoint(onPage: item.page.id.page, in: item.local))
+            }
+            return (layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local,
+                                                  tableOffset: item.tableOffset), nil)
+        }
         if atEnd, let last = ordered.last, last.page.id == session.continuousLastPage {
-            let offset = last.page.layout.continuousAnchorOffset(onPage: last.page.id.page, in: last.local,
-                                                                 tableOffset: last.tableOffset)
-            session.pageScrolled(to: last.page.id, visibleOffset: offset, reachedScrollEnd: true)
+            let position = anchor(in: last)
+            session.pageScrolled(to: last.page.id, visibleOffset: position.offset, visibleFixedPoint: position.point,
+                                 reachedScrollEnd: true)
             return
         }
         // Prefer the first visible content in reading order, skipping any exposed page margins.
         for item in ordered {
-            if let offset = item.page.layout.continuousAnchorOffset(onPage: item.page.id.page, in: item.local,
-                                                                    tableOffset: item.tableOffset) {
-                session.pageScrolled(to: item.page.id, visibleOffset: offset, reachedScrollEnd: false)
+            let position = anchor(in: item)
+            if position.offset != nil || position.point != nil {
+                session.pageScrolled(to: item.page.id, visibleOffset: position.offset, visibleFixedPoint: position.point,
+                                     reachedScrollEnd: false)
                 return
             }
         }

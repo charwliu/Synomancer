@@ -21030,7 +21030,74 @@ struct ReaderLibraryTests {
         precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
         precondition(mixed.previewEbookPosition(1)?.renderedPage == count)
         precondition(mixed.outline.last.flatMap { mixed.pageNumber(for: $0) } == nil)
+
+        let directions: [(ReaderEPUBWritingMode, String)] = [
+            (.horizontal, "horizontal-tb"), (.verticalRightToLeft, "vertical-rl"), (.verticalLeftToRight, "vertical-lr"),
+        ]
+        for (mode, cssMode) in directions {
+            let scrollFile: URL
+            if mode == .horizontal {
+                scrollFile = mixedFile
+            } else {
+                scrollFile = root.appending(path: "Mixed Reading Order \(mode.rawValue).epub")
+                // The fixed page has its own horizontal styles. Resolve the neighboring chapter's axis through the cascade.
+                try write("""
+                    <html xmlns="http://www.w3.org/1999/xhtml" style="-epub-writing-mode:\(cssMode)">
+                      <body style="writing-mode:inherit">\(paragraphs)</body>
+                    </html>
+                    """, to: "right.xhtml")
+                try zipEPUB(scrollFile, source: source, entries: entries)
+            }
+            let scrollBook = try await library.importBook(from: scrollFile)
+            let scrollPackage = try ReaderEPUBPackage(file: scrollFile)
+            let text = try scrollPackage.chapter(at: 4)
+            let start = ReaderEPUBAnchor.location(in: text, range: 0..<0, revision: scrollBook.id,
+                                                   spineID: scrollPackage.spine[4].resource.id, sectionCount: paths.count)
+            let settings = ReaderWebAppearance(flow: .scrolled, columns: .double, fixedZoom: .actualSize)
+            let scrolled = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { scrolled.stop() }
+            scrolled.setViewport(CGSize(width: 360, height: 320))
+            var saved: [ReaderLocation] = []
+            await scrolled.open(file: scrollFile, book: scrollBook, edition: nil, initialPosition: start, appearance: settings,
+                                location: { if $2 { saved.append($0) } }, restored: nil, external: { _ in })
+            precondition(scrolled.continuousWritingMode == mode && scrolled.layout?.chapter.spineIndex == 4)
+            for _ in 0..<200 where !scrolled.continuousLayouts.contains(where: { $0.chapter.spineIndex == 5 }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            let page = scrolled.continuousLayouts.first { $0.chapter.spineIndex == 5 }!
+            let bounds = page.fixedPageBounds(onPage: 0)!
+            let first = CGRect(x: bounds.minX, y: bounds.minY + 40, width: 100, height: 40)
+            let second = CGRect(x: bounds.minX + 240, y: bounds.minY + 200, width: 100, height: 40)
+            let id = ReaderEPUBContinuousPageID(section: 5, page: 0)
+            let presentation = scrolled.presentation
+            for exposure in [first, second] {
+                let focus = page.visibleFixedPoint(onPage: 0, in: exposure)!
+                scrolled.pageScrolled(to: id, visibleOffset: nil, visibleFixedPoint: focus, reachedScrollEnd: false)
+                precondition(scrolled.fixedPagePoint == focus && saved.last?.pagePoint == focus)
+                precondition(scrolled.presentation == presentation && scrolled.continuousWritingMode == mode)
+            }
+            precondition(saved.count == 2 && saved[0].pagePoint != saved[1].pagePoint)
+            let position = saved[1]
+            precondition(position.spineID == scrollPackage.spine[5].fixedLocationID)
+            let restarted = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { restarted.stop() }
+            restarted.setViewport(CGSize(width: 360, height: 320))
+            var restored = false
+            await restarted.open(file: scrollFile, book: scrollBook, edition: nil, initialPosition: position, appearance: settings,
+                                 location: { _, _, _ in }, restored: { restored = true }, external: { _ in })
+            precondition(restarted.fixedSpread == nil && restarted.continuousWritingMode == mode)
+            precondition(restarted.layout?.chapter.spineIndex == 5 && restarted.fixedPagePoint == position.pagePoint)
+            let restoredPaper = restarted.layout!.fixedPageBounds(onPage: 0)!
+            restarted.showReadingViewport(restoredPaper, for: restarted.presentation)
+            precondition(restored)
+            for _ in 0..<200 where !restarted.continuousLayouts.contains(where: { $0.chapter.spineIndex == 4 }) {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            restarted.pageScrolled(to: .init(section: 4, page: 0), visibleOffset: 0, reachedScrollEnd: false)
+            precondition(restarted.layout?.chapter.spineIndex == 4 && restarted.continuousWritingMode == mode)
+        }
         print("Native fixed reading order aligned turns, spreads, page counts and scrubbing while preserving direct auxiliary locations")
+        print("Mixed books retained continuous scrolling and visible fixed-page points across reopen in all three writing modes")
     }
 
     @MainActor

@@ -1093,6 +1093,13 @@ final class ReaderEPUBLayout {
         return ReaderPagePoint(x: (point.x - rect.minX) / rect.width, y: (point.y - rect.minY) / rect.height)
     }
 
+    func visibleFixedPoint(onPage index: Int, in visible: CGRect) -> ReaderPagePoint? {
+        guard let bounds = fixedPageBounds(onPage: index) else { return nil }
+        let exposed = bounds.intersection(visible)
+        guard !exposed.isEmpty else { return nil }
+        return imagePoint(at: CGPoint(x: exposed.midX, y: exposed.midY), onPage: index)
+    }
+
     func imagePreview(at point: CGPoint, onPage index: Int) -> ImagePreview? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
