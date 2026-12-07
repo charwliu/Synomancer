@@ -250,6 +250,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 的独立布局盒按作者指定的边框、内边距和盒尺寸排版。四边可使用不同的线宽、颜色和线型，四角可用独立的水平和垂直半径。背景、溢出内容和图片按相应的边框盒、内边距盒或内容盒裁剪，裁掉的图片区域无法触发书内链接。 [CSS 边框与圆角](https://www.w3.org/TR/css-backgrounds-3/#corners)
 
+固定版式的 XHTML 插图和 SVG 图片遵循作者指定的 `object-fit` 与 `object-position`。支持拉伸填满、等比适配、等比铺满、使用原尺寸和只缩小。位置的百分比按布局盒与缩放后图片之间的可用空间计算，也可用关键字或边缘偏移。XHTML 图片按内容盒和圆角裁切。SVG 先计算 CSS 图片尺寸和位置，再按 `preserveAspectRatio` 和 `overflow` 绘制。图片预览入口、书内链接和图形书签使用实际可见区域。 [CSS 图片尺寸](https://www.w3.org/TR/css-images-3/#the-object-fit) · [SVG 图片放置](https://www.w3.org/TR/SVG2/embedded.html#ImageElement)
+
 固定版式 XHTML 支持 CSS 内外盒阴影，包括多层阴影、偏移、模糊、正负扩展量及继承的文字颜色。外阴影绕边框外缘绘制，内阴影沿内边距裁剪。阴影随元素和页面一起变换与缩放，图片链接、选区和图形书签按原有内容区域定位。 [CSS 盒阴影规范](https://www.w3.org/TR/css-backgrounds-3/#box-shadow)
 
 固定版式 XHTML 可叠放背景色、书包内图像和 CSS 渐变。每层独立解析定位、尺寸、重复和裁剪，按作者指定的顺序绘制。内嵌与外部样式表的图像引用按声明文件解析。背景可按元素布局盒或固定页视口定位，圆角和变换沿用固定页的原生绘制。可点击的背景图片按实际图块命中，图块间隙保留页面原有点击行为。 [CSS 背景规范](https://www.w3.org/TR/css-backgrounds-3/#backgrounds)

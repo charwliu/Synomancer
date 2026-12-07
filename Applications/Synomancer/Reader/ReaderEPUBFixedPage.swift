@@ -9,7 +9,8 @@ struct ReaderEPUBFixedPage {
         "text-anchor", "text-align", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
     private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
-    private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties)
+    private static let objectPlacementProperties = ["object-fit", "object-position"]
+    private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties + objectPlacementProperties)
     private static let svgCoordinates = ["x", "y", "dx", "dy"]
     static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
 
@@ -469,7 +470,7 @@ struct ReaderEPUBFixedPage {
             return false
         }
 
-        var isSVGPointerTarget: Bool { pointerRegion != nil }
+        var usesPaintOrderForHitTesting: Bool { pointerRegion != nil }
 
         fileprivate func pointerContains(_ point: CGPoint) -> Bool {
             switch pointerRegion {
@@ -1169,7 +1170,7 @@ struct ReaderEPUBFixedPage {
         }
         let effect = css["vector-effect"] ?? attributes["vector-effect"]
         properties["vector-effect"] = effect == "inherit" ? inherited["vector-effect"] : effect
-        for key in svgCompositingProperties {
+        for key in svgCompositingProperties + objectPlacementProperties {
             let value = css[key] ?? attributes[key]
             properties[key] = value?.lowercased() == "inherit" ? inherited[key] : value
         }
@@ -1440,6 +1441,39 @@ struct ReaderEPUBFixedPage {
                       width: size.width, height: size.height)
     }
 
+    enum ObjectFit: String {
+        case fill, contain, cover, none, scaleDown = "scale-down"
+
+        func size(of intrinsic: ReaderEPUBImageIntrinsicSize, in box: CGRect, em: CGFloat, viewport: CGSize) -> CGSize {
+            func resolve(_ size: ReaderEPUBMaskImage.Size) -> CGSize {
+                size.resolve(intrinsic: intrinsic, in: box, em: em, viewport: viewport, repeatX: .noRepeat, repeatY: .noRepeat)
+            }
+            switch self {
+            case .fill: return box.size
+            case .contain: return resolve(.contain)
+            case .cover: return resolve(.cover)
+            case .none: return resolve(.dimensions(nil, nil))
+            case .scaleDown:
+                let natural = resolve(.dimensions(nil, nil))
+                let contained = resolve(.contain)
+                return CGSize(width: min(natural.width, contained.width), height: min(natural.height, contained.height))
+            }
+        }
+    }
+
+    private static func placeImage(_ intrinsic: ReaderEPUBImageIntrinsicSize, in box: CGRect, fit: String?, position: String?,
+                                   em: CGFloat, viewport: CGSize, rightToLeft: Bool) -> CGRect {
+        guard !box.isEmpty else { return .zero }
+        let mode = fit.flatMap { ObjectFit(rawValue: $0.lowercased()) } ?? .fill
+        let size = mode.size(of: intrinsic, in: box, em: em, viewport: viewport)
+        let alignment = position.flatMap { ReaderEPUBMaskImage.Position.parse($0, forBasicShape: true) }
+        let x = box.width - size.width
+        let y = box.height - size.height
+        let dx = alignment?.x.offset(freeSpace: x, em: em, viewport: viewport, rightToLeft: rightToLeft) ?? x / 2
+        let dy = alignment?.y.offset(freeSpace: y, em: em, viewport: viewport, rightToLeft: rightToLeft) ?? y / 2
+        return CGRect(x: box.minX + dx, y: box.minY + dy, width: size.width, height: size.height)
+    }
+
     private struct Resources {
         let pageViewport: CGSize
         let layoutRange: (Range<Int>) -> Range<Int>
@@ -1452,6 +1486,10 @@ struct ReaderEPUBFixedPage {
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
         let consumeResourceNode: () throws -> Void
         let resourceComposer: (ReaderEPUBSVGResources.Scope) throws -> Composer
+
+        func intrinsicSize(of reference: ReaderEPUBReference, natural: CGSize) -> ReaderEPUBImageIntrinsicSize {
+            svgIntrinsicSize(reference) ?? .init(width: natural.width, height: natural.height, ratio: natural.width / natural.height)
+        }
     }
 
     fileprivate struct TextPath {
@@ -1801,6 +1839,9 @@ struct ReaderEPUBFixedPage {
             let top = length(style["top"], relative: base.height, em: em)
             let bottom = length(style["bottom"], relative: base.height, em: em)
             let intrinsic = element.image.flatMap(resources.imageSize) ?? (element.name == "svg" ? viewBox(element)?.size : nil)
+            let objectFit = css.nonInheritedValue(style["object-fit"], for: "object-fit", at: element)
+            let objectPosition = css.nonInheritedValue(style["object-position"], for: "object-position", at: element)
+            let positionsObject = objectFit != nil || objectPosition != nil
             let alternative = element.name == "img" && intrinsic == nil
                 ? element.attributes["alt"].flatMap(Self.normalizedLabel).map { resources.alternativeText($0, element.range.lowerBound) }
                 : nil
@@ -1915,9 +1956,9 @@ struct ReaderEPUBFixedPage {
             var used = CGSize.zero
             var tableGrid: CGRect?
             if let reference = element.image, let intrinsic {
-                let frame = resources.legacyPageImage == element.path
+                let frame = !positionsObject && resources.legacyPageImage == element.path
                     ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
-                contents.append(Layer(content: .image(reference, frame), clip: drawingClip, link: link))
+                if !positionsObject { contents.append(Layer(content: .image(reference, frame), clip: drawingClip, link: link)) }
                 used = frame.size
             } else if let alternative {
                 if measureOnly {
@@ -2033,6 +2074,16 @@ struct ReaderEPUBFixedPage {
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
+            let fittedImage = positionsObject && element.image != nil && intrinsic != nil
+            if positionsObject, let reference = element.image, let intrinsic {
+                let placed = placeImage(resources.intrinsicSize(of: reference, natural: intrinsic), in: contentBox,
+                                         fit: objectFit, position: objectPosition, em: em, viewport: resources.pageViewport,
+                                         rightToLeft: clips.rightToLeft(element, style: style))
+                var layer = Layer(content: .image(reference, placed), clip: drawingClip.intersection(contentBox), link: link)
+                layer.pointerRegion = .content
+                if element.id != nil { layer.anchorPaths.append(element.path) }
+                contents.append(layer)
+            }
             let cornerStyle = table == nil && cellBlockSize == nil ? style : [:]
             let corners = ReaderEPUBBoxCorners(style: cornerStyle, size: rect.size,
                 coordinates: .init(pageViewport: size, em: em, rightToLeft: false))
@@ -2108,8 +2159,8 @@ struct ReaderEPUBFixedPage {
             var layers = decoration + contents
             let mix = style["mix-blend-mode"] ?? (svgHost ? element.attributes["mix-blend-mode"] : nil)
             let isolationValue = style["isolation"] ?? (svgHost ? element.attributes["isolation"] : nil)
-            let blend = ReaderEPUBCSS.blendMode(css.compositingValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
-            let isolation = css.compositingValue(isolationValue, for: "isolation", at: element)
+            let blend = ReaderEPUBCSS.blendMode(css.nonInheritedValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
+            let isolation = css.nonInheritedValue(isolationValue, for: "isolation", at: element)
             let positionedStack = (absolute || relative) && style["z-index"].flatMap { Int($0) } != nil
             let isolates = isolation?.lowercased() == "isolate" || positionedStack || transform != nil
             if svgHost {
@@ -2159,7 +2210,7 @@ struct ReaderEPUBFixedPage {
                 Layer.composite(opacity, clip: pathClip, mask: mask, filter: filter, blendMode: blend,
                                 isolate: isolates || pathClip != nil, layers: &layers, in: layers.indices)
             }
-            if element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
+            if !fittedImage, element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
                 for index in layers.indices { layers[index].anchorPaths.append(element.path) }
             }
             if let transform, !layers.isEmpty {
@@ -2624,8 +2675,20 @@ struct ReaderEPUBFixedPage {
                                   height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
                 guard size.width > 0, size.height > 0 else { return [] }
                 let viewport = CGRect(origin: origin, size: size)
-                let drawing = resources.svgImageHasAspectRatio(ref)
-                    ? fitSVG(natural, into: viewport, attributes: element.attributes) : viewport
+                let fit = style["object-fit"]
+                let position = style["object-position"]
+                let drawing: CGRect
+                if fit != nil || position != nil {
+                    let intrinsic = resources.intrinsicSize(of: ref, natural: natural)
+                    let concrete = placeImage(intrinsic, in: viewport, fit: fit, position: position,
+                                              em: filterStyle(for: element).em, viewport: resources.pageViewport,
+                                              rightToLeft: style["direction"] == "rtl")
+                    drawing = intrinsic.ratio.map { fitSVG(CGSize(width: $0, height: 1), into: concrete,
+                                                           attributes: element.attributes) } ?? concrete
+                } else {
+                    drawing = resources.svgImageHasAspectRatio(ref)
+                        ? fitSVG(natural, into: viewport, attributes: element.attributes) : viewport
+                }
                 let localClip = style["overflow"] == "visible" ? nil : viewport
                 let image = PositionedImage(reference: ref, rect: drawing, transform: map, clip: localClip)
                 var layer = Layer(content: .positionedImage(image), clip: clip, link: link)

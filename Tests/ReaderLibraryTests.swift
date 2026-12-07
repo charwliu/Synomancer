@@ -6644,6 +6644,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBEmbeddedSVGImages(in: root)
         try await checkNativeEPUBNestedSVGImages(in: root)
         try await checkNativeEPUBInlineImageURLs(in: root)
+        try await checkNativeFixedImagePlacement(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -22379,6 +22380,160 @@ struct ReaderLibraryTests {
         """)
         try await checkKindle(legacy, format: .mobi)
         print("Inline data images preserved native SVG composition, links, previews and XHTML backgrounds with bounded decoding")
+    }
+
+    private static func checkNativeFixedImagePlacement(in root: URL) async throws {
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let strip = CGContext(data: nil, width: 120, height: 60, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        strip.setFillColor(CGColor(colorSpace: sRGB, components: [1, 0, 0, 1])!)
+        strip.fill(CGRect(x: 0, y: 0, width: 60, height: 60))
+        strip.setFillColor(CGColor(colorSpace: sRGB, components: [0, 0, 1, 1])!)
+        strip.fill(CGRect(x: 60, y: 0, width: 60, height: 60))
+        let bitmap = root.appending(path: "Red and blue object-fit.png")
+        let png = CGImageDestinationCreateWithURL(bitmap as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(png, strip.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(png))
+        let panel = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60" width="120" height="60">
+          <rect width="60" height="60" fill="red"/><rect x="60" width="60" height="60" fill="blue"/>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="420">
+          <style>.cover { --fit: cover; object-fit: var(--fit); object-fit: unsupported; object-position: 100% 50%; }</style>
+          <a href="chapter-2.xhtml"><image id="svg-cover" href="cover.png" x="25" y="30" width="100" height="100"
+            class="cover" preserveAspectRatio="xMinYMin meet"/></a>
+          <a href="chapter-2.xhtml"><image id="svg-contain" href="cover.png" x="156" y="30" width="100" height="100"
+            style="object-fit: contain; object-position: right 6px bottom 8px"/></a>
+          <image href="cover.png" x="287" y="30" width="100" height="100"
+            style="object-fit: fill" preserveAspectRatio="xMinYMin meet"/>
+          <image href="cover.png" x="418" y="30" width="100" height="100"
+            style="object-fit: fill" preserveAspectRatio="none"/>
+          <a href="chapter-2.xhtml"><image href="cover.png" x="90" y="225" width="50" height="50"
+            style="object-fit: cover; object-position: right; overflow: visible"/></a>
+          <image href="panel.svg" x="190" y="185" width="155" height="120"
+            style="object-fit: none; object-position: 0 0"/>
+          <foreignObject x="380" y="185" width="145" height="135">
+            <div xmlns="http://www.w3.org/1999/xhtml">
+              <img src="cover.png" alt="Panel inside SVG" style="width:100px;height:80px;object-fit:contain;object-position:bottom"/>
+            </div>
+          </foreignObject>
+          <text x="25" y="390" font-size="27">SVG image placement sample</text>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><title>XHTML crop sample</title><meta name="viewport" content="width=600,height=420"/>
+            <link rel="stylesheet" href="layout.css"/>
+          </head>
+          <body>
+            <a href="chapter.svg" style="object-fit:contain;object-position:left bottom">
+              <img id="html-contain" src="cover.png" alt="Contained image"
+                style="position:absolute;left:24px;top:24px;width:80px;height:80px;border:2px solid #222;
+                       padding:6px;border-radius:18px;background:#ffde00;object-fit:inherit;object-position:inherit"/>
+            </a>
+            <a href="chapter.svg"><img id="html-cover" src="cover.png" class="cover"
+                style="position:absolute;left:140px;top:24px;width:80px;height:80px"/></a>
+            <img src="cover.png" style="position:absolute;left:252px;top:24px;width:80px;height:80px;object-fit:fill"/>
+            <a href="chapter.svg"><img src="cover.png"
+                style="position:absolute;left:364px;top:24px;width:80px;height:80px;transform:translate(10px, 6px);
+                       object-fit:none;object-position:right 8px bottom 12px;overflow:visible"/></a>
+            <img src="cover.png" style="position:absolute;left:476px;top:24px;width:100px;height:100px;object-fit:scale-down"/>
+            <img src="cover.png" style="position:absolute;left:24px;top:160px;width:200px;height:100px;object-fit:scale-down"/>
+            <a href="chapter.svg"><img src="cover.png" style="position:absolute;left:260px;top:160px;width:180px;height:100px;object-fit:cover"/></a>
+            <p id="caption" style="position:absolute;left:260px;top:175px;font-size:21px">XHTML crop sample</p>
+          </body>
+        </html>
+        """
+        let stylesheet = """
+        .cover { --fit: cover; object-fit: var(--fit); object-fit: unsupported; object-position: 100% 50%; }
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed image placement", chapterMarkup: svg, additionalChapters: [html],
+                                stylesheet: stylesheet, fixedLayout: true, svgChapter: true, coverImage: bitmap,
+                                svgImages: ["panel.svg": panel])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let configuration = ReaderEPUBLayout.Configuration(viewport: .init(width: 510, height: 355),
+                                                                appearance: .init(fixedZoom: zoom))
+            for index in book.spine.indices {
+                let chapter = try book.chapter(at: index)
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: configuration)
+                let frame = layout.fixedPageBounds(onPage: 0)!
+                let scale = frame.width / 600
+                func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                }
+                let image = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+                layout.draw(page: 0, in: image)
+                let pixels = image.data!.assumingMemoryBound(to: UInt8.self)
+                func check(_ x: CGFloat, _ y: CGFloat, _ expected: [UInt8], link: Bool? = nil) {
+                    let point = project(x, y)
+                    let offset = Int(point.y) * image.bytesPerRow + Int(point.x) * 4
+                    let actual = (0..<3).map { pixels[offset + $0] }
+                    precondition(actual == expected, "Page \(index + 1) at \(x), \(y): \(actual), expected \(expected)")
+                    if let link {
+                        let target = ReaderEPUBChapter.Link.book(.init(path: index == 0 ? "chapter-2.xhtml" : "chapter.svg"))
+                        precondition(layout.graphicalLink(at: point, onPage: 0) == (link ? target : nil),
+                                     "Unexpected link on page \(index + 1) at \(x), \(y)")
+                        precondition((layout.imagePreview(at: point, onPage: 0) != nil) == link,
+                                     "Unexpected preview on page \(index + 1) at \(x), \(y)")
+                    }
+                }
+                let red: [UInt8] = [255, 0, 0]
+                let blue: [UInt8] = [0, 0, 255]
+                let white: [UInt8] = [255, 255, 255]
+                if index == 0 {
+                    check(45, 75, blue, link: true)
+                    check(160, 95, red, link: true)
+                    check(216, 95, blue, link: true)
+                    check(252, 95, white, link: false)
+                    check(200, 50, white, link: false)
+                    check(308, 55, red)
+                    check(308, 108, white)
+                    check(438, 108, red)
+                    check(60, 245, red, link: true)
+                    check(220, 208, red)
+                    check(285, 208, blue)
+                    check(315, 208, white)
+                    check(403, 203, white)
+                    check(403, 246, red)
+                    let element = chapter.element(withFragment: "svg-contain")!
+                    let anchor = layout.fixedGraphicPoint(for: element)!
+                    precondition(abs(anchor.x * 600 - 203) < 0.1 && abs(anchor.y * 420 - 97) < 0.1)
+                } else {
+                    let yellow: [UInt8] = [255, 222, 0]
+                    check(52, 54, yellow, link: false)
+                    check(44, 88, red, link: true)
+                    check(100, 88, blue, link: true)
+                    check(33, 110, yellow, link: false)
+                    check(155, 51, blue, link: true)
+                    check(125, 54, white, link: false)
+                    check(266, 90, red)
+                    check(314, 90, blue)
+                    check(379, 65, red, link: true)
+                    check(408, 65, blue, link: true)
+                    check(452, 65, white, link: false)
+                    check(408, 101, white, link: false)
+                    check(487, 75, red)
+                    check(487, 30, white)
+                    check(77, 196, red)
+                    check(42, 196, white)
+                    let element = chapter.element(withFragment: "html-contain")!
+                    let anchor = layout.fixedGraphicPoint(for: element)!
+                    precondition(abs(anchor.x * 600 - 72) < 0.1 && abs(anchor.y * 420 - 92) < 0.1)
+                    let caption = chapter.element(withFragment: "caption")!.range
+                    let cell = layout.selectionRects(for: caption.lowerBound..<(caption.lowerBound + 1), onPage: 0).first!
+                    let point = CGPoint(x: cell.midX, y: cell.midY)
+                    precondition(layout.sourceCharacter(at: point, onPage: 0).map(caption.overlaps) == true)
+                    precondition(layout.graphicalLink(at: point, onPage: 0) == nil)
+                    precondition(layout.imagePreview(at: point, onPage: 0) == nil)
+                }
+            }
+        }
+        print("Fitted native images preserved authored scale, alignment, clipping, preview, link and anchor geometry")
     }
 
     @MainActor

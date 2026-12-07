@@ -865,7 +865,7 @@ final class ReaderEPUBLayout {
         for column in columns {
             if column.isSVGText, column.fixedLayerAddress != target?.address { continue }
             if let container = column.svgContainerAddress, target?.address.starts(with: container) != true { continue }
-            if let target, target.layer.isSVGPointerTarget, let address = column.fixedLayerAddress,
+            if let target, target.layer.usesPaintOrderForHitTesting, let address = column.fixedLayerAddress,
                address.lexicographicallyPrecedes(target.address) { continue }
             guard column.admits(point) else { continue }
             let point = column.warp?.sourcePoint(at: point) ?? point.applying(column.transform.inverted())
@@ -1026,7 +1026,9 @@ final class ReaderEPUBLayout {
             if let layer = fixed.page.pointerTarget(at: local)?.layer {
                 guard layer.svgVisible else { return nil }
                 switch layer.content {
-                case .image(let reference, _): return preview(reference)
+                case .image(let reference, _):
+                    if layer.usesPaintOrderForHitTesting, hit(at: point, onPage: index) != nil { return nil }
+                    return preview(reference)
                 case .positionedImage(let image):
                     return hit(at: point, onPage: index) == nil ? preview(image.reference) : nil
                 case .background(let background): return background.source.reference.map { preview($0) }
@@ -1099,7 +1101,7 @@ final class ReaderEPUBLayout {
             guard !layer.svgVisible, let range = positioned.cluster?.range else { return nil }
             return chapter.link(at: text.sourceOffset(forLayout: range.lowerBound), affinity: .after) ?? layer.link
         }
-        if layer.isSVGPointerTarget, hit(at: point, onPage: index) != nil { return nil }
+        if layer.usesPaintOrderForHitTesting, hit(at: point, onPage: index) != nil { return nil }
         return layer.link
     }
 

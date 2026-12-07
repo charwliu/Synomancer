@@ -118,6 +118,7 @@ struct ReaderEPUBCSS {
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",
+        "object-fit", "object-position",
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
@@ -374,14 +375,14 @@ struct ReaderEPUBCSS {
         let values = resolved(for: element)
         let path = values["background-image"]?.path ?? chapter.reference.path
         var style = values.mapValues(\.value)
-        style["background-blend-mode"] = compositingValue(style["background-blend-mode"], for: "background-blend-mode", at: element)
+        style["background-blend-mode"] = nonInheritedValue(style["background-blend-mode"], for: "background-blend-mode", at: element)
         return ReaderEPUBCSSBackground(style: style) { address in
             if ReaderEPUBReference.isDataURL(address) { return inlineImages.reference(for: address) }
             return Self.reference(address, from: path, publication: publication)
         }
     }
 
-    func compositingValue(_ specified: String?, for property: String, at element: ReaderEPUBChapter.Element) -> String? {
+    func nonInheritedValue(_ specified: String?, for property: String, at element: ReaderEPUBChapter.Element) -> String? {
         guard specified?.lowercased() == "inherit" else { return specified }
         for depth in (0..<element.path.count).reversed() {
             guard let ancestor = chapter.element(at: Array(element.path.prefix(depth))) else { continue }
@@ -481,6 +482,8 @@ struct ReaderEPUBCSS {
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
             if key == "pointer-events", value.map(Self.validPointerEvents) != true { value = "unset" }
+            if ["object-fit", "object-position"].contains(key),
+               value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
             if value == nil, includePresentationAttributes,
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
@@ -721,6 +724,12 @@ struct ReaderEPUBCSS {
             || ["inherit", "initial", "unset", "revert", "revert-layer"].contains(value)
     }
 
+    private static func validObjectPlacement(_ value: String, property: String) -> Bool {
+        if ["initial", "inherit", "unset", "revert", "revert-layer"].contains(value.lowercased()) { return true }
+        if property == "object-fit" { return ReaderEPUBFixedPage.ObjectFit(rawValue: value.lowercased()) != nil }
+        return ReaderEPUBMaskImage.Position.parse(value, forBasicShape: true) != nil
+    }
+
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
         case "mask":
@@ -760,6 +769,8 @@ struct ReaderEPUBCSS {
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
+            if ["object-fit", "object-position"].contains(property), !usesVariables,
+               !validObjectPlacement(value, property: property) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }
