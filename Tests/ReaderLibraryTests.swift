@@ -6598,6 +6598,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBDelayedImageDimensions(in: root)
         try checkNativeEPUBSpanningImages(in: root)
         try checkNativeEPUBFloatAfterSpanningImage(in: root)
+        try checkNativeEPUBFloatClearance(in: root)
         try await checkNativeEPUBStandaloneIllustration(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try await checkNativeEPUBImageTheme(in: root)
@@ -10135,6 +10136,103 @@ struct ReaderLibraryTests {
             precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
         }
         print("Native EPUB deferred floating illustrations and captions after a spanning page without losing order, text or links")
+    }
+
+    private static func checkNativeEPUBFloatClearance(in root: URL) throws {
+        for leftFirst in [true, false] {
+            let side = leftFirst ? "left" : "right"
+            let other = leftFirst ? "right" : "left"
+            let markup = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                  <p><img style="float:\(side);width:70px" src="cover.png"/>
+                     <img style="float:\(other);width:112px" src="cover.png"/>
+                     <span id="before">Beside both images.</span></p>
+                  <p id="one" style="clear:\(side)">Past the short image.</p>
+                  <p id="both" style="clear:both">Back to the full column.</p>
+                  <p>Following text remains available.</p>
+                </body></html>
+                """
+            let file = try makeEPUB(in: root, name: "Native float clearance \(side)", chapterMarkup: markup)
+            let book = try ReaderEPUBPackage(file: file)
+            let chapter = try book.chapter(at: 0)
+            for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
+                let viewport = CGSize(width: 445, height: 460)
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: viewport, appearance: .init(flow: flow, columns: .single)))
+                let floats = layout.pages[0].floatingImages
+                precondition(floats.count == 2)
+                let short = floats[0].exclusion
+                let long = floats[1].exclusion
+                func box(_ id: String) -> CGRect {
+                    let range = chapter.element(withFragment: id)!.range
+                    precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+                    return layout.selectionRects(for: range, onPage: 0).first!
+                }
+                let before = box("before")
+                let one = box("one")
+                let both = box("both")
+                precondition(before.minY < short.maxY && before.minY < long.maxY)
+                precondition(one.minY >= short.maxY - 0.1 && one.maxY < long.maxY,
+                             "Clearing \(side) should leave the other float active: \(one), floats: \(short), \(long)")
+                precondition(leftFirst ? one.maxX <= long.minX : one.minX >= long.maxX)
+                precondition(both.minY >= long.maxY - 0.1)
+                let columnStart = layout.pages[0].columns[0].bounds.minX
+                precondition(abs(both.minX - columnStart) < 0.1)
+                precondition(layout.sourceCharacter(at: CGPoint(x: both.midX, y: both.midY), onPage: 0) != nil)
+                precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+            }
+        }
+
+        let sameOffset = """
+            <html><body><div><img src="cover.png" style="float:left;width:75px"/></div>
+              <div style="clear:both"></div><p id="after">No text before this paragraph.</p></body></html>
+            """
+        let empty = try makeEPUB(in: root, name: "Empty float clearance", chapterMarkup: sameOffset)
+        let book = try ReaderEPUBPackage(file: empty)
+        let chapter = try book.chapter(at: 0)
+        let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 445, height: 360), appearance: .init(columns: .single))
+        let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+        let image = layout.pages[0].floatingImages.first!
+        let range = chapter.element(withFragment: "after")!.range
+        precondition(layout.selectionRects(for: range, onPage: 0).first!.minY >= image.exclusion.maxY - 0.1)
+        precondition(layout.visibleText(onPage: 0) == chapter.text.string)
+
+        let pair = """
+            <html><body><p><img src="cover.png" style="float:right;width:75px"/>
+              <img src="cover.png" style="float:left;width:55px;clear:right"/>
+              Paragraph text wraps beside the figures without crossing the clear edge.</p></body></html>
+            """
+        let floated = try makeEPUB(in: root, name: "Float clears another float", chapterMarkup: pair)
+        let pairBook = try ReaderEPUBPackage(file: floated)
+        let pairChapter = try pairBook.chapter(at: 0)
+        let pairLayout = try ReaderEPUBLayout(package: pairBook, chapter: pairChapter, configuration: config)
+        let floats = pairLayout.pages[0].floatingImages
+        precondition(floats.count == 2 && floats[1].rect.minY >= floats[0].exclusion.maxY - 0.1)
+
+        let boundary = """
+            <html><body>
+              <p><img src="cover.png" style="float:left;width:112px"/>Beside the tall image.</p>
+              <p id="resume" style="clear:both">Start in the next available column.</p>
+            </body></html>
+            """
+        let boundaryFile = try makeEPUB(in: root, name: "Clearance at a column boundary", chapterMarkup: boundary)
+        let boundaryBook = try ReaderEPUBPackage(file: boundaryFile)
+        let boundaryChapter = try boundaryBook.chapter(at: 0)
+        let resume = boundaryChapter.element(withFragment: "resume")!.range
+        let locator = boundaryChapter.selector(for: resume)!
+        for columns in [ReaderWebAppearance.Columns.single, .double] {
+            let viewport = CGSize(width: columns == .single ? 445 : 700, height: 300)
+            let layout = try ReaderEPUBLayout(package: boundaryBook, chapter: boundaryChapter,
+                configuration: .init(viewport: viewport, appearance: .init(columns: columns)))
+            let index = layout.pageIndex(forSelector: locator)!
+            let placed = layout.selectionRects(for: resume, onPage: index).first!
+            precondition(layout.pages.flatMap(\.floatingImages).count == 1)
+            if columns == .single { precondition(index == 1) }
+            else { precondition(index == 0 && placed.minX > viewport.width / 2) }
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == boundaryChapter.text.string)
+            precondition(boundaryChapter.logicalRange(for: locator) == resume)
+        }
+        print("Native EPUB clear left, right and both preserved one-sided wrapping, empty clearing blocks, floated images and original text")
     }
 
     private static func checkNativeEPUBImageAlternatives(in root: URL) throws {

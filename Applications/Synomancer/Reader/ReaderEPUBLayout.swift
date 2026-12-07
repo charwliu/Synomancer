@@ -2409,6 +2409,7 @@ final class ReaderEPUBLayout {
         let exclusion: CGRect
         let images: [FloatingImage]
         let caption: Column?
+        let left: Bool
         let end: Int
     }
 
@@ -2429,7 +2430,7 @@ final class ReaderEPUBLayout {
                 }
             }
             let (frame, placed) = try columnFrame(setter, captionSetter: captionSetter, range: range, bounds: rect, pageHeight: pageHeight,
-                                                 mode: mode, floats: layoutText.floats(in: range))
+                                                 mode: mode, events: layoutText.floatEvents(in: range))
             guard let frame else { continue }
             let visible = CTFrameGetVisibleStringRange(frame)
             let column = framedColumn(frame, in: rect, mode: mode)
@@ -2643,27 +2644,36 @@ final class ReaderEPUBLayout {
     }
 
     private static func columnFrame(_ setter: CTFramesetter, captionSetter: CTFramesetter, range: Range<Int>, bounds: CGRect, pageHeight: CGFloat,
-                                    mode: ReaderEPUBWritingMode, floats: ArraySlice<ReaderEPUBLayoutText.FloatAttachment>)
+                                    mode: ReaderEPUBWritingMode, events: ArraySlice<ReaderEPUBLayoutText.FloatEvent>)
         throws -> (CTFrame?, [PlacedFloat])
     {
         func path(for rect: CGRect) -> CGPath {
             CGPath(rect: CGRect(x: rect.minX, y: pageHeight - rect.maxY, width: rect.width, height: rect.height), transform: nil)
         }
         let columnPath = path(for: bounds)
+        var clearances: [CGRect] = []
         func makeFrame(end: Int, images: [PlacedFloat]) -> CTFrame {
             var attributes: [CFString: Any] = [kCTFrameProgressionAttributeName: mode.progression.rawValue]
-            if !images.isEmpty { attributes[kCTFrameClippingPathsAttributeName] = images.map { path(for: $0.exclusion) } }
+            let exclusions = images.map(\.exclusion) + clearances
+            if !exclusions.isEmpty { attributes[kCTFrameClippingPathsAttributeName] = exclusions.map(path) }
             return CTFramesetterCreateFrame(setter, CFRange(location: range.lowerBound, length: end - range.lowerBound),
                                              columnPath, attributes as CFDictionary)
         }
 
+        func clearedBottom(_ side: ReaderEPUBLayoutText.FloatClearance?, among images: [PlacedFloat]) -> CGFloat {
+            guard let side else { return bounds.minY }
+            return images.lazy.filter { side.applies(toLeft: $0.left) }.map(\.exclusion.maxY).max() ?? bounds.minY
+        }
+
         var images: [PlacedFloat] = []
         var frame = makeFrame(end: range.upperBound, images: images)
-        for item in floats {
+        for event in events {
             try Task.checkCancellation()
+            let offset = event.offset
+            if case .clearance = event, images.isEmpty { continue }
             let visible = CTFrameGetVisibleStringRange(frame)
-            let first = item.offset == range.lowerBound
-            guard first || (visible.location == range.lowerBound && item.offset < visible.location + visible.length) else { break }
+            let first = offset == range.lowerBound
+            guard first || (visible.location == range.lowerBound && offset < visible.location + visible.length) else { break }
 
             let top: CGFloat
             if first { top = bounds.minY }
@@ -2671,7 +2681,7 @@ final class ReaderEPUBLayout {
                 let lines = CTFrameGetLines(frame) as! [CTLine]
                 guard let lineIndex = lines.firstIndex(where: {
                     let extent = CTLineGetStringRange($0)
-                    return extent.location <= item.offset && item.offset < extent.location + extent.length
+                    return extent.location <= offset && offset < extent.location + extent.length
                 }) else { break }
                 var origin = CGPoint.zero
                 CTFrameGetLineOrigins(frame, CFRange(location: lineIndex, length: 1), &origin)
@@ -2679,8 +2689,19 @@ final class ReaderEPUBLayout {
                 CTLineGetTypographicBounds(lines[lineIndex], &ascent, nil, nil)
                 top = max(bounds.minY, bounds.maxY - origin.y - ascent)
             }
+            guard case .image(let item) = event else {
+                if case let .clearance(_, side) = event {
+                    let bottom = clearedBottom(side, among: images)
+                    if top < bottom {
+                        clearances.append(CGRect(x: bounds.minX, y: top, width: bounds.width, height: bottom - top))
+                        frame = makeFrame(end: range.upperBound, images: images)
+                    }
+                }
+                continue
+            }
             if images.count < 24, item.end <= range.upperBound,
-               let image = placeFloat(item, top: top, bounds: bounds, after: images, captionSetter: captionSetter, pageHeight: pageHeight) {
+               let image = placeFloat(item, top: max(top, clearedBottom(item.clearance, among: images)), bounds: bounds,
+                                      after: images, captionSetter: captionSetter, pageHeight: pageHeight) {
                 let adjusted = makeFrame(end: range.upperBound, images: images + [image])
                 let extent = CTFrameGetVisibleStringRange(adjusted)
                 if first || (extent.location == range.lowerBound && item.end <= extent.location + extent.length) {
@@ -2730,7 +2751,7 @@ final class ReaderEPUBLayout {
             }
             return Column(bounds: rect, lines: lines, frame: frame)
         }
-        return PlacedFloat(exclusion: box, images: images, caption: caption, end: item.end)
+        return PlacedFloat(exclusion: box, images: images, caption: caption, left: item.left, end: item.end)
     }
 
     static func makeLine(_ line: CTLine, baseline: CGPoint, mode: ReaderEPUBWritingMode) -> Line {
@@ -2951,6 +2972,26 @@ private struct ReaderEPUBLayoutText {
         let size: CGSize
     }
 
+    enum FloatClearance {
+        case left, right, both
+
+        func applies(toLeft left: Bool) -> Bool {
+            self == .both || (self == .left) == left
+        }
+    }
+
+    enum FloatEvent {
+        case image(FloatAttachment)
+        case clearance(Int, FloatClearance)
+
+        var offset: Int {
+            switch self {
+            case .image(let image): image.offset
+            case .clearance(let offset, _): offset
+            }
+        }
+    }
+
     struct FloatAttachment {
         struct Image {
             let reference: ReaderEPUBReference
@@ -2968,6 +3009,7 @@ private struct ReaderEPUBLayoutText {
         let images: [Image]
         let size: CGSize
         let left: Bool
+        var clearance: FloatClearance?
         var spacing: CGFloat = 0
         var caption: Caption?
         var offset = 0
@@ -3008,6 +3050,7 @@ private struct ReaderEPUBLayoutText {
     private enum Insertion {
         case lineBreak, rubyJoiner, rubyMarker(ReaderEPUBTypography.Ruby), image(ReaderEPUBReference, CGSize)
         case formula(ReaderEPUBLayout.EmbeddedFormula), floatingImage(FloatAttachment)
+        case clearFloat(FloatClearance)
         case combined(ReaderEPUBTypography.CombinedText)
         case spanningImage(SpanningAttachment)
         case imageAlternative(String, inline: Bool, link: ReaderEPUBChapter.Link?)
@@ -3035,6 +3078,7 @@ private struct ReaderEPUBLayoutText {
     let horizontalBlocks: [HorizontalBlock]
     private let attachments: [Attachment]
     private let floatingImages: [FloatAttachment]
+    private let floatEvents: [FloatEvent]
     private let concealedCaptions: [Range<Int>]
     var hasFloatingCaptions: Bool { !concealedCaptions.isEmpty }
     private let spanningImages: [SpanningAttachment]
@@ -3129,6 +3173,14 @@ private struct ReaderEPUBLayoutText {
         }
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
+            if let clear = typography.floatClearances[element.path] {
+                let offset = element.range.lowerBound
+                let index = min(offset, attributed.length - 1)
+                let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
+                if let side = Self.floatClearance(clear, element: element, attributes: style) {
+                    edits.append(Edit(sourceOffset: offset, value: .clearFloat(side)))
+                }
+            }
             // Images can share a text offset. Emit grouped and standalone figures in document order.
             if let figure = floatingFigures[element.path] {
                 edits.append(figure)
@@ -3214,6 +3266,7 @@ private struct ReaderEPUBLayoutText {
         let output = NSMutableAttributedString()
         var attachments: [Attachment] = []
         var floatingImages: [FloatAttachment] = []
+        var clearances: [FloatEvent] = []
         var spanningImages: [SpanningAttachment] = []
         var imageAlternatives: [ImageAlternative] = []
         var rubyMarks: [RubyMark] = []
@@ -3245,6 +3298,10 @@ private struct ReaderEPUBLayoutText {
                 let index = min(edit.sourceOffset, attributed.length - 1)
                 let style = index >= 0 ? attributed.attributes(at: index, effectiveRange: nil) : [:]
                 output.append(Self.marker(ascent: 0, advance: 0, mode: mode, attributes: style))
+            case .clearFloat(let side):
+                clearances.append(.clearance(start, side))
+                offset = edit.sourceRange.upperBound
+                continue
             case .spanningImage(var item):
                 item.offset = start
                 spanningImages.append(item)
@@ -3308,6 +3365,8 @@ private struct ReaderEPUBLayoutText {
         }
         self.attachments = attachments
         self.floatingImages = floatingImages
+        // At a shared offset clearance comes before the image's layout marker.
+        floatEvents = (clearances + floatingImages.map(FloatEvent.image)).sorted { $0.offset < $1.offset }
         concealedCaptions = concealed
         self.spanningImages = spanningImages
         self.imageAlternatives = imageAlternatives
@@ -3424,10 +3483,10 @@ private struct ReaderEPUBLayoutText {
         return attachments[lower..<upper]
     }
 
-    func floats(in range: Range<Int>) -> ArraySlice<FloatAttachment> {
-        let lower = ReaderEPUBLayout.lowerBound(floatingImages.count) { floatingImages[$0].offset >= range.lowerBound }
-        let upper = ReaderEPUBLayout.lowerBound(floatingImages.count) { floatingImages[$0].offset >= range.upperBound }
-        return floatingImages[lower..<upper]
+    func floatEvents(in range: Range<Int>) -> ArraySlice<FloatEvent> {
+        let lower = ReaderEPUBLayout.lowerBound(floatEvents.count) { floatEvents[$0].offset >= range.lowerBound }
+        let upper = ReaderEPUBLayout.lowerBound(floatEvents.count) { floatEvents[$0].offset >= range.upperBound }
+        return floatEvents[lower..<upper]
     }
 
     func isConcealedCaption(at offset: Int) -> Bool {
@@ -3544,7 +3603,14 @@ private struct ReaderEPUBLayoutText {
                         (column.height - gap) / original.height)
         guard scale > 0 else { return nil }
         let size = CGSize(width: original.width * scale, height: original.height * scale)
-        return FloatAttachment(images: [.init(reference: reference, size: size, link: link)], size: size, left: left)
+        return FloatAttachment(images: [.init(reference: reference, size: size, link: link)], size: size, left: left,
+                               clearance: floatClearance(declarations["clear"], element: element, attributes: style))
+    }
+
+    private static func floatClearance(_ value: String?, element: ReaderEPUBChapter.Element,
+                                       attributes: [NSAttributedString.Key: Any]) -> FloatClearance? {
+        if value?.lowercased() == "both" || value?.lowercased() == "all" { return .both }
+        return floatLeft(value, element: element, attributes: attributes).map { $0 ? .left : .right }
     }
 
     private static func floatLeft(_ value: String?, element: ReaderEPUBChapter.Element,
@@ -3627,7 +3693,8 @@ private struct ReaderEPUBLayoutText {
             return FloatAttachment.Image(reference: item.reference, size: size, link: item.link)
         }
         return FloatAttachment(images: placed, size: CGSize(width: width, height: naturalHeight * fit + spaces + (label?.height ?? 0)),
-                               left: left, spacing: spacing, caption: label)
+                               left: left, clearance: floatClearance(style["clear"], element: figure, attributes: attributes),
+                               spacing: spacing, caption: label)
     }
 
     private static func formula(_ formula: ReaderEPUBFormula, in text: NSAttributedString, mode: ReaderEPUBWritingMode,

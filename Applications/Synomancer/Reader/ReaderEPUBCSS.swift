@@ -336,7 +336,7 @@ struct ReaderEPUBCSS {
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect", "shape-rendering", "image-rendering", "pointer-events",
         "transform", "transform-origin", "transform-box", "translate", "rotate", "scale",
-        "float", "clip-path", "filter", "opacity", "overflow",
+        "float", "clear", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",

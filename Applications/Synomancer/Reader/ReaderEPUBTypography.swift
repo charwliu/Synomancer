@@ -240,6 +240,7 @@ struct ReaderEPUBTypography {
     let horizontalBlocks: [HorizontalBlock]
     let tableAxes: [[Int]: ReaderEPUBTableAxes]
     let authoredBlockBreaks: [Int]
+    let floatClearances: [[Int]: String]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
     static func reflowWritingMode(in chapter: ReaderEPUBChapter, stylesheet: ReaderEPUBCSS) -> ReaderEPUBWritingMode {
@@ -292,6 +293,7 @@ struct ReaderEPUBTypography {
         var tableAxes: [[Int]: ReaderEPUBTableAxes] = [:]
         var tableContent = Set<[Int]>()
         var blockBreaks: Set<Int> = []
+        var clearances: [[Int]: String] = [:]
         var paragraphPaths = Set<[Int]>()
         let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
@@ -315,6 +317,12 @@ struct ReaderEPUBTypography {
             }
             let display = declarations["display"]?.lowercased()
             if display == "block" || Self.paragraphNames.contains(element.name) { paragraphPaths.insert(element.path) }
+            if !chapter.fixedMarkup, documentMode == .horizontal, display != "none",
+               declarations["float"].map({ $0 == "none" }) ?? true,
+               element.isBlock || display == "block" || element.name == "br",
+               let clear = declarations["clear"] ?? (element.name == "br" ? element.attributes["clear"] : nil) {
+                clearances[element.path] = clear
+            }
             if !chapter.fixedMarkup, documentMode == .horizontal, display == "block", !element.isBlock,
                !element.range.isEmpty, element.image == nil, !element.isFormula, element.auxiliaryText == nil {
                 for offset in [element.range.lowerBound, element.range.upperBound]
@@ -335,6 +343,7 @@ struct ReaderEPUBTypography {
         let mode = documentStyle.mode
         writingMode = mode
         authoredBlockBreaks = blockBreaks.sorted()
+        floatClearances = clearances
         var blocks: [HorizontalBlock] = []
         if !chapter.fixedMarkup, writingMode != .horizontal {
             for item in horizontalCandidates where blocks.last.map({ $0.element.range.upperBound <= item.element.range.lowerBound }) ?? true {
