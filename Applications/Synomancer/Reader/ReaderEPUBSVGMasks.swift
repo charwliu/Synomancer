@@ -337,17 +337,21 @@ struct ReaderEPUBMaskImage {
     }
 
     enum Size {
-        case cover, contain, dimensions(String?, String?)
+        case cover, contain, dimensions(ReaderEPUBCSSMeasurement?, ReaderEPUBCSSMeasurement?)
 
-        static func parse(_ value: String) -> Size? {
+        static func parse(_ value: String, allowsViewportUnits: Bool = false) -> Size? {
             if value == "cover" { return .cover }
             if value == "contain" { return .contain }
-            let parts = value.split(whereSeparator: \.isWhitespace).map(String.init)
-            guard (1...2).contains(parts.count),
-                  parts.allSatisfy({ $0 == "auto" || ReaderEPUBMaskImage.isLength($0, negative: false) }) else { return nil }
-            let width = parts.first.flatMap { $0 == "auto" ? nil : $0 }
-            let height = parts.dropFirst().first.flatMap { $0 == "auto" ? nil : $0 }
-            return .dimensions(width, height)
+            let parts = ReaderEPUBCSS.words(in: value[...])
+            guard (1...2).contains(parts.count) else { return nil }
+            var dimensions: [ReaderEPUBCSSMeasurement?] = []
+            for part in parts {
+                if part == "auto" { dimensions.append(nil) }
+                else if let length = ReaderEPUBCSSMeasurement(String(part), nonnegative: true, allowsViewportUnits: allowsViewportUnits) {
+                    dimensions.append(length)
+                } else { return nil }
+            }
+            return .dimensions(dimensions[0], dimensions.count == 2 ? dimensions[1] : nil)
         }
 
         private func fitting(ratio: CGFloat?, in box: CGSize, cover: Bool = false) -> CGSize {
@@ -359,7 +363,8 @@ struct ReaderEPUBMaskImage {
             return CGSize(width: widthAtFullHeight, height: box.height)
         }
 
-        func resolve(intrinsic: ReaderEPUBImageIntrinsicSize?, in box: CGRect, em: CGFloat, repeatX: Repeat, repeatY: Repeat) -> CGSize {
+        func resolve(intrinsic: ReaderEPUBImageIntrinsicSize?, in box: CGRect, em: CGFloat, viewport: CGSize?,
+                     repeatX: Repeat, repeatY: Repeat) -> CGSize {
             let size: CGSize
             var autoWidth = false
             var autoHeight = false
@@ -370,8 +375,8 @@ struct ReaderEPUBMaskImage {
             case let .dimensions(x, y):
                 autoWidth = x == nil
                 autoHeight = y == nil
-                let authoredWidth = ReaderEPUBFixedPage.length(x, relative: box.width, em: em)
-                let authoredHeight = ReaderEPUBFixedPage.length(y, relative: box.height, em: em)
+                let authoredWidth = x?.resolve(relative: box.width, em: em, viewport: viewport)
+                let authoredHeight = y?.resolve(relative: box.height, em: em, viewport: viewport)
                 let hasSpecifiedSize = authoredWidth != nil || authoredHeight != nil
                 let width = authoredWidth ?? (hasSpecifiedSize ? nil : intrinsic?.width)
                 let height = authoredHeight ?? (hasSpecifiedSize ? nil : intrinsic?.height)
@@ -419,6 +424,18 @@ struct ReaderEPUBMaskImage {
         let region: CGPath
         let transform: CGAffineTransform
 
+        func contains(_ point: CGPoint) -> Bool {
+            guard region.contains(point) else { return false }
+            let local = point.applying(transform.inverted())
+            guard tileSize != .zero else { return first.contains(local) }
+            func offset(_ value: CGFloat, period: CGFloat) -> CGFloat {
+                let remainder = value.truncatingRemainder(dividingBy: period)
+                return remainder < 0 ? remainder + period : remainder
+            }
+            return offset(local.x - first.minX, period: tileSize.width) < first.width
+                && offset(local.y - first.minY, period: tileSize.height) < first.height
+        }
+
         func draw(in context: CGContext, limit: Int, paint: (CGRect, CGContext, CGFloat) -> Void) {
             context.saveGState()
             defer { context.restoreGState() }
@@ -461,13 +478,15 @@ struct ReaderEPUBMaskImage {
     }
 
     func tiles(intrinsic: ReaderEPUBImageIntrinsicSize?, geometry: Geometry, transform: CGAffineTransform,
-               visible: CGRect, em: CGFloat) -> Tiles? {
-        let positioning = geometry.rect(for: origin)
+               visible: CGRect, em: CGFloat, viewport: CGSize? = nil, rightToLeft: Bool = false,
+               positioningArea: CGRect? = nil) -> Tiles? {
+        let positioning = positioningArea ?? geometry.rect(for: origin)
         let determinant = transform.a * transform.d - transform.b * transform.c
         guard !positioning.isEmpty, determinant.isFinite, determinant != 0 else { return nil }
         let local = visible.applying(transform.inverted())
         var painting = clip == .noClip ? local : geometry.rect(for: clip).intersection(local)
-        let tile = size.resolve(intrinsic: intrinsic, in: positioning, em: em, repeatX: horizontal, repeatY: vertical)
+        let tile = size.resolve(intrinsic: intrinsic, in: positioning, em: em, viewport: viewport,
+                                repeatX: horizontal, repeatY: vertical)
         guard tile.width > 0, tile.height > 0, tile.width.isFinite, tile.height.isFinite else { return nil }
 
         func axis(_ repeatMode: Repeat, _ anchor: Position.Anchor, start: CGFloat, extent: CGFloat, tile: CGFloat)
@@ -476,7 +495,7 @@ struct ReaderEPUBMaskImage {
                 let count = (extent / tile).rounded(.down)
                 if count >= 2 { return (start, max(tile, (extent - tile) / (count - 1))) }
             }
-            let aligned = start + anchor.offset(freeSpace: extent - tile, em: em)
+            let aligned = start + anchor.offset(freeSpace: extent - tile, em: em, viewport: viewport, rightToLeft: rightToLeft)
             return (aligned, repeatMode == .repeatImage || repeatMode == .round ? tile : nil)
         }
         let x = axis(horizontal, position.x, start: positioning.minX, extent: positioning.width, tile: tile.width)
@@ -829,7 +848,7 @@ final class ReaderEPUBSVGMasks {
         let origins = keywords("mask-origin", default: "border-box")
         let clips = keywords("mask-clip", default: "border-box")
         let parsedPositions = positions.compactMap { ReaderEPUBMaskImage.Position.parse($0) }
-        let parsedSizes = sizes.compactMap(ReaderEPUBMaskImage.Size.parse)
+        let parsedSizes = sizes.compactMap { ReaderEPUBMaskImage.Size.parse($0) }
         let parsedRepetitions = repetitions.compactMap(ReaderEPUBMaskImage.Repeat.pair)
         let parsedOrigins = origins.compactMap(ReaderEPUBMaskImage.Box.init(rawValue:))
         let parsedClips = clips.compactMap(ReaderEPUBMaskImage.Box.init(rawValue:))

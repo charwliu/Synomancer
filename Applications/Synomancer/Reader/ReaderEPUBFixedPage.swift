@@ -19,6 +19,7 @@ struct ReaderEPUBFixedPage {
         case positionedImage(PositionedImage)
         case imageAlternative(ImageAlternative)
         case fill(CGColor, CGRect)
+        case background(ReaderEPUBCSSBackground.Paint)
         case boxShadow(ReaderEPUBBoxShadow)
         case vector(Vector)
         case embedded(Embedded)
@@ -33,6 +34,8 @@ struct ReaderEPUBFixedPage {
                 return image.rect.contains(local) && image.clip?.contains(local) != false
             case .imageAlternative(let alternative):
                 return CGRect(origin: .zero, size: alternative.size).contains(point.applying(alternative.transform.inverted()))
+            case .background(let background):
+                return background.source.reference != nil && background.tiles.contains(point)
             case .vector(let vector):
                 return vector.fill?.path.contains(point, using: vector.fillRule) == true
                     || vector.stroke?.path.contains(point) == true
@@ -461,6 +464,7 @@ struct ReaderEPUBFixedPage {
             case .text, .positionedText, .boxShadow: return .null
             case .graphicText(_, let cell): return visibleBounds(of: cell, transform: .identity)
             case .fill(_, let rect), .image(_, let rect): return visibleBounds(of: rect, transform: .identity)
+            case .background(let background): return visibleBounds(of: background.tiles.region, transform: .identity)
             case .positionedImage(let image):
                 return visibleBounds(of: image.clip.map { image.rect.intersection($0) } ?? image.rect, transform: image.transform)
             case .imageAlternative(let alternative):
@@ -532,6 +536,7 @@ struct ReaderEPUBFixedPage {
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
+         svgIntrinsicSize: @escaping (ReaderEPUBReference) -> ReaderEPUBImageIntrinsicSize? = { _ in nil },
          imageSize: @escaping (ReaderEPUBReference) -> CGSize?) throws {
         guard let size = embeddedImage?.viewport ?? Self.dimensions(chapter, viewport: viewport) else {
             throw ReaderEPUBError.invalidPackage
@@ -570,6 +575,7 @@ struct ReaderEPUBFixedPage {
         var remainingResourceNodes = ReaderEPUBSVGMasks.maximumExpandedNodes
         let resources = Resources(pageViewport: size, layoutRange: layoutRange, imageSize: imageSize, alternativeText: alternativeText,
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
+                                  svgIntrinsicSize: svgIntrinsicSize,
                                   legacyPageImage: legacyPageImage,
                                   clipTextLayout: resourceTextLayout(for:),
                                   consumeResourceNode: {
@@ -666,6 +672,10 @@ struct ReaderEPUBFixedPage {
             case let .fill(color, rect):
                 context.setFillColor(color)
                 context.fill(rect)
+            case .background(let background):
+                background.draw(in: context, limit: limit) { reference, rect, canvas, decodeSize in
+                    drawImage?(reference, rect, canvas, decodeSize, false)
+                }
             case .boxShadow(let shadow): shadow.draw(in: context, limit: limit)
             case .vector(let vector): vector.draw(in: context, scale: scale, pixelLimit: limit, drawImage: drawImage)
             }
@@ -1249,6 +1259,7 @@ struct ReaderEPUBFixedPage {
         let imageSize: (ReaderEPUBReference) -> CGSize?
         let alternativeText: (String, Int) -> NSAttributedString
         let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
+        let svgIntrinsicSize: (ReaderEPUBReference) -> ReaderEPUBImageIntrinsicSize?
         let legacyPageImage: [Int]?
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
         let consumeResourceNode: () throws -> Void
@@ -1759,18 +1770,38 @@ struct ReaderEPUBFixedPage {
                       content: contentBox.offsetBy(dx: dx, dy: dy), corners: corners)
             }
             let box = geometry()
-            let backgroundClip = style["background-clip"].flatMap(ReaderEPUBMaskImage.Box.init(rawValue:)) ?? .border
-            let backgroundFrame = box.rect(for: backgroundClip)
             var decoration: [Layer] = []
-            if let color = color(style["background-color"] ?? style["background"]) {
-                decoration.append(Layer(content: .fill(color, backgroundFrame), clip: clip, link: nil))
+            if style["background-image"] != nil || style["background-color"] != nil {
+                let backgrounds = css.backgrounds(for: element)
+                let metrics = filterStyle(for: element)
+                let currentColor = metrics.color ?? CGColor(gray: 0, alpha: 1)
+                let fill = style["background-color"]?.lowercased() == "currentcolor"
+                    ? currentColor : color(style["background-color"])
+                if let fill, fill.alpha > 0 {
+                    let bounds = box.rect(for: backgrounds.colorClip)
+                    decoration = [Layer(content: .fill(fill, bounds), clip: clip, link: nil)]
+                    if corners.isRounded { Layer.clip(&decoration, to: box.path(for: backgrounds.colorClip)) }
+                }
+                let rightToLeft = clips.rightToLeft(element, style: style)
+                let pagePositioningArea: CGRect? = backgrounds.layers.contains(where: \.fixedToPage)
+                    && usesPageBackgroundPositioning(element) ? CGRect(origin: .zero, size: size) : nil
+                for background in backgrounds.layers.reversed() {
+                    let intrinsic: ReaderEPUBImageIntrinsicSize?
+                    if let reference = background.source.reference {
+                        guard let image = resources.imageSize(reference), image.width > 0, image.height > 0 else { continue }
+                        intrinsic = resources.svgIntrinsicSize(reference)
+                            ?? .init(width: image.width, height: image.height, ratio: image.width / image.height)
+                    } else { intrinsic = nil }
+                    guard let tiles = background.placement.tiles(intrinsic: intrinsic, geometry: box, transform: .identity,
+                        visible: clip, em: metrics.em, viewport: size, rightToLeft: rightToLeft,
+                        positioningArea: background.fixedToPage ? pagePositioningArea : nil) else { continue }
+                    let paint = ReaderEPUBCSSBackground.Paint(source: background.source, tiles: tiles,
+                                                              em: metrics.em, currentColor: currentColor)
+                    var layers = [Layer(content: .background(paint), clip: clip, link: link)]
+                    if corners.isRounded { Layer.clip(&layers, to: box.path(for: background.placement.clip)) }
+                    decoration += layers
+                }
             }
-            if let reference = css.background(for: element), let natural = resources.imageSize(reference) {
-                let origin = style["background-origin"].flatMap(ReaderEPUBMaskImage.Box.init(rawValue:)) ?? .padding
-                decoration.append(Layer(content: .image(reference, background(natural, in: box.rect(for: origin), style: style)),
-                                        clip: clip.intersection(backgroundFrame), link: link))
-            }
-            if corners.isRounded { Layer.clip(&decoration, to: box.path(for: backgroundClip)) }
             if corners.isRounded, ["img", "svg"].contains(element.name) {
                 Layer.clip(&contents, to: box.path(for: .content))
             } else if clipsOverflow, corners.isRounded || paddingBox != paddingFrame {
@@ -1927,7 +1958,7 @@ struct ReaderEPUBFixedPage {
             }
             for row in table.rows.indices {
                 let style = css.declarations(for: table.rows[row])
-                if style["visibility"] != "hidden", let fill = color(style["background-color"] ?? style["background"]) {
+                if style["visibility"] != "hidden", let fill = color(style["background-color"]) {
                     let span = trackSpan(rows, row..<row + 1, spacing: borders.spacing.height)
                     let rect = CGRect(x: frame.minX + borders.spacing.width, y: frame.minY + span.lowerBound,
                                       width: frame.width - 2 * borders.spacing.width, height: span.upperBound - span.lowerBound)
@@ -1997,26 +2028,12 @@ struct ReaderEPUBFixedPage {
             return Layer(content: .imageAlternative(alternate), clip: clip, link: link)
         }
 
-        private func background(_ natural: CGSize, in rect: CGRect, style: [String: String]) -> CGRect {
-            let value = style["background-size"]
-            let available = [rect.width / natural.width, rect.height / natural.height]
-            let parts = value?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
-            let width = length(parts.first, relative: rect.width)
-            let height = length(parts.dropFirst().first, relative: rect.height)
-            let scale = value == "cover" ? available.max()! : value == "contain" ? available.min()! : 1
-            let size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width * scale,
-                              height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height * scale)
-            let position = style["background-position"]?.split(whereSeparator: \.isWhitespace).map(String.init) ?? []
-            func offset(_ token: String?, available: CGFloat) -> CGFloat {
-                switch token {
-                case "center": return available / 2
-                case "right", "bottom": return available
-                default: return length(token, relative: available) ?? 0
-                }
+        private func usesPageBackgroundPositioning(_ element: ReaderEPUBChapter.Element) -> Bool {
+            for depth in 1..<(element.path.count + 1) {
+                guard let ancestor = textLayout.chapter.element(at: Array(element.path.prefix(depth))) else { continue }
+                if transformValue(css.svgDeclarations(for: ancestor)) != nil { return false }
             }
-            return CGRect(x: rect.minX + offset(position.first, available: rect.width - size.width),
-                          y: rect.minY + offset(position.dropFirst().first ?? (position.count == 1 ? "center" : nil), available: rect.height - size.height),
-                          width: size.width, height: size.height)
+            return true
         }
 
         private func edges(_ key: String, style: [String: String], width: CGFloat, em: CGFloat)

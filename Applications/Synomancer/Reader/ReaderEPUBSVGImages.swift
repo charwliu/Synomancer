@@ -50,6 +50,11 @@ final class ReaderEPUBSVGImages {
         return size
     }
 
+    func intrinsicSize(of reference: ReaderEPUBReference) -> ReaderEPUBImageIntrinsicSize? {
+        guard publication.isSVGImage(reference), case .document(let document, _) = resources.image(for: reference) else { return nil }
+        return document.intrinsicSize
+    }
+
     func hasAspectRatio(_ reference: ReaderEPUBReference) -> Bool {
         guard publication.isSVGImage(reference), case .document(let document, _) = resources.image(for: reference)
         else { return true }
@@ -161,6 +166,7 @@ final class ReaderEPUBSVGImages {
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,
+                svgIntrinsicSize: intrinsicSize,
                 imageSize: { reference in
                     guard references.contains(reference.path) || references.count < 256 else { return nil }
                     references.insert(reference.path)

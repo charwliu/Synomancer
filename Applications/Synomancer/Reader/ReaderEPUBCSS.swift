@@ -119,7 +119,7 @@ struct ReaderEPUBCSS {
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
-        "background-origin", "background-clip", "box-shadow",
+        "background-origin", "background-clip", "background-attachment", "box-shadow",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect",
@@ -357,12 +357,12 @@ struct ReaderEPUBCSS {
         return value.addingPercentEncoding(withAllowedCharacters: unreserved) ?? value
     }
 
-    func background(for element: ReaderEPUBChapter.Element) -> ReaderEPUBReference? {
+    func backgrounds(for element: ReaderEPUBChapter.Element) -> ReaderEPUBCSSBackground {
         let values = resolved(for: element)
-        guard let declaration = values["background-image"] ?? values["background"],
-              let start = declaration.value.range(of: "url(", options: .caseInsensitive)?.lowerBound,
-              let address = Self.address(in: declaration.value[start...]) else { return nil }
-        return Self.reference(address.url, from: declaration.path, publication: publication)
+        let path = values["background-image"]?.path ?? chapter.reference.path
+        return ReaderEPUBCSSBackground(style: values.mapValues(\.value)) { address in
+            Self.reference(address, from: path, publication: publication)
+        }
     }
 
     private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
@@ -674,6 +674,8 @@ struct ReaderEPUBCSS {
             return Dictionary(uniqueKeysWithValues: ReaderEPUBSVGMarkers.properties.map { ($0, value) })
         case "border-radius":
             return ReaderEPUBBoxCorners.declarations(value)
+        case "background":
+            return ReaderEPUBCSSBackground.declarations(value)
         default:
             return ReaderEPUBBoxBorder.expand(property, value: value) ?? [property: value]
         }
@@ -700,8 +702,9 @@ struct ReaderEPUBCSS {
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
+            if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker"
-                || property == "border-radius" || ReaderEPUBBoxBorder.isShorthand(property))
+                || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property))
             for (key, component) in expandShorthand(property, value: value) {
                 let declaration = Declaration(value: pending ? value : component, important: important, path: path,
                                               shorthand: pending ? property : nil)

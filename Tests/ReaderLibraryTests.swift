@@ -6574,6 +6574,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedXHTMLTransforms(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
+        try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
@@ -10704,6 +10705,102 @@ struct ReaderLibraryTests {
             }
         }
         print("Native SVG conditional artwork preserved language and extension alternatives, original CFI paths, drawing, links, selection and search")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedXHTMLBackgrounds(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head>
+          <meta name="viewport" content="width=540,height=360"/>
+          <link rel="stylesheet" href="styles/layout.css"/>
+        </head><body>
+          <div style="position:absolute;left:40px;top:14px">Background specimen</div>
+          <div id="layered"></div>
+          <a id="linked" href="chapter-2.xhtml#destination"></a>
+          <div id="round"></div><div id="reset"></div><div id="radial"></div><div id="viewport"></div>
+        </body></html>
+        """
+        let stylesheet = """
+        body { margin:0; }
+        #layered { position:absolute; left:40px; top:48px; width:120px; height:88px; padding:8px;
+                   border:4px solid #232323; border-radius:16px;
+                   background:linear-gradient(to right, #f4a51c 0 50%, transparent 50% 100%) left top / 88px 44px no-repeat padding-box,
+                              url('../art/checker.svg') left top / 20px 20px repeat content-box,
+                              #adc3e2 border-box;
+                   background-clip:padding-box,content-box; }
+        #linked { display:block; position:absolute; left:255px; top:48px; width:150px; height:90px; border-radius:12px;
+                  background:url('../art/checker.svg') center / 32px 28px space no-repeat border-box #eadcc1; }
+        #round { position:absolute; left:52px; top:220px; width:96px; height:76px;
+                 background:url('../art/checker.svg') 0 0 / 35px 22px round no-repeat; }
+        #reset { position:absolute; left:170px; top:220px; width:45px; height:55px;
+                 background-image:url('../art/checker.svg'); background:#55aa66; }
+        #radial { position:absolute; left:230px; top:235px; width:96px; height:72px;
+                  --art:radial-gradient(circle at center, #ff5b22 0 14px, #fef3c8 14px) center / 100% 100% no-repeat;
+                  background:var(--art); }
+        #viewport { position:absolute; left:350px; top:220px; width:110px; height:72px;
+                     background:repeating-linear-gradient(to right, red 0 20px, blue 20px 40px) fixed no-repeat; }
+        """
+        let checker = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20" preserveAspectRatio="none">
+          <rect width="10" height="20" fill="#0b6946"/>
+          <rect x="10" width="10" height="20" fill="#193bab"/>
+        </svg>
+        """
+        let next = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=540,height=360"/></head>
+          <body><p id="destination">Background destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed XHTML backgrounds", chapterMarkup: markup,
+                                additionalChapters: [next], stylesheet: stylesheet, stylesheetPath: "styles/layout.css",
+                                fixedLayout: true, svgImages: ["art/checker.svg": checker])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let target: ReaderEPUBChapter.Link = .book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 480, height: 324), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 540
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 12 },
+                             "Unexpected background at \(x),\(y) with \(zoom): \(actual) expected \(rgb)")
+            }
+            let green = [11, 105, 70], blue = [25, 59, 171], white = [255, 255, 255]
+            check(42, 50, white)
+            check(65, 75, [244, 165, 28])
+            check(95, 75, green)
+            check(105, 75, blue)
+            check(48, 120, [173, 195, 226])
+            check(264, 92, green)
+            check(290, 92, [234, 220, 193])
+            check(305, 92, green)
+            check(56, 225, green)
+            check(74, 225, blue)
+            check(88, 225, green)
+            check(56, 249, white)
+            check(180, 228, [85, 170, 102])
+            check(278, 271, [255, 91, 34])
+            check(245, 250, [254, 243, 200])
+            check(355, 258, [0, 0, 255])
+            check(367, 258, [255, 0, 0])
+            precondition(layout.graphicalLink(at: point(264, 92), onPage: 0) == target)
+            precondition(layout.graphicalLink(at: point(290, 92), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(264, 92), onPage: 0)?.reference.path == "art/checker.svg")
+            precondition(layout.imagePreview(at: point(290, 92), onPage: 0) == nil)
+        }
+        print("Fixed XHTML backgrounds preserved CSS cascade, layer and clip lists, gradient geometry, tile gaps and book-local links")
     }
 
     @MainActor

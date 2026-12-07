@@ -307,7 +307,8 @@ final class ReaderEPUBLayout {
                                                          ? ReaderMOBI6Publication.unpositionedPageImage(in: chapter, css: css) : nil,
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
-                                                     svgImageHasAspectRatio: svgImages.hasAspectRatio) { reference in
+                                                     svgImageHasAspectRatio: svgImages.hasAspectRatio,
+                                                     svgIntrinsicSize: svgImages.intrinsicSize) { reference in
                 if package.isSVGImage(reference) { return svgImages.size(of: reference) }
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)
@@ -985,6 +986,7 @@ final class ReaderEPUBLayout {
                 switch layer.content {
                 case .image(let reference, _): return preview(reference)
                 case .positionedImage(let image): return preview(image.reference)
+                case .background(let background): return background.source.reference.map { preview($0) }
                 default: return nil
                 }
             }
@@ -2564,7 +2566,8 @@ final class ReaderEPUBLayout {
         let svgImages = ReaderEPUBSVGImages(publication: package)
         guard ReaderEPUBFixedPage.supports(chapter, css: css, svgResources: svgImages.resources) else { return false }
         return chapter.elements.allSatisfy { element in
-            (element.image.map(svgImages.supports) ?? true) && (css.background(for: element).map(svgImages.supports) ?? true)
+            (element.image.map(svgImages.supports) ?? true) &&
+                css.backgrounds(for: element).layers.compactMap(\.source.reference).allSatisfy(svgImages.supports)
         }
     }
 

@@ -244,6 +244,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定版式 XHTML 支持 CSS 内外盒阴影，包括多层阴影、偏移、模糊、正负扩展量及继承的文字颜色。外阴影绕边框外缘绘制，内阴影沿内边距裁剪。阴影随元素和页面一起变换与缩放，图片链接、选区和图形书签按原有内容区域定位。 [CSS 盒阴影规范](https://www.w3.org/TR/css-backgrounds-3/#box-shadow)
 
+固定版式 XHTML 可叠放背景色、书包内图像和 CSS 渐变。每层独立解析定位、尺寸、重复和裁剪，按作者指定的顺序绘制。内嵌与外部样式表的图像引用按声明文件解析。背景可按元素布局盒或固定页视口定位，圆角和变换沿用固定页的原生绘制。可点击的背景图片按实际图块命中，图块间隙保留页面原有点击行为。 [CSS 背景规范](https://www.w3.org/TR/css-backgrounds-3/#backgrounds)
+
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
