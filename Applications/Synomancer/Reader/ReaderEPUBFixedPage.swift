@@ -412,6 +412,7 @@ struct ReaderEPUBFixedPage {
         private(set) var skipsPainting = false
         fileprivate var objectGeometry: (path: CGPath, transform: CGAffineTransform)?
         fileprivate var anchorPaths: [[Int]] = []
+        fileprivate var elidedText: [Range<Int>] = []
 
         func contains(_ point: CGPoint) -> Bool {
             clip.contains(point) && pathClip?.contains(point) != false && content.contains(point)
@@ -567,6 +568,20 @@ struct ReaderEPUBFixedPage {
             }
         }
         walk(layers, address: [], transform: .identity, clip: nil, selectable: true)
+    }
+
+    func ellipsisBounds(for layoutRange: Range<Int>) -> [CGRect] {
+        var rectangles: [CGRect] = []
+        Self.forEachLayer(layers) { item in
+            guard item.selectable, item.layer.elidedText.contains(where: { $0.overlaps(layoutRange) }),
+                  case .graphicText(_, let cell) = item.layer.content else { return }
+            let crop = item.clip()
+            guard !crop.rect.isEmpty else { return }
+            let outline = ReaderEPUBSVGClips.map(cell, through: item.transform)
+            let bounds = (crop.path.map { outline.intersection($0) } ?? outline).boundingBoxOfPath.intersection(crop.rect)
+            if !bounds.isEmpty { rectangles.append(bounds) }
+        }
+        return rectangles
     }
 
     let size: CGSize
@@ -2426,8 +2441,8 @@ struct ReaderEPUBFixedPage {
                 return try finish(content, in: position)
             }
             if element.name == "text" {
-                let typography = try instance.flatMap {
-                    try textLayout.svgTextInstance(.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables), element)
+                let typography = instance.map {
+                    ReaderEPUBTypography.SVGInstance.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables)
                 }
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
                                                   viewport: viewport, viewBox: viewBox, opacity: opacity, instance: typography,
@@ -2773,14 +2788,17 @@ struct ReaderEPUBFixedPage {
                           viewport: CGSize) throws -> (outline: CGPath, cells: CGPath) {
             let outline = CGMutablePath()
             let cells = CGMutablePath()
-            let instance = try host.flatMap { try svgTextInstance(.clip(host: $0), element) }
-            if host != nil, instance == nil { return (outline, cells) }
+            let instance = host.map { ReaderEPUBTypography.SVGInstance.clip(host: $0) }
             let layers = try self.layers(for: element, style: style, transform: .identity, clip: .infinite, link: nil,
                                          viewport: viewport, opacity: 1, asClip: true, instance: instance,
                                          instanceRoot: host == nil ? nil : element.path,
                                          instanceVariables: host.map { css.computedVariables(for: $0) } ?? [:])
             for layer in layers {
-                guard case .positionedText(let text) = layer.content else { continue }
+                let text: PositionedText
+                switch layer.content {
+                case .positionedText(let value), .graphicText(let value, _): text = value
+                default: continue
+                }
                 let (path, transform) = text.cellOutline
                 if let clip = layer.pathClip {
                     let glyphs = CGMutablePath()
@@ -2798,19 +2816,21 @@ struct ReaderEPUBFixedPage {
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
                     clip: CGRect, link: ReaderEPUBChapter.Link?, viewport: CGSize, viewBox: CGRect? = nil,
                     opacity: CGFloat, asClip: Bool = false,
-                    instance: NSAttributedString? = nil, instanceRoot: [Int]? = nil,
+                    instance: ReaderEPUBTypography.SVGInstance? = nil, instanceRoot: [Int]? = nil,
                     instanceVariables: ReaderEPUBCSS.Variables = [:], resolvePaint: PaintResolver? = nil) throws -> [Layer] {
             let determinant = transform.a * transform.d - transform.b * transform.c
             let inDefinition = element.svgDefinitionRange != nil
             let sourceRange = element.svgDefinitionRange ?? element.range
             guard !sourceRange.isEmpty, determinant.isFinite, determinant != 0 else { return [] }
-            let text = instance ?? (inDefinition ? definitionText : self.text)
+            let cloned = try instance.flatMap { try svgTextInstance($0, element, .original) }
+            if instance != nil, cloned == nil { return [] }
+            let text = cloned ?? (inDefinition ? definitionText : self.text)
             let source = inDefinition ? definitionSource : self.source
             let layoutRange: (Range<Int>) -> Range<Int>
             let typesetter: CTTypesetter
-            if let instance {
+            if let cloned {
                 layoutRange = { ($0.lowerBound - sourceRange.lowerBound)..<($0.upperBound - sourceRange.lowerBound) }
-                typesetter = CTTypesetterCreateWithAttributedString(instance)
+                typesetter = CTTypesetterCreateWithAttributedString(cloned)
             } else {
                 layoutRange = inDefinition ? { $0 } : self.layoutRange
                 guard let original = inDefinition ? definitionTypesetter : CTFramesetterGetTypesetter(setter) else { return [] }
@@ -2869,10 +2889,11 @@ struct ReaderEPUBFixedPage {
                 node.name == "textpath" || values["rotate"] != nil || textLength(values) != nil
                     || svgCoordinates.contains { textList(values[$0]).count > 1 }
             }) {
-                let (positioned, chunks, inlineClip) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
+                let ellipsis = wrapping?.ellipsizes == true ? try svgTextInstance(instance, element, .ellipsis) : nil
+                let (positioned, chunks, inlineClip, markers) = try svgPositionedClusters(in: sourceRange, nodes: nodes, typesetter: typesetter,
                                                                    source: source, text: text, layoutRange: layoutRange,
                                                                    transform: transform, clip: clip, link: link,
-                                                                   viewBox: box, mode: mode, wrapping: wrapping,
+                                                                   viewBox: box, mode: mode, wrapping: wrapping, ellipsis: ellipsis,
                                                                    bitmapClips: asClip ? bitmapClips : nil)
                 var layers = positioned
                 var opacityRanges: [(Range<Int>, CGFloat)] = []
@@ -2895,12 +2916,24 @@ struct ReaderEPUBFixedPage {
                         (layerIndex(at: $0.range.lowerBound)..<layerIndex(at: $0.range.upperBound), $0.opacity)
                     }
                 }
+                let firstMarker = layers.count
+                layers += markers.map { marker in
+                    var layer = Layer(content: .positionedText(marker.text), clip: clip, link: link)
+                    if instance == nil, !inDefinition, !asClip { layer.elidedText = marker.hidden }
+                    return layer
+                }
                 if let paint {
                     let boundaries = Set(opacityRanges.flatMap { [$0.0.lowerBound, $0.0.upperBound] })
-                    try addPaints(to: &layers, chunks: chunks, viewport: viewport, transform: transform,
+                    let paintChunks = firstMarker == layers.count ? chunks : chunks + [firstMarker..<layers.count]
+                    try addPaints(to: &layers, chunks: paintChunks, viewport: viewport, transform: transform,
                                   splitAt: boundaries, resolve: paint)
                 }
                 for (range, opacity) in opacityRanges { Layer.composite(opacity, layers: &layers, in: range) }
+                for index in firstMarker..<layers.count {
+                    guard case .positionedText(let marker) = layers[index].content else { continue }
+                    let (cell, map) = marker.cellOutline
+                    layers[index].content = .graphicText(marker, cell: ReaderEPUBSVGClips.map(cell, through: map))
+                }
                 if let inlineClip { Layer.clip(&layers, to: inlineClip) }
                 return layers
             }
@@ -3081,6 +3114,7 @@ struct ReaderEPUBFixedPage {
         private struct InlineWrap {
             let width: CGFloat
             let clips: Bool
+            let ellipsizes: Bool
             let anchor: CGFloat
             let rightToLeft: Bool
 
@@ -3090,7 +3124,8 @@ struct ReaderEPUBFixedPage {
                     ?? ReaderEPUBCSSMeasurement(value, nonnegative: true)?.resolve(relative: axis, em: em, viewport: viewport)
                 guard let size, size.isFinite, size > 0, size <= 32_768 else { return nil }
                 width = size
-                clips = ["hidden", "clip", "scroll", "auto"].contains(style["overflow"] ?? "")
+                ellipsizes = style["text-overflow"] == "ellipsis"
+                clips = ellipsizes || ["hidden", "clip", "scroll", "auto"].contains(style["overflow"] ?? "")
                     || style["text-overflow"] == "clip"
                 anchor = switch style["text-anchor"] {
                 case "middle": 0.5
@@ -3104,6 +3139,11 @@ struct ReaderEPUBFixedPage {
         private struct LineRange {
             let drawing: Range<Int>
             let alignmentEnd: Int
+        }
+
+        private struct OverflowMarker {
+            let text: PositionedText
+            let hidden: [Range<Int>]
         }
 
         private static func wrappedLines(_ range: Range<Int>, width: CGFloat, typesetter: CTTypesetter,
@@ -3268,13 +3308,14 @@ struct ReaderEPUBFixedPage {
                                            layoutRange: (Range<Int>) -> Range<Int>, transform: CGAffineTransform, clip: CGRect,
                                            link: ReaderEPUBChapter.Link?, viewBox: CGRect,
                                            mode: ReaderEPUBWritingMode, wrapping: InlineWrap?,
-                                           bitmapClips: BitmapGlyphClips?) throws -> ([Layer], [Range<Int>], CGPath?) {
+                                           ellipsis: NSAttributedString?, bitmapClips: BitmapGlyphClips?)
+            throws -> ([Layer], [Range<Int>], CGPath?, [OverflowMarker]) {
             let viewport = viewBox.size
             let vertical = mode != .horizontal
             // Work in inline/cross coordinates so anchoring, text length and path layout share the same logic.
             let axes = vertical ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
             let range = layoutRange(sourceRange)
-            guard !range.isEmpty, range.upperBound <= text.length else { return ([], [], nil) }
+            guard !range.isEmpty, range.upperBound <= text.length else { return ([], [], nil, []) }
             var entries: [TextPosition] = []
             var hardLines: [Range<Int>] = []
             var start = sourceRange.lowerBound
@@ -3430,6 +3471,8 @@ struct ReaderEPUBFixedPage {
             var chunk: [(text: TextCluster, origin: CGPoint)] = []
             var layers: [Layer] = []
             var chunks: [Range<Int>] = []
+            var markers: [OverflowMarker] = []
+            var ellipsisGlyph: (line: CTLine, cluster: PositionedText.Cluster, baseline: CGFloat)?
             var enclosing = CGRect.null
             var cursor = CGPoint.zero
             var originX: CGFloat = 0
@@ -3444,8 +3487,65 @@ struct ReaderEPUBFixedPage {
             func finishChunk() throws {
                 guard !chunk.isEmpty else { return }
                 let start = layers.count
-                let shift = enclosing.isNull ? 0 : originX - (enclosing.minX + enclosing.width * anchor)
-                for (text, origin) in chunk where text.scale > 0 {
+                var shift = enclosing.isNull ? 0 : originX - (enclosing.minX + enclosing.width * anchor)
+                var retained: Set<Int>?
+                if let wrapping, let ellipsis, enclosing.width > wrapping.width + 0.01 {
+                    if ellipsisGlyph == nil {
+                        let line = CTLineCreateWithAttributedString(ellipsis)
+                        let clusters = try Self.shapedClusters(on: line, in: 0..<ellipsis.length,
+                            string: ellipsis.string as NSString, measureAdvance: true, vertical: vertical)
+                        if let cluster = clusters.first {
+                            let baseline = ellipsis.attribute(ReaderEPUBTypography.svgBaselineOffset, at: 0, effectiveRange: nil)
+                                as? CGFloat ?? 0
+                            ellipsisGlyph = (line, cluster, baseline)
+                        }
+                    }
+                    if let token = ellipsisGlyph {
+                        let minimum = originX - wrapping.width * anchor
+                        let maximum = minimum + wrapping.width
+                        shift = anchorDirection ? maximum - enclosing.maxX : minimum - enclosing.minX
+                        let width = token.cluster.bounds.width * token.cluster.advanceScale
+                        let cells = chunk.map { text, origin in text.cell.offsetBy(dx: origin.x - text.x + shift, dy: 0) }
+                        // Bidi runs use visual order so an overflowing run is elided at the line's inline end.
+                        let order = chunk.indices.filter { chunk[$0].text.alignsLine }.sorted {
+                            anchorDirection ? cells[$0].maxX > cells[$1].maxX : cells[$0].minX < cells[$1].minX
+                        }
+                        var visible: Set<Int> = []
+                        var trailing = anchorDirection ? maximum : minimum
+                        for index in order {
+                            try Task.checkCancellation()
+                            let cell = cells[index]
+                            let edge = anchorDirection ? min(trailing, cell.minX) : max(trailing, cell.maxX)
+                            let fits = anchorDirection ? edge - width >= minimum - 0.01 : edge + width <= maximum + 0.01
+                            if !visible.isEmpty, !fits { break }
+                            // Keep at least the first grapheme and let the wrapping area's clip trim it if needed.
+                            visible.insert(index)
+                            trailing = edge
+                        }
+                        if anchorDirection ? trailing > minimum : trailing < maximum {
+                            let x = anchorDirection ? trailing - width : trailing
+                            let map = CGAffineTransform(translationX: x, y: cursor.y + token.baseline)
+                                .scaledBy(x: token.cluster.advanceScale, y: 1)
+                                .translatedBy(x: -token.cluster.bounds.minX, y: 0)
+                                .concatenating(axes).concatenating(transform)
+                            let marker = PositionedText(line: token.line, baseline: .zero, transform: map, cluster: token.cluster)
+                            var hidden: [Range<Int>] = []
+                            for index in chunk.indices where !visible.contains(index) {
+                                let range = chunk[index].text.glyphs.range
+                                if let last = hidden.last, last.upperBound == range.lowerBound {
+                                    hidden[hidden.count - 1] = last.lowerBound..<range.upperBound
+                                } else {
+                                    hidden.append(range)
+                                }
+                            }
+                            markers.append(.init(text: marker, hidden: hidden))
+                        }
+                        retained = visible
+                    }
+                }
+                for (index, entry) in chunk.enumerated() {
+                    let (text, origin) = entry
+                    guard text.scale > 0, retained?.contains(index) != false else { continue }
                     let cluster = text.glyphs
                     let pivot = text.pivot
                     let angle = text.position.angle
@@ -3551,7 +3651,7 @@ struct ReaderEPUBFixedPage {
                                    width: wrapping.width, height: crossBounds.height)
                 inlineClip = CGPath(rect: strip, transform: &map)
             }
-            return (layers, chunks, inlineClip)
+            return (layers, chunks, inlineClip, markers)
         }
 
         private static func lineMetrics(_ line: CTLine?, at range: Range<Int>, in text: NSAttributedString, vertical: Bool)

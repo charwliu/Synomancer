@@ -671,6 +671,9 @@ final class ReaderEPUBLayout {
         switch target {
         case .body(let range):
             rectangles = table == nil ? selectionRects(for: range, onPage: index) : tableSelectionRects(for: range, onPage: index)
+            if rectangles.isEmpty, let drawing = pages[index].fixedDrawing {
+                return fixedEllipsisRects(for: range, drawing: drawing)
+            }
             if rectangles.isEmpty, table == nil, pages[index].fixedDrawing == nil,
                text.alternative(at: text.layoutOffset(forSource: range.lowerBound, affinity: .after)) != nil {
                 return readingAnchorRects(at: range.lowerBound, onPage: index)
@@ -722,7 +725,7 @@ final class ReaderEPUBLayout {
         } else {
             Range(source.rangeOfComposedCharacterSequence(at: character.location))
         }
-        return page.columns.flatMap { column -> [CGRect] in
+        let rectangles = page.columns.flatMap { column -> [CGRect] in
             var rectangles = column.lines.filter { $0.layoutRange.contains(layoutOffset) }.flatMap { line in
                 text.attachments(in: line.layoutRange).filter { $0.layoutOffset == layoutOffset }.map {
                     inlineImageRect($0, on: line)
@@ -742,6 +745,16 @@ final class ReaderEPUBLayout {
                 Self.clippedFixedBounds($0, transform: column.transform, clip: clip, pathClip: column.clipPathInPage, warp: column.warp)
             }.filter { !$0.isEmpty }
         }
+        if rectangles.isEmpty, let characterRange, let drawing = page.fixedDrawing {
+            return fixedEllipsisRects(for: characterRange, drawing: drawing)
+        }
+        return rectangles
+    }
+
+    private func fixedEllipsisRects(for sourceRange: Range<Int>, drawing: FixedDrawing) -> [CGRect] {
+        drawing.page.ellipsisBounds(for: text.inclusiveLayoutRange(sourceRange)).map {
+            $0.applying(drawing.transform).intersection(drawing.rect)
+        }.filter { !$0.isEmpty }
     }
 
     func firstVisibleOffset(onPage index: Int, in rect: CGRect) -> Int? {
@@ -1041,10 +1054,12 @@ final class ReaderEPUBLayout {
     }
 
     func fixedTextPoint(for offset: Int, onPage index: Int) -> ReaderPagePoint? {
-        guard pages.indices.contains(index), pages[index].fixedDrawing != nil, chapter.text.length > 0 else { return nil }
+        guard pages.indices.contains(index), let drawing = pages[index].fixedDrawing, chapter.text.length > 0 else { return nil }
         let start = scalarBoundary(min(offset, chapter.text.length - 1), affinity: .before)
         let end = scalarBoundary(start + 1, affinity: .after)
-        guard let rect = selectionRects(for: start..<end, onPage: index).first else { return nil }
+        let range = start..<end
+        guard let rect = selectionRects(for: range, onPage: index).first
+            ?? fixedEllipsisRects(for: range, drawing: drawing).first else { return nil }
         return imagePoint(at: CGPoint(x: rect.midX, y: rect.midY), onPage: index)
     }
 

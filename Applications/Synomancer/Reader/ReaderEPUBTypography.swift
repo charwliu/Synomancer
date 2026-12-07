@@ -216,7 +216,8 @@ struct ReaderEPUBTypography {
         case clip(host: ReaderEPUBChapter.Element)
         case use(root: [Int], ancestors: [SVGAncestor], variables: ReaderEPUBCSS.Variables)
     }
-    typealias SVGTextInstance = (SVGInstance, ReaderEPUBChapter.Element) throws -> NSAttributedString?
+    enum SVGTextContent { case original, ellipsis }
+    typealias SVGTextInstance = (SVGInstance?, ReaderEPUBChapter.Element, SVGTextContent) throws -> NSAttributedString?
     let svgTextInstance: SVGTextInstance
     let writingMode: ReaderEPUBWritingMode
     let rubyGroups: [Ruby]
@@ -392,15 +393,23 @@ struct ReaderEPUBTypography {
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
         // A text instance inherits from <use>. Its stylesheet selectors are scoped to the referenced subtree.
         var instanceChildren: [[Int]: [ReaderEPUBChapter.Element]]?
-        svgTextInstance = { instance, root in
+        svgTextInstance = { instance, root, content in
             let range = root.svgDefinitionRange ?? root.range
             guard chapter.fixedMarkup, !range.isEmpty else { return nil }
-            let definition = root.svgDefinitionRange != nil
-            let original = definition ? chapter.svgDefinitionText.string as NSString : source
-            let result = NSMutableAttributedString(string: original.substring(with: NSRange(range)))
-            if instanceChildren == nil {
-                instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
+            func ellipsis(for style: Style) -> NSAttributedString {
+                var attributes = Self.attributes(for: style, mode: style.mode, appearance: appearance,
+                                                 fonts: &fontCache, embedded: &embedded)
+                let vertical = style.mode != .horizontal
+                if vertical { attributes[Self.svgOrientation] = "upright" }
+                let token = NSMutableAttributedString(string: vertical ? "⋮" : "…", attributes: attributes)
+                if vertical { Self.formatSVGVerticalForms(in: token) }
+                return token
             }
+            guard let instance else {
+                guard content == .ellipsis, let style = styles[root.path] else { return nil }
+                return ellipsis(for: style)
+            }
+            let definition = root.svgDefinitionRange != nil
             let instanceRoot: [Int]
             let variables: ReaderEPUBCSS.Variables
             let hostStyle: Style
@@ -417,6 +426,15 @@ struct ReaderEPUBTypography {
                     style.language = ancestor.element.language ?? inherited.language
                     return style
                 }
+            }
+            if content == .ellipsis {
+                let declarations = stylesheet.svgDeclarations(for: root, instanceRoot: instanceRoot, instanceVariables: variables)
+                return ellipsis(for: resolve(root, declarations: declarations, inherited: hostStyle))
+            }
+            let original = definition ? chapter.svgDefinitionText.string as NSString : source
+            let result = NSMutableAttributedString(string: original.substring(with: NSRange(range)))
+            if instanceChildren == nil {
+                instanceChildren = Dictionary(grouping: chapter.elements.dropFirst()) { Array($0.path.dropLast()) }
             }
             func format(_ element: ReaderEPUBChapter.Element, inherited: Style, paragraph: Style?) throws {
                 try Task.checkCancellation()

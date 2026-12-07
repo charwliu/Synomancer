@@ -6589,6 +6589,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
         try await checkNativeEPUBSVGInlineWrap(in: root)
+        try await checkNativeEPUBSVGEllipsis(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -12767,6 +12768,114 @@ struct ReaderLibraryTests {
             precondition(!hasRed(x: 81..<113, y: 200..<218), "The SVG wrap clip must apply to painted ink")
         }
         print("Native SVG wrapped horizontally and vertically, honored inline overflow and preserved zoomed source hits")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGEllipsis(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 310" font-family="Menlo" font-size="20">
+          <style>
+            .label { inline-size: 45px; white-space: nowrap; text-overflow: ellipsis; }
+            .words { fill: #222; }
+          </style>
+          <defs>
+            <text id="instance" class="label"><tspan class="words">LMNOPQ</tspan></text>
+            <clipPath id="label-clip"><text class="label" x="220" y="202">UVWXYZ</text></clipPath>
+          </defs>
+          <rect width="520" height="310" fill="#fff6df"/>
+          <text class="label" x="48" y="54" fill="#bb2525"><tspan id="lead" class="words">AB</tspan><tspan id="hidden" class="words">CDEFG</tspan></text>
+          <text class="label" x="148" y="54" text-anchor="middle" fill="#bb2525"><tspan id="center" class="words">OPQRST</tspan></text>
+          <text class="label" x="245" y="54" fill="#bb2525"><tspan id="fits" class="words">XYZ</tspan></text>
+          <text class="label" x="385" y="54" direction="rtl" fill="#bb2525"><tspan id="rtl-lead" class="words">אב</tspan><tspan id="rtl-hidden" class="words">גדהוזח</tspan></text>
+          <text class="label" x="438" y="54" fill="#bb2525" style="inline-size: 6px"><tspan id="narrow" class="words">ABCDE</tspan></text>
+          <text x="48" y="102" fill="#bb2525" style="inline-size: 45px; text-overflow: ellipsis; line-height: 32px"><tspan id="word" class="words">Longest</tspan> <tspan id="next" class="words">End</tspan></text>
+          <text class="label" x="335" y="103" fill="#bb2525" writing-mode="vertical-rl" style="inline-size: 66px"><tspan id="vertical-lead" class="words">山水</tspan><tspan id="vertical-hidden" class="words">東西南北</tspan></text>
+          <use href="#instance" x="48" y="201" fill="#bb2525"/>
+          <rect x="215" y="178" width="100" height="32" fill="#bb2525" clip-path="url(#label-clip)"/>
+          <text class="label" x="48" y="259" direction="ltr" fill="#bb2525" style="inline-size: 55px"><tspan class="words">A </tspan><tspan id="mixed-hidden" class="words">אבגדה</tspan><tspan id="mixed-visible" class="words">וזח</tspan></text>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG overflow ellipsis", chapterMarkup: svg,
+                                fixedLayout: true, svgChapter: true)
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let plain = chapter.text.string as NSString
+        func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        let hidden = source("hidden")
+        let selector = chapter.selector(for: hidden)!
+        precondition(chapter.logicalRange(for: selector) == hidden && plain.substring(with: NSRange(hidden)) == "CDEFG")
+        precondition(chapter.searchPassages().contains { $0.contains("ABCDEFG") })
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 646, height: 419), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 520
+            func boxes(_ id: String) -> [CGRect] { layout.selectionRects(for: source(id), onPage: 0) }
+            func extent(_ id: String) -> CGRect {
+                let rect = boxes(id).reduce(CGRect.null) { $0.union($1) }
+                return CGRect(x: (rect.minX - page.minX) / scale, y: (rect.minY - page.minY) / scale,
+                              width: rect.width / scale, height: rect.height / scale)
+            }
+            func screen(_ point: CGPoint) -> CGPoint {
+                CGPoint(x: page.minX + point.x * scale, y: page.minY + point.y * scale)
+            }
+            precondition(abs(extent("lead").minX - 48) < 1 && extent("lead").width > 22)
+            precondition(abs(extent("center").minX - 125.5) < 1)
+            precondition(abs(extent("fits").minX - 245) < 1 && extent("fits").width > 35)
+            precondition(abs(extent("rtl-lead").maxX - 385) < 1)
+            precondition(abs(extent("vertical-lead").minY - 103) < 1)
+            precondition(extent("vertical-lead").height > 36 && extent("vertical-lead").height < 43)
+            precondition(extent("narrow").width > 4 && extent("narrow").width <= 6.1)
+            precondition(extent("next").midY > extent("word").midY + 30)
+            precondition(!boxes("mixed-visible").isEmpty, "The visible end of a bidi run must follow visual order")
+            let mixedLetters = plain.range(of: "אבגדה", options: [], range: NSRange(source("mixed-hidden")))
+            precondition(mixedLetters.location != NSNotFound && layout.selectionRects(for: Range(mixedLetters)!, onPage: 0).isEmpty)
+            for id in ["hidden", "rtl-hidden", "vertical-hidden"] {
+                precondition(boxes(id).isEmpty, "Elided text remained visually selectable at \(id)")
+            }
+            let first = source("lead").lowerBound
+            precondition(layout.sourceCharacter(at: screen(.init(x: 54, y: extent("lead").midY)), onPage: 0) == first..<(first + 1))
+            precondition(layout.sourceCharacter(at: screen(.init(x: 79, y: extent("lead").midY)), onPage: 0) == nil)
+            let markerOrigin = screen(.init(x: 72, y: 36))
+            let marker = CGRect(origin: markerOrigin, size: CGSize(width: 14 * scale, height: 24 * scale))
+            let target = ReaderEPUBChapter.SearchTarget.body(hidden)
+            precondition(layout.searchTargetVisibility(target, onPage: 0, in: marker) == true)
+            let anchor = layout.fixedTextPoint(for: hidden.lowerBound, onPage: 0)!
+            precondition(layout.showsFixedPoint(anchor, onPage: 0, in: marker))
+            precondition(layout.hasReadingAnchor(at: hidden.lowerBound, onPage: 0))
+            let spoken = layout.accessibilityText(onPage: 0)
+            precondition(spoken.contains("ABCDEFG") && spoken.contains("山水東西南北") && !spoken.contains("…") && !spoken.contains("⋮"))
+
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas)
+            let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            func redBounds(x: Range<Int>, y: Range<Int>) -> CGRect {
+                var result = CGRect.null
+                for row in Int(page.minY + CGFloat(y.lowerBound) * scale)..<Int(page.minY + CGFloat(y.upperBound) * scale) {
+                    for col in Int(page.minX + CGFloat(x.lowerBound) * scale)..<Int(page.minX + CGFloat(x.upperBound) * scale) {
+                        let i = row * canvas.bytesPerRow + col * 4
+                        if (165...205).contains(bytes[i]) && bytes[i + 1] < 55 && bytes[i + 2] < 55 {
+                            result = result.union(CGRect(x: (CGFloat(col) - page.minX) / scale, y: (CGFloat(row) - page.minY) / scale,
+                                                         width: 1 / scale, height: 1 / scale))
+                        }
+                    }
+                }
+                return result
+            }
+            let horizontal = redBounds(x: 46..<98, y: 31..<62)
+            let rtl = redBounds(x: 335..<393, y: 31..<62)
+            let vertical = redBounds(x: 316..<353, y: 100..<180)
+            precondition(!horizontal.isNull && horizontal.minX > extent("lead").maxX && horizontal.maxX < 93)
+            precondition(!rtl.isNull && rtl.maxX <= extent("rtl-lead").minX + 1)
+            precondition(!vertical.isNull && vertical.minY > extent("vertical-lead").maxY && vertical.maxY <= 169)
+            precondition(vertical.height > vertical.width * 2)
+            precondition(redBounds(x: 243..<292, y: 31..<62).isNull && redBounds(x: 437..<462, y: 31..<62).isNull)
+            precondition(!redBounds(x: 70..<93, y: 181..<207).isNull, "The referenced text must use the host fill for its ellipsis")
+            precondition(!redBounds(x: 244..<265, y: 193..<204).isNull, "The ellipsis glyph must contribute to a text clip")
+            precondition(redBounds(x: 265..<301, y: 183..<206).isNull)
+        }
+        print("Native SVG ellipsis followed visual text direction, paint, clipping and original source ranges")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {
