@@ -6610,6 +6610,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGFilters(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBSVGSpatialFilters(in: root)
+        try await checkNativeEPUBSVGConvolution(in: root)
         try await checkNativeEPUBSVGTextures(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGPackagedFilters(in: root)
@@ -12746,7 +12747,7 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
         }
         let unsupported = svg.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"5 0\"/>",
-                                                   with: "<feConvolveMatrix order=\"1\" kernelMatrix=\"1\"/>")
+                                                   with: "<feDiffuseLighting><feDistantLight/></feDiffuseLighting>")
         let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
                                    fixedLayout: true, svgChapter: true)
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
@@ -12869,6 +12870,127 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: range, onPage: 0).isEmpty)
         }
         print("Native SVG spatial filters matched premultiplied morphology, channel displacement, primitive clipping and original interaction geometry")
+    }
+
+    private static func checkNativeEPUBSVGConvolution(in root: URL) async throws {
+        let edges: [(x: Int, value: String)] = [(165, "duplicate"), (265, "wrap"), (365, "none")]
+        let edgeDefinitions = edges.map { x, edge in
+            """
+            <filter id="\(edge)" filterUnits="userSpaceOnUse" x="\(x)" y="40" width="60" height="40">
+              <feFlood x="\(x)" y="40" width="30" height="40" flood-color="red" result="left"/>
+              <feFlood x="\(x + 30)" y="40" width="30" height="40" flood-color="blue" result="right"/>
+              <feMerge><feMergeNode in="left"/><feMergeNode in="right"/></feMerge>
+              <feConvolveMatrix order="3 1" kernelMatrix="0 0 1" kernelUnitLength="12" edgeMode="\(edge)"/>
+            </filter>
+            """
+        }.joined()
+        let edgeArtwork = edges.map { x, edge in
+            #"<rect x="\#(x)" y="40" width="60" height="40" filter="url(#\#(edge))"/>"#
+        }.joined()
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="shift" filterUnits="userSpaceOnUse" x="35" y="32" width="100" height="60">
+              <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="12" edgeMode="none"
+                x="60" y="40" width="55" height="40"/>
+            </filter>
+            \(edgeDefinitions)
+            <filter id="preserve" x="0" y="0" width="100%" height="100%">
+              <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="12" preserveAlpha="true"/>
+            </filter>
+            <filter id="process" x="0" y="0" width="100%" height="100%">
+              <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="12"/>
+            </filter>
+            <filter id="bias" x="0" y="0" width="100%" height="100%">
+              <feConvolveMatrix order="1" kernelMatrix="0" divisor="0" bias=".5"/>
+            </filter>
+            <filter id="defaultSum" x="0" y="0" width="100%" height="100%">
+              <feConvolveMatrix kernelMatrix="1, 2, 1, 2, 4, 2, 1, 2, 1" divisor="0"/>
+            </filter>
+            <filter id="invalid" x="-25%" y="0" width="150%" height="100%">
+              <feConvolveMatrix order="3 2" kernelMatrix="1 0"/>
+              <feOffset dx="12"/>
+            </filter>
+          </defs>
+          <text x="35" y="25" font-size="16">Convolution specimen</text>
+          <a href="chapter-2.xhtml#destination">
+            <rect x="70" y="40" width="38" height="40" fill="red" filter="url(#shift)"/>
+          </a>
+          \(edgeArtwork)
+          <g filter="url(#preserve)">
+            <rect x="60" y="126" width="40" height="42" fill="red" fill-opacity=".25"/>
+            <rect x="100" y="126" width="40" height="42" fill="#00ff00" fill-opacity=".75"/>
+          </g>
+          <g filter="url(#process)">
+            <rect x="60" y="196" width="40" height="42" fill="red" fill-opacity=".25"/>
+            <rect x="100" y="196" width="40" height="42" fill="#00ff00" fill-opacity=".75"/>
+          </g>
+          <rect x="175" y="126" width="52" height="42" fill="black" filter="url(#bias)"/>
+          <rect x="175" y="196" width="52" height="42" fill="#4076a6" filter="url(#defaultSum)"/>
+          <rect x="282" y="126" width="60" height="40" fill="orange" filter="url(art/filters.svg#vertical)"/>
+          <rect x="372" y="196" width="52" height="42" fill="blue" filter="url(#invalid)"/>
+        </svg>
+        """
+        let definitions = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <filter id="vertical" x="0" y="-.5" width="1" height="2" primitiveUnits="objectBoundingBox">
+            <feConvolveMatrix order="1 2" targetY="0" kernelMatrix="1 0" edgeMode="none" kernelUnitLength=".2 .2625"/>
+          </filter>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=350"/></head>
+          <body><p id="destination">Convolution destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG convolution", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/filters.svg": definitions])
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let red = [255, 0, 0], blue = [0, 0, 255], white = [255, 255, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 325), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 600, y: page.minY + y * page.height / 350)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 8 },
+                             "Unexpected convolution at \(x),\(y) with \(zoom): \(actual), expected \(rgb)")
+            }
+            check(55, 60, white)
+            check(63, 60, red)
+            check(79, 60, red)
+            check(102, 60, white)
+            check(169, 60, red)
+            check(269, 60, blue)
+            check(369, 60, white)
+            check(394, 60, red)
+            check(416, 60, blue)
+            check(94, 150, [191, 255, 191])
+            check(94, 220, [64, 255, 64])
+            check(198, 150, [191, 191, 191])
+            check(198, 220, [64, 118, 166])
+            check(312, 120, [255, 165, 0])
+            check(312, 160, white)
+            check(377, 220, white)
+            check(399, 220, blue)
+            precondition(layout.graphicalLink(at: point(63, 60), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(79, 60), onPage: 0) ==
+                         .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+        }
+        print("Native SVG convolution matched asymmetric kernels, region clipping, three edge modes, premultiplied alpha and fixed page links")
     }
 
     private static func checkNativeEPUBSVGTextures(in root: URL) async throws {
@@ -13212,7 +13334,7 @@ struct ReaderLibraryTests {
             <filter id="cycle" href="#loop"/><filter id="loop" href="#cycle"/>
             <filter id="isolated" href="../other.svg#paint"/>
             <filter id="empty"/><filter id="keep"><feOffset/></filter>
-            <filter id="unknown"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+            <filter id="unknown"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
             <rect id="shape" width="15" height="15"/>
           </defs>
         </svg>
@@ -13808,7 +13930,7 @@ struct ReaderLibraryTests {
             <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
             <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
           </defs>
-          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
         </svg>
         """
         let blocked = """
@@ -14380,7 +14502,7 @@ struct ReaderLibraryTests {
             <clipPath id="letters"><text font-size="50" font-family="Helvetica"><textPath href="#slope">Stamp</textPath></text></clipPath>
             <clipPath id="strip"><rect x="172" y="302" width="252" height="84"/></clipPath>
           </defs>
-          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
         </svg>
         """
         let second = """
@@ -15541,7 +15663,7 @@ struct ReaderLibraryTests {
             fixedLayout: true, svgChapter: true,
             svgImages: ["asset.svg": """
                 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
-                  <defs><filter id="effect"><feConvolveMatrix order="1" kernelMatrix="1"/></filter></defs>
+                  <defs><filter id="effect"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter></defs>
                   <rect width="80" height="80" filter="url(#effect)"/>
                 </svg>
                 """])
@@ -15588,7 +15710,7 @@ struct ReaderLibraryTests {
             <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
           </defs>
           <filter id="soften" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="unrelated"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+          <filter id="unrelated"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
         </svg>
         """
         let neighbor = """
@@ -15976,7 +16098,7 @@ struct ReaderLibraryTests {
             <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
             <text id="wrong">External definition prose</text>
           </g></defs>
-          <filter id="decoration"><feConvolveMatrix order="1" kernelMatrix="1"/></filter>
+          <filter id="decoration"><feDiffuseLighting><feDistantLight/></feDiffuseLighting></filter>
         </svg>
         """
         let svg = """
@@ -16549,6 +16671,11 @@ struct ReaderLibraryTests {
            style="position:absolute;left:22px;top:35px;width:120px;height:240px">
         <svg style="position:absolute;left:240px;top:40px;box-shadow:14px 8px 0 2px #4b2063"
              width="160" height="140" viewBox="0 0 160 140">
+          <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="108" width="54" height="31"
+                        color-interpolation-filters="sRGB">
+            <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
+          </filter></defs>
+          <rect x="24" y="115" width="26" height="18" fill="#d92659" filter="url(#convolution)"/>
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -16622,6 +16749,7 @@ struct ReaderLibraryTests {
             }
             precondition(vectorPixel(268, 70) == [8, 189, 113] && vectorPixel(365, 145) == [255, 255, 255])
             precondition(vectorPixel(410, 110) == [75, 32, 99])
+            precondition(vectorPixel(261, 164) == [217, 38, 89] && vectorPixel(286, 164) == [255, 255, 255])
         }
 
         let library = ReaderLibrary(root: root.appending(path: "Fixed Legacy MOBI library"))
@@ -16750,6 +16878,11 @@ struct ReaderLibraryTests {
         <div id="caption" style="position:absolute;left:110px;top:116px;font-size:35px;color:#d00;">Copper harbor passage</div>
         <svg xmlns="http://www.w3.org/2000/svg" width="110" height="70"
              style="position:absolute;left:25px;top:310px;-webkit-box-shadow:13px 6px 0 1px #4b2063">
+          <defs><filter id="convolution" filterUnits="userSpaceOnUse" x="10" y="43" width="54" height="24"
+                        color-interpolation-filters="sRGB">
+            <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
+          </filter></defs>
+          <rect x="24" y="47" width="30" height="16" fill="#d92659" filter="url(#convolution)"/>
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>
@@ -16889,6 +17022,8 @@ struct ReaderLibraryTests {
                 let highlights = selected.data!.assumingMemoryBound(to: UInt8.self)
                 let artwork = Int(rect.minY + 330 * scale) * bitmap.bytesPerRow + Int(rect.minX + 50 * scale) * 4
                 precondition([pixels[artwork], pixels[artwork + 1], pixels[artwork + 2]] == [0, 103, 192])
+                let convolution = Int(rect.minY + 364 * scale) * bitmap.bytesPerRow + Int(rect.minX + 44 * scale) * 4
+                precondition([pixels[convolution], pixels[convolution + 1], pixels[convolution + 2]] == [217, 38, 89])
                 let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
                 precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
@@ -19881,7 +20016,7 @@ struct ReaderLibraryTests {
         check(filteredBitmap, .init(x: 100, y: 50), red)
 
         let unsupported = filtered.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"3\"/>",
-                                                         with: "<feConvolveMatrix order=\"1\" kernelMatrix=\"1\"/>")
+                                                         with: "<feDiffuseLighting><feDistantLight/></feDiffuseLighting>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)

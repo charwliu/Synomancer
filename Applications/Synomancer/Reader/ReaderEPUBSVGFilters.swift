@@ -16,7 +16,9 @@ final class ReaderEPUBSVGFilters {
     }
 
     fileprivate enum Operation {
+        case passthrough
         case blur(CGSize)
+        case convolution(Convolution)
         case morphology(radius: CGSize, dilates: Bool)
         case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
         case offset(CGSize)
@@ -29,6 +31,61 @@ final class ReaderEPUBSVGFilters {
         case transfer([Transfer])
         case merge
         case shadow(offset: CGSize, deviation: CGSize, color: CGColor)
+
+        var pixelWork: Int {
+            switch self {
+            case .turbulence(let noise): return max(1, noise.octaves)
+            case .convolution(let kernel): return max(1, kernel.taps.count * (kernel.spacing == nil ? 1 : 4))
+            default: return 1
+            }
+        }
+    }
+
+    fileprivate struct Convolution {
+        enum Edge: String { case duplicate, wrap, none }
+
+        struct Tap {
+            let column: Int
+            let row: Int
+            let weight: Float
+        }
+
+        struct Sample {
+            let lower: Int
+            let upper: Int
+            let fraction: Float
+
+            init(_ position: CGFloat, within range: Range<Int>, edge: Edge) {
+                let start = CGFloat(range.lowerBound)
+                let end = CGFloat(range.upperBound)
+                let local: CGFloat
+                switch edge {
+                case .duplicate:
+                    local = min(end - 1, max(start, position))
+                case .wrap:
+                    let offset = (position - start).truncatingRemainder(dividingBy: end - start)
+                    let wrapped = offset < 0 ? offset + (end - start) : offset
+                    local = min(end.nextDown, start + wrapped)
+                case .none:
+                    local = min(end, max(start - 1, position))
+                }
+                let index = Int(floor(local))
+                let next = index + 1
+                lower = range.contains(index) ? index : (edge == .wrap ? range.lowerBound : -1)
+                upper = range.contains(next) ? next : (edge == .wrap ? range.lowerBound : -1)
+                fraction = Float(local - CGFloat(index))
+            }
+        }
+
+        let columns: Int
+        let rows: Int
+        let targetX: Int
+        let targetY: Int
+        let taps: [Tap]
+        let bias: Float
+        let edge: Edge
+        let preserveAlpha: Bool
+        var spacing: CGSize?
     }
 
     fileprivate struct Noise {
@@ -283,10 +340,7 @@ final class ReaderEPUBSVGFilters {
             let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
             // Every pass uses the same pixel grid. Named results are local to each SVG filter reference.
             let work = passes.reduce(0) { total, pass in
-                total + max(1, pass.steps.reduce(0) { cost, step in
-                    if case .turbulence(let noise) = step.operation { return cost + max(1, noise.octaves) }
-                    return cost + 1
-                })
+                total + max(1, pass.steps.reduce(0) { $0 + $1.operation.pixelWork })
             }
             let budget = min(limit ?? 2_097_152, 12_582_912 / (work + 4))
             guard let raster = RasterGrid.bounded(region: region, device: device, budget: budget, linearRGB: first.linearRGB)
@@ -427,8 +481,12 @@ final class ReaderEPUBSVGFilters {
 
         func evaluate(_ operation: Operation, inputs: [Raster], output: CGRect, primitive: CGRect) -> CGImage? {
             switch operation {
+            case .passthrough:
+                return render(in: output) { draw(inputs[0].image, in: $0) }
             case .blur(let deviation):
                 return render(in: output) { draw(blur(inputs[0].image, deviation: deviation), in: $0) }
+            case .convolution(let kernel):
+                return convolve(inputs[0], kernel: kernel, output: output)
             case let .morphology(radius, dilates):
                 return morphology(inputs[0].image, radius: radius, dilates: dilates, output: output)
             case let .displacement(scale, horizontal, vertical):
@@ -537,6 +595,78 @@ final class ReaderEPUBSVGFilters {
         private func pixelRect(_ rect: CGRect) -> CGRect {
             CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
                    width: rect.width * scaleX, height: rect.height * scaleY).integral.intersection(pixels)
+        }
+
+        private func convolve(_ input: Raster, kernel: Convolution, output: CGRect) -> CGImage? {
+            guard !output.isEmpty, let source = bitmap(), let target = bitmap(),
+                  let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
+                  let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            let extent = pixelRect(output)
+            guard !extent.isEmpty else { return nil }
+            let inputExtent = input.region.isEmpty ? .null : pixelRect(input.region)
+            let stepX = kernel.spacing.map { $0.width * scaleX } ?? 1
+            let stepY = kernel.spacing.map { $0.height * scaleY } ?? 1
+            guard (stepX * CGFloat(kernel.columns)).isFinite, (stepY * CGFloat(kernel.rows)).isFinite else {
+                return render(in: output) { draw(input.image, in: $0) }
+            }
+            if let image = input.image { source.draw(image, in: pixels) }
+            let xRange = Int(extent.minX)..<Int(extent.maxX)
+            let yRange = Int(extent.minY)..<Int(extent.maxY)
+            func samples(_ range: Range<Int>, in inputRange: Range<Int>, offset: Int, spacing: CGFloat) -> [Convolution.Sample] {
+                range.map { Convolution.Sample(CGFloat($0) + CGFloat(offset) * spacing, within: inputRange, edge: kernel.edge) }
+            }
+            let horizontal: [[Convolution.Sample]]
+            let vertical: [[Convolution.Sample]]
+            if inputExtent.isEmpty {
+                horizontal = []
+                vertical = []
+            } else {
+                let inputX = Int(inputExtent.minX)..<Int(inputExtent.maxX)
+                let inputY = Int(inputExtent.minY)..<Int(inputExtent.maxY)
+                horizontal = (0..<kernel.columns).map { samples(xRange, in: inputX, offset: $0 - kernel.targetX, spacing: stepX) }
+                vertical = (0..<kernel.rows).map { samples(yRange, in: inputY, offset: $0 - kernel.targetY, spacing: stepY) }
+            }
+            func read(_ x: Int, _ y: Int) -> SIMD4<Float> {
+                guard x >= 0, y >= 0 else { return .zero }
+                let pixel = sourceBytes.advanced(by: y * source.bytesPerRow + 4 * x)
+                let alpha = Float(pixel[3]) / 255
+                if alpha == 0 { return .zero }
+                let divisor: Float = kernel.preserveAlpha ? Float(pixel[3]) : 255
+                return SIMD4(Float(pixel[0]) / divisor, Float(pixel[1]) / divisor, Float(pixel[2]) / divisor, alpha)
+            }
+            func sample(_ column: Convolution.Sample, _ row: Convolution.Sample) -> SIMD4<Float> {
+                func scanline(_ y: Int) -> SIMD4<Float> {
+                    let left = read(column.lower, y)
+                    guard column.fraction > 0 else { return left }
+                    return left + (read(column.upper, y) - left) * column.fraction
+                }
+                let top = scanline(row.lower)
+                guard row.fraction > 0 else { return top }
+                return top + (scanline(row.upper) - top) * row.fraction
+            }
+            for (sourceY, y) in yRange.enumerated() {
+                let targetRow = targetBytes.advanced(by: y * target.bytesPerRow)
+                for (sourceX, x) in xRange.enumerated() {
+                    var sum = SIMD4<Float>.zero
+                    if !horizontal.isEmpty {
+                        for tap in kernel.taps {
+                            sum += sample(horizontal[tap.column][sourceX], vertical[tap.row][sourceY]) * tap.weight
+                        }
+                    }
+                    let alpha = kernel.preserveAlpha ? read(x, y).w : Self.unit(sum.w + kernel.bias)
+                    let pixel = targetRow.advanced(by: 4 * x)
+                    for channel in 0..<3 {
+                        let value = kernel.preserveAlpha
+                            ? Self.unit(sum[channel] + kernel.bias) * alpha
+                            : min(alpha, Self.unit(sum[channel] + kernel.bias * alpha))
+                        pixel[channel] = UInt8((value * 255).rounded())
+                    }
+                    pixel[3] = UInt8((alpha * 255).rounded())
+                }
+            }
+            guard let filtered = target.makeImage() else { return nil }
+            if output == region { return filtered }
+            return render(in: output) { draw(filtered, in: $0) }
         }
 
         private func texture(_ noise: Noise, output: CGRect, tile: CGRect) -> CGImage? {
@@ -774,6 +904,9 @@ final class ReaderEPUBSVGFilters {
             let operation: Operation
             switch item.operation {
             case .blur(let size): operation = .blur(dimensions(size))
+            case .convolution(var kernel):
+                kernel.spacing = kernel.spacing.map(dimensions)
+                operation = .convolution(kernel)
             case let .morphology(radius, dilates):
                 operation = .morphology(radius: dimensions(radius), dilates: dilates)
             case let .displacement(scale, horizontal, vertical):
@@ -1047,6 +1180,8 @@ final class ReaderEPUBSVGFilters {
                 guard let source = input(values["in"]) else { return nil }
                 inputs = [source]
                 switch child.name {
+                case "feconvolvematrix":
+                    operation = Self.convolution(values)
                 case "fetile":
                     operation = .tile
                 case "fegaussianblur":
@@ -1121,6 +1256,34 @@ final class ReaderEPUBSVGFilters {
         let terms = ["k1", "k2", "k3", "k4"].compactMap { number(values[$0] ?? "0").map(Float.init) }
         guard terms.count == 4 else { return nil }
         return SIMD4(terms[0], terms[1], terms[2], terms[3])
+    }
+
+    private static func convolution(_ values: [String: String]) -> Operation {
+        guard let order = sizePair(values["order"], defaultValue: 3),
+              (1...256).contains(order.width), (1...256).contains(order.height) else { return .passthrough }
+        let columns = Int(order.width), rows = Int(order.height)
+        let count = columns * rows
+        func target(_ name: String, _ count: Int) -> Int? {
+            guard let value = values[name] ?? values[name.lowercased()] else { return count / 2 }
+            return Int(value.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { (0..<count).contains($0) ? $0 : nil }
+        }
+        let preserve = values["preserveAlpha"] ?? values["preservealpha"] ?? "false"
+        guard count <= 256, let matrix = numbers(values["kernelMatrix"] ?? values["kernelmatrix"], limit: count),
+              matrix.count == count, let targetX = target("targetX", columns), let targetY = target("targetY", rows),
+              let edge = Convolution.Edge(rawValue: values["edgeMode"] ?? values["edgemode"] ?? "duplicate"),
+              let bias = number(values["bias"] ?? "0"), let divisor = number(values["divisor"] ?? "0"),
+              preserve == "true" || preserve == "false" else { return .passthrough }
+        let sum = matrix.reduce(0, +)
+        let denominator = divisor == 0 ? (sum == 0 ? 1 : sum) : Float(divisor)
+        // Applying the authored matrix as a convolution reverses both its rows and columns.
+        let taps: [Convolution.Tap] = matrix.reversed().enumerated().compactMap { index, coefficient in
+            coefficient == 0 ? nil : .init(column: index % columns, row: index / columns, weight: coefficient / denominator)
+        }
+        guard taps.allSatisfy({ $0.weight.isFinite }) else { return .passthrough }
+        let size = sizePair(values["kernelUnitLength"] ?? values["kernelunitlength"], defaultValue: 0)
+        let spacing = size.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil }
+        return .convolution(.init(columns: columns, rows: rows, targetX: targetX, targetY: targetY, taps: taps,
+                                  bias: Float(bias), edge: edge, preserveAlpha: preserve == "true", spacing: spacing))
     }
 
     private static func colorMatrix(_ properties: [String: String]) -> Operation? {
