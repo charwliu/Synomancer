@@ -21419,6 +21419,14 @@ struct ReaderLibraryTests {
                 <a href="#caption"><g transform="translate(380 100) rotate(18)">
                   <image href="absent.png" width="155" height="75"><title>Rotated chart</title></image>
                 </g></a>
+                <image href="cover.png" x="470" y="245" width="96" height="96">
+                  <title>Mounted plate</title><desc>Blue and yellow quadrants.</desc>
+                </image>
+                <g aria-hidden="true">
+                  <image href="cover.png" x="470" y="360" width="96" height="96">
+                    <title>Hidden SVG illustration</title>
+                  </image>
+                </g>
               </svg>
               <div style="position:absolute;left:40px;top:240px;width:105px;height:42px;overflow:hidden">
                 <a href="#caption"><img src="missing-detail.png" alt="Clipped image text in a fixed rectangle."
@@ -21427,6 +21435,7 @@ struct ReaderLibraryTests {
               <img src="missing-miniature.png" alt="Mini" style="position:absolute;left:40px;top:325px;width:45px;height:12px"/>
               <img src="cover.png" alt="Existing image description" style="position:absolute;left:380px;top:240px;width:50px;height:80px"/>
               <img src="hidden.png" alt="Hidden image description" style="display:none;width:20px;height:20px"/>
+              <img src="cover.png" alt="" style="position:absolute;left:380px;top:365px;width:50px;height:80px"/>
               <p id="caption" style="position:absolute;left:40px;top:400px;width:400px">Caption keeps its original source.</p>
             </body></html>
             """
@@ -21466,8 +21475,25 @@ struct ReaderLibraryTests {
             precondition(spoken.contains("Before the illustrations.\nDiagram in the original box."))
             precondition(spoken.components(separatedBy: "Rotated chart").count == 2 && spoken.contains("Mini"))
             precondition(spoken.contains("Clipped image text in a fixed rectangle.") && spoken.contains("Caption keeps its original source."))
-            precondition(!spoken.contains("Existing image description") && !spoken.contains("Hidden image description"))
+            precondition(spoken.contains("Existing image description") && !spoken.contains("Hidden image description"))
+            precondition(spoken.contains("Mounted plate, Blue and yellow quadrants.") && !spoken.contains("Hidden SVG illustration"))
             precondition(!layout.visibleText(onPage: 0).contains("Diagram in the original box."))
+            let viewportBounds = CGRect(origin: .zero, size: layout.pages[0].size)
+            let blocks = layout.accessibilityBlocks(onPage: 0, in: viewportBounds)
+            precondition(blocks.map(\.label) == ["Before the illustrations.", "Diagram in the original box.", "Rotated chart",
+                                                "Mounted plate, Blue and yellow quadrants.", "Clipped image text in a fixed rectangle.",
+                                                "Mini", "Existing image description", "Caption keeps its original source."])
+            let graphicBlocks = blocks.filter { if case .image = $0.id { true } else { false } }
+            precondition(graphicBlocks.count == 6 && Set(blocks.map(\.id)).count == blocks.count)
+            let clipped = graphicBlocks.first { $0.label.hasPrefix("Clipped image") }!
+            precondition(clipped.frame.contains(project(90, 259)) && !clipped.frame.contains(project(165, 259)))
+            let svgCrop = CGRect(origin: project(510, 270), size: CGSize(width: 8 * scale, height: 8 * scale))
+            let exposed = layout.accessibilityBlocks(onPage: 0, in: svgCrop)
+            precondition(exposed.count == 1 && exposed[0].id == graphicBlocks[2].id,
+                         "Expected only the cropped SVG image, got \(exposed.map(\.label))")
+            let focusFrame = exposed[0].frame
+            precondition(abs(focusFrame.minX - svgCrop.minX) < 0.01 && abs(focusFrame.maxX - svgCrop.maxX) < 0.01
+                         && abs(focusFrame.minY - svgCrop.minY) < 0.01 && abs(focusFrame.maxY - svgCrop.maxY) < 0.01)
 
             let size = layout.pages[0].size
             let bitmap = CGContext(data: nil, width: Int(size.width.rounded(.up)), height: Int(size.height.rounded(.up)), bitsPerComponent: 8,
@@ -26542,7 +26568,7 @@ struct ReaderLibraryTests {
                     configuration: .init(viewport: CGSize(width: 270, height: 280), appearance: .init(textSize: size, columns: .single)))
                 let blocks = layout.pages.indices.flatMap { index in
                     let viewport = CGRect(origin: .zero, size: layout.pages[index].size)
-                    let blocks = layout.accessibilityParagraphs(onPage: index, in: viewport)
+                    let blocks = layout.accessibilityBlocks(onPage: index, in: viewport)
                     precondition(!blocks.isEmpty, "Missing blocks in \(mode) at \(size), page \(index)")
                     precondition(blocks.allSatisfy { viewport.contains($0.frame) })
                     return blocks
@@ -26561,7 +26587,7 @@ struct ReaderLibraryTests {
                 precondition(spoken == wholePageText && spoken.contains("東京(とうきょう)"))
                 let first = blocks[0]
                 let crop = CGRect(x: first.frame.midX - 0.5, y: first.frame.midY - 0.5, width: 1, height: 1)
-                let clipped = layout.accessibilityParagraphs(onPage: 0, in: crop)
+                let clipped = layout.accessibilityBlocks(onPage: 0, in: crop)
                 precondition(clipped.count == 1 && clipped[0].source == first.source && clipped[0].frame == crop)
             }
         }

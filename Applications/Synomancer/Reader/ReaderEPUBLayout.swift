@@ -619,9 +619,13 @@ final class ReaderEPUBLayout {
         guard pages.indices.contains(index) else { return "" }
         let source = chapter.text.string as NSString
         if let fixed = pages[index].fixedDrawing {
-            return fixed.page.accessibilityText(sourceLength: source.length) { range in
-                text.accessibleSourceText(in: range, source: source)
-            }
+            return fixed.page.accessibilityContent(sourceLength: source.length).map { content in
+                switch content {
+                case .text(let range):
+                    return text.accessibleSourceText(in: range, source: source).trimmingCharacters(in: .whitespacesAndNewlines)
+                case .image(let graphic): return graphic.label
+                }
+            }.filter { !$0.isEmpty }.joined(separator: "\n")
         }
         let page = pages[index]
         if !page.inlineTables.isEmpty, let range = logicalRange(onPage: index) {
@@ -648,19 +652,26 @@ final class ReaderEPUBLayout {
         return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
-    struct AccessibilityParagraph {
+    struct AccessibilityBlock: Identifiable {
+        enum ID: Hashable {
+            case text(Int)
+            case image([Int])
+        }
+
+        let id: ID
         let source: Range<Int>
         let label: String
         let frame: CGRect
         let headingLevel: Int?
     }
 
-    func accessibilityParagraphs(onPage index: Int, in viewport: CGRect) -> [AccessibilityParagraph] {
-        guard let visible = logicalRange(onPage: index), !visible.isEmpty else { return [] }
+    func accessibilityBlocks(onPage index: Int, in viewport: CGRect) -> [AccessibilityBlock] {
+        guard let visible = logicalRange(onPage: index) else { return [] }
         let page = pages[index]
-        // These formats expose alternatives or cell labels through their own reading order.
-        guard page.fixedDrawing == nil, page.image == nil, page.table == nil, page.inlineTables.isEmpty,
-              !text.hasImageAlternatives, !text.hasFloatingCaptions else { return [] }
+        let fixed = page.fixedDrawing
+        // Reflowed tables and unplaced image text retain their existing accessible labels.
+        guard fixed != nil || (page.image == nil && page.table == nil && page.inlineTables.isEmpty
+                               && !text.hasImageAlternatives && !text.hasFloatingCaptions) else { return [] }
         var headings: [Int: Int] = [:]
         for element in chapter.elements where visible.contains(element.range.lowerBound) && !element.range.isEmpty {
             if element.name.utf8.count == 2, element.name.hasPrefix("h"),
@@ -670,21 +681,38 @@ final class ReaderEPUBLayout {
         }
         let source = chapter.text.string as NSString
         let paragraphs = chapter.text.paragraphs
-        let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > visible.lowerBound }
-        var blocks: [AccessibilityParagraph] = []
-        for paragraph in paragraphs[start...] {
-            if paragraph.lowerBound >= visible.upperBound { break }
-            let range = paragraph.clamped(to: visible)
-            let label = text.accessibleSourceText(in: range, source: source)
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            if label.isEmpty { continue }
-            let frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
-            // Preserve the page label when its text cannot be mapped to paragraph geometry.
-            guard !frame.isEmpty else { return [] }
-            let exposed = frame.intersection(viewport)
-            if exposed.isEmpty { continue }
-            blocks.append(.init(source: range, label: label, frame: exposed,
-                                headingLevel: headings[range.lowerBound]))
+        let contents = fixed?.page.accessibilityContent(sourceLength: source.length) ?? [.text(visible)]
+        var blocks: [AccessibilityBlock] = []
+        for content in contents {
+            switch content {
+            case .image(let graphic):
+                guard let fixed else { continue }
+                let exposed = graphic.bounds.applying(fixed.transform).intersection(viewport)
+                if !exposed.isEmpty {
+                    blocks.append(.init(id: .image(graphic.path), source: graphic.source, label: graphic.label,
+                                        frame: exposed, headingLevel: nil))
+                }
+            case .text(let content):
+                let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
+                for paragraph in paragraphs[start...] {
+                    if paragraph.lowerBound >= content.upperBound { break }
+                    let range = paragraph.clamped(to: content)
+                    let label = text.accessibleSourceText(in: range, source: source)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if label.isEmpty { continue }
+                    var frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
+                    if frame.isEmpty, let fixed {
+                        // SVG page descriptions and elided text may have no selectable glyphs.
+                        frame = fixed.rect
+                    }
+                    guard !frame.isEmpty else { return [] }
+                    let exposed = frame.intersection(viewport)
+                    if !exposed.isEmpty {
+                        blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: exposed,
+                                            headingLevel: headings[range.lowerBound]))
+                    }
+                }
+            }
         }
         return blocks
     }

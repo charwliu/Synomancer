@@ -111,7 +111,7 @@ struct ReaderEPUBPageView: View {
     @ViewBuilder
     private func accessibleBody(size: CGSize) -> some View {
         let viewport = viewportCrop ?? CGRect(origin: .zero, size: size)
-        let blocks = layout.accessibilityParagraphs(onPage: index, in: viewport)
+        let blocks = layout.accessibilityBlocks(onPage: index, in: viewport)
         if blocks.isEmpty {
             Color.clear
                 .frame(width: size.width, height: size.height)
@@ -121,20 +121,24 @@ struct ReaderEPUBPageView: View {
                 .accessibilityActions { pageActions() }
         } else {
             ZStack(alignment: .topLeading) {
-                ForEach(Array(blocks.enumerated()), id: \.element.source.lowerBound) { order, block in
-                    let paragraph = Color.clear
+                ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
+                    let element = Color.clear
                         .frame(width: block.frame.width, height: block.frame.height)
                         .accessibilityElement()
                         .accessibilityLabel(Text(verbatim: block.label))
-                        .accessibilityAddTraits(.isStaticText)
                         .accessibilitySortPriority(Double(blocks.count - order))
-                        .accessibilityActions { pageActions(in: block.source) }
                         .position(x: block.frame.midX - viewport.minX, y: block.frame.midY - viewport.minY)
-                    if let level = block.headingLevel {
-                        paragraph.accessibilityAddTraits(.isHeader)
-                            .accessibilityHeading(Self.headingLevels[level - 1])
+                    if case .image = block.id {
+                        element.accessibilityAddTraits(.isImage)
                     } else {
-                        paragraph
+                        let paragraph = element.accessibilityAddTraits(.isStaticText)
+                            .accessibilityActions { pageActions(in: block.source) }
+                        if let level = block.headingLevel {
+                            paragraph.accessibilityAddTraits(.isHeader)
+                                .accessibilityHeading(Self.headingLevels[level - 1])
+                        } else {
+                            paragraph
+                        }
                     }
                 }
             }
