@@ -2430,6 +2430,7 @@ final class ReaderEPUBLayout {
             }
             let (frame, placed) = try columnFrame(setter, captionSetter: captionSetter, range: range, bounds: rect, pageHeight: pageHeight,
                                                  mode: mode, floats: layoutText.floats(in: range))
+            guard let frame else { continue }
             let visible = CTFrameGetVisibleStringRange(frame)
             let column = framedColumn(frame, in: rect, mode: mode)
             if visible.location == offset, visible.length > 0, !column.lines.isEmpty {
@@ -2643,7 +2644,7 @@ final class ReaderEPUBLayout {
 
     private static func columnFrame(_ setter: CTFramesetter, captionSetter: CTFramesetter, range: Range<Int>, bounds: CGRect, pageHeight: CGFloat,
                                     mode: ReaderEPUBWritingMode, floats: ArraySlice<ReaderEPUBLayoutText.FloatAttachment>)
-        throws -> (CTFrame, [PlacedFloat])
+        throws -> (CTFrame?, [PlacedFloat])
     {
         func path(for rect: CGRect) -> CGPath {
             CGPath(rect: CGRect(x: rect.minX, y: pageHeight - rect.maxY, width: rect.width, height: rect.height), transform: nil)
@@ -2689,7 +2690,9 @@ final class ReaderEPUBLayout {
                 }
             }
             // Move the image and its source marker together to the next column.
-            if !first { frame = makeFrame(end: item.offset, images: images) }
+            // Core Text interprets a zero-length range as the rest of the text.
+            guard !first else { return (nil, []) }
+            frame = makeFrame(end: item.offset, images: images)
             break
         }
         return (frame, images)
@@ -2706,7 +2709,7 @@ final class ReaderEPUBLayout {
         where box.insetBy(dx: -minTextWidth, dy: 0).intersects(earlier.exclusion) {
             box.origin.y = earlier.exclusion.maxY
         }
-        guard box.maxY <= bounds.maxY else { return nil }
+        guard box.maxY <= bounds.maxY + 0.0001 else { return nil }
         var y = box.minY
         let images = item.images.map { image in
             let rect = CGRect(x: x + (item.size.width - image.size.width) / 2, y: y, width: image.size.width, height: image.size.height)
@@ -3094,6 +3097,7 @@ private struct ReaderEPUBLayoutText {
         var figures: [[Int]: [ReaderEPUBChapter.Element]] = [:]
         var captions: [[Int]: ReaderEPUBChapter.Element] = [:]
         var grouped: Set<[Int]> = []
+        var floatingFigures: [[Int]: Edit] = [:]
         if !chapter.fixedMarkup, mode == .horizontal {
             for element in chapter.elements {
                 if element.name == "img", let figure = Self.figure(for: element, in: chapter) {
@@ -3105,12 +3109,12 @@ private struct ReaderEPUBLayoutText {
             }
             for figure in chapter.elements where figure.name == "figure" {
                 try Task.checkCancellation()
-                guard let images = figures[figure.path],
+                guard let images = figures[figure.path], let first = images.first,
                       let floating = Self.floatingFigure(figure, images: images, caption: captions[figure.path], column: maxAttachmentSize,
                                                          chapter: chapter, typography: typography, css: css, dimensions: dimensions) else { continue }
                 grouped.formUnion(images.map(\.path))
-                edits.append(Edit(sourceOffset: floating.caption?.source.lowerBound ?? figure.range.lowerBound,
-                                  value: .floatingImage(floating)))
+                floatingFigures[first.path] = Edit(sourceOffset: floating.caption?.source.lowerBound ?? figure.range.lowerBound,
+                                                   value: .floatingImage(floating))
             }
         }
         for group in typography.rubyGroups {
@@ -3125,6 +3129,11 @@ private struct ReaderEPUBLayoutText {
         }
         for element in chapter.elements where !chapter.fixedMarkup {
             try Task.checkCancellation()
+            // Images can share a text offset. Emit grouped and standalone figures in document order.
+            if let figure = floatingFigures[element.path] {
+                edits.append(figure)
+                continue
+            }
             guard !grouped.contains(element.path), !element.isFormula,
                   element.image != nil || (element.name == "img" && element.attributes["alt"] != nil) else { continue }
             let original = dimensions(element)

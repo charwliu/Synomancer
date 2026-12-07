@@ -6597,6 +6597,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBFloatingFigures(in: root)
         try checkNativeEPUBDelayedImageDimensions(in: root)
         try checkNativeEPUBSpanningImages(in: root)
+        try checkNativeEPUBFloatAfterSpanningImage(in: root)
         try await checkNativeEPUBStandaloneIllustration(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try await checkNativeEPUBImageTheme(in: root)
@@ -10082,6 +10083,58 @@ struct ReaderLibraryTests {
         let following = shortPages.pageIndex(forLogicalOffset: endOffset)!
         precondition(shortPages.visibleText(onPage: following).contains("The following paragraph"))
         print("Native EPUB spanning illustrations, balanced columns, caption continuation, linked bitmap and single-column anchors passed")
+    }
+
+    private static func checkNativeEPUBFloatAfterSpanningImage(in root: URL) throws {
+        let captionText = "The harbour float caption."
+        let prose = String(repeating: "Harbour text wraps beside the float and continues underneath it. ", count: 14)
+        for hasLeadCaption in [true, false] {
+            let leadCaption = hasLeadCaption ? "<figcaption>The opening plate.</figcaption>" : ""
+            let markup = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                  <figure style="column-span:all"><img src="cover.png" style="width:148px"/>\(leadCaption)</figure>
+                  <figure style="float:left;width:115px">
+                    <a href="#destination"><img src="cover.png" alt="A harbour float"/></a>
+                    <figcaption id="caption">\(captionText)</figcaption>
+                  </figure>
+                  <p id="destination">\(prose)</p>
+                </body></html>
+                """
+            let url = try makeEPUB(in: root, name: "Float after a spanning plate \(hasLeadCaption)", chapterMarkup: markup)
+            let book = try ReaderEPUBPackage(file: url)
+            let chapter = try book.chapter(at: 0)
+            let viewport = CGSize(width: 660, height: 420)
+            let appearance = ReaderWebAppearance(columns: .double)
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: .init(viewport: viewport, appearance: appearance))
+            precondition(layout.pages[0].spanningImages.count == 1 && layout.pages[0].floatingImages.isEmpty,
+                         "The large plate must keep its original position before the float")
+            let places = layout.pages.enumerated().flatMap { index, page in page.floatingImages.map { (index, $0) } }
+            precondition(places.count == 1 && places[0].0 == 1,
+                         "The float and its marker must reach the next page \(hasLeadCaption), actual pages: \(places.map { $0.0 })")
+            let (pageIndex, image) = places[0]
+            let caption = chapter.element(withFragment: "caption")!.range
+            let selector = chapter.selector(for: caption)!
+            let boxes = layout.selectionRects(for: caption, onPage: pageIndex)
+            precondition(!boxes.isEmpty && boxes.allSatisfy { $0.minY >= image.rect.maxY })
+            precondition(layout.pages[..<pageIndex].indices.allSatisfy { layout.selectionRects(for: caption, onPage: $0).isEmpty })
+            precondition(layout.pageIndex(forSelector: selector) == pageIndex && chapter.logicalRange(for: selector) == caption)
+            let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
+            precondition(layout.graphicalLink(at: center, onPage: pageIndex) == .book(.init(path: "chapter.xhtml", fragment: "destination")))
+            let page = layout.pages[pageIndex]
+            let bitmap = FormulaBitmap.make(size: page.size)
+            layout.draw(page: pageIndex, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            let leftInk = image.rect.minX + image.rect.width * 0.08
+            let offset = Int(center.y) * bitmap.bytesPerRow + Int(leftInk) * 4
+            precondition(bytes[offset] < 60 && bytes[offset + 2] > 140)
+            let wrapped = page.columns.flatMap(\.lines).filter {
+                $0.bounds.minY >= image.rect.minY && $0.bounds.maxY <= image.rect.maxY
+                    && $0.bounds.minX >= image.rect.maxX && $0.bounds.minX < viewport.width / 2
+            }
+            precondition(!wrapped.isEmpty)
+            precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+        }
+        print("Native EPUB deferred floating illustrations and captions after a spanning page without losing order, text or links")
     }
 
     private static func checkNativeEPUBImageAlternatives(in root: URL) throws {
