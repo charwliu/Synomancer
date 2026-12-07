@@ -1778,12 +1778,50 @@ struct ReaderEPUBFixedPage {
             return (em, foreground)
         }
 
+        struct BoxPaint {
+            enum Phase {
+                case canvas, background, content, positioned(Int)
+
+                var order: (Int, Int) {
+                    switch self {
+                    case .canvas: (0, 0)
+                    case .positioned(let z) where z < 0: (1, z)
+                    case .background: (2, 0)
+                    case .content: (3, 0)
+                    case .positioned(let z): (4, z)
+                    }
+                }
+
+                var isPositioned: Bool {
+                    if case .positioned = self { return true }
+                    return false
+                }
+
+                var isCanvas: Bool {
+                    if case .canvas = self { return true }
+                    return false
+                }
+            }
+
+            let phase: Phase
+            var layers: [Layer]
+
+            static func inPaintOrder(_ groups: [Self]) -> [Layer] {
+                groups.enumerated().sorted {
+                    let left = $0.element.phase.order
+                    let right = $1.element.phase.order
+                    return (left.0, left.1, $0.offset) < (right.0, right.1, $1.offset)
+                }.flatMap(\.element.layers)
+            }
+        }
+
         struct BoxLayout {
             let flowSize: CGSize
-            let layers: [Layer]
+            let paint: [BoxPaint]
             let boxSize: CGSize
 
             var height: CGFloat { flowSize.height }
+            var layers: [Layer] { BoxPaint.inPaintOrder(paint) }
         }
 
         func box(_ element: ReaderEPUBChapter.Element, flow: CGRect, containing: CGRect, clip inheritedClip: CGRect,
@@ -1794,7 +1832,7 @@ struct ReaderEPUBFixedPage {
             let declarations = css.svgDeclarations(for: element)
             let style = embeddedRoot ? [:] : declarations
             guard style["display"] != "none", element.name == "svg" || style["visibility"] != "hidden" else {
-                return BoxLayout(flowSize: .zero, layers: [], boxSize: .zero)
+                return BoxLayout(flowSize: .zero, paint: [], boxSize: .zero)
             }
             let transformValue = element.name != "svg" ? ReaderEPUBFixedPage.transformValue(style) : nil
             let svgHost = element.name == "svg"
@@ -1937,7 +1975,7 @@ struct ReaderEPUBFixedPage {
                 guard let matrix, determinant.isFinite, determinant != 0 else {
                     let extent = absolute ? .zero : CGSize(width: outerWidth + margin.left + margin.right,
                                                            height: transformedBox.height + margin.top + margin.bottom)
-                    return BoxLayout(flowSize: extent, layers: [], boxSize: transformedBox.size)
+                    return BoxLayout(flowSize: extent, paint: [], boxSize: transformedBox.size)
                 }
                 transform = matrix
                 // Lay out in author coordinates. The embedded layer applies the exact inherited clip after projection.
@@ -1952,25 +1990,32 @@ struct ReaderEPUBFixedPage {
             let measureOnly = measureOnly || clip.isEmpty
             let establishesContainingBlock = absolute || relative || transformValue != nil || (appliesCSSFilter && element.name != "html")
             let nextContaining = establishesContainingBlock ? paddingFrame : containing
-            var contents: [Layer] = []
+            var contents: [BoxPaint] = []
+            func appendContent(_ layers: [Layer]) {
+                if !layers.isEmpty { contents.append(BoxPaint(phase: .content, layers: layers)) }
+            }
             var used = CGSize.zero
             var tableGrid: CGRect?
             if let reference = element.image, let intrinsic {
                 let frame = !positionsObject && resources.legacyPageImage == element.path
                     ? fitSVG(intrinsic, into: CGRect(origin: .zero, size: size), attributes: [:]) : contentFrame
-                if !positionsObject { contents.append(Layer(content: .image(reference, frame), clip: drawingClip, link: link)) }
+                if !positionsObject {
+                    var layer = Layer(content: .image(reference, frame), clip: drawingClip, link: link)
+                    layer.pointerRegion = .content
+                    appendContent([layer])
+                }
                 used = frame.size
             } else if let alternative {
                 if measureOnly {
                     used = contentFrame.size
                 } else if let layer = Self.alternativeLayer(alternative, element: element, rect: contentFrame, clip: drawingClip, link: link) {
-                    contents.append(layer)
+                    appendContent([layer])
                     used = contentFrame.size
                 }
             } else if element.name == "svg" {
                 if !measureOnly {
-                    contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources,
-                                       parentOpacity: parentOpacity, compositedByBox: true)
+                    try appendContent(svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources,
+                                          parentOpacity: parentOpacity, compositedByBox: true))
                 }
                 used = contentFrame.size
             } else if let table, let columns, let tableBorders {
@@ -1981,10 +2026,9 @@ struct ReaderEPUBFixedPage {
                                           containing: nextContaining, clip: drawingClip,
                                           link: link, resources: resources, opacity: opacity, measureOnly: measureOnly)
                 used = result.size
-                contents = result.layers
+                contents = result.paint
                 if verticalTable { tableGrid = result.grid }
             } else {
-                var groups: [(z: Int, layers: [Layer])] = []
                 var offset = element.range.lowerBound
                 func remaining() -> CGRect {
                     switch mode {
@@ -2043,7 +2087,7 @@ struct ReaderEPUBFixedPage {
                         extent = inVerticalCell && measureOnly
                             ? CGSize(width: min(rect.width, ceil(measured.width) + 1), height: rect.height) : rect.size
                     }
-                    if !measureOnly { groups.append((0, [Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)])) }
+                    if !measureOnly { appendContent([Layer(content: .text(range, rect, mode), clip: drawingClip, link: link)]) }
                     advance(extent)
                 }
                 for child in children[element.path, default: []] where ownsBox(child) {
@@ -2051,11 +2095,10 @@ struct ReaderEPUBFixedPage {
                     offset = max(offset, child.range.upperBound)
                     let result = try box(child, flow: remaining(), containing: nextContaining, clip: drawingClip, link: link,
                                          resources: resources, parentOpacity: opacity, measureOnly: measureOnly, parentMode: mode)
-                    if !measureOnly { groups.append((Int(css.declarations(for: child)["z-index"] ?? "") ?? 0, result.layers)) }
+                    if !measureOnly { contents += result.paint }
                     advance(result.flowSize)
                 }
                 addText(until: element.range.upperBound)
-                contents = groups.enumerated().sorted { ($0.element.z, $0.offset) < ($1.element.z, $1.offset) }.flatMap { $0.element.layers }
             }
             let naturalHeight = vertical && cellBlockSize == nil ? availableHeight
                 : max(fillsPage ? base.maxY - y - margin.bottom : 0, used.height + insetHeight)
@@ -2070,7 +2113,7 @@ struct ReaderEPUBFixedPage {
             let boxSize = CGSize(width: boxWidth, height: boxHeight)
             let flowExtent = absolute ? .zero : CGSize(width: margin.left + boxWidth + margin.right,
                                                        height: margin.top + boxHeight + margin.bottom)
-            if measureOnly { return BoxLayout(flowSize: flowExtent, layers: [], boxSize: boxSize) }
+            if measureOnly { return BoxLayout(flowSize: flowExtent, paint: [], boxSize: boxSize) }
             let rect = CGRect(x: x, y: y, width: outerWidth, height: boxHeight)
             let paddingBox = insets.inset(rect)
             let contentBox = contentInsets.inset(rect)
@@ -2082,7 +2125,7 @@ struct ReaderEPUBFixedPage {
                 var layer = Layer(content: .image(reference, placed), clip: drawingClip.intersection(contentBox), link: link)
                 layer.pointerRegion = .content
                 if element.id != nil { layer.anchorPaths.append(element.path) }
-                contents.append(layer)
+                appendContent([layer])
             }
             let cornerStyle = table == nil && cellBlockSize == nil ? style : [:]
             let corners = ReaderEPUBBoxCorners(style: cornerStyle, size: rect.size,
@@ -2096,6 +2139,20 @@ struct ReaderEPUBFixedPage {
                 ReaderEPUBMaskImage.Geometry.html(border: grid, padding: insets.inset(grid),
                     content: contentInsets.inset(grid), corners: corners)
             } ?? box
+            let isPositioned = absolute || relative
+            let zIndex = isPositioned ? css.nonInheritedValue(style["z-index"], for: "z-index", at: element).flatMap { Int($0) } : nil
+            let mix = style["mix-blend-mode"] ?? (svgHost ? element.attributes["mix-blend-mode"] : nil)
+            let isolationValue = style["isolation"] ?? (svgHost ? element.attributes["isolation"] : nil)
+            let blend = ReaderEPUBCSS.blendMode(css.nonInheritedValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
+            let isolation = css.nonInheritedValue(isolationValue, for: "isolation", at: element)
+            let svgTransform = style["transform"] ?? element.attributes["transform"]
+            let hasTransform = transform != nil || (svgHost && svgTransform != nil && svgTransform != "none")
+            let isolates = isolation?.lowercased() == "isolate" || zIndex != nil || hasTransform
+            let hasClippingEffect = ["clip-path", "mask-image"].contains { key in
+                style[key].map { !["none", "initial", "unset", "revert", "revert-layer"].contains($0.lowercased()) } ?? false
+            }
+            let effectsCreateContext = isolates || blend != .normal || opacity < 1 || appliesCSSFilter || hasClippingEffect
+            let startsContext = element.path.isEmpty || embeddedRoot || svgHost || effectsCreateContext
             var decoration: [Layer] = []
             if style["background-image"] != nil || style["background-color"] != nil {
                 let backgrounds = css.backgrounds(for: element)
@@ -2105,7 +2162,10 @@ struct ReaderEPUBFixedPage {
                     ? currentColor : ReaderEPUBCSSColor.resolve(style["background-color"])
                 if let fill, fill.alpha > 0 {
                     let bounds = backgroundBox.rect(for: backgrounds.colorClip)
-                    decoration = [Layer(content: .fill(fill, bounds), clip: clip, link: nil)]
+                    let colorLink = contents.isEmpty && backgrounds.layers.isEmpty ? link : nil
+                    var layer = Layer(content: .fill(fill, bounds), clip: clip, link: colorLink)
+                    layer.pointerRegion = .paths(fill: CGPath(rect: bounds, transform: nil), rule: .winding)
+                    decoration = [layer]
                     if corners.isRounded { Layer.clip(&decoration, to: backgroundBox.path(for: backgrounds.colorClip)) }
                 }
                 let rightToLeft = clips.rightToLeft(element, style: style)
@@ -2123,7 +2183,9 @@ struct ReaderEPUBFixedPage {
                         positioningArea: background.fixedToPage ? pagePositioningArea : nil) else { continue }
                     let paint = ReaderEPUBCSSBackground.Paint(source: background.source, tiles: tiles,
                                                               em: metrics.em, currentColor: currentColor)
-                    var layers = [Layer(content: .background(paint), clip: clip, link: link)]
+                    var layer = Layer(content: .background(paint), clip: clip, link: link)
+                    layer.pointerRegion = .content
+                    var layers = [layer]
                     if corners.isRounded { Layer.clip(&layers, to: backgroundBox.path(for: background.placement.clip)) }
                     Layer.composite(1, blendMode: background.blendMode, layers: &layers, in: layers.indices)
                     decoration += layers
@@ -2132,10 +2194,23 @@ struct ReaderEPUBFixedPage {
                     Layer.composite(1, isolate: true, layers: &decoration, in: decoration.indices)
                 }
             }
+            let canvas: [BoxPaint]
+            if !startsContext, paintsBackgroundOnCanvas(element), !decoration.isEmpty {
+                canvas = [BoxPaint(phase: .canvas, layers: decoration)]
+                decoration.removeAll()
+            } else {
+                canvas = []
+            }
+            let overflowPath: CGPath?
             if corners.isRounded, ["img", "svg"].contains(element.name) {
-                Layer.clip(&contents, to: box.path(for: .content))
+                overflowPath = box.path(for: .content)
             } else if clipsOverflow, corners.isRounded || paddingBox != paddingFrame {
-                Layer.clip(&contents, to: box.path(for: .padding))
+                overflowPath = box.path(for: .padding)
+            } else {
+                overflowPath = nil
+            }
+            if let overflowPath {
+                for index in contents.indices { Layer.clip(&contents[index].layers, to: overflowPath) }
             }
             if let shadowValue = style["box-shadow"], shadowValue.lowercased() != "none" {
                 let metrics = filterStyle(for: element)
@@ -2153,16 +2228,31 @@ struct ReaderEPUBFixedPage {
             }
             for (path, color) in ReaderEPUBBoxBorder.paints(for: borders, in: rect, corners: corners) where !path.isEmpty {
                 let fill = Vector.Paint(path: path, source: .color(color))
-                decoration.append(Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
-                                        clip: clip, link: nil))
+                var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
+                                  clip: clip, link: nil)
+                layer.pointerRegion = .content
+                decoration.append(layer)
             }
-            var layers = decoration + contents
-            let mix = style["mix-blend-mode"] ?? (svgHost ? element.attributes["mix-blend-mode"] : nil)
-            let isolationValue = style["isolation"] ?? (svgHost ? element.attributes["isolation"] : nil)
-            let blend = ReaderEPUBCSS.blendMode(css.nonInheritedValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
-            let isolation = css.nonInheritedValue(isolationValue, for: "isolation", at: element)
-            let positionedStack = (absolute || relative) && style["z-index"].flatMap { Int($0) } != nil
-            let isolates = isolation?.lowercased() == "isolate" || positionedStack || transform != nil
+            func recordAnchor(in layers: inout [Layer]) {
+                guard !fittedImage, element.id != nil, !svgHost, element.range.isEmpty || element.name == "img" else { return }
+                for index in layers.indices { layers[index].anchorPaths.append(element.path) }
+            }
+            if !startsContext {
+                var paint = canvas
+                if isPositioned {
+                    // A positioned auto box groups its normal artwork, while positioned descendants still join the enclosing context.
+                    let own = decoration + BoxPaint.inPaintOrder(contents.filter { !$0.phase.isPositioned })
+                    if !own.isEmpty { paint.append(BoxPaint(phase: .positioned(0), layers: own)) }
+                    paint += contents.filter { $0.phase.isPositioned }
+                } else {
+                    if !decoration.isEmpty { paint.append(BoxPaint(phase: .background, layers: decoration)) }
+                    paint += contents
+                }
+                for index in paint.indices { recordAnchor(in: &paint[index].layers) }
+                return BoxLayout(flowSize: flowExtent, paint: paint, boxSize: boxSize)
+            }
+            var layers = contents.filter { $0.phase.isCanvas }.flatMap(\.layers) + decoration
+                + BoxPaint.inPaintOrder(contents.filter { !$0.phase.isCanvas })
             if svgHost {
                 Layer.composite(opacity, blendMode: blend, isolate: isolates, layers: &layers, in: layers.indices)
             } else {
@@ -2210,15 +2300,23 @@ struct ReaderEPUBFixedPage {
                 Layer.composite(opacity, clip: pathClip, mask: mask, filter: filter, blendMode: blend,
                                 isolate: isolates || pathClip != nil, layers: &layers, in: layers.indices)
             }
-            if !fittedImage, element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
-                for index in layers.indices { layers[index].anchorPaths.append(element.path) }
-            }
+            recordAnchor(in: &layers)
             if let transform, !layers.isEmpty {
                 let ink = layers.reduce(CGRect.null) { $0.union($1.paintBounds) }
                 let embedded = Embedded(transform: transform, bounds: ink, selectable: true, layers: layers)
                 layers = [Layer(content: .embedded(embedded), clip: inheritedClip, link: nil)]
             }
-            return BoxLayout(flowSize: flowExtent, layers: layers, boxSize: boxSize)
+            let phase: BoxPaint.Phase = isPositioned || effectsCreateContext ? .positioned(zIndex ?? 0) : .content
+            return BoxLayout(flowSize: flowExtent, paint: layers.isEmpty ? [] : [BoxPaint(phase: phase, layers: layers)], boxSize: boxSize)
+        }
+
+        private func paintsBackgroundOnCanvas(_ element: ReaderEPUBChapter.Element) -> Bool {
+            guard element.name == "body", element.path.count == 1,
+                  let root = textLayout.chapter.elements.first, root.name == "html" else { return false }
+            let value = css.declarations(for: root)["background-color"]
+            let color = ReaderEPUBCSSColor.isCurrent(value) ? filterStyle(for: root).color ?? CGColor(gray: 0, alpha: 1)
+                : ReaderEPUBCSSColor.resolve(value)
+            return (color?.alpha ?? 0) == 0 && css.backgrounds(for: root).layers.isEmpty
         }
 
         private func inheritedTableProperty(_ property: String, at element: ReaderEPUBChapter.Element,
@@ -2256,7 +2354,7 @@ struct ReaderEPUBFixedPage {
         private func tableBox(_ table: ReaderEPUBTable, borders: ReaderEPUBTableBorders, columns: [CGFloat],
                               frame: CGRect, insets: ReaderEPUBTableBorders.Insets, minimumBlock: CGFloat,
                               containing: CGRect, clip: CGRect, link: ReaderEPUBChapter.Link?, resources: Resources,
-                              opacity: CGFloat, measureOnly: Bool) throws -> (size: CGSize, grid: CGRect, layers: [Layer]) {
+                              opacity: CGFloat, measureOnly: Bool) throws -> (size: CGSize, grid: CGRect, paint: [BoxPaint]) {
             let axes = borders.axes
             let inlineSize = axes.transpose(frame.size).width
             let inlineBefore = axes.inlineStart(insets)
@@ -2318,27 +2416,33 @@ struct ReaderEPUBFixedPage {
                                 inlineExtent: captionInline, blockExtent: gridEnd - captionBefore + totalInsets.height)
             guard !measureOnly else { return (resultSize, grid, []) }
 
-            var layers: [Layer] = []
+            var paint: [BoxPaint] = []
             if let caption = table.caption {
                 let rect = physical(inline: -inlineBefore, block: captionAtEnd ? gridEnd + blockAfter : -blockBefore,
                                     inlineExtent: captionInline, blockExtent: captionBlock)
-                layers += try cellBox(caption, in: rect, block: captionBlock, measure: false).layers
+                paint += try cellBox(caption, in: rect, block: captionBlock, measure: false).paint
             }
             for row in table.rows.indices {
                 let style = css.declarations(for: table.rows[row])
-                if style["visibility"] != "hidden", let fill = ReaderEPUBCSSColor.resolve(style["background-color"]) {
+                if style["visibility"] != "hidden", let fill = ReaderEPUBCSSColor.resolve(style["background-color"]), fill.alpha > 0 {
                     let span = trackSpan(rows, row..<row + 1, spacing: borders.spacing.height)
                     let rect = physical(inline: borders.spacing.width, block: span.lowerBound,
                                         inlineExtent: inlineSize - 2 * borders.spacing.width, blockExtent: span.upperBound - span.lowerBound)
-                    layers.append(Layer(content: .fill(fill, rect), clip: clip, link: nil))
+                    var layer = Layer(content: .fill(fill, rect), clip: clip, link: nil)
+                    layer.pointerRegion = .paths(fill: CGPath(rect: rect, transform: nil), rule: .winding)
+                    paint.append(BoxPaint(phase: .background, layers: [layer]))
                 }
             }
             func appendPaints(_ paints: [ReaderEPUBTableBorders.Paint]) {
-                for (path, color) in paints where path.boundingBoxOfPath.intersects(clip) {
+                let layers: [Layer] = paints.compactMap { path, color in
+                    guard path.boundingBoxOfPath.intersects(clip) else { return nil }
                     let fill = Vector.Paint(path: path, source: .color(color))
-                    layers.append(Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
-                                        clip: clip, link: nil))
+                    var layer = Layer(content: .vector(Vector(fill: fill, stroke: nil, fillRule: .winding, order: [.fill])),
+                                      clip: clip, link: nil)
+                    layer.pointerRegion = .content
+                    return layer
                 }
+                if !layers.isEmpty { paint.append(BoxPaint(phase: .background, layers: layers)) }
             }
             for cell in table.cells {
                 let inline = trackSpan(columns, cell.columns, spacing: borders.spacing.width)
@@ -2346,7 +2450,7 @@ struct ReaderEPUBFixedPage {
                 let blockSize = block.upperBound - block.lowerBound
                 let rect = physical(inline: inline.lowerBound, block: block.lowerBound,
                                     inlineExtent: inline.upperBound - inline.lowerBound, blockExtent: blockSize)
-                layers += try cellBox(cell.element, in: rect, block: blockSize, edges: borders.insets(for: cell), measure: false).layers
+                paint += try cellBox(cell.element, in: rect, block: blockSize, edges: borders.insets(for: cell), measure: false).paint
                 appendPaints(borders.separatePaints(in: rect, cell: cell))
             }
             if borders.collapses {
@@ -2354,7 +2458,7 @@ struct ReaderEPUBFixedPage {
             } else {
                 appendPaints(borders.separatePaints(in: grid))
             }
-            return (resultSize, grid, layers)
+            return (resultSize, grid, paint)
         }
 
         private static func normalizedLabel(_ value: String) -> String? {

@@ -484,6 +484,7 @@ struct ReaderEPUBCSS {
             if key == "pointer-events", value.map(Self.validPointerEvents) != true { value = "unset" }
             if ["object-fit", "object-position"].contains(key),
                value.map({ Self.validObjectPlacement($0, property: key) }) != true { value = "initial" }
+            if key == "z-index", value.map(Self.validZIndex) != true { value = "auto" }
             if value == nil, includePresentationAttributes,
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
@@ -730,6 +731,10 @@ struct ReaderEPUBCSS {
         return ReaderEPUBMaskImage.Position.parse(value, forBasicShape: true) != nil
     }
 
+    private static func validZIndex(_ value: String) -> Bool {
+        Int(value) != nil || ["auto", "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
+    }
+
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
         case "mask":
@@ -771,6 +776,7 @@ struct ReaderEPUBCSS {
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
             if ["object-fit", "object-position"].contains(property), !usesVariables,
                !validObjectPlacement(value, property: property) { continue }
+            if property == "z-index", !usesVariables, !validZIndex(value) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }

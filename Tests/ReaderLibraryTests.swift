@@ -6645,6 +6645,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBNestedSVGImages(in: root)
         try await checkNativeEPUBInlineImageURLs(in: root)
         try await checkNativeFixedImagePlacement(in: root)
+        try await checkNativeFixedStackingContexts(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -22534,6 +22535,115 @@ struct ReaderLibraryTests {
             }
         }
         print("Fitted native images preserved authored scale, alignment, clipping, preview, link and anchor geometry")
+    }
+
+    private static func checkNativeFixedStackingContexts(in root: URL) async throws {
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=450"/>
+            <style>
+              body { background:#eef1f4; }
+              .slot, .plate { position:absolute; width:135px; height:75px; }
+              .plate { display:block; width:100px; height:52px; }
+              .red { background:#ff0000; } .blue { background:#0000ff; }
+            </style>
+          </head>
+          <body>
+            <div class="slot" style="left:25px;top:25px">
+              <a id="escaped" href="chapter-2.xhtml" class="plate red" style="left:12px;top:10px;z-index:20"></a>
+            </div>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:70px;top:38px;z-index:10"></a>
+            <div class="slot" style="left:218px;top:25px;z-index:1">
+              <a href="chapter-2.xhtml" class="plate red" style="left:12px;top:10px;z-index:99"></a>
+            </div>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:264px;top:38px;z-index:2"></a>
+            <div class="slot" style="left:410px;top:25px;opacity:.5">
+              <a href="chapter-2.xhtml" class="plate red" style="left:12px;top:10px;z-index:99"></a>
+            </div>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:454px;top:38px;z-index:2"></a>
+
+            <a href="chapter-2.xhtml" class="plate red" style="left:25px;top:145px;z-index:-5"></a>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:68px;top:158px"></a>
+            <div class="slot" style="left:218px;top:145px">
+              <img src="red.svg" style="display:block;width:100px;height:45px;margin-bottom:-45px;z-index:99"/>
+              <img src="blue.svg" style="display:block;width:100px;height:45px"/>
+            </div>
+            <div class="slot" style="left:410px;top:145px">
+              <a href="chapter-2.xhtml" class="plate red" style="left:0;top:0"></a>
+              <img src="blue.svg" style="display:block;width:100px;height:45px"/>
+            </div>
+
+            <div class="slot" style="position:relative;left:25px;top:266px;width:70px;overflow:hidden">
+              <a href="chapter-2.xhtml" class="plate red" style="left:35px;top:10px;z-index:20"></a>
+            </div>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:60px;top:276px;z-index:10"></a>
+            <div class="slot" style="left:218px;top:266px;transform:translate(10px,0)">
+              <a href="chapter-2.xhtml" class="plate red" style="left:12px;top:10px;z-index:99"></a>
+            </div>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:264px;top:275px;z-index:2"></a>
+            <a href="chapter-2.xhtml" class="plate red" style="left:405px;top:266px;z-index:3"></a>
+            <a href="chapter-3.xhtml" class="plate blue" style="left:430px;top:275px;z-index:3;z-index:invalid"></a>
+            <a href="chapter-2.xhtml" class="plate red" style="left:218px;top:340px;height:32px;z-index:-2"></a>
+            <table style="position:absolute;left:230px;top:344px;width:100px;border-spacing:0">
+              <tr style="height:28px;background:#0000ff"><td></td></tr>
+            </table>
+            <p style="position:absolute;left:25px;top:380px;font-size:24px">Stacking sample</p>
+          </body>
+        </html>
+        """
+        let destinations = ["Red destination", "Blue destination"].map { name in
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>\(name)</title>
+            <meta name="viewport" content="width=600,height=450"/></head><body><p>\(name)</p></body></html>
+            """
+        }
+        let swatches = Dictionary(uniqueKeysWithValues: ["red", "blue"].map { color in
+            ("\(color).svg", """
+            <svg xmlns="http://www.w3.org/2000/svg" width="100" height="45">
+              <rect width="100" height="45" fill="\(color)"/>
+            </svg>
+            """)
+        })
+        let file = try makeEPUB(in: root, name: "Native fixed XHTML stacking", chapterMarkup: html,
+                                additionalChapters: destinations, fixedLayout: true, svgImages: swatches)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 510, height: 375), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 600
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], target: Int?) {
+                let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == color, "Unexpected paint at \(x), \(y): \(actual), expected \(color)")
+                let link = target.map { ReaderEPUBChapter.Link.book(.init(path: "chapter-\($0).xhtml")) }
+                precondition(layout.graphicalLink(at: point, onPage: 0) == link, "Unexpected link at \(x), \(y)")
+            }
+            let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255]
+            check(83, 60, color: red, target: 2)
+            check(151, 61, color: blue, target: 3)
+            check(280, 63, color: blue, target: 3)
+            check(467, 62, color: blue, target: 3)
+            check(42, 163, color: red, target: 2)
+            check(100, 175, color: blue, target: 3)
+            check(243, 165, color: blue, target: nil)
+            check(435, 165, color: red, target: 2)
+            check(68, 298, color: red, target: 2)
+            check(120, 298, color: blue, target: 3)
+            check(280, 297, color: blue, target: 3)
+            check(442, 301, color: blue, target: 3)
+            check(221, 357, color: red, target: 2)
+            check(246, 357, color: blue, target: nil)
+            precondition(layout.visibleText(onPage: 0).contains("Stacking sample"))
+        }
+        print("Native fixed XHTML positioned descendants joined their enclosing context and used the same stacking for painting and links")
     }
 
     @MainActor
