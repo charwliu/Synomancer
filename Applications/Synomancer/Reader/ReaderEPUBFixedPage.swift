@@ -671,7 +671,7 @@ struct ReaderEPUBFixedPage {
          svgTextInstance: @escaping ReaderEPUBTypography.SVGTextInstance,
          viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
          svgResources: ReaderEPUBSVGResources? = nil,
-         legacyPageImage: [Int]? = nil,
+         svgView: ReaderEPUBSVGResources.View? = nil, legacyPageImage: [Int]? = nil,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
@@ -695,7 +695,7 @@ struct ReaderEPUBFixedPage {
         let textLayout = SVGTextLayout(chapter: chapter, css: css, children: children, text: text, definitionText: definitionText,
                                        svgTextInstance: svgTextInstance, layoutRange: layoutRange, svgResources: svgResources)
         let composer = Composer(textLayout: textLayout, children: children, size: size, gradients: gradients, patterns: patterns, markers: markers,
-                                clips: clips, masks: masks, filters: filters, staticResource: false)
+                                clips: clips, masks: masks, filters: filters, staticResource: false, rootView: svgView)
         var anchors: [[Int]: CGRect] = [:]
         var resourceTextLayouts: [String: SVGTextLayout] = [:]
         var resourceComposers: [String: Composer] = [:]
@@ -987,7 +987,7 @@ struct ReaderEPUBFixedPage {
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
                          maskContent: (root: ReaderEPUBChapter.Element, viewport: CGSize)? = nil) -> Bool {
         guard let size = maskContent?.viewport ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
-        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata",
+        let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata", "view",
                                                "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
             .union(ReaderEPUBMarkup.svgTextRoots).union(ReaderEPUBMarkup.svgFlowBlocks)
             .union(ReaderEPUBMarkup.svgFlowSpans).union(ReaderEPUBMarkup.svgFlowRegions)
@@ -1409,12 +1409,16 @@ struct ReaderEPUBFixedPage {
         let bounds: CGRect
         let transform: CGAffineTransform
 
-        init?(_ element: ReaderEPUBChapter.Element, frame: CGRect, stretchesViewBox: Bool) {
-            self.init(viewBox(element) ?? CGRect(origin: .zero, size: frame.size), frame: frame,
-                      attributes: element.attributes, stretchesViewBox: stretchesViewBox)
+        init?(_ element: ReaderEPUBChapter.Element, frame: CGRect, stretchesViewBox: Bool,
+              view: ReaderEPUBSVGResources.View? = nil) {
+            var attributes = element.attributes
+            if let ratio = view?.aspectRatio { attributes["preserveAspectRatio"] = ratio }
+            self.init(view?.bounds ?? viewBox(element) ?? CGRect(origin: .zero, size: frame.size), frame: frame,
+                      attributes: attributes, stretchesViewBox: stretchesViewBox, viewTransform: view?.transform ?? .identity)
         }
 
-        init?(_ box: CGRect, frame: CGRect, attributes: [String: String], stretchesViewBox: Bool = false) {
+        init?(_ box: CGRect, frame: CGRect, attributes: [String: String], stretchesViewBox: Bool = false,
+              viewTransform: CGAffineTransform = .identity) {
             guard !box.isEmpty, !frame.isEmpty else { return nil }
             bounds = box
             let fitted = stretchesViewBox ? frame : fitSVG(box.size, into: frame, attributes: attributes)
@@ -1423,7 +1427,7 @@ struct ReaderEPUBFixedPage {
             let tx = fitted.minX - box.minX * x
             let ty = fitted.minY - box.minY * y
             guard x.isFinite, y.isFinite, x > 0, y > 0, tx.isFinite, ty.isFinite else { return nil }
-            transform = CGAffineTransform(a: x, b: 0, c: 0, d: y, tx: tx, ty: ty)
+            transform = viewTransform.concatenating(CGAffineTransform(a: x, b: 0, c: 0, d: y, tx: tx, ty: ty))
         }
     }
 
@@ -1755,6 +1759,7 @@ struct ReaderEPUBFixedPage {
         let masks: ReaderEPUBSVGMasks
         let filters: ReaderEPUBSVGFilters
         let staticResource: Bool
+        var rootView: ReaderEPUBSVGResources.View? = nil
 
         private func ownsBox(_ element: ReaderEPUBChapter.Element) -> Bool {
             let style = css.declarations(for: element)
@@ -2546,7 +2551,7 @@ struct ReaderEPUBFixedPage {
                   isMaskSource || isMarkerSource || isSymbol || style["display"] != "none",
                   isMaskSource || element.name != "mask",
                   isMarkerSource || element.name != "marker",
-                  !["title", "desc", "metadata", "defs", "stop", "clippath", "filter", "pattern"].contains(element.name),
+                  !["title", "desc", "metadata", "defs", "stop", "clippath", "filter", "pattern", "view"].contains(element.name),
                   !ReaderEPUBSVGGradients.elementNames.contains(element.name) else { return [] }
             let link = (staticResource ? nil : element.link) ?? inheritedLink
             let visible = svgVisibility(style["visibility"])
@@ -2566,7 +2571,8 @@ struct ReaderEPUBFixedPage {
             var clip = clip
             if element.name == "svg" || isSymbol {
                 guard let frame = rootViewport?.frame ?? (instanceRoot ? instance?.frame : nil) ?? nestedViewport(style, in: parentViewport),
-                      let local = SVGViewport(element, frame: frame, stretchesViewBox: rootViewport?.stretchesViewBox == true) else { return [] }
+                      let local = SVGViewport(element, frame: frame, stretchesViewBox: rootViewport?.stretchesViewBox == true,
+                                              view: element.path.isEmpty ? rootView : nil) else { return [] }
                 if isSymbol {
                     func offset(_ value: String?, origin: CGFloat, extent: CGFloat, start: String, end: String,
                                 scale: CGFloat, translation: CGFloat, frameOrigin: CGFloat) -> CGFloat {
@@ -2597,7 +2603,9 @@ struct ReaderEPUBFixedPage {
                 }
                 viewBox = local.bounds
                 map = local.transform.concatenating(map)
-                guard [map.a, map.b, map.c, map.d, map.tx, map.ty].allSatisfy(\.isFinite) else { return [] }
+                let determinant = map.a * map.d - map.b * map.c
+                guard determinant.isFinite, determinant != 0,
+                      [map.a, map.b, map.c, map.d, map.tx, map.ty].allSatisfy(\.isFinite) else { return [] }
             }
             let viewport = viewBox.size
             let usesObjectBounds = clips.usesObjectBounds(style["clip-path"]) || masks.needsObjectBounds(style)

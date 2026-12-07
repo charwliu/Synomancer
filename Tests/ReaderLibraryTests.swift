@@ -6646,6 +6646,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBInlineImageURLs(in: root)
         try await checkNativeFixedImagePlacement(in: root)
         try await checkNativeFixedStackingContexts(in: root)
+        try await checkNativeSVGImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -9780,7 +9781,7 @@ struct ReaderLibraryTests {
         let images = ReaderEPUBLayout.reflowImages(in: chapter)
         precondition(images.map(\.path) == ["cover.png"])
         let pending = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config,
-                                           imageDimensions: ["cover.png": .pending])
+                                           imageDimensions: [.init(path: "cover.png"): .pending])
         let caption = chapter.element(withFragment: "label")!.range
         let savedCaption = chapter.selector(for: caption)!
         let beforePage = pending.pageIndex(forSelector: savedCaption)!
@@ -9788,7 +9789,7 @@ struct ReaderLibraryTests {
         precondition(!pending.selectionRects(for: caption, onPage: beforePage).isEmpty)
 
         let measured = try ReaderEPUBLayout.measureImages(images, in: package)
-        precondition(measured == ["cover.png": .measured(CGSize(width: 80, height: 160))])
+        precondition(measured == [.init(path: "cover.png"): .measured(CGSize(width: 80, height: 160))])
         let updated = try pending.updatingImageDimensions(measured)
         let eager = try ReaderEPUBLayout(package: package, chapter: chapter, configuration: config)
         precondition(updated.pages.map(\.layoutRange) == eager.pages.map(\.layoutRange))
@@ -9810,12 +9811,12 @@ struct ReaderLibraryTests {
 
         let notes = try package.chapter(at: 1)
         let declared = try ReaderEPUBLayout(package: package, chapter: notes, configuration: config,
-                                            imageDimensions: ["cover.png": .pending])
+                                            imageDimensions: [.init(path: "cover.png"): .pending])
         let placed = declared.pages[0].floatingImages[0].rect
         precondition(placed.size == CGSize(width: 80, height: 160))
         let finished = try declared.updatingImageDimensions(measured)
         precondition(finished.pages[0].floatingImages[0].rect == placed)
-        let missing = try declared.updatingImageDimensions(["cover.png": .unavailable])
+        let missing = try declared.updatingImageDimensions([.init(path: "cover.png"): .unavailable])
         precondition(missing.pages[0].floatingImages.isEmpty && missing.accessibilityText(onPage: 0).contains("Missing atlas"))
         print("Native EPUB late dimensions retained the page prefix, repaginated image groups, and restored caption and chapter anchors")
     }
@@ -22644,6 +22645,114 @@ struct ReaderLibraryTests {
             precondition(layout.visibleText(onPage: 0).contains("Stacking sample"))
         }
         print("Native fixed XHTML positioned descendants joined their enclosing context and used the same stacking for painting and links")
+    }
+
+    @MainActor
+    private static func checkNativeSVGImageViews(in root: URL) async throws {
+        let atlas = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 100">
+          <view id="harbour" viewBox="0 0 100 100"/>
+          <view id="mountains" viewBox="100 0 100 100" preserveAspectRatio="none"/>
+          <view id="strip" viewBox="0 20 300 60"/>
+          <view id="empty" viewBox="0 0 0 0"/>
+          <rect width="100" height="100" fill="#ff0000"/>
+          <rect x="100" width="100" height="100" fill="#0000ff"/>
+          <rect x="200" width="100" height="100" fill="#00ff00"/>
+        </svg>
+        """
+        let dashboard = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=350"/></head>
+          <body style="background:white">
+            <a href="chapter-2.xhtml" style="position:absolute;left:20px;top:20px">
+              <img src="atlas.svg#harbour" width="110" height="110" alt="Harbour detail"/>
+            </a>
+            <img src="atlas.svg#mountains" alt="Mountain detail"
+                 style="position:absolute;left:150px;top:20px;width:110px;height:110px"/>
+            <svg xmlns="http://www.w3.org/2000/svg" width="110" height="110" viewBox="0 0 110 110"
+                 style="position:absolute;left:280px;top:20px">
+              <image href="atlas.svg#svgView(viewBox(200,0,100,100))" width="110" height="110"/>
+            </svg>
+            <div style="position:absolute;left:410px;top:20px;width:110px;height:110px;
+                 background:url('atlas.svg#mountains') center / 100% 100% no-repeat"></div>
+            <img src="atlas.svg#svgView(viewBox(100,0,100,100)%3Btransform(translate(-20,0)))"
+                 style="position:absolute;left:20px;top:155px;width:110px;height:110px"/>
+            <img src="atlas.svg#missing"
+                 style="position:absolute;left:150px;top:155px;width:150px;height:50px"/>
+            <img src="atlas.svg#empty"
+                 style="position:absolute;left:320px;top:155px;width:100px;height:100px"/>
+            <img src="atlas.svg#svgView(viewBox(100,0,100,100);preserveAspectRatio(none))"
+                 style="position:absolute;left:440px;top:155px;width:110px;height:70px"/>
+            <p style="position:absolute;left:20px;top:285px;font-size:24px">Atlas image views</p>
+          </body>
+        </html>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=350"/></head>
+          <body><p>Harbour destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG image views", chapterMarkup: dashboard,
+                                additionalChapters: [destination], fixedLayout: true, svgImages: ["atlas.svg": atlas])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "A named SVG view must be accepted in the normal reader")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0], white: [UInt8] = [255, 255, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 540, height: 315), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 600
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8]) {
+                let p = point(x, y)
+                let offset = Int(p.y) * context.bytesPerRow + Int(p.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == color, "Unexpected view at \(x), \(y): \(actual), expected \(color)")
+            }
+            check(75, 75, color: red)
+            check(205, 75, color: blue)
+            check(335, 75, color: green)
+            check(465, 75, color: blue)
+            check(70, 210, color: blue)
+            check(121, 210, color: green)
+            check(170, 180, color: red)
+            check(225, 180, color: blue)
+            check(280, 180, color: green)
+            check(370, 205, color: white)
+            check(495, 160, color: blue)
+            precondition(layout.graphicalLink(at: point(75, 75), onPage: 0) == .book(.init(path: "chapter-2.xhtml")))
+            precondition(layout.visibleText(onPage: 0).contains("Atlas image views"))
+            if let preview = layout.imagePreview(at: point(205, 75), onPage: 0) {
+                precondition(preview.reference.fragment == "mountains")
+                guard let image = await preview.load() else { preconditionFailure("SVG view preview failed") }
+                precondition(image.width == image.height)
+                let bitmap = FormulaBitmap.make(size: .init(width: 10, height: 10), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                bitmap.draw(image, in: CGRect(x: 0, y: 0, width: 10, height: 10))
+                let offset = 5 * bitmap.bytesPerRow + 5 * 4
+                let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                precondition((0..<3).map { bytes[offset + $0] } == blue)
+            } else { preconditionFailure("No SVG view preview") }
+        }
+
+        let reflow = try makeEPUB(in: root, name: "Native reflow SVG image views", chapterMarkup: """
+            <html><body><p>Atlas views</p><figure><img src="atlas.svg#harbour"/><img src="atlas.svg#strip"/>
+            <img src="atlas.svg#harbour"/></figure></body></html>
+            """, svgImages: ["atlas.svg": atlas])
+        let flowing = try ReaderEPUBPackage(file: reflow)
+        let flowChapter = try flowing.chapter(at: 0)
+        let references = ReaderEPUBLayout.reflowImages(in: flowChapter)
+        precondition(references.map(\.fragment) == ["harbour", "strip"])
+        let measured = try ReaderEPUBLayout.measureImages(references, in: flowing)
+        precondition(measured[.init(path: "atlas.svg", fragment: "harbour")] == .measured(.init(width: 100, height: 100)))
+        precondition(measured[.init(path: "atlas.svg", fragment: "strip")] == .measured(.init(width: 300, height: 60)))
+        print("Native SVG named and explicit image views painted independently, kept links and previews, and measured by reference")
     }
 
     @MainActor

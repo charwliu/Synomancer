@@ -117,6 +117,9 @@ struct ReaderEPUBReference: Hashable, Sendable {
         hasher.combine(sourceByte)
     }
 
+    // Archive paths cannot include NUL. Keep a decoded # in a filename distinct from a view fragment.
+    var imageCacheKey: String { path + "\u{0}" + (fragment ?? "") }
+
     static func isDataURL(_ href: String) -> Bool {
         href.prefix(5).lowercased() == "data:"
     }

@@ -73,7 +73,7 @@ final class ReaderEPUBSVGImages {
               traversal.active.insert(reference.path).inserted else { return false }
         defer { traversal.active.remove(reference.path) }
         guard case .document(let document, _) = resources.image(for: reference),
-              let layout = layout(for: document, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
+              let layout = layout(for: document, reference: reference, viewport: rect.size, svgImageElement: svgImageElement) else { return false }
         context.saveGState()
         defer { context.restoreGState() }
         context.clip(to: rect)
@@ -131,6 +131,7 @@ final class ReaderEPUBSVGImages {
     func preview(_ reference: ReaderEPUBReference) -> CGImage? {
         guard let size = size(of: reference), max(size.width, size.height) > 0 else { return nil }
         let scale = 2048 / max(size.width, size.height)
+        guard scale.isFinite else { return nil }
         let width = max(1, Int(ceil(size.width * scale)))
         let height = max(1, Int(ceil(size.height * scale)))
         guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB),
@@ -143,10 +144,11 @@ final class ReaderEPUBSVGImages {
         return bitmap.makeImage()
     }
 
-    private func layout(for document: ReaderEPUBSVGResources.Document, viewport: CGSize, svgImageElement: Bool) -> Layout? {
+    private func layout(for document: ReaderEPUBSVGResources.Document, reference: ReaderEPUBReference, viewport: CGSize,
+                        svgImageElement: Bool) -> Layout? {
         guard viewport.width.isFinite, viewport.height.isFinite, viewport.width > 0, viewport.height > 0,
               !Task.isCancelled else { return nil }
-        let key = "\(document.chapter.reference.path):\(viewport.width):\(viewport.height):\(svgImageElement)" as NSString
+        let key = "\(viewport.width):\(viewport.height):\(svgImageElement):\(reference.imageCacheKey)" as NSString
         if let layout = layouts.object(forKey: key) { return layout }
         var appearance = ReaderWebAppearance()
         appearance.restorePublicationTypography()
@@ -156,7 +158,7 @@ final class ReaderEPUBSVGImages {
                                                           appearance: appearance),
               let page = try? ReaderEPUBFixedPage(chapter: document.chapter, css: document.stylesheet,
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
-                viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
+                viewport: viewport, embeddedImage: (viewport, svgImageElement), svgView: document.view, layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,
                 svgIntrinsicSize: intrinsicSize, imageReference: resources.imageReference(_:from:),
                 imageSize: { reference in

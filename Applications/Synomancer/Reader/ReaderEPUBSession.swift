@@ -521,11 +521,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let opening = ReaderEPUBLayout.illustrationHost(for: chapter, in: package, configuration: settings)?.followingContinuation {
             return (opening.layout, nil)
         }
-        let imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]
+        let imageDimensions: [ReaderEPUBReference: ReaderEPUBLayout.ImageDimensions]
         if let layout, layout.chapter.spineIndex == chapter.spineIndex {
             imageDimensions = layout.imageDimensions
         } else {
-            imageDimensions = Dictionary(uniqueKeysWithValues: ReaderEPUBLayout.reflowImages(in: chapter).map { ($0.path, .pending) })
+            imageDimensions = Dictionary(uniqueKeysWithValues: ReaderEPUBLayout.reflowImages(in: chapter).map { ($0, .pending) })
         }
         return (try ReaderEPUBLayout(package: package, chapter: chapter, configuration: settings, imageDimensions: imageDimensions), nil)
     }
@@ -644,7 +644,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard imageProbe?.section != section else { return }
         imageProbe?.task.cancel()
         imageProbe = nil
-        let images = ReaderEPUBLayout.reflowImages(in: layout.chapter).filter { layout.imageDimensions[$0.path] == .pending }
+        let images = ReaderEPUBLayout.reflowImages(in: layout.chapter).filter { layout.imageDimensions[$0] == .pending }
         guard let package, !images.isEmpty else { return }
         let id = sessionID
         imageProbe = (section, Task { [weak self, readingLease] in
@@ -2657,7 +2657,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     @concurrent
     private static func readImageDimensions(_ images: [ReaderEPUBReference], in package: any ReaderReflowPublication,
-                                            lease: ReaderReadingLease?) async throws -> [String: ReaderEPUBLayout.ImageDimensions] {
+                                            lease: ReaderReadingLease?) async throws -> [ReaderEPUBReference: ReaderEPUBLayout.ImageDimensions] {
         try withExtendedLifetime(lease) { try ReaderEPUBLayout.measureImages(images, in: package) }
     }
 }

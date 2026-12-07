@@ -425,7 +425,7 @@ struct ReaderEPUBChapterBuilder {
         "noscript", "object", "rp", "script", "select", "template", "textarea", "video"
     ]
 
-    private static let nonGraphicSVGChildren: Set<String> = ["defs", "desc", "metadata", "script", "style", "title"]
+    private static let nonGraphicSVGChildren: Set<String> = ["defs", "desc", "metadata", "script", "style", "title", "view"]
     private static let svgExtensions: Set<String> = ["http://www.w3.org/1999/xhtml", "http://www.w3.org/1998/Math/MathML"]
 
     private static func normalizedLanguage(_ value: String) -> String {
@@ -497,7 +497,7 @@ struct ReaderEPUBChapterBuilder {
         context.inSVGFlowRegion = context.inSVGFlow && (inherited.inSVGFlowRegion || ReaderEPUBMarkup.svgFlowRegions.contains(name))
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
         context.inSVGTextPath = context.inSVGText && (inherited.inSVGTextPath || name == "textpath")
-        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "symbol" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern" || name == "marker"
+        context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "symbol" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern" || name == "marker" || name == "view"
                                              || ReaderEPUBSVGGradients.elementNames.contains(name))
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
         context.direction = node.attributes["dir"] ?? inherited.direction

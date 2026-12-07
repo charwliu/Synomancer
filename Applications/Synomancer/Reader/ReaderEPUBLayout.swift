@@ -265,7 +265,7 @@ final class ReaderEPUBLayout {
     let configuration: Configuration
     let writingMode: ReaderEPUBWritingMode
     let pages: [Page]
-    let imageDimensions: [String: ImageDimensions]
+    let imageDimensions: [ReaderEPUBReference: ImageDimensions]
     let openingLeaf: CGRect?
     private let text: ReaderEPUBLayoutText
     private let package: any ReaderReflowPublication
@@ -273,12 +273,12 @@ final class ReaderEPUBLayout {
     private let svgImages: ReaderEPUBSVGImages
 
     convenience init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
-                     imageDimensions: [String: ImageDimensions] = [:]) throws {
+                     imageDimensions: [ReaderEPUBReference: ImageDimensions] = [:]) throws {
         try self.init(package: package, chapter: chapter, configuration: configuration, imageDimensions: imageDimensions, previous: nil)
     }
 
     private init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
-                 imageDimensions: [String: ImageDimensions], previous: ReaderEPUBLayout?,
+                 imageDimensions: [ReaderEPUBReference: ImageDimensions], previous: ReaderEPUBLayout?,
                  openingLeaf: CGRect? = nil) throws {
         let size = configuration.viewport
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
@@ -290,8 +290,8 @@ final class ReaderEPUBLayout {
         let svgImages = previous?.svgImages ?? ReaderEPUBSVGImages(publication: package)
         self.svgImages = svgImages
         var imageDimensions = imageDimensions
-        if let reference = chapter.standaloneIllustration?.image, imageDimensions[reference.path] == .pending {
-            imageDimensions[reference.path] = (try? Self.imageSize(reference, in: package)).map(ImageDimensions.measured) ?? .unavailable
+        if let reference = chapter.standaloneIllustration?.image, imageDimensions[reference] == .pending {
+            imageDimensions[reference] = (try? Self.imageSize(reference, in: package)).map(ImageDimensions.measured) ?? .unavailable
         }
         self.imageDimensions = imageDimensions
         self.openingLeaf = openingLeaf
@@ -393,35 +393,35 @@ final class ReaderEPUBLayout {
 
     static func reflowImages(in chapter: ReaderEPUBChapter) -> [ReaderEPUBReference] {
         guard !chapter.isFixedPage else { return [] }
-        var paths: Set<String> = []
+        var references: Set<ReaderEPUBReference> = []
         return chapter.elements.compactMap { element in
-            guard !element.isFormula, let reference = element.image, paths.insert(reference.path).inserted else { return nil }
+            guard !element.isFormula, let reference = element.image, references.insert(reference).inserted else { return nil }
             return reference
         }
     }
 
-    static func measureImages(_ references: [ReaderEPUBReference], in package: any ReaderReflowPublication) throws -> [String: ImageDimensions] {
-        var result: [String: ImageDimensions] = [:]
+    static func measureImages(_ references: [ReaderEPUBReference], in package: any ReaderReflowPublication) throws -> [ReaderEPUBReference: ImageDimensions] {
+        var result: [ReaderEPUBReference: ImageDimensions] = [:]
         for reference in references {
             try Task.checkCancellation()
             let size = try? imageSize(reference, in: package)
-            result[reference.path] = size.map(ImageDimensions.measured) ?? .unavailable
+            result[reference] = size.map(ImageDimensions.measured) ?? .unavailable
         }
         try Task.checkCancellation()
         return result
     }
 
-    func updatingImageDimensions(_ dimensions: [String: ImageDimensions]) throws -> ReaderEPUBLayout {
+    func updatingImageDimensions(_ dimensions: [ReaderEPUBReference: ImageDimensions]) throws -> ReaderEPUBLayout {
         let updated = imageDimensions.merging(dimensions, uniquingKeysWith: { _, measured in measured })
         guard updated != imageDimensions else { return self }
         return try ReaderEPUBLayout(package: package, chapter: chapter, configuration: configuration,
                                     imageDimensions: updated, previous: self, openingLeaf: openingLeaf)
     }
 
-    private func pagesBeforeImageChanges(in dimensions: [String: ImageDimensions], updatedText: ReaderEPUBLayoutText) -> [Page] {
+    private func pagesBeforeImageChanges(in dimensions: [ReaderEPUBReference: ImageDimensions], updatedText: ReaderEPUBLayoutText) -> [Page] {
         var firstImage = chapter.text.length
         for element in chapter.elements {
-            guard let path = element.image?.path, dimensions[path] != imageDimensions[path] else { continue }
+            guard let reference = element.image, dimensions[reference] != imageDimensions[reference] else { continue }
             var offset = element.range.lowerBound
             var ancestor = element.path
             while !ancestor.isEmpty {
@@ -1729,7 +1729,7 @@ final class ReaderEPUBLayout {
 
     private func drawImage(_ placement: ImagePlacement, in context: CGContext, decodeSize: CGFloat? = nil,
                            followsTheme: Bool = true, svgImageElement: Bool = false) {
-        guard imageDimensions[placement.reference.path] != .pending else { return }
+        guard imageDimensions[placement.reference] != .pending else { return }
         if package.isSVGImage(placement.reference) {
             svgImages.draw(placement.reference, in: placement.rect, context: context, svgImageElement: svgImageElement)
             return
@@ -2819,7 +2819,7 @@ private struct ReaderEPUBLayoutText {
 
     init(chapter: ReaderEPUBChapter, typography: ReaderEPUBTypography, css: ReaderEPUBCSS, mode: ReaderEPUBWritingMode,
          maxAttachmentSize: CGSize, spanningSize: CGSize?, package: any ReaderReflowPublication,
-         imageDimensions: [String: ReaderEPUBLayout.ImageDimensions]) throws {
+         imageDimensions: [ReaderEPUBReference: ReaderEPUBLayout.ImageDimensions]) throws {
         let attributed = typography.attributed
         let originalText = chapter.text.string as NSString
         let authoredBlocks = typography.horizontalBlocks
@@ -2844,7 +2844,7 @@ private struct ReaderEPUBLayoutText {
         var sizes: [String: CGSize] = [:]
         func dimensions(_ element: ReaderEPUBChapter.Element) -> CGSize {
             guard let reference = element.image else { return .zero }
-            switch imageDimensions[reference.path] {
+            switch imageDimensions[reference] {
             case .pending:
                 let style = css.declarations(for: element)
                 func size(width: String?, height: String?) -> CGSize? {
