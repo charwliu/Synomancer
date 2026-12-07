@@ -141,13 +141,12 @@ struct ReaderEPUBPageView: View {
                     case .cell(let source, _): source
                     default: nil
                     }
-                    let paragraph = element.accessibilityAddTraits(.isStaticText)
-                        .accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }
-                    if let level = block.headingLevel {
-                        paragraph.accessibilityAddTraits(.isHeader)
-                            .accessibilityHeading(Self.headingLevels[level - 1])
+                    let paragraph = element.accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }
+                    if let link = block.link, let onTextHit {
+                        accessibleHeading(paragraph.accessibilityAddTraits(.isLink)
+                            .accessibilityAction { onTextHit(link.hit, link.point) }, level: block.headingLevel)
                     } else {
-                        paragraph
+                        accessibleHeading(paragraph.accessibilityAddTraits(.isStaticText), level: block.headingLevel)
                     }
                 }
             }
@@ -156,6 +155,15 @@ struct ReaderEPUBPageView: View {
     }
 
     private static let headingLevels: [AccessibilityHeadingLevel] = [.h1, .h2, .h3, .h4, .h5, .h6]
+
+    @ViewBuilder
+    private func accessibleHeading(_ element: some View, level: Int?) -> some View {
+        if let level {
+            element.accessibilityAddTraits(.isHeader).accessibilityHeading(Self.headingLevels[level - 1])
+        } else {
+            element
+        }
+    }
 
     @ViewBuilder
     private func pageActions(in paragraph: Range<Int>? = nil, tableSource: Range<Int>? = nil) -> some View {

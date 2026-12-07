@@ -6783,6 +6783,7 @@ struct ReaderLibraryTests {
         try await checkNativeRubySearch(in: root)
         try checkNativeRubyAccessibility(in: root)
         try checkNativeParagraphAccessibility(in: root)
+        try await checkNativeEPUBAccessibilityLinks(in: root)
         try await checkLongSelection(in: root)
         try await checkMOBIPublications(in: root)
         if let fixture = ProcessInfo.processInfo.environment["SYNOMANCER_READER_KF8_TEST_FILE"] {
@@ -9824,7 +9825,10 @@ struct ReaderLibraryTests {
             let last = page.floatingImages[1]
             let blocks = layout.accessibilityBlocks(onPage: index, in: CGRect(origin: .zero, size: page.size))
             let firstImage = blocks.firstIndex { $0.label == "Western atlas" }!
-            precondition(blocks[firstImage + 1].label == "Eastern atlas" && blocks[firstImage + 2].source == range)
+            precondition(blocks[firstImage + 1].label == "Eastern atlas" && blocks[firstImage + 2].label == "Paired atlas")
+            let notes = blocks[firstImage + 3]
+            precondition(notes.label == "see notes" && notes.source.clamped(to: range) == notes.source)
+            precondition(notes.link?.destination == .book(.init(path: chapter.reference.path, fragment: "following")))
             precondition(blocks[firstImage].frame == first.rect && blocks[firstImage + 1].frame == last.rect)
             precondition(first.exclusion == last.exclusion && first.rect.maxY < last.rect.minY)
             precondition(abs(last.rect.height / last.rect.width - 2) < 0.001)
@@ -26612,6 +26616,87 @@ struct ReaderLibraryTests {
             }
         }
         print("Native ruby search rebuilt old indexes and located partial readings independently of base text")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBAccessibilityLinks(in root: URL) async throws {
+        let external = URL(string: "https://example.test/reference")!
+        let viewport = CGSize(width: 640, height: 540)
+        let appearance = ReaderWebAppearance(columns: .single)
+        let library = ReaderLibrary(root: root.appending(path: "Accessible link library"))
+        for (mode, fixed) in [("horizontal-tb", false), ("vertical-rl", false), ("horizontal-tb", true)] {
+            let file = try makeEPUB(in: root, name: "Accessible links \(mode) \(fixed)", chapterMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head>
+                <meta name="viewport" content="width=640,height=540"/>
+                <style>body { writing-mode: \(mode); }</style></head><body>
+                <h1><a href="notes.xhtml#chapter-note">Notes index</a></h1>
+                <p>Before <a id="reference" href="notes.xhtml#chapter-note">chapter note</a> then
+                <a id="other" href="notes.xhtml#chapter-note">chapter note</a> and
+                <a href="\(external.absoluteString)">online reference</a>.</p>
+                </body></html>
+                """, notesMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=640,height=540"/></head>
+                <body><p>Some introductory note text.</p><p id="chapter-note">Here is the chapter note.</p></body></html>
+                """, notesLinear: true, fixedLayout: fixed)
+            let book = try await library.importBook(from: file)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(viewport)
+            var locations: [ReaderLocation] = []
+            var opened: [URL] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: appearance,
+                               location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
+            let layout = session.layout!
+            let index = session.pageIndex
+            let visible = CGRect(origin: .zero, size: layout.pages[index].size)
+            session.showReadingViewport(visible, for: session.presentation)
+            let blocks = layout.accessibilityBlocks(onPage: index, in: visible)
+            precondition(blocks.map(\.label) == ["Notes index", "Before", "chapter note", "then", "chapter note", "and", "online reference", "."])
+            let links = blocks.filter { $0.link != nil }
+            precondition(links.count == 4 && links[0].headingLevel == 1)
+            precondition(links[1].source == layout.chapter.element(withFragment: "reference")!.range
+                         && links[2].source == layout.chapter.element(withFragment: "other")!.range)
+            precondition(links[1].id != links[2].id && links[1].link?.destination == links[2].link?.destination)
+            for block in links {
+                let action = block.link!
+                let hit = action.hit
+                precondition(block.source.contains(hit.logicalOffset - (hit.affinity == .before ? 1 : 0)))
+                precondition(layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == action.destination)
+                precondition((action.point != nil) == fixed)
+            }
+            let linkFrame = links[1].frame
+            let crop = CGRect(x: linkFrame.midX - 1, y: linkFrame.midY - 1, width: 2, height: 2)
+            let cropped = layout.accessibilityBlocks(onPage: index, in: crop).filter { $0.link != nil }
+            precondition(cropped.map(\.id) == [links[1].id])
+            let web = links[3].link!
+            session.tap(web.hit, on: layout, point: web.point)
+            precondition(opened == [external] && session.layout?.chapter.spineIndex == 0)
+
+            let note = links[1].link!
+            let initialWrites = locations.count
+            session.tap(note.hit, on: layout, point: note.point)
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let noteLayout = session.layout, noteLayout.chapter.spineIndex == 1 else {
+                preconditionFailure("Activating the link did not open the note")
+            }
+            precondition(locations.count == initialWrites)
+            session.showReadingViewport(CGRect(origin: .zero, size: noteLayout.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoBack && locations.last?.resource == "notes.xhtml", "Note was not confirmed in \(mode), fixed \(fixed)")
+            session.navigate("back", "")
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let restored = session.layout, restored.chapter.spineIndex == 0 else {
+                preconditionFailure("The history action did not return to the source")
+            }
+            session.showReadingViewport(CGRect(origin: .zero, size: restored.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml", "Return was not confirmed in \(mode), fixed \(fixed)")
+        }
+        print("Native EPUB accessible text links preserved reading order, cropped geometry, duplicate labels and confirmed navigation")
     }
 
     private static func checkNativeParagraphAccessibility(in root: URL) throws {

@@ -676,6 +676,12 @@ final class ReaderEPUBLayout {
         return text.accessibleText(in: pages[index].layoutRange, source: source)
     }
 
+    struct AccessibilityLink {
+        let destination: ReaderEPUBChapter.Link
+        let hit: Hit
+        let point: ReaderPagePoint?
+    }
+
     struct AccessibilityBlock: Identifiable {
         enum ID: Hashable {
             case text(Int)
@@ -689,6 +695,7 @@ final class ReaderEPUBLayout {
         let label: String
         let frame: CGRect
         let headingLevel: Int?
+        var link: AccessibilityLink?
 
         var isImage: Bool {
             switch id {
@@ -713,25 +720,48 @@ final class ReaderEPUBLayout {
         }
         let source = chapter.text.string as NSString
         let paragraphs = chapter.text.paragraphs
+        let links = chapter.elements.filter { $0.link != nil && $0.range.overlaps(visible) }
         var blocks: [AccessibilityBlock] = []
         func appendParagraphs(in content: Range<Int>) -> Bool {
             let start = Self.lowerBound(paragraphs.count) { paragraphs[$0].upperBound > content.lowerBound }
             for paragraph in paragraphs[start...] {
                 if paragraph.lowerBound >= content.upperBound { break }
-                let range = paragraph.clamped(to: content)
-                let label = text.accessibleSourceText(in: range, source: source)
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if label.isEmpty { continue }
-                var frame = selectionRects(for: range, onPage: index).reduce(CGRect.null) { $0.union($1) }
-                if frame.isEmpty, let fixed {
-                    // SVG page descriptions and elided text may have no selectable glyphs.
-                    frame = fixed.rect
+                let paragraphRange = paragraph.clamped(to: content)
+                let paragraphLinks = links.filter { $0.range.overlaps(paragraphRange) }
+                var boundaries = Set([paragraphRange.lowerBound, paragraphRange.upperBound])
+                for link in paragraphLinks {
+                    let range = link.range.clamped(to: paragraphRange)
+                    boundaries.insert(range.lowerBound)
+                    boundaries.insert(range.upperBound)
                 }
-                guard !frame.isEmpty else { return false }
-                let exposed = frame.intersection(viewport)
-                if !exposed.isEmpty {
-                    blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: exposed,
-                                        headingLevel: headings[range.lowerBound]))
+                let ordered = boundaries.sorted()
+                for (lower, upper) in zip(ordered, ordered.dropFirst()) {
+                    let range = lower..<upper
+                    let label = text.accessibleSourceText(in: range, source: source)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if label.isEmpty { continue }
+                    let rectangles = selectionRects(for: range, onPage: index)
+                    let destination = paragraphLinks.last { $0.range.contains(lower) }?.link
+                    let exposed = destination == nil ? [] : rectangles.map { $0.intersection(viewport) }.filter { !$0.isEmpty }
+                    var frame = if destination != nil {
+                        exposed.reduce(CGRect.null) { $0.union($1) }
+                    } else {
+                        rectangles.reduce(CGRect.null) { $0.union($1) }.intersection(viewport)
+                    }
+                    if rectangles.isEmpty {
+                        if let fixed {
+                            // SVG page descriptions and elided text may have no selectable glyphs.
+                            frame = fixed.rect.intersection(viewport)
+                        } else if paragraphLinks.isEmpty {
+                            return false
+                        }
+                    }
+                    if frame.isEmpty { continue }
+                    let link = destination.flatMap { destination in
+                        accessibilityLink(to: destination, in: range, frames: exposed, onPage: index)
+                    }
+                    blocks.append(.init(id: .text(lower), source: range, label: label, frame: frame,
+                                        headingLevel: headings[lower], link: link))
                 }
             }
             return true
@@ -768,6 +798,23 @@ final class ReaderEPUBLayout {
             if offset < visible.upperBound, !appendParagraphs(in: offset..<visible.upperBound) { return [] }
         }
         return blocks
+    }
+
+    private func accessibilityLink(to destination: ReaderEPUBChapter.Link, in range: Range<Int>, frames: [CGRect],
+                                   onPage index: Int) -> AccessibilityLink? {
+        for frame in frames {
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            if let hit = hit(at: point, onPage: index),
+               range.contains(hit.logicalOffset - (hit.affinity == .before ? 1 : 0)),
+               chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == destination {
+                return .init(destination: destination, hit: hit, point: imagePoint(at: point, onPage: index))
+            }
+        }
+        // A focusable link can contain glyphs whose pointer events are disabled.
+        guard let frame = frames.first, let source = chapter.text.sourcePoint(at: range.lowerBound, affinity: .after) else { return nil }
+        let hit = Hit(logicalOffset: range.lowerBound, source: source, affinity: .after)
+        let point = imagePoint(at: CGPoint(x: frame.midX, y: frame.midY), onPage: index)
+        return .init(destination: destination, hit: hit, point: point)
     }
 
     private func accessibilityReflowImages(on page: Page, in viewport: CGRect) -> [AccessibilityBlock] {
