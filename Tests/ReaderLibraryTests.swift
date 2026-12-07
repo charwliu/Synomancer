@@ -6707,6 +6707,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBRepeatedFixedTargets(in: root)
         try await checkNativeEPUBPageRegions(in: root)
         try await checkNativeEPUBRegionRoutes(in: root)
+        try await checkNativeEPUBSpreadRegions(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
@@ -21375,6 +21376,139 @@ struct ReaderLibraryTests {
         try await arrive("One panel", at: second) { jump("One panel") }
         precondition(!session.canGoToPreviousPage && !session.canGoToNextPage)
         print("EPUB routes preserved authored titles and defaults, isolated sequence boundaries, and restored route and detail mode")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSpreadRegions(in root: URL) async throws {
+        func sheet(width: Int, height: Int, color: String) -> String {
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=\(width),height=\(height)"/></head>
+            <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="\(width)" height="\(height)">
+            <rect width="\(width)" height="\(height)" fill="\(color)"/>
+            </svg></body></html>
+            """
+        }
+        for rtl in [false, true] {
+            let primary = rtl ? "xywh=percent:0,20,25,25" : "xywh=percent:75,20,25,25"
+            let companion = rtl ? "xywh=percent:80,20,20,40" : "xywh=percent:0,20,20,40"
+            let navigation = """
+                <nav epub:type="region-based"><ol>
+                  <li><a href="../chapter.xhtml">Before</a></li>
+                  <li title="Joined panel"><span><a href="../chapter.xhtml#\(primary)"></a>
+                    <a href="../chapter-2.xhtml#\(companion)"></a></span></li>
+                  <li title="Distant sheets"><span><a href="../chapter.xhtml#\(primary)"></a>
+                    <a href="../chapter-3.xhtml#\(companion)"></a></span></li>
+                  <li title="Broken pair"><span><a href="../chapter.xhtml"></a></span></li>
+                  <li><a href="../chapter-3.xhtml">After</a></li>
+                </ol></nav>
+                """
+            let direction = rtl ? "rtl" : "ltr"
+            let file = try makeEPUB(in: root, name: "Fixed cross-page panels \(direction)",
+                                    chapterMarkup: sheet(width: 600, height: 800, color: "firebrick"),
+                                    additionalChapters: [sheet(width: 800, height: 600, color: "navy"),
+                                                         sheet(width: 600, height: 800, color: "green")],
+                                    dataNavigationLists: navigation, pageDirection: direction, fixedLayout: true)
+            let index = try ReaderEPUBPackage(file: file).navigation().regionRoutes[0].items
+            precondition(index.map(\.title) == ["Before", "Joined panel", "Distant sheets", "After"])
+            precondition(index[1].target?.path == "chapter.xhtml" && index[1].companionTarget?.path == "chapter-2.xhtml")
+            let library = ReaderLibrary(root: root.appending(path: "Cross-page panels \(direction) library"))
+            let book = try await library.importBook(from: file)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            var viewport = CGSize(width: 550, height: 390)
+            session.setViewport(viewport)
+            var writes: [ReaderLocation] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                               location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+            func row(_ title: String) -> ReaderReflowOutlineItem { session.outline.first { $0.label == title }! }
+            func jump(_ title: String) { session.navigate("location", row(title).href!) }
+            func visibleRegion(joined: Bool) -> CGRect {
+                let offset = session.fixedPanOffset()!
+                if !joined { return CGRect(origin: offset, size: viewport) }
+                let spread = session.fixedSpread!
+                let geometry = spread.geometry
+                precondition(spread.plan.left == (rtl ? 1 : 0) && spread.plan.right == (rtl ? 0 : 1))
+                precondition(geometry.rect(for: spread.plan.left!)!.maxX == geometry.rect(for: spread.plan.right!)!.minX)
+                precondition(abs(geometry.scale - min(viewport.width / 310, viewport.height / 240)) < 1e-7)
+                let global = CGRect(origin: offset, size: viewport)
+                precondition(global.insetBy(dx: -1, dy: -1).contains(geometry.focusedBounds!))
+                let active = geometry.rect(for: session.layout!.chapter.spineIndex)!
+                return global.offsetBy(dx: -active.minX, dy: -active.minY)
+            }
+            func arrive(_ title: String, joined: Bool = false, after action: () -> Void, line: UInt = #line) async throws {
+                let previous = session.presentation
+                let count = writes.count
+                action()
+                for _ in 0..<150 where session.presentation == previous { try await Task.sleep(for: .milliseconds(10)) }
+                precondition(session.presentation != previous && writes.count == count, line: line)
+                precondition((session.fixedSpread?.geometry.focusedBounds != nil) == joined, line: line)
+                session.showReadingViewport(visibleRegion(joined: joined), for: session.presentation)
+                for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+                precondition(writes.count == count + 1 && session.progress?.chapterID == row(title).id, line: line)
+            }
+            try await arrive("Before") { jump("Before") }
+            let preview = try await session.previewPageTurn(right: !rtl)!
+            precondition(preview.spread?.geometry.focusedBounds != nil && preview.viewportOffset != nil)
+            let count = writes.count
+            precondition(session.commitPageTurn(preview))
+            let pending = session.presentation
+            let active = session.fixedSpread!.geometry.rect(for: 0)!
+            session.showReadingViewport(CGRect(origin: .zero, size: active.size), for: pending)
+            try await Task.sleep(for: .milliseconds(30))
+            precondition(writes.count == count)
+            session.deactivate()
+            session.showReadingViewport(.infinite, for: pending)
+            precondition(session.presentation != pending && writes.count == count && session.progress?.chapterID == row("Before").id)
+            let retry = try await session.previewPageTurn(right: !rtl)!
+            try await arrive("Joined panel", joined: true) { precondition(session.commitPageTurn(retry)) }
+            precondition(writes.last?.resource == "chapter.xhtml")
+            let spread = session.fixedSpread!
+            let offset = session.fixedPanOffset()!
+            let pixels = CGContext(data: nil, width: Int(viewport.width), height: Int(viewport.height), bitsPerComponent: 8,
+                                   bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            pixels.translateBy(x: 0, y: viewport.height)
+            pixels.scaleBy(x: 1, y: -1)
+            for slot in spread.geometry.slots {
+                pixels.saveGState()
+                pixels.translateBy(x: slot.rect.minX - offset.x, y: slot.rect.minY - offset.y)
+                spread.layouts[slot.section]!.draw(page: 0, in: pixels)
+                pixels.restoreGState()
+            }
+            let seam = Int(spread.geometry.seam! - offset.x)
+            let bytes = pixels.data!.assumingMemoryBound(to: UInt8.self)
+            func redSide(at x: Int) -> Bool {
+                let index = Int(viewport.height / 2) * pixels.bytesPerRow + x * 4
+                precondition(bytes[index] > 100 || bytes[index + 2] > 100)
+                precondition(bytes[index + 3] == 255)
+                return bytes[index] > bytes[index + 2]
+            }
+            precondition(redSide(at: seam - 2) == !rtl && redSide(at: seam + 2) == rtl)
+            try await arrive("After") { session.turnWithArrow(!rtl) }
+            let after = session.presentation
+            let beforeInvalid = writes.count
+            jump("Distant sheets")
+            for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(session.positionError != nil && session.presentation == after && writes.count == beforeInvalid)
+            try await arrive("Joined panel", joined: true) { jump("Joined panel") }
+            try await arrive("After") { session.navigate("back", "") }
+            viewport = CGSize(width: 330, height: 610)
+            session.setViewport(viewport)
+            try await arrive("Joined panel", joined: true) { session.navigate("forward", "") }
+            let otherPage = session.fixedSpread!.layouts[1]!
+            session.tapImage(at: .init(x: 0.5, y: 0.5), on: otherPage)
+            precondition(session.layout === otherPage && session.isReadingPanels && session.progress?.chapterID == row("Joined panel").id)
+            let current = visibleRegion(joined: true)
+            let geometry = session.fixedSpread!.geometry
+            let origin = geometry.rect(for: 1)!.origin
+            session.magnifyFixedPage(by: 1.2, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
+                                     in: current.offsetBy(dx: origin.x, dy: origin.y))
+            precondition(session.isReadingPanels && session.fixedSpread?.plan.sections == [0, 1]
+                         && session.fixedSpread?.geometry.focusedBounds == nil)
+            session.resetMagnification()
+            precondition(!session.isReadingPanels && session.fixedSpread == nil)
+        }
+        print("EPUB cross-page panels shared one fitted viewport and route step in both directions, with complete visibility and history")
     }
 
     @MainActor

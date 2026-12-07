@@ -377,6 +377,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let title: String
         let target: ReaderEPUBReference?
         let children: [NavigationItem]
+        var companionTarget: ReaderEPUBReference?
     }
 
     let title: String?
@@ -704,20 +705,30 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     }
 
     private static func regionRoutes(in document: ReaderEPUBMarkup.Node, from path: String) -> [Navigation.RegionRoute] {
+        func reference(for link: ReaderEPUBMarkup.Node) -> ReaderEPUBReference? {
+            guard let href = link.attributes["href"], let target = ReaderEPUBReference(href: href, from: path) else { return nil }
+            if let fragment = target.fragment, ReaderEPUBPageRegion(fragment) == nil, ReaderEPUBPageRegion.svgElementID(fragment) == nil {
+                return nil
+            }
+            return target
+        }
         func items(in list: ReaderEPUBMarkup.Node, prefix: String) -> [NavigationItem] {
             list.children.filter { $0.name == "li" }.enumerated().compactMap { index, item in
                 let ordinal = prefix + String(index + 1)
                 let link = item.child("a")
-                var target = link?.attributes["href"].flatMap { ReaderEPUBReference(href: $0, from: path) }
-                if let fragment = target?.fragment,
-                   ReaderEPUBPageRegion(fragment) == nil, ReaderEPUBPageRegion.svgElementID(fragment) == nil {
-                    target = nil
+                let group = item.child("span")
+                var target = link.flatMap(reference(for:))
+                var companion: ReaderEPUBReference?
+                if link == nil, let parts = group?.children.filter({ $0.name == "a" }), parts.count == 2,
+                   let first = reference(for: parts[0]), let second = reference(for: parts[1]) {
+                    target = first
+                    companion = second
                 }
                 let children = item.child("ol").map { items(in: $0, prefix: ordinal + ".") } ?? []
                 guard target != nil || !children.isEmpty else { return nil }
-                let title = link?.label ?? link?.attributes["title"] ?? item.child("span")?.label ?? item.attributes["title"]
+                let title = link?.label ?? link?.attributes["title"] ?? group?.label ?? item.attributes["title"]
                 return NavigationItem(title: title ?? (prefix.isEmpty ? String(localized: "Panel \(index + 1)")
-                    : String(localized: "Region \(ordinal)")), target: target, children: children)
+                    : String(localized: "Region \(ordinal)")), target: target, children: children, companionTarget: companion)
             }
         }
         var routes: [Navigation.RegionRoute] = []

@@ -91,7 +91,16 @@ struct ReaderEPUBReadingSurface: View {
         GeometryReader { geometry in
             Group {
                 if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
-                    if session.isReadingPanels, layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
+                    if let spread = session.fixedSpread, let offset = spread.geometry.focusedPanOffset {
+                        let viewport = CGRect(origin: offset, size: geometry.size)
+                        let (canvas, placements) = Self.pagePlacements(layout, spread: spread, index: session.pageIndex)
+                        fixedPageCanvas(layout, spread: spread, canvas: canvas, placements: placements)
+                            .offset(x: -offset.x, y: -offset.y)
+                            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+                            .clipped()
+                            .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
+                            .simultaneousGesture(fixedMagnifyGesture(in: geometry.size) { viewport })
+                    } else if session.isReadingPanels, layout.configuration.focusedRegion != nil, let offset = session.fixedPanOffset() {
                         let viewport = CGRect(origin: offset, size: geometry.size)
                         page(layout, index: session.pageIndex, crop: viewport, joinsSpread: true)
                             .scaleEffect(magnification?.magnification ?? 1, anchor: magnification?.startAnchor ?? .center)
@@ -1272,31 +1281,36 @@ struct ReaderEPUBReadingSurface: View {
         }
     }
 
+    private func fixedPageCanvas(_ layout: ReaderEPUBLayout, spread: ReaderEPUBFixedSpread?, canvas: CGSize,
+                                 placements: [PagePlacement]) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
+                .onTapGesture { session.tapBlank() }
+            if spread != nil {
+                ForEach(placements, id: \.section) { placement in
+                    page(placement.layout, index: placement.index).position(placement.center)
+                }
+            } else if let placement = placements.first {
+                page(placement.layout, index: placement.index).position(placement.center)
+            }
+            if let seam = spread?.geometry.seam {
+                Color.clear.contentShape(Rectangle())
+                    .frame(width: 1 / max(1, displayScale), height: canvas.height)
+                    .position(x: seam, y: canvas.height / 2)
+                    .onTapGesture { session.tapBlank() }
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: canvas.width, height: canvas.height)
+    }
+
     private func fixedPage(_ layout: ReaderEPUBLayout, viewport: CGSize) -> some View {
         let spread = session.fixedSpread
         let presentation = session.presentation
         let (canvas, placements) = Self.pagePlacements(layout, spread: spread, index: session.pageIndex)
         let axes: Axis.Set = canvas.width > viewport.width + 0.5 ? [.horizontal, .vertical] : .vertical
         return ScrollView(axes) {
-            ZStack(alignment: .topLeading) {
-                Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme))
-                    .onTapGesture { session.tapBlank() }
-                if spread != nil {
-                    ForEach(placements, id: \.section) { placement in
-                        page(placement.layout, index: placement.index).position(placement.center)
-                    }
-                } else if let placement = placements.first {
-                    page(placement.layout, index: placement.index).position(placement.center)
-                }
-                if let seam = spread?.geometry.seam {
-                    Color.clear.contentShape(Rectangle())
-                        .frame(width: 1 / max(1, displayScale), height: canvas.height)
-                        .position(x: seam, y: canvas.height / 2)
-                        .onTapGesture { session.tapBlank() }
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: canvas.width, height: canvas.height)
+            fixedPageCanvas(layout, spread: spread, canvas: canvas, placements: placements)
         }
         #if os(iOS)
         .overlay {

@@ -71,9 +71,11 @@ struct ReaderEPUBSpreadGeometry {
     let scale: CGFloat
     let seam: CGFloat?
     let viewport: CGSize
+    let focusedBounds: CGRect?
+    let focusedMagnification: CGFloat?
 
     init?(spread: ReaderEPUBSpread, dimensions: [Int: CGSize], viewport: CGSize, zoom: ReaderWebAppearance.FixedZoom,
-          magnification: CGFloat = 1) {
+          magnification: CGFloat = 1, regions: [Int: CGRect]? = nil) {
         let left = spread.left.flatMap { dimensions[$0] }
         let right = spread.right.flatMap { dimensions[$0] }
         guard let leftSize = left ?? right, let rightSize = right ?? left else { return nil }
@@ -87,7 +89,19 @@ struct ReaderEPUBSpreadGeometry {
         case .fitWidth: fitWidth
         case .actualSize: CGFloat(1)
         }
-        let scale = preset * magnification
+        let focus: CGRect?
+        if let regions {
+            guard spread.joinsArtwork, let left = spread.left, let right = spread.right,
+                  let leftRegion = regions[left], let rightRegion = regions[right] else { return nil }
+            let leftBounds = CGRect(x: leftRegion.minX * leftSize.width, y: leftRegion.minY * leftSize.height,
+                                    width: leftRegion.width * leftSize.width, height: leftRegion.height * leftSize.height)
+            let rightBounds = CGRect(x: leftSize.width + rightRegion.minX * rightSize.width, y: rightRegion.minY * rightSize.height,
+                                     width: rightRegion.width * rightSize.width, height: rightRegion.height * rightSize.height)
+            focus = leftBounds.union(rightBounds)
+        } else {
+            focus = nil
+        }
+        let scale = focus.map { min(preset * 8, viewport.width / $0.width, viewport.height / $0.height) } ?? preset * magnification
         self.scale = scale
         let spreadWidth = width * scale + gutter
         let spreadHeight = height * scale
@@ -105,6 +119,10 @@ struct ReaderEPUBSpreadGeometry {
         }
         self.slots = slots
         seam = spread.joinsArtwork ? boundary : nil
+        focusedBounds = focus.map {
+            CGRect(x: x + $0.minX * scale, y: y + $0.minY * scale, width: $0.width * scale, height: $0.height * scale)
+        }
+        focusedMagnification = focus.map { _ in scale / preset }
     }
 
     func rect(for section: Int) -> CGRect? { slots.first { $0.section == section }?.rect }
@@ -134,11 +152,23 @@ struct ReaderEPUBSpreadGeometry {
         return Self.panOffset(for: rect, point: point, canvas: canvas, viewport: viewport, at: viewportPoint)
     }
 
+    var focusedPanOffset: CGPoint? {
+        focusedBounds.map {
+            Self.panOffset(for: $0, point: .init(x: 0.5, y: 0.5), canvas: canvas, viewport: viewport,
+                           at: CGPoint(x: viewport.width / 2, y: viewport.height / 2))
+        }
+    }
+
     static func panOffset(for rect: CGRect, point: ReaderPagePoint, canvas: CGSize, viewport: CGSize,
                           at viewportPoint: CGPoint) -> CGPoint {
         CGPoint(x: min(max(0, canvas.width - viewport.width), max(0, rect.minX + rect.width * point.x - viewportPoint.x)),
                 y: min(max(0, canvas.height - viewport.height), max(0, rect.minY + rect.height * point.y - viewportPoint.y)))
     }
+}
+
+struct ReaderEPUBSpreadRegion: Equatable {
+    let plan: ReaderEPUBSpread
+    let regions: [Int: CGRect]
 }
 
 struct ReaderEPUBFixedSpread {
@@ -147,7 +177,7 @@ struct ReaderEPUBFixedSpread {
     let layouts: [Int: ReaderEPUBLayout]
 
     init?(plan: ReaderEPUBSpread, chapters: [ReaderEPUBChapter], package: any ReaderReflowPublication,
-          configuration: ReaderEPUBLayout.Configuration) throws {
+          configuration: ReaderEPUBLayout.Configuration, regions: [Int: CGRect]? = nil) throws {
         var dimensions: [Int: CGSize] = [:]
         for chapter in chapters {
             guard let size = try ReaderEPUBLayout.fixedDimensions(chapter, in: package, viewport: configuration.viewport) else { return nil }
@@ -156,7 +186,7 @@ struct ReaderEPUBFixedSpread {
         guard plan.sections.allSatisfy({ dimensions[$0] != nil }),
               let geometry = ReaderEPUBSpreadGeometry(spread: plan, dimensions: dimensions, viewport: configuration.viewport,
                                                      zoom: configuration.appearance.fixedZoom,
-                                                     magnification: configuration.fixedMagnification) else { return nil }
+                                                     magnification: configuration.fixedMagnification, regions: regions) else { return nil }
         self.plan = plan
         self.geometry = geometry
         var layouts: [Int: ReaderEPUBLayout] = [:]
