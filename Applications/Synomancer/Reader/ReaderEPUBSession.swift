@@ -101,6 +101,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     @ObservationIgnored private var continuousScrollActive = false
     @ObservationIgnored private var continuousVisibleSections: Set<Int> = []
     @ObservationIgnored private var continuousSpine: ReaderEPUBContinuousSpine?
+    @ObservationIgnored private var usesFixedPageNumbers = false
     @ObservationIgnored private var continuousConfiguration: ReaderEPUBLayout.Configuration?
     @ObservationIgnored private var continuousCache: [Int: ReaderEPUBLayout] = [:]
     @ObservationIgnored private var continuousLoads: [Int: Task<Void, Never>] = [:]
@@ -323,7 +324,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                 try await Self.readChapter(index, package, lease: readingLease)
             }
             chapterLoader = loader
-            continuousSpine = .init(linear: package.spine.indices.filter { package.spine[$0].isLinear })
+            let linear = package.spine.indices.filter { package.spine[$0].isLinear }
+            continuousSpine = .init(linear: linear)
+            if let epub = package as? ReaderEPUBPackage {
+                usesFixedPageNumbers = !linear.isEmpty && linear.allSatisfy { epub.isFixedPage(epub.spine[$0]) }
+            } else {
+                usesFixedPageNumbers = !linear.isEmpty && package.layout == "pre-paginated"
+            }
             for index in package.spine.indices {
                 let item = package.spine[index]
                 spineByID[item.resource.id, default: []].append(index)
@@ -439,6 +446,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionChapter = nil
         clearContinuousLayouts()
         continuousSpine = nil
+        usesFixedPageNumbers = false
         fixedSpread = nil
         fixedMagnification = 1
         zoomFocus = nil
@@ -1001,7 +1009,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     private func updateProgressPagination() {
         guard !readOnly, appearance.flow == .paginated, let package, let sections = continuousSpine?.linear,
-              !fixed || package.layout != "pre-paginated" else {
+              !usesFixedPageNumbers else {
             if progressPagination != nil { resetProgressPagination() }
             return
         }
@@ -1054,67 +1062,76 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     var ebookFooter: ReaderEbookFooterPosition? {
         guard ready, let position = ebookPosition, let address, let layout, let package else { return nil }
+        let previousPage = history.back.last.flatMap(ebookPage)
+        let nextPage = history.forward.last.flatMap(ebookPage)
         if case .pages(let range, let count) = position.label {
-            let slots: [ReaderEbookFooterPosition.Page]
-            if let geometry = fixedSpread?.geometry {
-                slots = geometry.slots.compactMap { slot in
-                    fixedPageNumber(for: slot.section).map { .init(number: $0, center: slot.rect.midX / geometry.canvas.width) }
-                }
-            } else if let number = fixedPageNumber(for: address.section) {
-                slots = [.init(number: number, center: 0.5)]
-            } else { return nil }
             let chapterStarts = sectionTitleEntries.keys.compactMap { fixedPageNumber(for: $0) }.sorted()
-            let end = range.upperBound
-            return .init(pages: slots, count: count, previousPage: history.back.last.flatMap { fixedPageNumber(for: $0.section) },
-                         nextPage: history.forward.last.flatMap { fixedPageNumber(for: $0.section) },
-                         pagesRemaining: ReaderEbookPosition.remainingPages(after: end + 1, count: count,
+            return .init(pages: fixedFooterPages(for: address.section), count: count,
+                         previousPage: previousPage, nextPage: nextPage,
+                         pagesRemaining: ReaderEbookPosition.remainingPages(after: range.upperBound + 1, count: count,
                                                               starts: chapterStarts))
         }
-        var footer = ReaderEbookFooterPosition(placeholder: position.description,
-                                              previousPage: history.back.last.flatMap(ebookPage),
-                                              nextPage: history.forward.last.flatMap(ebookPage))
-        guard let section = package.spine.lastIndex(where: \.isLinear), let last = indexedPages[section],
-              let chapter = indexedPages[address.section], chapter.chapter.pageLeaves.indices.contains(pageIndex) else { return footer }
+        var footer = ReaderEbookFooterPosition(placeholder: usesFixedPageNumbers ? position.previewTitle : position.description,
+                                              previousPage: previousPage, nextPage: nextPage)
+        guard let section = package.spine.lastIndex(where: \.isLinear), let last = indexedPages[section] else { return footer }
         let count = last.firstPage + last.chapter.leafCount - 1
-        let slotNumbers = chapter.chapter.pageLeaves[pageIndex].map { chapter.firstPage + $0 }
-        let centers = layout.positionPageCenters(onPage: pageIndex)
-        guard slotNumbers.count == centers.count, let end = slotNumbers.last else { return footer }
+        let slots: [ReaderEbookFooterPosition.Page]
+        if fixed {
+            slots = fixedFooterPages(for: address.section)
+        } else {
+            guard let chapter = indexedPages[address.section],
+                  chapter.chapter.pageLeaves.indices.contains(pageIndex) else { return footer }
+            let slotNumbers = chapter.chapter.pageLeaves[pageIndex].map { chapter.firstPage + $0 }
+            let centers = layout.positionPageCenters(onPage: pageIndex)
+            guard slotNumbers.count == centers.count else { return footer }
+            slots = zip(slotNumbers, centers).map { .init(number: $0.0, center: $0.1) }
+        }
+        guard let end = slots.map(\.number).max() else { return footer }
         footer.count = count
-        footer.pages = zip(slotNumbers, centers).map { .init(number: $0.0, center: $0.1) }
+        footer.pages = slots
         footer.pagesRemaining = ReaderEbookPosition.remainingPages(after: end, count: count, starts: chapterPageStarts)
         return footer
     }
 
-    private func ebookPage(_ address: Address) -> Int? {
-        guard let chapter = indexedPages[address.section] else { return nil }
-        return chapter.chapter.leafIndex(at: address.offset).map { chapter.firstPage + $0 }
+    private func fixedFooterPages(for section: Int) -> [ReaderEbookFooterPosition.Page] {
+        if let geometry = fixedSpread?.geometry {
+            return geometry.slots.compactMap { slot in
+                ebookPage(section: slot.section, offset: 0).map { .init(number: $0, center: slot.rect.midX / geometry.canvas.width) }
+            }
+        }
+        guard let number = ebookPage(section: section, offset: 0) else { return [] }
+        return [.init(number: number, center: 0.5)]
     }
 
-    private var fixedPageSections: Range<Int>? {
-        guard let package else { return nil }
-        return (package as? ReaderMOBI6Publication)?.fixedPageSections ?? package.spine.indices
+    private func ebookPage(_ address: Address) -> Int? {
+        ebookPage(section: address.section, offset: address.offset)
+    }
+
+    private func ebookPage(section: Int, offset: Int?) -> Int? {
+        if usesFixedPageNumbers { return fixedPageNumber(for: section) }
+        guard let chapter = indexedPages[section] else { return nil }
+        if chapter.chapter.leafCount == 1 { return chapter.firstPage }
+        return offset.flatMap(chapter.chapter.leafIndex(at:)).map { chapter.firstPage + $0 }
     }
 
     private func fixedPageNumber(for section: Int) -> Int? {
-        guard let sections = fixedPageSections, sections.contains(section) else { return nil }
-        return section - sections.lowerBound + 1
+        guard let spine = continuousSpine else { return nil }
+        let index = spine.insertionIndex(for: section)
+        guard spine.linear.indices.contains(index), spine.linear[index] == section else { return nil }
+        return index + 1
     }
 
     func pageNumber(for entry: ReaderReflowOutlineItem) -> Int? {
         guard let href = entry.href, let destination = destinations[href], let section = section(forPath: destination.path) else {
             return nil
         }
-        if fixed { return fixedPageNumber(for: section) }
-        guard let offset = indexedPages[section]?.chapter.titles.first(where: { $0.navigationID == entry.id })?.offset else {
-            return nil
-        }
-        return ebookPage(Address(section: section, offset: offset))
+        let offset = indexedPages[section]?.chapter.titles.first(where: { $0.navigationID == entry.id })?.offset
+        return ebookPage(section: section, offset: offset)
     }
 
     func pageNumber(for location: ReaderLocation) -> Int? {
         guard let section = section(for: location) else { return nil }
-        if fixed { return fixedPageNumber(for: section) }
-        return indexedAddress(of: location, section: section).flatMap(ebookPage)
+        return ebookPage(section: section, offset: indexedAddress(of: location, section: section)?.offset)
     }
 
     func showsBookmark(_ location: ReaderLocation) -> Bool {
@@ -1160,8 +1177,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard ready, let progress, let index = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
             return nil
         }
-        if fixed {
-            return fixedEbookPosition(at: index, spread: fixedSpread?.plan)
+        if usesFixedPageNumbers, let spine = continuousSpine {
+            if let page = fixedEbookPosition(at: index, spread: fixedSpread?.plan) { return page }
+            let preceding = max(0, spine.insertionIndex(for: index) - 1)
+            let fraction = ReaderEbookPosition.fixedPosition(preceding...preceding, count: spine.linear.count).fraction
+            let title = sectionTitleEntries[index]?.first?.title ?? String(localized: "Supplementary page")
+            return .init(fraction: fraction, label: .section(title: title, index: index, count: count), authoredPage: progress.page)
         }
         guard let fraction = progress.fraction, fraction.isFinite else { return nil }
         return .init(fraction: fraction, label: .section(title: progress.chapter ?? sectionTitleEntries[index]?.first?.title,
@@ -1171,7 +1192,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     func prepareEbookPreview(_ fraction: Double?) {
-        guard !fixed, let fraction, let package, let pagination = progressPagination,
+        guard !usesFixedPageNumbers, let fraction, let package, let pagination = progressPagination,
               let target = progressSource(at: fraction, count: package.spine.count),
               indexedPages[target.section] == nil, previewPages?.section != target.section else {
             preparingPreviewPages?.task.cancel()
@@ -1194,10 +1215,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func previewEbookPosition(_ fraction: Double) -> ReaderEbookPosition? {
         guard ready, let count = package?.spine.count, count > 0 else { return nil }
-        if fixed {
-            guard let sections = fixedPageSections,
+        if usesFixedPageNumbers {
+            guard let sections = continuousSpine?.linear,
                   let page = ReaderEbookPosition.fixedPage(at: fraction, count: sections.count) else { return nil }
-            let index = sections.lowerBound + page
+            let index = sections[page]
             return fixedEbookPosition(at: index, spread: spreadPlan(at: index))
         }
         guard let target = progressSource(at: fraction, count: count) else { return nil }
@@ -1216,7 +1237,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func fixedEbookPosition(at index: Int, spread: ReaderEPUBSpread?) -> ReaderEbookPosition? {
-        guard let sections = fixedPageSections, let number = fixedPageNumber(for: index) else { return nil }
+        guard let sections = continuousSpine?.linear, let number = fixedPageNumber(for: index) else { return nil }
         let count = sections.count
         let numbers = spread?.sections.compactMap { fixedPageNumber(for: $0) } ?? [number]
         let first = (numbers.first ?? number) - 1
@@ -1235,10 +1256,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
     func seekEbookPosition(_ fraction: Double) {
         guard ready, let count = package?.spine.count else { return }
         let target: ReaderEbookPosition.SourcePosition
-        if fixed {
-            guard let sections = fixedPageSections,
+        if usesFixedPageNumbers {
+            guard let sections = continuousSpine?.linear,
                   let page = ReaderEbookPosition.fixedPage(at: fraction, count: sections.count) else { return }
-            let index = sections.lowerBound + page
+            let index = sections[page]
             let group = spreadPlan(at: index)?.sections ?? [index]
             guard let first = group.first, let section = address?.section, !group.contains(section) else { return }
             target = .init(section: first, fractionInSection: 0)
@@ -1531,7 +1552,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         location?.chapterPath = chapterPathBySection[address.section]
         if fixed, package is ReaderMOBI6Publication, let number = fixedPageNumber(for: address.section),
-           let sections = fixedPageSections {
+           let sections = continuousSpine?.linear {
             location?.progression = atEnd ? 1 : Double(number - 1) / Double(sections.count)
         }
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
@@ -1615,7 +1636,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             var prior: String?
             for section in package.spine.indices {
                 precedingSectionTitles[section] = prior
-                if let title = sectionTitleEntries[section]?.last?.title { prior = title }
+                if package.spine[section].isLinear, let title = sectionTitleEntries[section]?.last?.title { prior = title }
             }
         }
         pageEntries = printPages

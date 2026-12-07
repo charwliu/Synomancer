@@ -451,6 +451,13 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         return layout == "pre-paginated" || (layout == nil && legacyFixedLayout)
     }
 
+    func isFixedPage(_ item: SpineItem) -> Bool {
+        if let mime = contentResource(for: item)?.mediaType, mime.hasPrefix("image/"), mime != "image/svg+xml" {
+            return true
+        }
+        return isFixedLayout(item)
+    }
+
     func fixedViewportFallback(for item: SpineItem) -> CGSize? {
         item.elementID.flatMap { spineViewports[$0] } ?? renditionViewport
     }

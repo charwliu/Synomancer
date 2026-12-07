@@ -6655,6 +6655,7 @@ struct ReaderLibraryTests {
         try await checkNativeSVGEffectImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
+        try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
         try checkNativeEPUBAnchors(in: root)
@@ -19032,6 +19033,156 @@ struct ReaderLibraryTests {
     private static func legacyMOBIBytes(_ markup: String) throws -> Data {
         guard let data = markup.data(using: .windowsCP1252) else { throw ReaderFailure.damagedKindleBook }
         return data
+    }
+
+    @MainActor
+    private static func checkNativeFixedReadingOrder(in root: URL) async throws {
+        let source = root.appending(path: "Fixed reading order source")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        func write(_ text: String, to path: String) throws {
+            try Data(text.utf8).write(to: source.appending(path: path))
+        }
+        try write("application/epub+zip", to: "mimetype")
+        try write("""
+        <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>
+          <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/>
+        </rootfiles></container>
+        """, to: "META-INF/container.xml")
+        let paths = ["early", "cover", "left", "answer", "right", "last", "notes"]
+        let titles = ["Intro insert", "Primary cover", "Primary left", "Answer insert", "Primary right", "Primary finale", "Extra notes"]
+        let properties = [
+            #"linear="no""#, #"properties="rendition:page-spread-center""#,
+            #"properties="rendition:page-spread-left""#, #"linear="no" properties="rendition:page-spread-left""#,
+            #"properties="rendition:page-spread-right""#, #"properties="rendition:page-spread-center""#,
+            #"linear="no" properties="rendition:layout-reflowable""#,
+        ]
+        func package(mixed: Bool) -> String {
+            let manifest = paths.map { #"<item id="\#($0)" href="\#($0).xhtml" media-type="application/xhtml+xml"/>"# }.joined()
+            let spine = zip(paths, properties).map { path, attributes in
+                let resolved = mixed && path == "right" ? #"properties="rendition:layout-reflowable""# : attributes
+                return #"<itemref idref="\#(path)" \#(resolved)/>"#
+            }.joined()
+            return """
+            <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+              <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="id">urn:uuid:1e8430b0-6cb2-46b5-8c6f-d2a947329164</dc:identifier>
+                <dc:title>Fixed Reading Order</dc:title><dc:language>en</dc:language>
+                <meta property="dcterms:modified">2026-12-07T00:00:00Z</meta>
+                <meta property="rendition:layout">pre-paginated</meta>
+              </metadata>
+              <manifest>\(manifest)<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/></manifest>
+              <spine page-progression-direction="ltr">\(spine)</spine>
+            </package>
+            """
+        }
+        let links = zip(paths, titles).map { #"<li><a href="\#($0.0).xhtml">\#($0.1)</a></li>"# }.joined()
+        try write("""
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+          <nav epub:type="toc"><ol>\(links)</ol></nav>
+        </body></html>
+        """, to: "nav.xhtml")
+        for (path, title) in zip(paths, titles) {
+            let link = path == "cover" ? """
+                <svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" style="position:absolute;left:0;top:0">
+                  <a href="answer.xhtml#panel"><rect x="100" y="140" width="160" height="75" fill="#0000ff"/></a>
+                </svg>
+                """ : ""
+            let panel = path == "answer" ? """
+                <svg xmlns="http://www.w3.org/2000/svg" width="600" height="400" style="position:absolute;left:0;top:0">
+                  <rect id="panel" x="300" y="210" width="150" height="70" fill="#ff0000"/>
+                </svg>
+                """ : ""
+            try write("""
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+              <body style="margin:0">\(link)\(panel)<p style="position:absolute;left:20px;top:40px;font-size:30px">\(title)</p></body>
+            </html>
+            """, to: "\(path).xhtml")
+        }
+        let entries = ["META-INF/container.xml", "book.opf", "nav.xhtml"] + paths.map { "\($0).xhtml" }
+        let file = root.appending(path: "Fixed Reading Order.epub")
+        try write(package(mixed: false), to: "book.opf")
+        try zipEPUB(file, source: source, entries: entries)
+
+        let library = ReaderLibrary(root: root.appending(path: "Reading order library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        let viewport = CGSize(width: 960, height: 680)
+        session.setViewport(viewport)
+        var positions: [ReaderLocation] = []
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .double),
+                           location: { if $2 { positions.append($0) } }, restored: nil, external: { _ in })
+        precondition(session.layout?.chapter.spineIndex == 1)
+        precondition(session.ebookFooter?.count == 4 && session.ebookFooter?.pages.map(\.number) == [1])
+        precondition(session.outline.map { session.pageNumber(for: $0) } == [nil, 1, 2, nil, 3, 4, nil])
+        precondition(session.previewEbookPosition(0)?.label == .pages(0...0, count: 4))
+        precondition(session.previewEbookPosition(0.35)?.label == .pages(1...2, count: 4))
+        precondition(session.previewEbookPosition(0.7)?.label == .pages(1...2, count: 4))
+        precondition(session.previewEbookPosition(1)?.label == .pages(3...3, count: 4))
+        func arrive(_ section: Int, after activate: () -> Void) async throws {
+            let origin = session.presentation
+            let count = positions.count
+            activate()
+            for _ in 0..<160 where origin == session.presentation { try await Task.sleep(for: .milliseconds(10)) }
+            guard let layout = session.layout, layout.chapter.spineIndex == section else {
+                preconditionFailure("Expected section \(section), reached \(String(describing: session.layout?.chapter.spineIndex))")
+            }
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<160 where positions.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(positions.count == count + 1 && positions.last?.resource == "\(paths[section]).xhtml")
+        }
+        try await arrive(2) { session.navigate("next", "") }
+        precondition(session.fixedSpread?.plan.sections == [2, 4])
+        precondition(session.ebookFooter?.pages.map(\.number) == [2, 3])
+        try await arrive(5) { session.navigate("next", "") }
+        precondition(session.ebookFooter?.pages.map(\.number) == [4] && !session.canGoToNextPage)
+        try await arrive(4) { session.navigate("previous", "") }
+        try await arrive(1) { session.navigate("previous", "") }
+        precondition(!session.canGoToPreviousPage)
+        let cover = session.layout!
+        let frame = cover.fixedPageBounds(onPage: 0)!
+        let link = cover.graphicalLink(at: CGPoint(x: frame.minX + frame.width * 0.3, y: frame.minY + frame.height * 0.44), onPage: 0)!
+        try await arrive(3) { session.tapLink(link, on: cover, point: .init(x: 0.3, y: 0.44)) }
+        let answer = positions.last!
+        precondition(session.pageNumber(for: answer) == nil && session.ebookFooter?.pages.isEmpty == true)
+        precondition(session.ebookFooter?.placeholder == "Answer insert" && session.ebookFooter?.previousPage == 1)
+        precondition(session.fixedPagePoint == .init(x: 0.625, y: 0.6125))
+        try await arrive(1) { session.navigate("back", "") }
+        precondition(session.canGoForward && session.ebookFooter?.nextPage == nil)
+        try await arrive(3) { session.navigate("forward", "") }
+        precondition(session.fixedPagePoint == answer.pagePoint)
+        try await arrive(5) { session.seekEbookPosition(1) }
+        try await arrive(3) { session.navigate("back", "") }
+        let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { reopened.stop() }
+        reopened.setViewport(viewport)
+        await reopened.open(file: file, book: book, edition: nil, initialPosition: answer, appearance: .init(columns: .single),
+                            location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(reopened.layout?.chapter.spineIndex == 3 && reopened.fixedPagePoint == answer.pagePoint)
+        precondition(reopened.previewEbookPosition(1)?.label == .pages(3...3, count: 4))
+
+        let mixedFile = root.appending(path: "Mixed Reading Order.epub")
+        let paragraphs = (1...55).map { "<p>Paragraph \($0) in the reflowable part of the reading order.</p>" }.joined()
+        try write(package(mixed: true), to: "book.opf")
+        try write(#"<html xmlns="http://www.w3.org/1999/xhtml"><body>\#(paragraphs)</body></html>"#, to: "right.xhtml")
+        try zipEPUB(mixedFile, source: source, entries: entries)
+        let mixedBook = try await library.importBook(from: mixedFile)
+        let mixed = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { mixed.stop() }
+        let mixedViewport = CGSize(width: 640, height: 490)
+        let appearance = ReaderWebAppearance(columns: .single)
+        mixed.setViewport(mixedViewport)
+        await mixed.open(file: mixedFile, book: mixedBook, edition: nil, initialPosition: nil, appearance: appearance,
+                         location: { _, _, _ in }, restored: nil, external: { _ in })
+        let mixedPackage = try ReaderEPUBPackage(file: mixedFile)
+        let reflow = try ReaderEPUBLayout(package: mixedPackage, chapter: mixedPackage.chapter(at: 4),
+            configuration: .init(viewport: mixedViewport, appearance: appearance))
+        let count = reflow.progressPages().leafCount + 3
+        for _ in 0..<160 where mixed.ebookFooter?.count == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(count > 4 && mixed.ebookFooter?.count == count && mixed.ebookFooter?.pages.map(\.number) == [1])
+        precondition(mixed.previewEbookPosition(1)?.renderedPage == count)
+        precondition(mixed.outline.last.flatMap { mixed.pageNumber(for: $0) } == nil)
+        print("Native fixed reading order aligned turns, spreads, page counts and scrubbing while preserving direct auxiliary locations")
     }
 
     @MainActor

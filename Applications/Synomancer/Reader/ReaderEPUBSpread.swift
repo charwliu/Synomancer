@@ -215,9 +215,8 @@ extension ReaderEPUBPackage {
             let cover = media?.properties.contains("cover-image") == true ||
                 (self.cover != nil && self.cover?.path == media?.reference?.path) ||
                 (index == linear.first && side == nil)
-            let raster = media?.mediaType.hasPrefix("image/") == true && media?.mediaType != "image/svg+xml"
             return ReaderEPUBSpread.Item(section: index, side: side, permitsSpread: permits,
-                                         fixed: isFixedLayout(item) || raster, cover: cover)
+                                         fixed: isFixedPage(item), cover: cover)
         }, rightToLeft: readingDirection == "rtl")
     }
 }

@@ -7,6 +7,17 @@ struct ReaderEPUBContinuousPageID: Hashable, Sendable {
 struct ReaderEPUBContinuousSpine {
     let linear: [Int]
 
+    func insertionIndex(for section: Int) -> Int {
+        var lower = 0
+        var upper = linear.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if linear[middle] < section { lower = middle + 1 }
+            else { upper = middle }
+        }
+        return lower
+    }
+
     func window(around section: Int, visible: Set<Int> = []) -> [Int] {
         let sections = visible.union([section])
         let leading = sections.min() ?? section

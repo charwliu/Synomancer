@@ -6445,6 +6445,22 @@
         }
       }
     },
+    "Supplementary page" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附页"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "附頁"
+          }
+        }
+      }
+    },
     "Switch Reading Edition" : {
 
     },
