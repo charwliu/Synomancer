@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 7
+    static let searchTextVersion = 8
 
     enum Link: Equatable, Sendable {
         case book(ReaderEPUBReference)
@@ -372,6 +372,12 @@ struct ReaderEPUBChapterBuilder {
     mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false,
                        stylesheetPublication: (any ReaderReflowPublication)? = nil,
                        sharedStyles: [ReaderEPUBChapter.Stylesheet] = []) throws {
+        let prologStylesheets: [ReaderEPUBChapter.Stylesheet] = root.name == "svg"
+            ? root.prologStylesheets.compactMap { link in
+                guard let target = resolveReference(link.href), target.fragment == nil else { return nil }
+                return .resource(target, media: link.media)
+            } : []
+        stylesheets.append(contentsOf: prologStylesheets)
         text.tracksInlineWhitespace = fixedMarkup
         let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
         let objectImages = fixedMarkup ? stylesheetPublication.map(ReaderEPUBSVGResources.init(publication:)) : nil
@@ -408,6 +414,7 @@ struct ReaderEPUBChapterBuilder {
         }) else { return }
         self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
                      preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
+        stylesheets = prologStylesheets
         svgWhitespace = modes
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)

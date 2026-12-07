@@ -8,6 +8,11 @@ final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
     static let svgFlowSpans: Set<String> = ["flowspan", "flowline"]
     static let svgFlowRegions: Set<String> = ["flowregion", "flowregionexclude"]
 
+    struct StylesheetLink {
+        let href: String
+        let media: String?
+    }
+
     final class Node {
         enum Content {
             case text(String)
@@ -18,6 +23,7 @@ final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
         let namespace: String?
         let attributes: [String: String]
         var content: [Content] = []
+        fileprivate(set) var prologStylesheets: [StylesheetLink] = []
 
         init(_ name: String, namespace: String?, attributes: [String: String]) {
             self.name = name
@@ -76,6 +82,7 @@ final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
     }
 
     private var root: Node?
+    private var stylesheetInstructions: [String] = []
     private var stack: [Node] = []
     private var namespaces: [String: [String]] = [:]
     private var count = 0
@@ -93,6 +100,10 @@ final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
         try Task.checkCancellation()
         if delegate.exceededLimit { throw ReaderEPUBError.resourceLimit }
         guard success, let root = delegate.root else { throw ReaderEPUBError.invalidPackage }
+        if root.name == "svg", root.namespace == nil || root.namespace == svgNamespace {
+            // XMLParser cannot parse a second document from within a delegate callback.
+            root.prologStylesheets = delegate.stylesheetInstructions.compactMap(stylesheetLink)
+        }
         return root
     }
 
@@ -201,6 +212,25 @@ final class ReaderEPUBMarkup: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName: String?) {
         _ = stack.popLast()
+    }
+
+    func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+        guard target == "xml-stylesheet", root == nil, stylesheetInstructions.count < 128,
+              let data, data.utf8.count <= 8192, !Task.isCancelled else { return }
+        stylesheetInstructions.append(data)
+    }
+
+    private static func stylesheetLink(_ data: String) -> StylesheetLink? {
+        // XML attribute grammar also resolves predefined entities and numeric references.
+        guard !data.contains("<"), let instruction = try? read(Data("<stylesheet \(data)/>".utf8)),
+              let href = instruction.attributes["href"], !href.isEmpty,
+              instruction.attributes["alternate"] == nil || instruction.attributes["alternate"] == "no"
+        else { return nil }
+        if let type = instruction.attributes["type"] {
+            let mime = type.prefix(while: { $0 != ";" }).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard mime.lowercased() == "text/css" else { return nil }
+        }
+        return StylesheetLink(href: href, media: instruction.attributes["media"])
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {

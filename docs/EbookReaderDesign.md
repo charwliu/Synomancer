@@ -276,6 +276,10 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 **原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
+独立 SVG 作为书页时，XML 根元素前的 `xml-stylesheet` 可关联书包内的 CSS。按声明顺序载入默认样式，再处理页内样式。CSS 的相对地址以样式表所在文件为基准，可引用同书内嵌字体和其他样式表。打印样式、备选样式和书包外地址跳过。处理指令不进入正文，也不改变 CFI 节点路径。原书的空白规则参与正文提取，已有索引在下次检索时重新生成。 [XML 样式表规范](https://www.w3.org/TR/xml-stylesheet/)
+
+Mac 上将 Release 阅读器进程与网络隔离，在独立书库用社区公开样书《Sous le vent》的 SVG 版验证。修复前后截取第 1 页并对照标题字形。翻到第 2 页添加书签，冷启动重新打开后，书签仍在侧栏，续读和书签保存的原文位置均指向同一 SVG 页并逐字段一致。 最终构建为已有书库重建了该书的 13 个检索单元，直接查询新版本全文索引在第 2 页命中样书词组。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
+
 含声明式动画的独立 SVG 书页、XHTML 内嵌图形和书包内插图按原稿的静态属性绘制。动画节点及其内容不参与绘制、文字索引或 `switch` 图形分支选择。有效的相邻图形、文字及链接继续可用，CFI 路径仍按原件中的节点次序计数。 [SVG 静态处理模式](https://www.w3.org/TR/SVG/latest/conform.html#static-mode)
 
 独立 SVG 固定书页按 `viewBox` 的宽高确定原尺寸，并以其原点换算图形、文字和书签坐标。同一份 SVG 作为插图时按图片自身的固有尺寸与比例绘制。遇到缺少可用页内尺寸的旧固定版式 EPUB，阅读器可使用书包中 `rendition:viewport` 的数值宽高，先取对应书脊项的声明，再取整本书的默认值。单页和对开页使用同一套书页尺寸。 [EPUB 固定版式书页尺寸](https://www.w3.org/TR/epub-33/#sec-fxl-content-dimensions) · [旧版 EPUB 视口元数据](https://idpf.org/epub/301/spec/epub-publications-20140626.html#property-viewport)

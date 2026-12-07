@@ -10113,6 +10113,7 @@ struct ReaderLibraryTests {
               </metadata>
               <manifest>
                 <item id="chapter" href="chapter.xhtml" media-type="application/xhtml+xml"/>
+                <item id="svg" href="chapter.svg" media-type="image/svg+xml"/>
                 <item id="css" href="styles/book.css" media-type="text/css"/>
                 <item id="faces" href="styles/nested/font%3B%20faces.css" media-type="text/css"/>
                 <item id="print" href="styles/print.css" media-type="text/css"/>
@@ -10120,7 +10121,7 @@ struct ReaderLibraryTests {
                 <item id="regular" href="fonts/regular%20face.ttf" media-type="font/ttf"/>
                 <item id="bold" href="fonts/bold.ttc" media-type="font/collection"/>
                 <item id="italic" href="fonts/italic.ttc" media-type="font/collection"/>
-              </manifest><spine><itemref idref="chapter"/></spine>
+              </manifest><spine><itemref idref="chapter"/><itemref idref="svg" properties="rendition:layout-pre-paginated"/></spine>
             </package>
             """, to: "OPS/book.opf")
         try write("""
@@ -10128,6 +10129,21 @@ struct ReaderLibraryTests {
               <body><p id="regular">Body text.</p><p><strong id="bold">Bold text.</strong></p>
               <p><em id="italic">Italic text.</em></p></body></html>
             """, to: "OPS/chapter.xhtml")
+        try write("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <?xml-stylesheet href = 'styles/book&#46;css' media="screen"?>
+            <?xml-stylesheet type="text/css" href="styles/print.css" media="print"?>
+            <?xml-stylesheet href="styles/print.css" alternate="yes" title="Alternative"?>
+            <?xml-stylesheet href="styles/print.css" href="styles/print.css"?>
+            <?xml-stylesheet href="styles/print.css" type="application/xslt+xml"?>
+            <?xml-stylesheet href="https://example.invalid/styles.css"?>
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" width="200" height="100">
+              <style>.prolog { fill: darkgreen }</style>
+              <?xml-stylesheet href="styles/print.css"?>
+              <a href="#caption"><text id="caption" class="prolog" x="16" y="45">Authored  caption</text></a>
+            </svg>
+            <?xml-stylesheet href="styles/print.css"?>
+            """, to: "OPS/chapter.svg")
         let stylesheet = """
             @charset "UTF-8";
             @import url("https://example.invalid/remote.css");
@@ -10135,6 +10151,7 @@ struct ReaderLibraryTests {
             @import "nested/font; faces.css" only screen;
             @import url("print.css") print;
             body { font-family: 'Novel, Body', serif; }
+            .prolog { font-family: 'Novel, Body', serif; font-size: 18px; fill: maroon; white-space: pre; }
             @import url("print.css");
             """
         try write(stylesheet, to: "OPS/styles/book.css")
@@ -10145,7 +10162,8 @@ struct ReaderLibraryTests {
             @font-face { font-family: 'Novel, Body'; font-style: italic; src: url('../../fonts/italic.ttc'); }
             body { font-family: Georgia; font-size: 20px; }
             """, to: "OPS/styles/nested/font; faces.css")
-        try write("body { font-family: monospace !important; font-size: 40px !important; }", to: "OPS/styles/print.css")
+        try write("body, .prolog { font-family: monospace !important; font-size: 40px !important; fill: red !important; }",
+                  to: "OPS/styles/print.css")
         try write("Invalid font bytes", to: "OPS/fonts/broken.ttf")
         try write("""
             <encryption xmlns="urn:oasis:names:tc:opendocument:xmlns:container" xmlns:x="http://www.w3.org/2001/04/xmlenc#">
@@ -10173,7 +10191,7 @@ struct ReaderLibraryTests {
         try store(italic, at: "OPS/fonts/italic.ttc", key: adobeKey, count: 1024)
         let file = root.appending(path: "Embedded Font Test.epub")
         try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "META-INF/encryption.xml", "OPS/book.opf",
-            "OPS/styles/book.css", "OPS/styles/nested/font; faces.css", "OPS/styles/print.css", "OPS/chapter.xhtml",
+            "OPS/styles/book.css", "OPS/styles/nested/font; faces.css", "OPS/styles/print.css", "OPS/chapter.xhtml", "OPS/chapter.svg",
             "OPS/fonts/broken.ttf", "OPS/fonts/regular face.ttf", "OPS/fonts/bold.ttc", "OPS/fonts/italic.ttc"])
 
         let book = try ReaderEPUBPackage(file: file)
@@ -10225,6 +10243,33 @@ struct ReaderLibraryTests {
         let fallback = try firstLineWidth(layout(other, other.chapter(at: 0)))
         let georgia = CTFontCreateWithName("Georgia" as CFString, 18, nil)
         precondition(abs(fallback - textWidth("Fallback text.", in: georgia)) < 0.1)
+        let svg = try book.chapter(at: 1)
+        let svgCSS = ReaderEPUBCSS(chapter: svg, publication: book)
+        let caption = svg.element(withFragment: "caption")!
+        let svgStyle = svgCSS.svgDeclarations(for: caption)
+        precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 3)
+        precondition(svgStyle["font-size"] == "18px" && svgStyle["fill"] == "darkgreen")
+        let svgTypography = try ReaderEPUBTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
+        let svgFont = svgTypography.attributed.attribute(fontAttribute, at: caption.range.lowerBound, effectiveRange: nil) as! CTFont
+        precondition(CTFontCopyFamilyName(svgFont) as String == "Monaco" && CTFontGetSize(svgFont) == 18)
+        let svgLayout = try layout(book, svg)
+        let glyph = svgLayout.selectionRects(for: caption.range.lowerBound..<(caption.range.lowerBound + 1), onPage: 0).first!
+        let hit = svgLayout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)!
+        precondition(svg.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: svg.reference.path, fragment: "caption")))
+        let xml = String(decoding: try book.data(for: svg.reference)!, as: UTF8.self)
+        let plainXML = xml.split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("<?xml-stylesheet") }
+            .joined(separator: "\n")
+        var plainBuilder = ReaderEPUBChapterBuilder(reference: svg.reference)
+        try plainBuilder.read(ReaderEPUBMarkup.read(Data(plainXML.utf8)), publicationLanguage: book.language, fixedMarkup: true)
+        let plain = plainBuilder.finish(spineIndex: 1, packageSteps: [], imagePage: nil, fixedMarkup: true)
+        let originalText = (svg.text.string as NSString).substring(with: NSRange(caption.range))
+        guard caption.path == plain.element(withFragment: "caption")?.path, originalText == "Authored  caption",
+              svg.selector(for: caption.range).flatMap(svg.logicalRange(for:)) == caption.range else {
+            throw NSError(domain: "SVG stylesheet test", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "Unexpected SVG caption path, source text or selector: \(caption.path) / \(String(reflecting: originalText))"])
+        }
+        print("Native SVG stylesheet processing instructions loaded local fonts and preserved styles, text, links and CFI paths")
         print("Native EPUB embedded fonts, nested CSS imports, cascade order, print exclusion, IDPF and Adobe obfuscation passed")
     }
 
