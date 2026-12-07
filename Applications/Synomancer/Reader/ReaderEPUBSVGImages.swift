@@ -79,15 +79,7 @@ final class ReaderEPUBSVGImages {
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
         layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, canvas in
-            let bounds = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
-            let frame = CTFramesetterCreateFrame(layout.text, CFRange(location: range.lowerBound, length: range.count),
-                                                 CGPath(rect: bounds, transform: nil), nil)
-            canvas.saveGState()
-            canvas.clip(to: rect)
-            canvas.scaleBy(x: 1, y: -1)
-            canvas.textMatrix = .identity
-            CTFrameDraw(frame, canvas)
-            canvas.restoreGState()
+            ReaderEPUBFixedPage.drawTextFrame(range, in: rect, using: layout.text, context: canvas)
         } drawImage: { reference, frame, canvas, _, isSVGImageElement in
             guard !Task.isCancelled, frame.intersects(canvas.boundingBoxOfClipPath),
                   traversal.remainingImages > 0 else { return }
@@ -166,7 +158,7 @@ final class ReaderEPUBSVGImages {
                 text: typography.attributed, definitionText: typography.svgDefinitionText, svgTextInstance: typography.svgTextInstance,
                 viewport: viewport, embeddedImage: (viewport, svgImageElement), layoutRange: { $0 },
                 alternativeText: { typography.imageAlternative($0, at: $1) }, svgImageHasAspectRatio: hasAspectRatio,
-                svgIntrinsicSize: intrinsicSize,
+                svgIntrinsicSize: intrinsicSize, imageReference: publication.styleResource(_:from:),
                 imageSize: { reference in
                     guard references.contains(reference.path) || references.count < 256 else { return nil }
                     references.insert(reference.path)

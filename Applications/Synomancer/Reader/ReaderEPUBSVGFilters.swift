@@ -1,5 +1,6 @@
 import Accelerate
 import CoreGraphics
+import CoreText
 import Foundation
 import simd
 
@@ -15,6 +16,31 @@ final class ReaderEPUBSVGFilters {
         case graphic, alpha, result(Int)
     }
 
+    struct ImageReference {
+        let href: String
+        let origin: ReaderEPUBSVGResources.Scope
+        let aspectRatio: String?
+    }
+
+    enum ImageArtwork {
+        case resource(ReaderEPUBReference, CGRect)
+        case fragment([ReaderEPUBFixedPage.Layer], CTFramesetter)
+
+        func draw(in context: CGContext, scale: CGFloat, budget: Int, drawImage: ReaderEPUBFixedPage.DrawImage?) {
+            switch self {
+            case let .resource(reference, frame):
+                drawImage?(reference, frame, context, max(frame.width, frame.height) * scale, true)
+            case let .fragment(layers, setter):
+                ReaderEPUBFixedPage.drawLayers(layers, in: context, scale: scale, maskPixels: budget,
+                    drawText: { _, range, rect, canvas in
+                        ReaderEPUBFixedPage.drawTextFrame(range, in: rect, using: setter, context: canvas)
+                    }, drawImage: drawImage)
+            }
+        }
+    }
+
+    typealias LoadImage = (ImageReference, CGRect, CGSize, CGAffineTransform) throws -> ImageArtwork?
+
     fileprivate enum Operation {
         case passthrough
         case blur(CGSize)
@@ -23,6 +49,7 @@ final class ReaderEPUBSVGFilters {
         case displacement(scale: CGSize, horizontal: Channel, vertical: Channel)
         case offset(CGSize)
         case flood(CGColor)
+        case image(ImageReference?)
         case turbulence(Noise)
         case tile
         case composite(CGBlendMode)
@@ -36,6 +63,7 @@ final class ReaderEPUBSVGFilters {
             switch self {
             case .turbulence(let noise): return max(1, noise.octaves)
             case .convolution(let kernel): return max(1, kernel.taps.count * (kernel.spacing == nil ? 1 : 4))
+            case .image: return 2
             default: return 1
             }
         }
@@ -320,6 +348,7 @@ final class ReaderEPUBSVGFilters {
             let operation: Operation
             let inputs: [Input]
             let linearRGB: Bool
+            let artwork: ImageArtwork?
             let region: (CGRect) -> CGRect
         }
 
@@ -334,7 +363,7 @@ final class ReaderEPUBSVGFilters {
         fileprivate let passes: [Pass]
         let bounds: CGRect
 
-        func draw(in context: CGContext, limit: Int?,
+        func draw(in context: CGContext, limit: Int?, drawImage: ReaderEPUBFixedPage.DrawImage?,
                   source: (CGContext, CGFloat, Int) -> Void) {
             guard !bounds.isEmpty, bounds.intersects(context.boundingBoxOfClipPath), let first = passes.first else { return }
             let device = transform.concatenating(context.userSpaceToDeviceSpaceTransform)
@@ -351,7 +380,7 @@ final class ReaderEPUBSVGFilters {
             }
             var output = Raster(image: graphic, region: first.region)
             for pass in passes {
-                output = evaluate(pass, source: output, in: raster)
+                output = evaluate(pass, source: output, in: raster, budget: budget / 2, drawImage: drawImage)
             }
             guard let image = output.image else { return }
             context.saveGState()
@@ -361,7 +390,8 @@ final class ReaderEPUBSVGFilters {
             context.restoreGState()
         }
 
-        private func evaluate(_ pass: Pass, source: Raster, in raster: RasterGrid) -> Raster {
+        private func evaluate(_ pass: Pass, source: Raster, in raster: RasterGrid, budget: Int,
+                              drawImage: ReaderEPUBFixedPage.DrawImage?) -> Raster {
             let sourceGrid = raster.workingSpace(linearRGB: pass.linearRGB)
             let input: CGImage?
             if pass.region.contains(source.region) || source.image == nil {
@@ -394,8 +424,17 @@ final class ReaderEPUBSVGFilters {
                 }
                 let primitive = step.region(defaultRegion)
                 let output = primitive.intersection(pass.region)
-                let grid = raster.workingSpace(linearRGB: step.linearRGB)
-                let image = grid.evaluate(step.operation, inputs: inputs, output: output, primitive: primitive)
+                let image: CGImage?
+                if let artwork = step.artwork {
+                    // feImage imports color samples. Subsequent primitives choose their own processing space.
+                    let grid = raster.workingSpace(linearRGB: false)
+                    image = grid.render(in: output) { canvas in
+                        artwork.draw(in: canvas, scale: max(grid.scaleX, grid.scaleY), budget: budget, drawImage: drawImage)
+                    }
+                } else {
+                    let grid = raster.workingSpace(linearRGB: step.linearRGB)
+                    image = grid.evaluate(step.operation, inputs: inputs, output: output, primitive: primitive)
+                }
                 results.append(Raster(image: image, region: output))
             }
             return results.last ?? Raster(image: nil, region: pass.region)
@@ -499,6 +538,7 @@ final class ReaderEPUBSVGFilters {
                     $0.setFillColor(color)
                     $0.fill(output)
                 }
+            case .image: return nil
             case .turbulence(let noise):
                 return texture(noise, output: output, tile: primitive)
             case .tile:
@@ -865,7 +905,8 @@ final class ReaderEPUBSVGFilters {
     }
 
     func plan(for value: String?, bounds: CGRect, ink: CGRect? = nil, viewport: CGSize,
-              transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16, color: CGColor? = nil) -> Plan? {
+              transform: CGAffineTransform, clip: CGRect, em: CGFloat = 16, color: CGColor? = nil,
+              loadImage: LoadImage) throws -> Plan? {
         guard let effects = effects(value, em: em, color: color), !effects.isEmpty else { return nil }
         var previous = ink ?? bounds
         var passes: [Plan.Pass] = []
@@ -873,10 +914,10 @@ final class ReaderEPUBSVGFilters {
             let pass: Plan.Pass
             switch effect {
             case .reference(let filter):
-                pass = Self.pass(for: filter, bounds: bounds, viewport: viewport)
+                pass = try Self.pass(for: filter, bounds: bounds, viewport: viewport, loadImage: loadImage)
             case .function(let operation):
                 let region = Self.functionBounds(operation, input: previous)
-                let step = Plan.Step(operation: operation, inputs: [.graphic], linearRGB: false) { _ in region }
+                let step = Plan.Step(operation: operation, inputs: [.graphic], linearRGB: false, artwork: nil) { _ in region }
                 pass = Plan.Pass(region: region, steps: [step], linearRGB: false)
             }
             previous = pass.region
@@ -889,7 +930,8 @@ final class ReaderEPUBSVGFilters {
         return Plan(region: region, transform: transform, passes: passes, bounds: output)
     }
 
-    private static func pass(for filter: Definition, bounds: CGRect, viewport: CGSize) -> Plan.Pass {
+    private static func pass(for filter: Definition, bounds: CGRect, viewport: CGSize,
+                             loadImage: LoadImage) throws -> Plan.Pass {
         let sheet = CGRect(origin: .zero, size: viewport)
         let basis = filter.units == .objectBoundingBox ? bounds : sheet
         let defaultRegion = basis.insetBy(dx: -0.1 * basis.width, dy: -0.1 * basis.height)
@@ -900,7 +942,11 @@ final class ReaderEPUBSVGFilters {
             guard !bounds.isNull else { return .zero }
             return CGSize(width: size.width * bounds.width, height: size.height * bounds.height)
         }
-        let steps = filter.primitives.map { item -> Plan.Step in
+        let steps = try filter.primitives.map { item -> Plan.Step in
+            let stepRegion: (CGRect) -> CGRect = {
+                item.region.resolve(in: primitiveBasis.isNull ? .zero : primitiveBasis,
+                                    units: filter.primitiveUnits, defaults: $0)
+            }
             let operation: Operation
             switch item.operation {
             case .blur(let size): operation = .blur(dimensions(size))
@@ -923,10 +969,20 @@ final class ReaderEPUBSVGFilters {
                 operation = .shadow(offset: dimensions(offset), deviation: dimensions(deviation), color: color)
             default: operation = item.operation
             }
-            return Plan.Step(operation: operation, inputs: item.inputs, linearRGB: item.linearRGB) {
-                item.region.resolve(in: primitiveBasis.isNull ? .zero : primitiveBasis,
-                                    units: filter.primitiveUnits, defaults: $0)
+            let artwork: ImageArtwork?
+            if case .image(let reference?) = operation, !region.isEmpty, !primitiveBasis.isEmpty {
+                let frame = stepRegion(region)
+                if frame.intersects(region) {
+                    let usesBounds = filter.primitiveUnits == .objectBoundingBox
+                    let imageViewport = usesBounds ? CGSize(width: 1, height: 1) : viewport
+                    let map = usesBounds ? CGAffineTransform(a: bounds.width, b: 0, c: 0, d: bounds.height,
+                                                              tx: bounds.minX, ty: bounds.minY) : .identity
+                    artwork = try loadImage(reference, frame, imageViewport, map)
+                } else { artwork = nil }
+            } else {
+                artwork = nil
             }
+            return Plan.Step(operation: operation, inputs: item.inputs, linearRGB: item.linearRGB, artwork: artwork, region: stepRegion)
         }
         return Plan.Pass(region: region, steps: steps, linearRGB: filter.linearRGB)
     }
@@ -1166,6 +1222,14 @@ final class ReaderEPUBSVGFilters {
             if child.name == "feflood" {
                 guard let color = Self.floodColor(values, inherited: style) else { return nil }
                 operation = .flood(color)
+                inputs = []
+            } else if child.name == "feimage" {
+                let href = child.attributes["href"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let aspect = values["preserveAspectRatio"] ?? values["preserveaspectratio"]
+                let reference = href.flatMap { value in
+                    value.isEmpty || value.utf8.count > 8192 ? nil : ImageReference(href: value, origin: scope, aspectRatio: aspect)
+                }
+                operation = .image(reference)
                 inputs = []
             } else if child.name == "feturbulence" {
                 guard let noise = Self.noise(values) else { return nil }

@@ -308,7 +308,8 @@ final class ReaderEPUBLayout {
                                                      layoutRange: layoutText.inclusiveLayoutRange,
                                                      alternativeText: { typography.imageAlternative($0, at: $1) },
                                                      svgImageHasAspectRatio: svgImages.hasAspectRatio,
-                                                     svgIntrinsicSize: svgImages.intrinsicSize) { reference in
+                                                     svgIntrinsicSize: svgImages.intrinsicSize,
+                                                     imageReference: package.styleResource(_:from:)) { reference in
                 if package.isSVGImage(reference) { return svgImages.size(of: reference) }
                 if let cached = imageSizes[reference.path] { return cached == .zero ? nil : cached }
                 let result = try? Self.imageSize(reference, in: package)

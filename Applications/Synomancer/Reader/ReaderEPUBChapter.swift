@@ -480,7 +480,7 @@ struct ReaderEPUBChapterBuilder {
         if isSVG, let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"] {
             let local = ReaderEPUBReference(href: href, from: reference.path)
             let textPath = name == "textpath" && local?.fragment != nil
-            if textPath || name == "filter" || name == "pattern" || ReaderEPUBSVGGradients.elementNames.contains(name)
+            if textPath || name == "filter" || name == "feimage" || name == "pattern" || ReaderEPUBSVGGradients.elementNames.contains(name)
                 || (name == "use" && local != nil) {
                 attributes["href"] = href
             }

@@ -6613,6 +6613,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBSVGSpatialFilters(in: root)
         try await checkNativeEPUBSVGConvolution(in: root)
+        try await checkNativeEPUBSVGFilterImages(in: root)
         try await checkNativeEPUBSVGTextures(in: root)
         try await checkNativeEPUBCSSFilters(in: root)
         try await checkNativeEPUBSVGPackagedFilters(in: root)
@@ -13263,6 +13264,176 @@ struct ReaderLibraryTests {
         print("Native SVG convolution matched asymmetric kernels, region clipping, three edge modes, premultiplied alpha and fixed page links")
     }
 
+    private static func checkNativeEPUBSVGFilterImages(in root: URL) async throws {
+        let cover = root.appending(path: "Filter image stripes.png")
+        let art = CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        art.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        art.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        art.setFillColor(CGColor(srgbRed: 0, green: 0, blue: 1, alpha: 1))
+        art.fill(CGRect(x: 40, y: 0, width: 40, height: 40))
+        let png = CGImageDestinationCreateWithURL(cover as CFURL, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(png, art.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(png))
+        let markup = """
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+            width="620" height="390" color-interpolation-filters="sRGB">
+          <defs>
+            <filter id="meet" x="0" y="0" width="1" height="1">
+              <feImage xlink:href="cover.png"/>
+            </filter>
+            <filter id="slice" x="0" y="0" width="1" height="1">
+              <feImage href="cover.png" preserveAspectRatio="xMaxYMid slice"/>
+            </filter>
+            <filter id="shift" filterUnits="userSpaceOnUse" x="280" y="42" width="100" height="100"
+                    color-interpolation-filters="linearRGB">
+              <feImage href="assets/checker.svg" x="323" y="70" width="80" height="56" preserveAspectRatio="none"/>
+            </filter>
+            <filter id="boxed" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox">
+              <feImage href="#fractional" x="0" y="0" width="1" height="1"/>
+            </filter>
+            <filter id="fragment" filterUnits="userSpaceOnUse" x="155" y="155" width="110" height="76">
+              <feImage href="#stamp" x="178" y="172" width="52" height="46" preserveAspectRatio="none"/>
+            </filter>
+            <filter id="symbol" filterUnits="userSpaceOnUse" x="269" y="155" width="125" height="88">
+              <feImage href="#ticket" x="284" y="164" width="90" height="60"/>
+            </filter>
+            <filter id="cross" filterUnits="userSpaceOnUse" x="397" y="155" width="105" height="76">
+              <feImage href="assets/fragments.svg#remoteArt"/>
+            </filter>
+            <filter id="missing" x="0" y="0" width="1" height="1"><feImage href="absent.png"/></filter>
+            <filter id="remote" x="0" y="0" width="1" height="1">
+              <feImage href="https://example.invalid/filter.png" xlink:href="cover.png"/>
+            </filter>
+            <filter id="cycle" x="0" y="0" width="1" height="1"><feImage href="#loop"/></filter>
+            <g id="fractional" fill="#0a7a4a"><rect x=".15" y=".2" width=".55" height=".3"/></g>
+            <g id="stamp" transform="translate(10 5)" fill="#e76424">
+              <rect x="179" y="174" width="72" height="30"/>
+            </g>
+            <symbol id="ticket" viewBox="0 0 20 10">
+              <rect width="20" height="10" fill="#c90079"/>
+            </symbol>
+          </defs>
+          <text x="35" y="26" font-size="18">Filter image specimen</text>
+          <rect x="42" y="52" width="90" height="84" fill="none" filter="url(#meet)"/>
+          <rect x="175" y="52" width="70" height="70" fill="black" filter="url(#slice)"/>
+          <a href="chapter-2.xhtml#destination">
+            <rect x="285" y="78" width="55" height="30" fill="black" filter="url(#shift)"/>
+          </a>
+          <rect x="438" y="55" width="92" height="76" fill="#222" filter="url(assets/templates/filters.svg#derived)"/>
+          <rect x="30" y="157" width="80" height="72" fill="black" filter="url(#boxed)"/>
+          <rect x="160" y="155" width="70" height="68" fill="black" filter="url(#fragment)"/>
+          <rect x="272" y="156" width="80" height="78" fill="black" filter="url(#symbol)"/>
+          <rect x="399" y="156" width="90" height="73" fill="black" filter="url(#cross)"/>
+          <rect x="40" y="260" width="56" height="42" fill="orange" filter="url(#missing)"/>
+          <rect x="132" y="260" width="56" height="42" fill="orange" filter="url(#remote)"/>
+          <rect id="loop" x="224" y="260" width="56" height="42" fill="orange" filter="url(#cycle)"/>
+          <image href="assets/nested.svg" x="400" y="255" width="100" height="50"/>
+        </svg>
+        """
+        let artSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="24" height="12" viewBox="0 0 24 12">
+          <rect width="12" height="12" fill="#007b60"/><rect x="12" width="12" height="12" fill="#62389d"/>
+          <rect x="12" y="8" width="12" height="4" fill="#04070a"/>
+        </svg>
+        """
+        let externalFilter = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <filter id="source" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox"
+                  color-interpolation-filters="sRGB">
+            <feImage href="../../cover.png" x=".2" y=".18" width="60%" height="64%" preserveAspectRatio="none" result="image"/>
+            <feComposite in="image" in2="SourceAlpha" operator="in"/>
+          </filter>
+          <filter id="derived" href="#source"/>
+        </svg>
+        """
+        let fragmentSVG = """
+        <svg xmlns="http://www.w3.org/2000/svg"><defs>
+          <g id="remoteArt" fill="#26a6da"><rect x="418" y="178" width="38" height="30"/></g>
+        </defs></svg>
+        """
+        let nested = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="100" height="50">
+          <defs><filter id="nested"><feImage href="../cover.png" preserveAspectRatio="none"/></filter></defs>
+          <rect x="5" y="5" width="90" height="40" filter="url(#nested)"/>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=620,height=390"/></head>
+          <body style="margin:0"><p id="destination" style="position:absolute;left:40px;top:25px">Filter image destination</p>
+            <div style="position:absolute;left:40px;top:82px;width:100px;height:55px;background:red;
+              filter:url(assets/templates/filters.svg#derived)"></div>
+          </body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG filter images", chapterMarkup: markup,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true, coverImage: cover,
+                                svgImages: ["assets/checker.svg": artSVG, "assets/templates/filters.svg": externalFilter,
+                                            "assets/fragments.svg": fragmentSVG, "assets/nested.svg": nested])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let next = try publication.chapter(at: 1)
+        let white = [255, 255, 255], red = [255, 0, 0], blue = [0, 0, 255]
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let config = ReaderEPUBLayout.Configuration(viewport: .init(width: 568, height: 375), appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter, configuration: config)
+            let destination = try ReaderEPUBLayout(package: publication, chapter: next, configuration: config)
+            func point(_ x: CGFloat, _ y: CGFloat, in result: ReaderEPUBLayout) -> CGPoint {
+                let page = result.fixedPageBounds(onPage: 0)!
+                let scale = page.width / 620
+                return CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func render(_ result: ReaderEPUBLayout) -> CGContext {
+                let bitmap = FormulaBitmap.make(size: result.pages[0].size)
+                result.draw(page: 0, in: bitmap)
+                return bitmap
+            }
+            let bitmap = render(layout), second = render(destination)
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], onDestination: Bool = false, tolerance: Int = 7) {
+                let sample = point(x, y, in: onDestination ? destination : layout)
+                let canvas = onDestination ? second : bitmap
+                let offset = Int(sample.y) * canvas.bytesPerRow + Int(sample.x) * 4
+                let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "Filter image at \(x),\(y) with \(zoom): \(actual), expected \(expected)")
+            }
+            check(61, 90, red)
+            check(112, 90, blue)
+            check(61, 59, white)
+            check(191, 70, blue)
+            check(334, 88, [0, 123, 96])
+            check(374, 96, [98, 56, 157])
+            check(374, 115, [4, 7, 10], tolerance: 2)
+            check(387, 96, white)
+            check(470, 90, red)
+            check(499, 90, blue)
+            check(446, 90, white)
+            check(58, 180, [10, 122, 74])
+            check(91, 190, white)
+            check(183, 193, white)
+            check(210, 193, [231, 100, 36])
+            check(236, 193, white)
+            check(314, 192, [201, 0, 121])
+            check(314, 166, white)
+            check(432, 190, [38, 166, 218])
+            check(65, 280, white)
+            check(154, 280, white)
+            check(246, 280, white)
+            check(425, 280, red)
+            check(480, 280, blue)
+            check(69, 106, red, onDestination: true)
+            check(117, 106, blue, onDestination: true)
+            precondition(layout.graphicalLink(at: point(334, 88, in: layout), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(374, 96, in: layout), onPage: 0) == nil)
+        }
+        print("Native SVG filter images preserved raster and SVG placement, fragment units, template paths, transparent failures and original links")
+    }
+
     private static func checkNativeEPUBSVGTextures(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="350" color-interpolation-filters="sRGB">
@@ -16948,6 +17119,10 @@ struct ReaderLibraryTests {
           <rect x="24" y="115" width="26" height="18" fill="rgb(217 38 89)" filter="url(#convolution)"/>
           <rect x="100" y="111" width="16" height="18" fill="cyan"/>
           <rect x="100" y="111" width="16" height="18" fill="red" mix-blend-mode="multiply"/>
+          <defs><filter id="rasterSource" x="0" y="0" width="1" height="1">
+            <feImage href="recindex:1" preserveAspectRatio="none"/>
+          </filter></defs>
+          <rect x="138" y="105" width="18" height="26" filter="url(#rasterSource)"/>
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -17023,6 +17198,8 @@ struct ReaderLibraryTests {
             precondition(vectorPixel(410, 110) == [75, 32, 99])
             precondition(vectorPixel(261, 164) == [217, 38, 89] && vectorPixel(286, 164) == [255, 255, 255])
             precondition(vectorPixel(348, 160) == [0, 0, 0])
+            let filteredImage = vectorPixel(389, 148)
+            precondition(filteredImage[0] < 80 && filteredImage[2] > 145)
         }
 
         let library = ReaderLibrary(root: root.appending(path: "Fixed Legacy MOBI library"))
@@ -17158,6 +17335,10 @@ struct ReaderLibraryTests {
           <rect x="24" y="47" width="30" height="16" fill="rgb(217 38 89)" filter="url(#convolution)"/>
           <rect x="90" y="10" width="15" height="20" fill="cyan"/>
           <rect x="90" y="10" width="15" height="20" fill="red" mix-blend-mode="multiply"/>
+          <defs><filter id="rasterSource" x="0" y="0" width="1" height="1">
+            <feImage href="kindle:embed:0001?mime=image/png" preserveAspectRatio="none"/>
+          </filter></defs>
+          <rect x="77" y="46" width="22" height="20" filter="url(#rasterSource)"/>
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>
@@ -17301,6 +17482,8 @@ struct ReaderLibraryTests {
                 precondition([pixels[convolution], pixels[convolution + 1], pixels[convolution + 2]] == [217, 38, 89])
                 let blended = Int(rect.minY + 325 * scale) * bitmap.bytesPerRow + Int(rect.minX + 121 * scale) * 4
                 precondition([pixels[blended], pixels[blended + 1], pixels[blended + 2]] == [0, 0, 0])
+                let filteredImage = Int(rect.minY + 360 * scale) * bitmap.bytesPerRow + Int(rect.minX + 113 * scale) * 4
+                precondition(pixels[filteredImage] < 80 && pixels[filteredImage + 2] > 145)
                 let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
                 precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
