@@ -22,6 +22,7 @@ final class ReaderEPUBLayout {
         var singleColumnInPortrait = false
         var pageStart: PageStart?
         var fixedAnchorPaths: [Int: Set<[Int]>] = [:]
+        var focusedRegion: CGRect?
 
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
@@ -334,6 +335,7 @@ final class ReaderEPUBLayout {
     private let package: any ReaderReflowPublication
     private let imageCache: NSCache<NSString, CGImage>
     private let svgImages: ReaderEPUBSVGImages
+    private let fixedAuthorSize: CGSize?
 
     convenience init(package: any ReaderReflowPublication, chapter: ReaderEPUBChapter, configuration: Configuration,
                      imageDimensions: [ReaderEPUBReference: ImageDimensions] = [:]) throws {
@@ -371,6 +373,11 @@ final class ReaderEPUBLayout {
         let spanningSize = !chapter.fixedMarkup && writingMode == .horizontal && bounds.count == 2 ? bounds[0].union(bounds[1]).size : nil
         let documentViewport = configuration.fixedDocumentViewport ?? size
         let fixedSize = chapter.fixedMarkup ? ReaderEPUBFixedPage.dimensions(chapter, viewport: documentViewport) : nil
+        if let reference = chapter.imagePage {
+            fixedAuthorSize = try Self.imageSize(reference, in: package)
+        } else {
+            fixedAuthorSize = fixedSize
+        }
         text = try ReaderEPUBLayoutText(chapter: chapter, typography: typography, css: css, mode: writingMode,
                                        maxAttachmentSize: fixedSize ?? bounds.first?.size ?? size, spanningSize: spanningSize,
                                        package: package, imageDimensions: imageDimensions)
@@ -397,7 +404,7 @@ final class ReaderEPUBLayout {
                 return result
             }
             pages = [Self.fixedPage(authorPage, text: text.attributed, configuration: configuration)]
-        } else if let reference = chapter.imagePage, let dimensions = try Self.imageSize(reference, in: package) {
+        } else if let reference = chapter.imagePage, let dimensions = fixedAuthorSize {
             let image = Self.imagePage(reference, imageSize: dimensions, configuration: configuration)
             pages = [image]
         } else {
@@ -1161,6 +1168,24 @@ final class ReaderEPUBLayout {
         let x = rect.minX + rect.width * point.x
         let y = rect.minY + rect.height * point.y
         return (visible.minX...visible.maxX).contains(x) && (visible.minY...visible.maxY).contains(y)
+    }
+
+    func showsFixedRegion(_ region: CGRect, onPage index: Int, in visible: CGRect) -> Bool {
+        guard let page = fixedPageBounds(onPage: index), !page.isEmpty, !visible.isEmpty else { return false }
+        let target = CGRect(x: page.minX + page.width * region.minX, y: page.minY + page.height * region.minY,
+                            width: page.width * region.width, height: page.height * region.height)
+        return visible.insetBy(dx: -1, dy: -1).contains(target)
+    }
+
+    func fixedRegion(for fragment: String) -> CGRect? {
+        guard let fixedAuthorSize else { return nil }
+        return ReaderEPUBPageRegion(fragment)?.normalized(in: fixedAuthorSize)
+    }
+
+    var focusedRegionMagnification: CGFloat? {
+        guard configuration.focusedRegion != nil, let fixedAuthorSize,
+              let page = fixedPageBounds(onPage: 0) else { return nil }
+        return (page.width / fixedAuthorSize.width) / Self.fixedPreset(fixedAuthorSize, configuration: configuration)
     }
 
     func fixedPageBounds(onPage index: Int) -> CGRect? {
@@ -2808,14 +2833,25 @@ final class ReaderEPUBLayout {
         return Page(size: placement.canvas, columns: columns, layoutRange: 0..<text.length, fixedDrawing: drawing)
     }
 
-    private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
+    private static func fixedPreset(_ imageSize: CGSize, configuration: Configuration) -> CGFloat {
         let viewport = configuration.viewport
-        let preset: CGFloat = switch configuration.appearance.fixedZoom {
+        return switch configuration.appearance.fixedZoom {
         case .fitPage: min(viewport.width / imageSize.width, viewport.height / imageSize.height)
         case .fitWidth: viewport.width / imageSize.width
         case .actualSize: 1
         }
-        let zoom = configuration.fixedScale ?? preset * configuration.fixedMagnification
+    }
+
+    private static func fixedPlacement(_ imageSize: CGSize, configuration: Configuration) -> (canvas: CGSize, rect: CGRect, scale: CGFloat) {
+        let viewport = configuration.viewport
+        let preset = fixedPreset(imageSize, configuration: configuration)
+        let zoom: CGFloat
+        if let region = configuration.focusedRegion {
+            zoom = min(preset * 8, viewport.width / (imageSize.width * region.width),
+                       viewport.height / (imageSize.height * region.height))
+        } else {
+            zoom = configuration.fixedScale ?? preset * configuration.fixedMagnification
+        }
         let size = CGSize(width: imageSize.width * zoom, height: imageSize.height * zoom)
         let canvas = CGSize(width: max(size.width, viewport.width), height: max(size.height, viewport.height))
         let rect = CGRect(x: (canvas.width - size.width) / 2, y: (canvas.height - size.height) / 2, width: size.width, height: size.height)

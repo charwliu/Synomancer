@@ -164,6 +164,47 @@ struct ReaderEPUBReference: Hashable, Sendable {
     }
 }
 
+/// A page-relative spatial media fragment from a book link.
+struct ReaderEPUBPageRegion {
+    private let rectangle: CGRect
+    private let percentage: Bool
+
+    init?(_ fragment: String) {
+        guard fragment.hasPrefix("xywh=") else { return nil }
+        var values = fragment.dropFirst(5)
+        percentage = values.hasPrefix("percent:")
+        if percentage { values = values.dropFirst(8) }
+        else if values.hasPrefix("pixel:") { values = values.dropFirst(6) }
+        let fields = values.split(separator: ",", omittingEmptySubsequences: false)
+        guard fields.count == 4 else { return nil }
+        let numbers = fields.compactMap { [percentage] field -> Double? in
+            let parts = percentage ? field.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false) : [field]
+            guard parts.allSatisfy({ !$0.isEmpty && $0.utf8.allSatisfy { (48...57).contains($0) } }) else { return nil }
+            if percentage { return Double(field).flatMap { $0.isFinite ? $0 : nil } }
+            return Int(field).map(Double.init)
+        }
+        guard numbers.count == 4, numbers[2] > 0, numbers[3] > 0 else { return nil }
+        let rect = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+        // Some region indexes, including Haruko, write fractional percentages near the page edge.
+        guard !percentage || (rect.maxX <= 100 + 1e-9 && rect.maxY <= 100 + 1e-9) else { return nil }
+        rectangle = rect
+    }
+
+    func normalized(in size: CGSize) -> CGRect? {
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+        let extent = percentage ? CGSize(width: 100, height: 100) : size
+        let region = rectangle.intersection(CGRect(origin: .zero, size: extent))
+        guard !region.isEmpty else { return nil }
+        let normalized = CGRect(x: region.minX / extent.width, y: region.minY / extent.height,
+                                width: region.width / extent.width, height: region.height / extent.height)
+        return normalized.isEmpty ? nil : normalized
+    }
+
+    static func center(of region: CGRect) -> ReaderPagePoint {
+        ReaderPagePoint(x: region.midX, y: region.midY)
+    }
+}
+
 /// Shares decoded CSS image URLs across elements using the same style rule.
 final class ReaderEPUBInlineImageCache {
     private final class Entry {
@@ -301,6 +342,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     private let svgImagePaths: Set<String>
     private let spineContent: [String: Resource]
     private let navigationPath: String?
+    private let dataNavigationPath: String?
     private let ncxPath: String?
     private let legacyFixedLayout: Bool
     private let renditionViewport: CGSize?
@@ -375,6 +417,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
         var resources: [String: Resource] = [:]
         var nav: String?
+        var dataNav: String?
         var ncx: String?
         var cover: ReaderEPUBReference?
         let legacyCoverID = metadata?.children.first { $0.name == "meta" && $0.attributes["name"] == "cover" }?
@@ -388,6 +431,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
             let target = ReaderEPUBReference(href: href, from: path)
             let properties = Self.tokens(item.attributes["properties"])
             if properties.contains("nav"), nav == nil { nav = target?.path }
+            if properties.contains("data-nav"), dataNav == nil { dataNav = target?.path }
             if mediaType == "application/x-dtbncx+xml", ncx == nil { ncx = target?.path }
             if properties.contains("cover-image"), cover == nil { cover = target }
             resources[id] = Resource(id: id, reference: target, mediaType: mediaType,
@@ -404,6 +448,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let protectedPaths = Set(resources.values.compactMap { $0.reference?.path }).subtracting(fontPaths)
         guard protectedPaths.isDisjoint(with: obfuscatedFonts.keys) else { throw ReaderEPUBError.protectedBook }
         self.navigationPath = nav
+        self.dataNavigationPath = dataNav
         self.ncxPath = spine.attributes["toc"].flatMap { resources[$0]?.reference?.path } ?? ncx
         self.cover = cover ?? legacyCoverID.flatMap { resources[$0]?.reference }
         self.readingDirection = spine.attributes["page-progression-direction"]
@@ -465,6 +510,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     struct Navigation: Sendable {
         var contents: [NavigationItem] = []
         var pages: [NavigationItem] = []
+        var regions: [NavigationItem] = []
     }
 
     func navigation() throws -> Navigation {
@@ -473,6 +519,13 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         if let navigationPath, let document = try optionalNavigationDocument(at: navigationPath) {
             result.contents = Self.htmlNavigation("toc", in: document, from: navigationPath)
             result.pages = Self.htmlNavigation("page-list", in: document, from: navigationPath)
+            if dataNavigationPath == nil || dataNavigationPath == navigationPath {
+                result.regions = Self.regionItems(in: document, from: navigationPath)
+            }
+        }
+        if let dataNavigationPath, dataNavigationPath != navigationPath,
+           let document = try optionalNavigationDocument(at: dataNavigationPath) {
+            result.regions = Self.regionItems(in: document, from: dataNavigationPath)
         }
         if result.contents.isEmpty || result.pages.isEmpty,
            let ncxPath, let document = try optionalNavigationDocument(at: ncxPath) {
@@ -583,12 +636,26 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         Set((value ?? "").split(whereSeparator: \.isWhitespace).map(String.init))
     }
 
-    private static func htmlNavigation(_ type: String, in document: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {
-        let navigation = document.firstDescendant { node in
+    private static func navigationList(_ type: String, in document: ReaderEPUBMarkup.Node) -> ReaderEPUBMarkup.Node? {
+        document.firstDescendant { node in
             node.name == "nav" && tokens(node.attributes["{http://www.idpf.org/2007/ops}type"]).contains(type)
-        }
-        guard let list = navigation?.child("ol") else { return [] }
+        }?.child("ol")
+    }
+
+    private static func htmlNavigation(_ type: String, in document: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {
+        guard let list = navigationList(type, in: document) else { return [] }
         return navItems(list, from: path)
+    }
+
+    private static func regionItems(in document: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {
+        guard let list = navigationList("region-based", in: document) else { return [] }
+        return list.children.filter { $0.name == "li" }.enumerated().compactMap { index, item in
+            guard let link = item.child("a"), let href = link.attributes["href"],
+                  let target = ReaderEPUBReference(href: href, from: path),
+                  let fragment = target.fragment, ReaderEPUBPageRegion(fragment) != nil else { return nil }
+            let title = link.label ?? link.attributes["title"] ?? String(localized: "Panel \(index + 1)")
+            return NavigationItem(title: title, target: target, children: [])
+        }
     }
 
     private static func navItems(_ list: ReaderEPUBMarkup.Node, from path: String) -> [NavigationItem] {

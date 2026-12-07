@@ -10,6 +10,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var point: ReaderPagePoint?
         var pointsToText = false
         var fixedViewportFallback: ReaderPagePoint?
+        var region: CGRect?
     }
 
     private struct ConfirmedJump {
@@ -150,6 +151,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var sectionByChapterPath: [[String]: Int] = [:]
     private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
+    private var regionsEntries: [Entry] = []
     private var fixedIndexAnchorPaths: [Int: Set<[Int]>] = [:]
     private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String, id: Int)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
@@ -416,8 +418,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
         companionTask?.cancel()
         do {
-            let plan = spreadPlan(for: chapter)
-            let (next, spread) = try layout(for: chapter, package: package, plan: plan)
+            let plan = spreadPlan(for: chapter, region: address.region)
+            let (next, spread) = try layout(for: chapter, package: package, plan: plan, region: address.region)
             let opens = !ready
             let address = presentationAddress(address, in: next)
             install(next, spread: spread, at: address)
@@ -500,8 +502,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
         clearSelection()
     }
 
-    private func spreadPlan(for chapter: ReaderEPUBChapter) -> ReaderEPUBSpread? {
-        chapter.isFixedPage ? spreadPlan(at: chapter.spineIndex) : nil
+    private func spreadPlan(for chapter: ReaderEPUBChapter, region: CGRect? = nil) -> ReaderEPUBSpread? {
+        chapter.isFixedPage && region == nil ? spreadPlan(at: chapter.spineIndex) : nil
     }
 
     private var usesContinuousLayout: Bool {
@@ -531,9 +533,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
-                        plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil)
+                        plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil,
+                        region: CGRect? = nil)
         throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
         var settings = layoutConfiguration
+        if !usesContinuousLayout { settings.focusedRegion = region }
         if let fixedFragment, fixedFragment.id == nil {
             settings.fixedAnchorPaths[chapter.spineIndex, default: []].insert(fixedFragment.path)
         }
@@ -931,7 +935,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let loaded { chapter = loaded }
         else { chapter = try await self.chapter(for: destination.section) }
         if preservingSelection, chapter.isFixedPage { throw CancellationError() }
-        let desired = spreadPlan(for: chapter)
+        let desired = spreadPlan(for: chapter, region: destination.region)
         if let partner = desired?.sections.first(where: { $0 != chapter.spineIndex }), retainedChapter(for: partner) == nil {
             let loaded = try? await self.chapter(for: partner)
             try Task.checkCancellation()
@@ -942,8 +946,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard navigationID == token, restoration == nil || restoration == restorationID else { throw CancellationError() }
         var resolved = destination
         resolved.offset = min(destination.offset, chapter.text.length)
-        let currentPlan = spreadPlan(for: chapter)
-        let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan, fixedFragment: fixedFragment)
+        let currentPlan = spreadPlan(for: chapter, region: destination.region)
+        let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan, fixedFragment: fixedFragment,
+                                        region: destination.region)
         resolved = presentationAddress(resolved, in: next)
         if let fixedFragment {
             if let point = next.fixedGraphicPoint(for: fixedFragment) {
@@ -1005,9 +1010,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         companionTask?.cancel()
         let chapter = origin.layout.chapter
         let companion = origin.spread?.layouts.first { $0.key != origin.address.section }?.value.chapter
-        let plan = spreadPlan(for: chapter)
+        let plan = spreadPlan(for: chapter, region: origin.address.region)
         let sameLayout = origin.configuration == layoutConfiguration
-        let restored = sameLayout ? nil : try? layout(for: chapter, package: package, plan: plan, companion: companion)
+        let restored = sameLayout ? nil : try? layout(for: chapter, package: package, plan: plan, companion: companion,
+                                                     region: origin.address.region)
         let (layout, spread) = restored ?? (origin.layout, origin.spread)
         companionChapter = companion
         zoomFocus = sameLayout ? origin.zoomFocus : nil
@@ -1372,10 +1378,20 @@ final class ReaderEPUBSession: ReaderReflowSession {
             let chapter = try await session.chapter(for: index)
             try Task.checkCancellation()
             guard token == session.navigationID, restoration == session.restorationID else { return }
-            guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
-            let fragment = chapter.isFixedPage ? chapter.navigationElement(for: target) : nil
-            let pointsToText = chapter.isFixedPage && fragment == nil && target.fragment?.hasPrefix("epubcfi(") == true
-            let destination = Address(section: index, offset: offset, pointsToText: pointsToText)
+            let destination: Address
+            let fragment: ReaderEPUBChapter.Element?
+            if let selector = target.fragment, selector.hasPrefix("xywh=") {
+                guard chapter.isFixedPage, let package = session.package, let parsed = ReaderEPUBPageRegion(selector),
+                      let size = try ReaderEPUBLayout.fixedDimensions(chapter, in: package, viewport: session.viewport),
+                      let region = parsed.normalized(in: size) else { session.showMissingPosition(); return }
+                destination = Address(section: index, point: ReaderEPUBPageRegion.center(of: region), region: region)
+                fragment = nil
+            } else {
+                guard let offset = chapter.offset(for: target) else { session.showMissingPosition(); return }
+                fragment = chapter.isFixedPage ? chapter.navigationElement(for: target) : nil
+                let pointsToText = chapter.isFixedPage && fragment == nil && target.fragment?.hasPrefix("epubcfi(") == true
+                destination = Address(section: index, offset: offset, pointsToText: pointsToText)
+            }
             guard let confirmed = try await session.moveAndConfirm(to: destination, chapter: chapter, token: token,
                                                                    restoration: restoration, fixedFragment: fragment) else { return }
             session.recordJump(confirmed)
@@ -1589,6 +1605,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         let entry = currentEntry(contentsEntries)
         let page = currentEntry(pageEntries)
+        let panel = address.region.flatMap { region in
+            regionsEntries.first { candidate in
+                candidate.section == address.section && candidate.target?.fragment.flatMap(layout.fixedRegion(for:)) == region
+            }?.item
+        }
         let atEnd = pageIndex == layout.pages.count - 1
             && !layout.imageDimensions.values.contains(.pending)
             && (continuousWritingMode == nil || continuousAtEnd)
@@ -1609,7 +1630,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
            let sections = continuousSpine?.linear {
             location?.progression = atEnd ? 1 : Double(number - 1) / Double(sections.count)
         }
-        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: entry?.id, page: page?.label,
+        progress = ReaderReflowProgress(chapter: entry?.label, chapterID: panel?.id ?? entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
         if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
@@ -1681,8 +1702,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
         }
         var contents: [Entry] = []
         var printPages: [Entry] = []
+        var regions: [Entry] = []
         flatten(navigation.contents, parent: [], into: &contents)
         flatten(navigation.pages, parent: nil, into: &printPages)
+        if !navigation.regions.isEmpty {
+            let panels = ReaderEPUBPackage.NavigationItem(title: String(localized: "Panels"), target: nil, children: navigation.regions)
+            flatten([panels], parent: nil, into: &regions)
+        }
         for path in chapterPaths {
             guard let sections = sectionsByPath[path.labels], sections.count == 1, let section = sections.first else { continue }
             sectionByChapterPath[path.labels] = section
@@ -1701,7 +1727,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             }
         }
         pageEntries = printPages
-        outline = contents.map(\.item)
+        regionsEntries = regions
+        outline = (contents + regions).map(\.item)
         pages = printPages.map(\.item)
     }
 
@@ -1715,7 +1742,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
             guard let target = entry.target, entry.section == chapter.spineIndex else { continue }
             let element = chapter.navigationElement(for: target)
             let point: ReaderPagePoint
-            if let element, let graphic = layout.fixedGraphicPoint(for: element) {
+            if let selector = target.fragment, let region = layout.fixedRegion(for: selector) {
+                point = ReaderEPUBPageRegion.center(of: region)
+                hasGraphic = true
+            } else if let element, let graphic = layout.fixedGraphicPoint(for: element) {
                 point = graphic
                 hasGraphic = true
             } else if element.map(ReaderEPUBFixedPage.isGraphicFragment) == true {
@@ -1846,7 +1876,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func retainVisibleFixedPanFocus() {
         // A resize can invalidate the pan before its scroll phase ends. Carry the measured focus
         // into the new layout, using the old page geometry while it is still valid.
-        guard pendingRestoration == nil, pendingJumpOrigin == nil,
+        guard pendingRestoration == nil, pendingJumpOrigin == nil, address?.region == nil,
               let (page, point) = visibleFixedPanFocus(), activate(page) else { return }
         updateFixedPagePoint(point)
     }
@@ -1879,6 +1909,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let text = restore.text {
             visible = layout.searchTargetVisibility(text.geometryTarget, onPage: pageIndex, in: exposure.visible,
                                                     tableOffset: exposure.tableOffset)
+        } else if let region = layout.configuration.focusedRegion,
+                  restore.address.point == ReaderEPUBPageRegion.center(of: region) {
+            visible = layout.showsFixedRegion(region, onPage: pageIndex, in: exposure.visible)
         } else if fixed {
             visible = fixedPagePoint.map { layout.showsFixedPoint($0, onPage: pageIndex, in: exposure.visible) }
         } else if layout.chapter.text.length == 0 {
@@ -1946,9 +1979,11 @@ final class ReaderEPUBSession: ReaderReflowSession {
 
     func magnifyFixedPage(by factor: CGFloat, at target: CGPoint, in visible: CGRect) {
         guard fixed, let layout, factor.isFinite, factor > 0 else { return }
-        let magnification = min(8, max(0.5, fixedMagnification * factor))
-        guard magnification != fixedMagnification else { return }
+        let currentMagnification = layout.focusedRegionMagnification ?? fixedMagnification
+        let magnification = min(8, max(0.5, currentMagnification * factor))
+        guard magnification != currentMagnification else { return }
         if pendingRestoration != nil {
+            guard address?.region == nil else { return }
             fixedMagnification = magnification
             zoomFocus = nil
             rebuild()
@@ -1962,6 +1997,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             direct = (layout, point)
         } else { direct = nil }
         if let (page, point) = direct ?? visiblePage(in: visible), activate(page) { updateFixedPagePoint(point) }
+        address?.region = nil
         fixedMagnification = magnification
         zoomFocus = direct == nil ? nil : target
         rebuild()
@@ -2199,7 +2235,10 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if fixed, settings.columns != appearance.columns || settings.fixedZoom != appearance.fixedZoom {
             retainVisibleFixedPanFocus()
         }
-        if settings.fixedZoom != appearance.fixedZoom { fixedMagnification = 1 }
+        if settings.fixedZoom != appearance.fixedZoom {
+            fixedMagnification = 1
+            address?.region = nil
+        }
         zoomFocus = nil
         appearance = settings
         cancelNavigation(preservingRestoration: pendingRestoration?.opening == true)
@@ -2211,6 +2250,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         guard fixed else { return }
         retainVisibleFixedPanFocus()
         fixedMagnification = 1
+        address?.region = nil
         zoomFocus = nil
         rebuild()
     }

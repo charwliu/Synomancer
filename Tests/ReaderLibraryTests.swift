@@ -6705,6 +6705,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedSVGViewportBookmarks(in: root)
         try await checkNativeEPUBRepeatedFixedTargets(in: root)
+        try await checkNativeEPUBPageRegions(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
@@ -21034,6 +21035,121 @@ struct ReaderLibraryTests {
     private static func legacyMOBIBytes(_ markup: String) throws -> Data {
         guard let data = markup.data(using: .windowsCP1252) else { throw ReaderFailure.damagedKindleBook }
         return data
+    }
+
+    @MainActor
+    private static func checkNativeEPUBPageRegions(in root: URL) async throws {
+        let pageSize = CGSize(width: 1000, height: 800)
+        let percent = "xywh=percent:65,20,20,25"
+        let pixels = "xywh=pixel:830,600,300,300"
+        let raster = "xywh=percent:20,25,30,40"
+        let region = ReaderEPUBPageRegion(percent)!.normalized(in: pageSize)!
+        let clipped = ReaderEPUBPageRegion(pixels)!.normalized(in: pageSize)!
+        precondition(region == CGRect(x: 0.65, y: 0.2, width: 0.2, height: 0.25))
+        precondition(clipped == CGRect(x: 0.83, y: 0.75, width: 0.17, height: 0.25))
+        precondition(ReaderEPUBPageRegion("xywh=830,600,300,300")?.normalized(in: pageSize) == clipped)
+        precondition(ReaderEPUBPageRegion("xywh=pixel:1000,10,1,1")?.normalized(in: pageSize) == nil)
+        for malformed in ["xywh=1,2,3", "xywh=0,0,0,3", "xywh=-1,0,2,3", "xywh=percent:90,0,20,3",
+                          "xywh=other:0,0,2,3", "xywh=0,0,99999999999999999999999999999999,1"] {
+            precondition(ReaderEPUBPageRegion(malformed) == nil, malformed)
+        }
+        let opening = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=1000,height=800"/></head>
+            <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="800">
+            <a href="chapter-2.xhtml#\(percent)"><rect x="100" y="100" width="200" height="150" fill="blue"/></a>
+            </svg></body></html>
+            """
+        let second = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=1000,height=800"/></head>
+            <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="1000" height="800">
+            <rect x="650" y="160" width="200" height="200" fill="purple"/>
+            <rect x="830" y="600" width="170" height="200" fill="orange"/>
+            </svg></body></html>
+            """
+        let nav = """
+            <nav epub:type="toc"><ol><li><a href="chapter.xhtml">Start</a></li>
+            <li><a href="chapter-2.xhtml#\(percent)">Purple panel</a></li>
+            <li><a href="cover.png#\(raster)">Raster panel</a></li>
+            <li><a href="chapter-2.xhtml#xywh=percent:100,0,5,5">Unavailable panel</a></li></ol></nav>
+            <nav epub:type="page-list"><ol><li><a href="chapter-2.xhtml#\(pixels)">42</a></li></ol></nav>
+            <nav epub:type="region-based"><ol><li><a href="chapter-2.xhtml#\(percent)"></a></li>
+            <li><a href="chapter-2.xhtml#\(pixels)">Orange panel</a></li></ol></nav>
+            """
+        let file = try makeEPUB(in: root, name: "Fixed EPUB panel regions", chapterMarkup: opening,
+                                additionalChapters: [second], navigationLists: nav, fixedLayout: true, coverInSpine: true)
+        let library = ReaderLibrary(root: root.appending(path: "EPUB regions library"))
+        let book = try await library.importBook(from: file)
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        var viewport = CGSize(width: 500, height: 400)
+        session.setViewport(viewport)
+        var writes: [ReaderLocation] = []
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        let openPresentation = session.presentation
+        let initialLayout = session.layout!
+        let page = initialLayout.fixedPageBounds(onPage: 0)!
+        precondition(page.size == viewport)
+        let link = initialLayout.graphicalLink(at: CGPoint(x: page.minX + 100, y: page.minY + 80), onPage: 0)!
+        let panels = session.outline.filter { $0.label == "Panel 1" || $0.label == "Orange panel" }
+        precondition(panels.count == 2 && panels.allSatisfy { $0.depth == 1 })
+        func present(_ action: () -> Void, region expected: CGRect?, verifyPartial: Bool = false) async throws {
+            let initial = session.presentation
+            let count = writes.count
+            action()
+            for _ in 0..<150 where session.presentation == initial { try await Task.sleep(for: .milliseconds(10)) }
+            guard let layout = session.layout, session.presentation != initial, let pan = session.fixedPanOffset() else {
+                preconditionFailure("The fixed region did not reach the reading surface")
+            }
+            precondition(layout.configuration.focusedRegion == expected && writes.count == count)
+            let visible = CGRect(origin: pan, size: viewport)
+            if let expected {
+                precondition(layout.showsFixedRegion(expected, onPage: session.pageIndex, in: visible))
+                if verifyPartial {
+                    let part = CGRect(x: visible.midX - 1, y: visible.midY - 1, width: 2, height: 2)
+                    session.showReadingViewport(part, for: session.presentation)
+                    try await Task.sleep(for: .milliseconds(30))
+                    precondition(writes.count == count && !session.canGoBack)
+                }
+            }
+            session.showReadingViewport(visible, for: session.presentation)
+            for _ in 0..<150 where writes.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == count + 1)
+            if let expected {
+                precondition(writes.last?.pagePoint == ReaderEPUBPageRegion.center(of: expected))
+            }
+        }
+        try await present({ session.tapLink(link, on: initialLayout, point: nil) }, region: region, verifyPartial: true)
+        precondition(session.presentation != openPresentation && session.progress?.chapterID == panels[0].id)
+        precondition(session.layout?.fixedPageBounds(onPage: 0)?.size == CGSize(width: 2000, height: 1600))
+        try await present({ session.navigate("back", "") }, region: nil)
+        precondition(session.layout?.chapter.spineIndex == 0 && session.layout?.fixedPageBounds(onPage: 0)?.size == viewport)
+        try await present({ session.navigate("forward", "") }, region: region)
+        try await present({ session.navigate("location", session.pages.first!.href!) }, region: clipped)
+        precondition(session.progress?.page == "42" && session.progress?.chapterID == panels[1].id)
+        let presentation = session.presentation
+        let count = writes.count
+        session.navigate("location", session.outline.first { $0.label == "Unavailable panel" }!.href!)
+        for _ in 0..<150 where session.positionError == nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(session.positionError != nil && session.presentation == presentation && writes.count == count)
+        viewport = CGSize(width: 450, height: 650)
+        session.setViewport(viewport)
+        let resized = CGRect(origin: session.fixedPanOffset()!, size: viewport)
+        precondition(session.layout!.showsFixedRegion(clipped, onPage: session.pageIndex, in: resized))
+        precondition(writes.count == count)
+        try await present({ session.navigate("location", panels[0].href!) }, region: region)
+        session.resetMagnification()
+        precondition(session.layout?.configuration.focusedRegion == nil)
+        let rasterRegion = ReaderEPUBPageRegion(raster)!.normalized(in: pageSize)!
+        try await present({ session.navigate("location", session.outline.first { $0.label == "Raster panel" }!.href!) },
+                          region: rasterRegion)
+        precondition(writes.last?.resource == "cover.png" && session.layout?.chapter.imagePage?.path == "cover.png")
+        let fittedWidth = session.layout!.fixedPageBounds(onPage: 0)!.width
+        let rasterViewport = CGRect(origin: session.fixedPanOffset()!, size: viewport)
+        session.magnifyFixedPage(by: 0.8, at: CGPoint(x: viewport.width / 2, y: viewport.height / 2), in: rasterViewport)
+        precondition(session.layout?.configuration.focusedRegion == nil)
+        precondition(abs(session.layout!.fixedPageBounds(onPage: 0)!.width - 0.8 * fittedWidth) < 1)
+        print("Fixed EPUB regions parsed pixel and percentage links, fit the target, and confirmed navigation and history")
     }
 
     @MainActor
