@@ -86,11 +86,18 @@ struct ReaderPDFInsertedPages {
 }
 
 struct ReaderPDFAuthoredDestinations {
+    enum Fit {
+        case page(contentBounds: Bool)
+        case width(top: CGFloat?, contentBounds: Bool)
+        case height(left: CGFloat?, contentBounds: Bool)
+        case rectangle(CGRect)
+    }
+
     struct View {
         let target: CGPDFDictionaryRef
         let parameters: String
         let isUnspecifiedXYZ: Bool
-        var fitRectangle: CGRect? = nil
+        let fit: Fit?
     }
 
     fileprivate struct Link {
@@ -134,16 +141,16 @@ struct ReaderPDFAuthoredDestinations {
         return (matching.first { $0.index == index } ?? (matching.count == 1 ? matching[0] : nil))?.view
     }
 
-    func fittedRectangle(for destination: PDFDestination, on sourcePage: PDFPage) -> CGRect? {
+    func fit(for destination: PDFDestination, on sourcePage: PDFPage) -> Fit? {
         guard let target = destination.page, let document = target.document, sourcePage.document === document,
               let match = sourcePage.annotations.enumerated().first(where: {
                   $0.element.type == "Link" && $0.element.destination === destination
               }), let view = Self.view(for: match.element, index: match.offset, among: links(on: sourcePage)),
               view.target == target.pageRef?.dictionary else { return nil }
-        return view.fitRectangle
+        return view.fit
     }
 
-    func fittedRectangle(for outline: PDFOutline, to target: PDFPage) -> CGRect? {
+    func fit(for outline: PDFOutline, to target: PDFPage) -> Fit? {
         guard let document = target.document, outline.document === document,
               let root = document.outlineRoot, var raw = outlineRoot else { return nil }
         var path: [PDFOutline] = []
@@ -167,7 +174,7 @@ struct ReaderPDFAuthoredDestinations {
                       let label = CGPDFStringCopyTextString(title), label as String == entry.label else { return nil }
             }
             guard let view = view(of: raw), view.target == target.pageRef?.dictionary else { return nil }
-            return view.fitRectangle
+            return view.fit
         }
     }
 
@@ -275,7 +282,7 @@ struct ReaderPDFAuthoredDestinations {
         for index in 2..<(2 + count) {
             var value: CGFloat = 0
             if CGPDFArrayGetNumber(destination, index, &value), value.isFinite {
-                if mode == "FitR" { coordinates.append(value) }
+                if mode != "XYZ" { coordinates.append(value) }
                 if mode == "XYZ", index == 4, value == 0 { unspecified = true }
                 result += " " + String(format: "%.16f", locale: Locale(identifier: "en_US_POSIX"), Double(value))
             } else {
@@ -287,10 +294,53 @@ struct ReaderPDFAuthoredDestinations {
             }
         }
         if mode == "XYZ", !unspecified { return nil }
-        let rectangle: CGRect? = if coordinates.count == 4, coordinates[0] < coordinates[2], coordinates[1] < coordinates[3] {
-            CGRect(x: coordinates[0], y: coordinates[1], width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1])
-        } else { nil }
-        return View(target: target, parameters: result, isUnspecifiedXYZ: mode == "XYZ", fitRectangle: rectangle)
+        let fit: Fit? = switch mode {
+        case "Fit", "FitB": .page(contentBounds: mode == "FitB")
+        case "FitH", "FitBH": .width(top: coordinates.first, contentBounds: mode == "FitBH")
+        case "FitV", "FitBV": .height(left: coordinates.first, contentBounds: mode == "FitBV")
+        case "FitR" where coordinates.count == 4 && coordinates[0] < coordinates[2] && coordinates[1] < coordinates[3]:
+            .rectangle(CGRect(x: coordinates[0], y: coordinates[1],
+                              width: coordinates[2] - coordinates[0], height: coordinates[3] - coordinates[1]))
+        default: nil
+        }
+        return View(target: target, parameters: result, isUnspecifiedXYZ: mode == "XYZ", fit: fit)
+    }
+
+    static func markedBounds(on page: PDFPage, in box: CGRect) -> CGRect? {
+        guard let pageRef = page.pageRef, !box.isEmpty, !box.isInfinite,
+              box.width.isFinite, box.height.isFinite else { return nil }
+        // Draw onto transparency so white marks count and the sheet's unpainted background does not.
+        let scale = 1024 / max(box.width, box.height)
+        guard scale.isFinite, scale > 0 else { return nil }
+        let width = max(1, Int(ceil(box.width * scale)))
+        let height = max(1, Int(ceil(box.height * scale)))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let buffer = context.data else { return nil }
+        context.scaleBy(x: scale, y: scale)
+        context.translateBy(x: -box.minX, y: -box.minY)
+        context.clip(to: box)
+        context.drawPDFPage(pageRef)
+        let pixels = buffer.assumingMemoryBound(to: UInt8.self)
+        var minX = width
+        var maxX = -1
+        var minRow = height
+        var maxRow = -1
+        for y in 0..<height {
+            let row = pixels.advanced(by: y * context.bytesPerRow)
+            for x in 0..<width where row[4 * x + 3] != 0 {
+                minX = min(minX, x)
+                maxX = max(maxX, x)
+                minRow = min(minRow, y)
+                maxRow = max(maxRow, y)
+            }
+        }
+        guard minX <= maxX else { return nil }
+        // Bitmap rows run downwards, while unrotated PDF page coordinates run upwards.
+        return CGRect(x: box.minX + CGFloat(minX) / scale, y: box.minY + CGFloat(height - 1 - maxRow) / scale,
+                      width: CGFloat(maxX + 1 - minX) / scale, height: CGFloat(maxRow + 1 - minRow) / scale)
+            .intersection(box)
     }
 }
 

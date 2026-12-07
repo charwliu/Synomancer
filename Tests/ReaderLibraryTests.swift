@@ -26890,18 +26890,29 @@ struct ReaderLibraryTests {
         _ = NSApplication.shared
         let firstRegion = CGRect(x: 100, y: 140, width: 160, height: 120)
         let secondRegion = CGRect(x: 40, y: 180, width: 120, height: 160)
+        let ink = CGRect(x: 100, y: 80, width: 200, height: 250)
+        let marks = "0 0 0 rg 100 80 40 60 re f 1 1 1 rg 240 280 60 50 re f\n"
+        let tallBox = CGRect(x: 20, y: 30, width: 330, height: 800)
+        let wideBox = CGRect(x: 20, y: 30, width: 800, height: 390)
         let bytes = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R /Outlines 8 0 R /Dests << /Article [4 0 R /FitR 40 180 160 340] >> >>",
-            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /Resources << >> >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Annots [6 0 R 7 0 R] /Contents 10 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 11 0 R 12 0 R] /Count 5 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Annots [6 0 R 7 0 R 14 0 R 15 0 R 16 0 R 17 0 R 18 0 R 19 0 R 20 0 R] /Contents 10 0 R >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Contents 10 0 R >>",
             "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 480] /Rotate 90 /Contents 10 0 R >>",
             "<< /Type /Annot /Subtype /Link /Rect [20 350 120 380] /A << /S /GoTo /D [4 0 R /FitR 100 140 260 260] >> >>",
             "<< /Type /Annot /Subtype /Link /Rect [20 300 120 330] /Dest /Article >>",
             "<< /Type /Outlines /First 9 0 R /Last 9 0 R /Count 1 >>",
             "<< /Title (Rotated detail) /Parent 8 0 R /Dest [5 0 R /FitR 40 180 160 340] >>",
-            "<< /Length 0 >>\nstream\nendstream"
-        ])
+            "<< /Length 0 >>\nstream\nendstream",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 840] /CropBox [20 30 350 830] /Contents 13 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 840 460] /CropBox [20 30 820 420] /Contents 13 0 R >>",
+            "<< /Length \(marks.utf8.count) >>\nstream\n\(marks)endstream"
+        ] + ["11 0 R /Fit", "11 0 R /FitH 620", "12 0 R /FitV 140", "11 0 R /FitB",
+             "11 0 R /FitBH 360", "12 0 R /FitBV 175", "11 0 R /FitH null"].enumerated().map { index, target in
+            let y = 270 - 25 * index
+            return "<< /Type /Annot /Subtype /Link /Rect [20 \(y) 120 \(y + 20)] /Dest [\(target)] >>"
+        })
         let document = PDFDocument(data: bytes)!
         let origin = document.page(at: 0)!
         let window = NSWindow(contentRect: CGRect(x: 40, y: 40, width: 400, height: 480),
@@ -26937,11 +26948,11 @@ struct ReaderLibraryTests {
         func follow(_ destination: PDFDestination, expected: CGRect, page: PDFPage) async {
             requested = nil
             view.perform(PDFActionGoTo(destination: destination))
-            guard case .fittedRectangle(let region, let destinationPage)? = requested else {
+            guard case .fitted(let fit, let destinationPage)? = requested else {
                 preconditionFailure("The PDF annotation did not resolve to its authored rectangle")
             }
-            precondition(region == expected && destinationPage === page)
-            let result = await restore(.fittedRectangle(region, page: page))
+            precondition(fit.region == expected && fit.axis == .both && destinationPage === page)
+            let result = await restore(.fitted(fit, page: page))
             precondition(result == .visible && abs(view.scaleFactor - 1.5) > 0.3)
             let back = await restore(.history(previous, page: origin, fingerprint: "fit"))
             precondition(back == .visible && abs(view.scaleFactor - 1.5) < 0.001)
@@ -26951,17 +26962,58 @@ struct ReaderLibraryTests {
         await follow(origin.annotations[0].destination!, expected: firstRegion, page: destination)
         await follow(origin.annotations[1].destination!, expected: secondRegion, page: destination)
 
+        let tall = document.page(at: 3)!
+        let wide = document.page(at: 4)!
+        let cases: [(PDFPage, CGRect, ReaderPDFNavigationView.FittedDestination.Axis?)] = [
+            (tall, tallBox, .both), (tall, tallBox, .width(top: 620)), (wide, wideBox, .height(left: 140)),
+            (tall, ink, .both), (tall, ink, .width(top: 360)), (wide, ink, .height(left: 175)),
+            (tall, tallBox, nil),
+        ]
+        for (index, item) in cases.enumerated() {
+            let previousTop = view.currentDestination!.point.y
+            let retainedTop = previousTop == kPDFDestinationUnspecifiedValue ? tallBox.maxY
+                : min(tallBox.maxY, max(tallBox.minY, previousTop))
+            requested = nil
+            view.perform(PDFActionGoTo(destination: origin.annotations[index + 2].destination!))
+            guard case .fitted(let fit, let page)? = requested else { preconditionFailure("Expected a PDF fit destination") }
+            let (expectedPage, box, authoredAxis) = item
+            let axis = authoredAxis ?? .width(top: retainedTop)
+            precondition(page === expectedPage && fit.axis == axis,
+                         "Fit destination \(index) expected \(axis) on page \(document.index(for: expectedPage)), got \(fit.axis) on page \(document.index(for: page))")
+            precondition(abs(fit.region.minX - box.minX) < 1 && abs(fit.region.maxX - box.maxX) < 1
+                         && abs(fit.region.minY - box.minY) < 1 && abs(fit.region.maxY - box.maxY) < 1)
+            let result = await restore(.fitted(fit, page: page))
+            precondition(result == .visible, "Fit destination \(index) remained outside the viewport")
+            let clip = view.documentView!.enclosingScrollView!.contentView
+            let viewport = view.convert(clip.bounds, from: clip)
+            let visible = view.convert(viewport, to: page).standardized
+            let expectedZoom: CGFloat
+            switch axis {
+            case .both:
+                expectedZoom = min(viewport.width / box.width, viewport.height / box.height)
+            case .width(let top):
+                expectedZoom = viewport.width / box.width
+                precondition(abs(visible.maxY - top) < 2, "FitH must place the authored edge at the top of the viewport")
+            case .height(let left):
+                expectedZoom = viewport.height / box.height
+                precondition(abs(visible.minX - left) < 2, "FitV must place the authored edge at the left of the viewport")
+            }
+            precondition(abs(view.scaleFactor - expectedZoom) < 0.04)
+            let back = await restore(.history(previous, page: origin, fingerprint: "fit"))
+            precondition(back == .visible && abs(view.scaleFactor - 1.5) < 0.001)
+        }
+
         let outline = document.outlineRoot!.child(at: 0)!
-        guard case .fittedRectangle(let region, let rotated)? = view.readingTarget(for: outline.destination!, from: outline) else {
+        guard case .fitted(let fit, let rotated)? = view.readingTarget(for: outline.destination!, from: outline) else {
             preconditionFailure("The PDF outline did not resolve to its authored rectangle")
         }
-        precondition(region == secondRegion && rotated === document.page(at: 2))
-        let outcome = await restore(.fittedRectangle(region, page: rotated))
+        precondition(fit.region == secondRegion && fit.axis == .both && rotated === document.page(at: 2))
+        let outcome = await restore(.fitted(fit, page: rotated))
         precondition(outcome == .visible)
         let viewport = view.documentView!.enclosingScrollView!.contentView
         let width = view.convert(viewport.bounds, from: viewport).width
-        precondition(abs(view.scaleFactor - width / region.height) < 0.03, "FitR must account for page rotation")
-        print("PDF FitR link actions and outline navigations fitted exact rectangles, including a rotated page and return zoom")
+        precondition(abs(view.scaleFactor - width / fit.region.height) < 0.03, "FitR must account for page rotation")
+        print("PDF links and outlines fitted page, drawn bounds and rectangles, including requested edges and return zoom")
     }
 
     private static func makeLinkedPDF() -> Data {
