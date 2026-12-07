@@ -143,7 +143,7 @@ struct ReaderEPUBPageView: View {
                     }
                 } else {
                     let tableSource: Range<Int>? = switch block.id {
-                    case .cell(let source, _): source
+                    case .cell(let source, _, _): source
                     default: nil
                     }
                     let paragraph = element.accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }

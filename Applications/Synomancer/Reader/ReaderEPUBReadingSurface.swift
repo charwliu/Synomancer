@@ -306,7 +306,14 @@ struct ReaderEPUBReadingSurface: View {
         page.onOpenFormula = { formula in expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula) }
         if acceptsArrows {
             page.onOpenImage = { image in expandedMedia = .image(ReaderEPUBImageDetail(preview: image)) }
-            page.onOpenTable = { table in expandedMedia = .table(ReaderEPUBTableDetail(layout: layout, table: table)) }
+            page.onOpenTable = { table in
+                expandedMedia = .table(ReaderEPUBTableDetail(layout: layout, table: table) { hit in
+                    expandedMedia = nil
+                    if continuous { session.interactWithContinuousPage(layout, index: index) }
+                    session.dismissSelection()
+                    session.tap(hit, on: layout, point: nil)
+                })
+            }
         }
         #if os(macOS)
         if acceptsArrows {
@@ -1449,6 +1456,7 @@ private enum ReaderEPUBMediaDetail: View, Identifiable {
 private struct ReaderEPUBTableDetail: View {
     let layout: ReaderEPUBLayout
     let table: ReaderEPUBTableLayout.Fragment
+    let onLink: (ReaderEPUBLayout.Hit) -> Void
     nonisolated let id = UUID()
     @Environment(\.dismiss) private var dismiss
 
@@ -1470,13 +1478,17 @@ private struct ReaderEPUBTableDetail: View {
                         let blocks = layout.accessibilityTableBlocks(table)
                         ZStack(alignment: .topLeading) {
                             ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
-                                Color.clear
+                                let element = Color.clear
                                     .frame(width: block.frame.width * scale, height: block.frame.height * scale)
                                     .accessibilityElement()
                                     .accessibilityLabel(Text(verbatim: block.label))
-                                    .accessibilityAddTraits(.isStaticText)
                                     .accessibilitySortPriority(Double(blocks.count - order))
                                     .position(x: block.frame.midX * scale, y: block.frame.midY * scale)
+                                if let link = block.link, case .text(let hit) = link.activation {
+                                    element.accessibilityAddTraits(.isLink).accessibilityAction { onLink(hit) }
+                                } else {
+                                    element.accessibilityAddTraits(.isStaticText)
+                                }
                             }
                         }
                         .frame(width: table.width * scale, height: table.height * scale, alignment: .topLeading)
@@ -1514,6 +1526,13 @@ private struct ReaderEPUBTableDetail: View {
             }
         }
         .frame(width: table.width * scale, height: height * scale)
+        .contentShape(Rectangle())
+        .onTapGesture { location in
+            let point = CGPoint(x: location.x / scale, y: y + location.y / scale)
+            guard let hit = layout.tableHit(at: point, in: table),
+                  layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil else { return }
+            onLink(hit)
+        }
     }
 }
 

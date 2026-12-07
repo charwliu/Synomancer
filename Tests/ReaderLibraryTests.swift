@@ -6629,6 +6629,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try await checkNativeEPUBSVGStaticAnimations(in: root)
         try checkNativeEPUBTables(in: root)
+        try await checkNativeEPUBAccessibleTableLinks(in: root)
         try await checkNativeEPUBTableResume(in: root)
         try await checkNativeEPUBReflowVerticalTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
@@ -13678,6 +13679,99 @@ struct ReaderLibraryTests {
             }
         }
         print("Native reflow vertical tables preserved cell orientation, horizontal fragmentation, repeated headers and panned source positions")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBAccessibleTableLinks(in root: URL) async throws {
+        let website = URL(string: "https://example.test/table-reference")!
+        let note = ReaderEPUBChapter.Link.book(.init(path: "notes.xhtml", fragment: "receipt"))
+        let viewport = CGSize(width: 460, height: 380)
+        let library = ReaderLibrary(root: root.appending(path: "Table link library"))
+        for wide in [false, true] {
+            let sizing = wide ? "min-width: 760px" : "width: 100%"
+            let lines = wide ? (1...64).map { "<br/>Ledger line \($0)" }.joined() + "<br/>" : " and "
+            let file = try makeEPUB(in: root, name: "Table link navigation \(wide)", chapterMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                <table id="manifest" style="\(sizing)">
+                  <caption>Shipping manifest</caption>
+                  <thead><tr><th scope="col">Route</th><th scope="col">Reference</th></tr></thead>
+                  <tbody><tr><th scope="row">North</th><td id="references">Before
+                  <a id="paper" href="notes.xhtml#receipt">Details</a>\(lines)
+                  <a id="web" href="\(website.absoluteString)">Details</a> after.</td></tr></tbody>
+                </table></body></html>
+                """, notesMarkup: """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body><p id="receipt">Receipt for the northern route.</p></body></html>
+                """, notesLinear: true)
+            let book = try await library.importBook(from: file)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(viewport)
+            var locations: [ReaderLocation] = []
+            var opened: [URL] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                               location: { if $2 { locations.append($0) } }, restored: nil, external: { opened.append($0) })
+            let layout = session.layout!
+            let page = session.pageIndex
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[page].size), tableOffset: 0, for: session.presentation)
+            let tables = layout.pages.compactMap(\.table)
+            let inline = layout.pages.flatMap(\.inlineTables)
+            precondition(wide ? tables.count > 1 && inline.isEmpty : tables.isEmpty && inline.count == 1)
+            let whole = (tables + inline).first!.whole
+            let cell = layout.chapter.element(withFragment: "references")!
+            let paper = layout.chapter.element(withFragment: "paper")!.range
+            let web = layout.chapter.element(withFragment: "web")!.range
+            let blocks = layout.accessibilityTableBlocks(whole).filter { $0.source.overlaps(cell.range) }
+            let links = blocks.filter { $0.link != nil }
+            precondition(blocks.first?.label == "Reference, North, Before")
+            precondition(links.map(\.source) == [paper, web] && links[0].id != links[1].id)
+            precondition(links.compactMap { $0.link?.destination } == [note, .web(website)])
+            for block in links {
+                guard case .text(let hit) = block.link!.activation else { preconditionFailure("Expected a text link in the cell") }
+                let center = CGPoint(x: block.frame.midX, y: block.frame.midY)
+                let pointer = layout.tableHit(at: center, in: whole)
+                precondition(pointer.flatMap { layout.chapter.link(at: $0.logicalOffset, affinity: $0.affinity) } == block.link?.destination)
+                precondition(layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == block.link?.destination)
+                let crop = CGRect(x: center.x - 0.5, y: center.y - 0.5, width: 1, height: 1)
+                let displayed = layout.accessibilityTableBlocks(whole, viewport: crop).filter { $0.link != nil }
+                precondition(displayed.map(\.id) == [block.id] && displayed[0].label == "Reference, North, Details")
+                precondition(displayed[0].frame == crop)
+            }
+            if wide {
+                let fragments = tables.map { layout.accessibilityTableBlocks($0.fragment) }
+                precondition(fragments.firstIndex { $0.contains { $0.source == paper && $0.link != nil } }
+                             != fragments.firstIndex { $0.contains { $0.source == web && $0.link != nil } })
+                precondition(fragments.flatMap { $0 }.filter { $0.label == "Reference" }.count == 1)
+                precondition(fragments.flatMap { $0 }.filter { $0.link != nil }.map(\.source) == [paper, web])
+            } else {
+                let inPage = layout.accessibilityBlocks(onPage: page, in: CGRect(origin: .zero, size: layout.pages[page].size))
+                precondition(inPage.filter { $0.link != nil }.map(\.source) == [paper, web])
+                precondition(inPage.filter { $0.link != nil }.allSatisfy { inline[0].frame.contains($0.frame) })
+            }
+            guard case .text(let webHit) = links[1].link!.activation,
+                  case .text(let noteHit) = links[0].link!.activation else { preconditionFailure("Missing table activations") }
+            session.tap(webHit, on: layout, point: nil)
+            precondition(opened == [website] && session.layout?.chapter.spineIndex == 0)
+            let writes = locations.count
+            session.tap(noteHit, on: layout, point: nil)
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 1 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let destination = session.layout, destination.chapter.spineIndex == 1 else { preconditionFailure("Table link did not navigate") }
+            precondition(locations.count == writes)
+            session.showReadingViewport(CGRect(origin: .zero, size: destination.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where !session.canGoBack || locations.last?.resource != "notes.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoBack && locations.last?.resource == "notes.xhtml")
+            session.navigate("back", "")
+            for _ in 0..<150 where session.layout?.chapter.spineIndex != 0 { try await Task.sleep(for: .milliseconds(10)) }
+            guard let returned = session.layout, returned.chapter.spineIndex == 0 else { preconditionFailure("Back lost the table location") }
+            session.showReadingViewport(CGRect(origin: .zero, size: returned.pages[session.pageIndex].size),
+                                        tableOffset: 0, for: session.presentation)
+            for _ in 0..<150 where !session.canGoForward || locations.last?.resource != "chapter.xhtml" {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            precondition(session.canGoForward && locations.last?.resource == "chapter.xhtml")
+        }
+        print("EPUB accessibility table links retained headers, fragment order, preview hit targets, and confirmed navigation")
     }
 
     private static func checkNativeEPUBTables(in root: URL) throws {

@@ -692,7 +692,7 @@ final class ReaderEPUBLayout {
             case text(Int)
             case image([Int])
             case followingIllustration(Int)
-            case cell(table: Range<Int>, path: [Int])
+            case cell(table: Range<Int>, path: [Int], start: Int? = nil)
         }
 
         let id: ID
@@ -732,21 +732,12 @@ final class ReaderEPUBLayout {
             for paragraph in paragraphs[start...] {
                 if paragraph.lowerBound >= content.upperBound { break }
                 let paragraphRange = paragraph.clamped(to: content)
-                let paragraphLinks = links.filter { $0.range.overlaps(paragraphRange) }
-                var boundaries = Set([paragraphRange.lowerBound, paragraphRange.upperBound])
-                for link in paragraphLinks {
-                    let range = link.range.clamped(to: paragraphRange)
-                    boundaries.insert(range.lowerBound)
-                    boundaries.insert(range.upperBound)
-                }
-                let ordered = boundaries.sorted()
-                for (lower, upper) in zip(ordered, ordered.dropFirst()) {
-                    let range = lower..<upper
+                let runs = accessibilityTextRuns(in: paragraphRange, links: links)
+                for (range, destination) in runs {
                     let label = text.accessibleSourceText(in: range, source: source)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if label.isEmpty { continue }
                     let rectangles = selectionRects(for: range, onPage: index)
-                    let destination = paragraphLinks.last { $0.range.contains(lower) }?.link
                     let exposed = destination == nil ? [] : rectangles.map { $0.intersection(viewport) }.filter { !$0.isEmpty }
                     var frame = if destination != nil {
                         exposed.reduce(CGRect.null) { $0.union($1) }
@@ -757,7 +748,7 @@ final class ReaderEPUBLayout {
                         if let fixed {
                             // SVG page descriptions and elided text may have no selectable glyphs.
                             frame = fixed.rect.intersection(viewport)
-                        } else if paragraphLinks.isEmpty {
+                        } else if runs.count == 1 && destination == nil {
                             return false
                         }
                     }
@@ -765,8 +756,8 @@ final class ReaderEPUBLayout {
                     let link = destination.flatMap { destination in
                         accessibilityLink(to: destination, in: range, frames: exposed, onPage: index)
                     }
-                    blocks.append(.init(id: .text(lower), source: range, label: label, frame: frame,
-                                        headingLevel: headings[lower], link: link))
+                    blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: frame,
+                                        headingLevel: headings[range.lowerBound], link: link))
                 }
             }
             return true
@@ -807,6 +798,22 @@ final class ReaderEPUBLayout {
             if offset < visible.upperBound, !appendParagraphs(in: offset..<visible.upperBound) { return [] }
         }
         return blocks
+    }
+
+    private func accessibilityTextRuns(in source: Range<Int>, links: [ReaderEPUBChapter.Element])
+        -> [(range: Range<Int>, destination: ReaderEPUBChapter.Link?)] {
+        let enclosing = links.filter { $0.range.overlaps(source) }
+        guard !enclosing.isEmpty else { return [(source, nil)] }
+        var boundaries = Set([source.lowerBound, source.upperBound])
+        for link in enclosing {
+            let range = link.range.clamped(to: source)
+            boundaries.insert(range.lowerBound)
+            boundaries.insert(range.upperBound)
+        }
+        let ordered = boundaries.sorted()
+        return zip(ordered, ordered.dropFirst()).map { lower, upper in
+            (lower..<upper, enclosing.last { $0.range.contains(lower) }?.link)
+        }
     }
 
     private func accessibilityLink(to destination: ReaderEPUBChapter.Link, in range: Range<Int>, frames: [CGRect],
@@ -886,16 +893,57 @@ final class ReaderEPUBLayout {
 
     func accessibilityTableBlocks(_ fragment: ReaderEPUBTableLayout.Fragment, origin: CGPoint = .zero,
                                   viewport: CGRect? = nil) -> [AccessibilityBlock] {
-        fragment.cells.compactMap { cell in
-            guard !cell.repeatHeading, let first = cell.lines.first, let last = cell.lines.last else { return nil }
+        let links = chapter.elements.filter { $0.link != nil && $0.range.overlaps(fragment.source) }
+        let string = chapter.text.string as NSString
+        return fragment.cells.flatMap { cell -> [AccessibilityBlock] in
+            guard !cell.repeatHeading, let first = cell.lines.first, let last = cell.lines.last else { return [] }
             let frame = cell.rect.offsetBy(dx: origin.x, dy: origin.y)
             let exposed = viewport.map { frame.intersection($0) } ?? frame
-            guard !exposed.isEmpty else { return nil }
-            let label = tableCellText(cell)
-            guard !label.isEmpty else { return nil }
-            let source = text.sourceOffset(forLayout: first.layoutRange.lowerBound)..<text.sourceOffset(forLayout: last.layoutRange.upperBound)
-            return .init(id: .cell(table: fragment.source, path: cell.source.path), source: source, label: label,
-                         frame: exposed, headingLevel: nil)
+            guard !exposed.isEmpty else { return [] }
+            let content = first.layoutRange.lowerBound..<last.layoutRange.upperBound
+            let source = text.sourceOffset(forLayout: content.lowerBound)..<text.sourceOffset(forLayout: content.upperBound)
+            let runs = accessibilityTextRuns(in: source, links: links)
+            if !runs.contains(where: { $0.destination != nil }) {
+                let label = tableCellText(cell)
+                guard !label.isEmpty else { return [] }
+                return [.init(id: .cell(table: fragment.source, path: cell.source.path), source: source, label: label,
+                              frame: exposed, headingLevel: nil)]
+            }
+            let column = Column(bounds: cell.rect, lines: cell.lines, frame: nil)
+            var blocks: [AccessibilityBlock] = []
+            for (range, destination) in runs {
+                let lower = range.lowerBound == source.lowerBound ? content.lowerBound
+                    : text.layoutOffset(forSource: range.lowerBound, affinity: .before)
+                let upper = range.upperBound == source.upperBound ? content.upperBound
+                    : text.layoutOffset(forSource: range.upperBound, affinity: .before)
+                guard lower < upper else { continue }
+                let layoutRange = lower..<upper
+                let visibleLines = cell.lines.filter { $0.layoutRange.overlaps(layoutRange) }
+                let speech = visibleLines.compactMap { line -> String? in
+                    let label = text.accessibleText(in: line.layoutRange.clamped(to: layoutRange), source: string)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    return label.isEmpty ? nil : label
+                }.joined(separator: " ")
+                guard !speech.isEmpty else { continue }
+                let glyphs = selectionRects(for: range, in: [column])
+                let frames = glyphs.isEmpty && destination == nil ? visibleLines.map(\.bounds) : glyphs
+                let rectangles = frames
+                    .map { $0.offsetBy(dx: origin.x, dy: origin.y).intersection(exposed) }
+                    .filter { !$0.isEmpty }
+                let link: AccessibilityLink?
+                if let destination, !rectangles.isEmpty, let start = chapter.text.sourcePoint(at: range.lowerBound, affinity: .after) {
+                    let hit = Hit(logicalOffset: range.lowerBound, source: start, affinity: .after)
+                    link = .init(destination: destination, activation: .text(hit), point: nil)
+                } else {
+                    link = nil
+                }
+                let bounds = rectangles.reduce(CGRect.null) { $0.union($1) }
+                guard !bounds.isEmpty else { continue }
+                let label = blocks.isEmpty ? (cell.headings + [speech]).filter { !$0.isEmpty }.joined(separator: ", ") : speech
+                blocks.append(.init(id: .cell(table: fragment.source, path: cell.source.path, start: range.lowerBound),
+                                    source: range, label: label, frame: bounds, headingLevel: nil, link: link))
+            }
+            return blocks
         }
     }
 
@@ -1277,6 +1325,15 @@ final class ReaderEPUBLayout {
 
     func tableHit(at point: CGPoint, onPage index: Int) -> Hit? {
         guard let cell = tableCell(at: point, onPage: index) else { return nil }
+        return tableHit(at: point, in: cell)
+    }
+
+    func tableHit(at point: CGPoint, in fragment: ReaderEPUBTableLayout.Fragment) -> Hit? {
+        guard let cell = fragment.cells.first(where: { $0.rect.contains(point) }) else { return nil }
+        return tableHit(at: point, in: cell)
+    }
+
+    private func tableHit(at point: CGPoint, in cell: ReaderEPUBTableLayout.PlacedCell) -> Hit? {
         for line in cell.lines where line.bounds.insetBy(dx: -1, dy: -1).contains(point) {
             if let hit = rubyHit(at: point, on: line) ?? textHit(at: point, on: line) { return hit }
         }
