@@ -44,6 +44,7 @@ final class ReaderEPUBSVGFilters {
     fileprivate enum Operation {
         case passthrough
         case blur(CGSize)
+        case gaussianBlur(CGSize, RasterEdge)
         case convolution(Convolution)
         case lighting(Lighting)
         case morphology(radius: CGSize, dilates: Bool)
@@ -63,6 +64,7 @@ final class ReaderEPUBSVGFilters {
         var pixelWork: Int {
             switch self {
             case .turbulence(let noise): return max(1, noise.octaves)
+            case .gaussianBlur: return 8
             case .convolution(let kernel): return max(1, kernel.taps.count * (kernel.spacing == nil ? 1 : 4))
             case .lighting(let light): return light.spacing == nil ? 12 : 36
             case .image: return 2
@@ -71,9 +73,11 @@ final class ReaderEPUBSVGFilters {
         }
     }
 
-    fileprivate struct Convolution {
-        enum Edge: String { case duplicate, wrap, none }
+    fileprivate enum RasterEdge: String {
+        case duplicate, wrap, none
+    }
 
+    fileprivate struct Convolution {
         struct Tap {
             let column: Int
             let row: Int
@@ -85,7 +89,7 @@ final class ReaderEPUBSVGFilters {
             let upper: Int
             let fraction: Float
 
-            init(_ position: CGFloat, within range: Range<Int>, edge: Edge) {
+            init(_ position: CGFloat, within range: Range<Int>, edge: RasterEdge) {
                 let start = CGFloat(range.lowerBound)
                 let end = CGFloat(range.upperBound)
                 let local: CGFloat
@@ -113,7 +117,7 @@ final class ReaderEPUBSVGFilters {
         let targetY: Int
         let taps: [Tap]
         let bias: Float
-        let edge: Edge
+        let edge: RasterEdge
         let preserveAlpha: Bool
         var spacing: CGSize?
     }
@@ -563,6 +567,8 @@ final class ReaderEPUBSVGFilters {
                 return render(in: output) { draw(inputs[0].image, in: $0) }
             case .blur(let deviation):
                 return render(in: output) { draw(blur(inputs[0].image, deviation: deviation), in: $0) }
+            case let .gaussianBlur(deviation, edge):
+                return gaussianBlur(inputs[0], deviation: deviation, edge: edge, output: output)
             case .convolution(let kernel):
                 return convolve(inputs[0], kernel: kernel, output: output)
             case .lighting(let light):
@@ -673,9 +679,13 @@ final class ReaderEPUBSVGFilters {
             return render(in: output) { draw(image, in: $0) }
         }
 
-        private func pixelRect(_ rect: CGRect) -> CGRect {
+        private func pixelBounds(_ rect: CGRect) -> CGRect {
             CGRect(x: (rect.minX - region.minX) * scaleX, y: (rect.minY - region.minY) * scaleY,
-                   width: rect.width * scaleX, height: rect.height * scaleY).integral.intersection(pixels)
+                   width: rect.width * scaleX, height: rect.height * scaleY)
+        }
+
+        private func pixelRect(_ rect: CGRect) -> CGRect {
+            pixelBounds(rect).integral.intersection(pixels)
         }
 
         private func convolve(_ input: Raster, kernel: Convolution, output: CGRect) -> CGImage? {
@@ -760,7 +770,7 @@ final class ReaderEPUBSVGFilters {
 
             init(_ index: Int, step: CGFloat, within range: Range<Int>) {
                 let inside = range.contains(index)
-                let edge: Convolution.Edge = inside ? .duplicate : .none
+                let edge: RasterEdge = inside ? .duplicate : .none
                 center = Convolution.Sample(CGFloat(index), within: range, edge: edge)
                 before = Convolution.Sample(CGFloat(index) - step, within: range, edge: edge)
                 after = Convolution.Sample(CGFloat(index) + step, within: range, edge: edge)
@@ -1009,20 +1019,149 @@ final class ReaderEPUBSVGFilters {
             return sourceGrid.render(in: output) { sourceGrid.draw(filtered, in: $0) }
         }
 
+        private static func blurBoxWidths(_ deviation: CGFloat) -> [Int] {
+            let sigma = min(1024, max(0, deviation))
+            let ideal = sqrt(4 * sigma * sigma + 1)
+            let lower = max(1, Int(ideal) | 1)
+            let low = CGFloat(lower > Int(ideal) ? lower - 2 : lower)
+            let smallCount = Int(((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4)).rounded())
+            return (0..<3).map { max(1, Int(low) + ($0 < smallCount ? 0 : 2)) }
+        }
+
+        private struct GaussianScanline {
+            let samples: [Int]
+            let weights: [Float]
+            let boxes: [Int]
+            var first: [SIMD4<Float>]
+            var second: [SIMD4<Float>]
+
+            init(deviation: CGFloat, input: Range<CGFloat>, output: Range<Int>, edge: RasterEdge) {
+                let radius: Int
+                if deviation < 2 {
+                    radius = Int(ceil(deviation * 3))
+                    let kernel: [Double] = if radius == 0 { [1] } else {
+                        (-radius...radius).map { index in
+                            let distance = Double(index) / Double(deviation)
+                            return exp(-0.5 * distance * distance)
+                        }
+                    }
+                    let sum = kernel.reduce(0, +)
+                    weights = kernel.map { Float($0 / sum) }
+                    boxes = []
+                } else {
+                    weights = []
+                    boxes = RasterGrid.blurBoxWidths(deviation)
+                    radius = boxes.reduce(0) { $0 + $1 / 2 }
+                }
+                let firstPixel = Int(floor(input.lowerBound))
+                let lastPixel = Int(ceil(input.upperBound)) - 1
+                // A fractional clip attenuates the boundary pixels when the previous
+                // step is rasterized. Extend the nearest fully covered ink instead.
+                let middle = Int(floor((input.lowerBound + input.upperBound) / 2))
+                let solidStart = Int(ceil(input.lowerBound))
+                let solidEnd = Int(floor(input.upperBound)) - 1
+                let lower = solidStart <= solidEnd ? solidStart : middle
+                let upper = solidStart <= solidEnd ? solidEnd : middle
+                let period = input.upperBound - input.lowerBound
+                samples = (output.lowerBound - radius..<output.upperBound + radius).map { index in
+                    switch edge {
+                    case .none:
+                        return (firstPixel...lastPixel).contains(index) ? index : -1
+                    case .duplicate:
+                        return min(upper, max(lower, index))
+                    case .wrap:
+                        let phase = (CGFloat(index) + 0.5 - input.lowerBound).truncatingRemainder(dividingBy: period)
+                        let wrapped = input.lowerBound + (phase < 0 ? period + phase : phase)
+                        return min(upper, max(lower, Int(floor(wrapped))))
+                    }
+                }
+                first = Array(repeating: .zero, count: samples.count)
+                second = boxes.isEmpty ? [] : first
+            }
+
+            mutating func convolve(read: (Int) -> SIMD4<Float>, write: (Int, SIMD4<Float>) -> Void) {
+                for (index, sample) in samples.enumerated() {
+                    first[index] = sample < 0 ? .zero : read(sample)
+                }
+                if !weights.isEmpty {
+                    for index in 0..<(samples.count - weights.count + 1) {
+                        var sum = SIMD4<Float>.zero
+                        for tap in weights.indices { sum += first[index + tap] * weights[tap] }
+                        write(index, sum)
+                    }
+                    return
+                }
+                // Keep the extended input through the intermediate passes. Repeating or
+                // clamping already blurred edge pixels would change the result.
+                var count = samples.count
+                for box in boxes where box > 1 {
+                    let factor = 1 / Float(box)
+                    var sum = SIMD4<Float>.zero
+                    for index in 0..<box { sum += first[index] }
+                    count -= box - 1
+                    second[0] = sum * factor
+                    for index in 1..<count {
+                        sum += first[index + box - 1] - first[index - 1]
+                        second[index] = sum * factor
+                    }
+                    swap(&first, &second)
+                }
+                for index in 0..<count { write(index, first[index]) }
+            }
+        }
+
+        private func gaussianBlur(_ input: Raster, deviation: CGSize, edge: RasterEdge, output: CGRect) -> CGImage? {
+            guard let image = input.image, !input.region.isEmpty, !output.isEmpty else { return nil }
+            if deviation == .zero { return render(in: output) { draw(image, in: $0) } }
+            let sourceBounds = pixelBounds(input.region).intersection(pixels)
+            let sourceRect = sourceBounds.integral
+            let targetRect = pixelRect(output)
+            guard sourceBounds.minX < sourceBounds.maxX, sourceBounds.minY < sourceBounds.maxY,
+                  !targetRect.isEmpty, let source = bitmap(), let target = bitmap(),
+                  let sourceBytes = source.data?.assumingMemoryBound(to: UInt8.self),
+                  let targetBytes = target.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+            source.draw(image, in: pixels)
+            let inputY = Int(sourceRect.minY)..<Int(sourceRect.maxY)
+            let outputX = Int(targetRect.minX)..<Int(targetRect.maxX)
+            let outputY = Int(targetRect.minY)..<Int(targetRect.maxY)
+            var horizontal = GaussianScanline(deviation: deviation.width * scaleX,
+                input: sourceBounds.minX..<sourceBounds.maxX, output: outputX, edge: edge)
+            var vertical = GaussianScanline(deviation: deviation.height * scaleY,
+                input: sourceBounds.minY..<sourceBounds.maxY, output: outputY, edge: edge)
+            let rowWidth = outputX.count
+            var intermediate = [SIMD4<Float>](repeating: .zero, count: rowWidth * inputY.count)
+            // Only the real rows enter the horizontal pass. The vertical pass can
+            // extend those rows after convolution, without allocating a padded image.
+            for y in inputY {
+                let row = sourceBytes.advanced(by: y * source.bytesPerRow)
+                let start = (y - inputY.lowerBound) * rowWidth
+                horizontal.convolve(read: { x in
+                    let pixel = row.advanced(by: x * 4)
+                    return SIMD4(Float(pixel[0]), Float(pixel[1]), Float(pixel[2]), Float(pixel[3]))
+                }, write: { x, value in
+                    intermediate[start + x] = value
+                })
+            }
+            for x in outputX {
+                let column = x - outputX.lowerBound
+                let start = targetBytes.advanced(by: outputY.lowerBound * target.bytesPerRow + x * 4)
+                vertical.convolve(read: { y in
+                    intermediate[(y - inputY.lowerBound) * rowWidth + column]
+                }, write: { y, value in
+                    let pixel = start.advanced(by: y * target.bytesPerRow)
+                    for channel in 0..<4 { pixel[channel] = UInt8(clamping: Int(value[channel].rounded())) }
+                })
+            }
+            guard let filtered = target.makeImage() else { return nil }
+            if output == region { return filtered }
+            return render(in: output) { draw(filtered, in: $0) }
+        }
+
         func blur(_ image: CGImage?, deviation: CGSize) -> CGImage? {
             guard let image else { return nil }
-            // Three box convolutions approximate a Gaussian independently on each axis.
-            // The SVG input outside the filter region is transparent black.
-            func widths(_ deviation: CGFloat) -> [UInt32] {
-                let sigma = min(1024, max(0, deviation))
-                let ideal = sqrt(4 * sigma * sigma + 1)
-                let lower = max(1, Int(ideal) | 1)
-                let low = CGFloat(lower > Int(ideal) ? lower - 2 : lower)
-                let smallCount = Int(((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4)).rounded())
-                return (0..<3).map { UInt32(max(1, Int(low) + ($0 < smallCount ? 0 : 2))) }
-            }
-            let horizontal = widths(deviation.width * scaleX)
-            let vertical = widths(deviation.height * scaleY)
+            // The drop shadow and CSS blur operate on the full filter canvas.
+            let horizontal = Self.blurBoxWidths(deviation.width * scaleX)
+            let vertical = Self.blurBoxWidths(deviation.height * scaleY)
             guard zip(horizontal, vertical).contains(where: { $0 > 1 || $1 > 1 }) else { return image }
             guard let first = bitmap(), let second = bitmap(), let firstData = first.data, let secondData = second.data else { return nil }
             first.draw(image, in: pixels)
@@ -1033,7 +1172,7 @@ final class ReaderEPUBSVGFilters {
             let transparent: [UInt8] = [0, 0, 0, 0]
             for (x, y) in zip(horizontal, vertical) {
                 guard x > 1 || y > 1 else { continue }
-                let error = vImageBoxConvolve_ARGB8888(&input, &output, nil, 0, 0, y, x,
+                let error = vImageBoxConvolve_ARGB8888(&input, &output, nil, 0, 0, UInt32(y), UInt32(x),
                                                        transparent, vImage_Flags(kvImageBackgroundColorFill))
                 guard error == kvImageNoError else { return nil }
                 swap(&input, &output)
@@ -1109,6 +1248,7 @@ final class ReaderEPUBSVGFilters {
             let operation: Operation
             switch item.operation {
             case .blur(let size): operation = .blur(dimensions(size))
+            case let .gaussianBlur(size, edge): operation = .gaussianBlur(dimensions(size), edge)
             case .convolution(var kernel):
                 kernel.spacing = kernel.spacing.map(dimensions)
                 operation = .convolution(kernel)
@@ -1417,9 +1557,9 @@ final class ReaderEPUBSVGFilters {
                 case "fetile":
                     operation = .tile
                 case "fegaussianblur":
-                    guard (values["edgeMode"] ?? values["edgemode"] ?? "none") == "none",
+                    guard let edge = RasterEdge(rawValue: values["edgeMode"] ?? values["edgemode"] ?? "none"),
                           let deviation = Self.deviation(values["stdDeviation"] ?? values["stddeviation"], defaultValue: 0) else { return nil }
-                    operation = .blur(deviation)
+                    operation = .gaussianBlur(deviation, edge)
                 case "femorphology":
                     let mode = values["operator"] ?? "erode"
                     guard mode == "erode" || mode == "dilate",
@@ -1496,7 +1636,7 @@ final class ReaderEPUBSVGFilters {
         let preserve = values["preserveAlpha"] ?? values["preservealpha"] ?? "false"
         guard count <= 256, let matrix = numbers(values["kernelMatrix"] ?? values["kernelmatrix"], limit: count),
               matrix.count == count, let targetX = target("targetX", columns), let targetY = target("targetY", rows),
-              let edge = Convolution.Edge(rawValue: values["edgeMode"] ?? values["edgemode"] ?? "duplicate"),
+              let edge = RasterEdge(rawValue: values["edgeMode"] ?? values["edgemode"] ?? "duplicate"),
               let bias = number(values["bias"] ?? "0"), let divisor = number(values["divisor"] ?? "0"),
               preserve == "true" || preserve == "false" else { return .passthrough }
         let sum = matrix.reduce(0, +)

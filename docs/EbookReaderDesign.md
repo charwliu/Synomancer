@@ -374,6 +374,8 @@ Mac 阅读窗口与 iPad 模拟器打开同一固定版式 EPUB，截图核对�
 
 固定页 SVG 可通过 `filter` 属性或 CSS 引用本文件里的滤镜定义，支持高斯模糊、偏移、纯色填充、Porter–Duff 合成、按顺序合并图层和投影。滤镜保留 `SourceGraphic`、`SourceAlpha` 和前序命名结果，在元素自己的坐标中应用 `filterUnits`、`primitiveUnits` 和各步骤的裁切范围。Accelerate 分别处理横纵模糊，Core Graphics 按 sRGB 或线性 sRGB 合成后再应用裁剪、蒙版和整组透明度。离屏图像按设备像素生成并限制像素预算。链接和文字选区继续以原图形和字形的几何为准。 [SVG Filter Effects](https://www.w3.org/TR/filter-effects-1/)
 
+SVG 高斯模糊的 `edgeMode` 支持透明延伸、复制同侧像素和环绕到相反边缘。取样边界以输入步骤的区域为准，绘制仍受当前步骤和滤镜区域裁剪。横纵强度独立计算，小半径用离散高斯权重，大半径用三次盒式卷积。两轴均为零时保留原图。横纵取样复用预乘色值及步骤色彩空间，书内链接仍以原图形为准。 [SVG 高斯模糊规范](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement)
+
 iPad 模拟器从书库打开含投影的固定页样书，通过截图核对原图形、半透明投影和裁剪外的背景。点按投影后留在原页，点按图形后跳到第 2 页。
 
 颜色滤镜支持 `feColorMatrix` 的自定义矩阵、饱和度、色相旋转和亮度转透明度，也支持 `feComponentTransfer` 对 RGBA 各通道分别使用查表、阶梯、线性和伽马函数。颜色矩阵和通道函数在解除预乘后计算，再按输出透明度预乘。`feBlend` 按命名输入合成，支持正片叠底、滤色及其他 SVG 混合模式。`feComposite` 的算术运算直接使用预乘通道，并将输出色值限制在输出透明度内。每一步可独立指定 sRGB 或线性 sRGB，后一步按自身色彩空间读取前一步输出。 [SVG 颜色矩阵、通道与混合规范](https://www.w3.org/TR/filter-effects-1/#FilterPrimitives)

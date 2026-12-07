@@ -6610,6 +6610,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGCSSTransforms(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
+        try await checkNativeEPUBSVGBlurEdges(in: root)
         try await checkNativeEPUBSVGColorFilters(in: root)
         try await checkNativeEPUBSVGSpatialFilters(in: root)
         try await checkNativeEPUBSVGConvolution(in: root)
@@ -12935,6 +12936,119 @@ struct ReaderLibraryTests {
         print("Native SVG stroke effects preserved host line widths, marker scale, paint order, gradients and hit geometry")
     }
 
+    private static func checkNativeEPUBSVGBlurEdges(in root: URL) async throws {
+        let variants = ["none", "duplicate", "wrap", "zero"]
+        let definitions = variants.map { variant in
+            """
+            <filter id="\(variant)" filterUnits="userSpaceOnUse" x="26" y="53" width="110" height="82">
+              <feFlood x="50" y="72" width="30" height="42" flood-color="#e04000" result="left"/>
+              <feFlood x="80" y="72" width="30" height="42" flood-color="#003acf" result="right"/>
+              <feMerge><feMergeNode in="left"/><feMergeNode in="right"/></feMerge>
+              <feGaussianBlur x="40" y="64" width="80" height="57"
+                edgeMode="\(variant == "zero" ? "duplicate" : variant)" stdDeviation="\(variant == "zero" ? "0" : "5 0")"/>
+            </filter>
+            """
+        }.joined()
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="310" color-interpolation-filters="sRGB">
+          <defs>
+            \(definitions)
+            <filter id="fine" x="0" y="0" width="1" height="1">
+              <feGaussianBlur stdDeviation=".85 0" edgeMode="duplicate"/>
+            </filter>
+          </defs>
+          <text x="32" y="27" font-size="18">Blur edge specimen</text>
+          <rect x="32" y="35" width="82" height="15" fill="#bb205f"/>
+          <rect x="50" y="72" width="60" height="42" filter="url(#none)"/>
+          <g transform="translate(120 0)">
+            <a href="chapter-2.xhtml#destination">
+              <rect x="50" y="72" width="60" height="42" filter="url(#duplicate)"/>
+            </a>
+          </g>
+          <g transform="translate(240 0)">
+            <rect x="50" y="72" width="60" height="42" filter="url(#wrap)"/>
+          </g>
+          <g transform="translate(360 0)">
+            <rect x="50" y="72" width="60" height="42" filter="url(#zero)"/>
+          </g>
+          <rect x="70" y="157" width="84" height="94" filter="url(art/blur.svg#vertical)"/>
+          <g filter="url(#fine)"><rect x="250" y="192" width="40" height="48" fill="black"/>
+            <rect x="290" y="192" width="40" height="48" fill="white"/>
+          </g>
+        </svg>
+        """
+        let external = """
+        <svg xmlns="http://www.w3.org/2000/svg">
+          <filter id="vertical" x="0" y="0" width="1" height="1" primitiveUnits="objectBoundingBox"
+                  color-interpolation-filters="sRGB">
+            <feFlood x=".25" y=".2" width=".5" height=".3" flood-color="#00b070" flood-opacity=".5" result="top"/>
+            <feFlood x=".25" y=".5" width=".5" height=".3" flood-color="#d0004a" result="bottom"/>
+            <feMerge><feMergeNode in="top"/><feMergeNode in="bottom"/></feMerge>
+            <feGaussianBlur x=".15" y=".1" width=".7" height=".8" stdDeviation="0 .045" edgeMode="wrap" result="blur"/>
+            <feComposite in="blur" in2="SourceAlpha" operator="in"/>
+          </filter>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=560,height=310"/></head>
+          <body><p id="destination">Blur edge destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG blur edges", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                svgImages: ["art/blur.svg": external])
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 315), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * page.width / 560, y: page.minY + y * page.height / 310)
+            }
+            func sample(_ x: CGFloat, _ y: CGFloat) -> [Int] {
+                let pixel = point(x, y)
+                let offset = Int(pixel.y) * bitmap.bytesPerRow + Int(pixel.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int], tolerance: Int = 8) {
+                let actual = sample(x, y)
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= tolerance },
+                             "SVG blur at \(x),\(y) with \(zoom): \(actual), expected \(expected)")
+            }
+            let none = sample(45, 93)
+            precondition(none[0] > 240 && (190...241).contains(none[2]), "Transparent edge: \(none)")
+            check(165, 93, [224, 64, 0])
+            check(235, 93, [0, 58, 207])
+            check(156, 93, [255, 255, 255])
+            let wrapLeft = sample(284, 93)
+            precondition(wrapLeft[0] < 57 && wrapLeft[2] > 160, "Wrapped left edge: \(wrapLeft)")
+            let wrapRight = sample(355, 93)
+            precondition(wrapRight[0] > 176 && wrapRight[2] < 50, "Wrapped right edge: \(wrapRight)")
+            check(405, 93, [255, 255, 255])
+            check(429, 93, [224, 64, 0])
+            check(250, 69, [255, 255, 255])
+            let verticalTop = sample(112, 171)
+            precondition(verticalTop[0] > 170 && verticalTop[1] < 72, "Wrapped vertical edge: \(verticalTop)")
+            check(112, 190, [127, 215, 183], tolerance: 13)
+            check(112, 217, [208, 0, 74], tolerance: 13)
+            check(112, 161, [255, 255, 255])
+            check(263, 216, [0, 0, 0])
+            let soft = sample(289.9, 216)
+            precondition((35...220).contains(soft[0]), "Subpixel Gaussian: \(soft)")
+            precondition(layout.graphicalLink(at: point(165, 93), onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: point(185, 93), onPage: 0) ==
+                         .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
+        }
+        print("Native SVG blur preserved transparent, duplicate and wrapped edges, subpixel kernels and original links")
+    }
+
     private static func checkNativeEPUBSVGFilters(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="410" height="300" color-interpolation-filters="sRGB">
@@ -13019,7 +13133,7 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty && selection.allSatisfy { $0.minX >= page.minX })
         }
         let unsupported = svg.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"5 0\"/>",
-                                                   with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"wrap\"/>")
+                                                   with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"invalid\"/>")
         let invalid = try makeEPUB(in: root, name: "Unsupported SVG filter", chapterMarkup: unsupported,
                                    fixedLayout: true, svgChapter: true)
         let accepted = await ReaderEPUBSession.canOpenNative(file: invalid, format: .epub)
@@ -13899,7 +14013,7 @@ struct ReaderLibraryTests {
             <filter id="cycle" href="#loop"/><filter id="loop" href="#cycle"/>
             <filter id="isolated" href="../other.svg#paint"/>
             <filter id="empty"/><filter id="keep"><feOffset/></filter>
-            <filter id="unknown"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
+            <filter id="unknown"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter>
             <rect id="shape" width="15" height="15"/>
           </defs>
         </svg>
@@ -14495,7 +14609,7 @@ struct ReaderLibraryTests {
             <linearGradient id="partial"><stop stop-color="red" class="transparent"/><stop offset="1" class="transparent endpoint"/></linearGradient>
             <linearGradient id="context"><stop class="scoped endpoint"/><stop offset="1" class="scoped endpoint"/></linearGradient>
           </defs>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter>
         </svg>
         """
         let blocked = """
@@ -15067,7 +15181,7 @@ struct ReaderLibraryTests {
             <clipPath id="letters"><text font-size="50" font-family="Helvetica"><textPath href="#slope">Stamp</textPath></text></clipPath>
             <clipPath id="strip"><rect x="172" y="302" width="252" height="84"/></clipPath>
           </defs>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter>
         </svg>
         """
         let second = """
@@ -16228,7 +16342,7 @@ struct ReaderLibraryTests {
             fixedLayout: true, svgChapter: true,
             svgImages: ["asset.svg": """
                 <svg xmlns="http://www.w3.org/2000/svg" width="80" height="80">
-                  <defs><filter id="effect"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter></defs>
+                  <defs><filter id="effect"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter></defs>
                   <rect width="80" height="80" filter="url(#effect)"/>
                 </svg>
                 """])
@@ -16275,7 +16389,7 @@ struct ReaderLibraryTests {
             <mask id="unsupported"><rect width="660" height="440" filter="url(#unrelated)"/></mask>
           </defs>
           <filter id="soften" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter>
-          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
+          <filter id="unrelated"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter>
         </svg>
         """
         let neighbor = """
@@ -16663,7 +16777,7 @@ struct ReaderLibraryTests {
             <line id="scale" x1="10%" y1="22" x2="90%" y2="22"/>
             <text id="wrong">External definition prose</text>
           </g></defs>
-          <filter id="decoration"><feGaussianBlur stdDeviation="3" edgeMode="wrap"/></filter>
+          <filter id="decoration"><feGaussianBlur stdDeviation="3" edgeMode="invalid"/></filter>
         </svg>
         """
         let svg = """
@@ -17247,6 +17361,12 @@ struct ReaderLibraryTests {
             <feImage href="recindex:1" preserveAspectRatio="none"/>
           </filter></defs>
           <rect x="138" y="105" width="18" height="26" filter="url(#rasterSource)"/>
+          <defs><filter id="blurEdges" filterUnits="userSpaceOnUse" x="130" y="38" width="26" height="22"
+                        color-interpolation-filters="sRGB">
+            <feFlood x="138" y="42" width="12" height="10" flood-color="#a93471"/>
+            <feGaussianBlur x="131" y="39" width="25" height="18" stdDeviation="3 2" edgeMode="duplicate"/>
+          </filter></defs>
+          <rect x="138" y="42" width="12" height="10" filter="url(#blurEdges)"/>
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -17320,6 +17440,7 @@ struct ReaderLibraryTests {
             }
             precondition(vectorPixel(268, 70) == [8, 189, 113] && vectorPixel(365, 145) == [255, 255, 255])
             precondition(vectorPixel(410, 110) == [75, 32, 99])
+            precondition(vectorPixel(373, 86) == [169, 52, 113] && vectorPixel(368, 86) == [255, 255, 255])
             precondition(vectorPixel(261, 164) == [217, 38, 89] && vectorPixel(286, 164) == [255, 255, 255])
             precondition(vectorPixel(348, 160) == [0, 0, 0])
             let filteredImage = vectorPixel(389, 148)
@@ -17463,6 +17584,12 @@ struct ReaderLibraryTests {
             <feImage href="kindle:embed:0001?mime=image/png" preserveAspectRatio="none"/>
           </filter></defs>
           <rect x="77" y="46" width="22" height="20" filter="url(#rasterSource)"/>
+          <defs><filter id="blurEdges" filterUnits="userSpaceOnUse" x="64" y="1" width="20" height="29"
+                        color-interpolation-filters="sRGB">
+            <feFlood x="72" y="5" width="9" height="11" flood-color="#a93471"/>
+            <feGaussianBlur x="65" y="2" width="19" height="22" stdDeviation="3 2" edgeMode="wrap"/>
+          </filter></defs>
+          <rect x="72" y="5" width="9" height="11" filter="url(#blurEdges)"/>
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>
@@ -17608,6 +17735,8 @@ struct ReaderLibraryTests {
                 precondition([pixels[blended], pixels[blended + 1], pixels[blended + 2]] == [0, 0, 0])
                 let filteredImage = Int(rect.minY + 360 * scale) * bitmap.bytesPerRow + Int(rect.minX + 113 * scale) * 4
                 precondition(pixels[filteredImage] < 80 && pixels[filteredImage + 2] > 145)
+                let wrappedBlur = Int(rect.minY + 321 * scale) * bitmap.bytesPerRow + Int(rect.minX + 92 * scale) * 4
+                precondition([pixels[wrappedBlur], pixels[wrappedBlur + 1], pixels[wrappedBlur + 2]] == [169, 52, 113])
                 let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
                 precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
@@ -20600,7 +20729,7 @@ struct ReaderLibraryTests {
         check(filteredBitmap, .init(x: 100, y: 50), red)
 
         let unsupported = filtered.replacingOccurrences(of: "<feGaussianBlur stdDeviation=\"3\"/>",
-                                                         with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"wrap\"/>")
+                                                         with: "<feGaussianBlur stdDeviation=\"3\" edgeMode=\"invalid\"/>")
         let compatibility = try makeEPUB(in: root, name: "Embedded SVG with unsupported filter", chapterMarkup: xhtml,
                                          fixedLayout: true, svgImages: [imagePath: unsupported])
         let usesNative = await ReaderEPUBSession.canOpenNative(file: compatibility, format: .epub)
