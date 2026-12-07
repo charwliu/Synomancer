@@ -292,7 +292,9 @@ SVG 的逐字坐标按空白折叠后的字符归属应用。相邻 `tspan` 之�
 
 在 Mac 阅读窗口用《Sous le vent》书稿第 11 页对照改动前后。修复了 `communale.` 和后续正文因行末空格造成的词内断裂和字母错位。原生绘制使用原书逐字坐标，截图的可读文本与系统浏览器绘制的参考页一致。
 
-同一个 SVG 文字段内，单独指定 `x` 或 `y` 的字符可以开始新的定位片段。连字跨越这一边界时按片段重新塑形，组合重音仍与原字一起绘制。选区、点击命中和 CFI 继续指向原文。这覆盖《Sous le vent》两版中 `Thierry` 和 `fléchette` 等词的逐字定位。 [SVG 文字中的连字](https://www.w3.org/TR/SVG2/text.html#Typography)
+同一个 SVG 文字段内，单独指定 `x` 或 `y` 的字符可以开始新的定位片段。连字跨越这一边界时按片段重新塑形，组合重音仍与原字一起绘制。选区、点击命中和 CFI 继续指向原文。 [SVG 文字中的连字](https://www.w3.org/TR/SVG2/text.html#Typography)
+
+《Sous le vent》两版的书稿第 2 页把 `Thierry Bellefroid` 作为普通文本导出，`x` 列表却为 `Th` 连字共用一个位置。按 SVG 逐字应用坐标时，`h` 及后面的字符会错位，WebKit 也可复现。第 11 页首行较宽的词间距由书稿中的逐字坐标指定。验收时分别核对书稿坐标和原生绘制位置。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
 
 含声明式动画的独立 SVG 书页、XHTML 内嵌图形和书包内插图按原稿的静态属性绘制。动画节点及其内容不参与绘制、文字索引或 `switch` 图形分支选择。有效的相邻图形、文字及链接继续可用，CFI 路径仍按原件中的节点次序计数。 [SVG 静态处理模式](https://www.w3.org/TR/SVG/latest/conform.html#static-mode)
 
