@@ -229,6 +229,7 @@ extension ReaderEPUBPackage {
         let landscape = viewport.width > viewport.height
         let automatic = landscape && viewport.width >= 680
         let linear = spine.indices.filter { spine[$0].isLinear }
+        let coverPaths = Set(coverReferences.map(\.path))
         return ReaderEPUBSpread.plan(linear.map { index in
             let item = spine[index]
             let media = contentResource(for: item)
@@ -243,7 +244,8 @@ extension ReaderEPUBPackage {
             default: permits = columns == .double || automatic
             }
             let cover = media?.properties.contains("cover-image") == true ||
-                (self.cover != nil && self.cover?.path == media?.reference?.path) ||
+                media?.reference.map { coverPaths.contains($0.path) } == true ||
+                item.resource.reference.map { coverPaths.contains($0.path) } == true ||
                 (index == linear.first && side == nil)
             return ReaderEPUBSpread.Item(section: index, side: side, permitsSpread: permits,
                                          fixed: isFixedPage(item), cover: cover)

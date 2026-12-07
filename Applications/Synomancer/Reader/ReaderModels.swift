@@ -232,6 +232,11 @@ struct ReaderPublicationMetadata: Sendable {
     static let maximumCoverBytes = 48 * 1024
     static let maximumCoverSize = CGSize(width: 144, height: 320)
 
+    static func fittedCoverSize(_ size: CGSize) -> CGSize {
+        let scale = min(maximumCoverSize.width / size.width, maximumCoverSize.height / size.height)
+        return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
+    }
+
     static func isDisplayableCover(_ data: Data) -> Bool {
         guard data.count <= maximumCoverBytes, let source = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
@@ -251,11 +256,9 @@ struct ReaderPublicationMetadata: Sendable {
               rawWidth * rawHeight <= 32_000_000 else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let swapsAxes = (5...8).contains(orientation)
-        let width = CGFloat(swapsAxes ? rawHeight : rawWidth)
-        let height = CGFloat(swapsAxes ? rawWidth : rawHeight)
-        let scale = min(maximumCoverSize.width / width, maximumCoverSize.height / height)
-        let targetWidth = max(1, Int((scale * width).rounded()))
-        let targetHeight = max(1, Int((scale * height).rounded()))
+        let size = fittedCoverSize(CGSize(width: swapsAxes ? rawHeight : rawWidth, height: swapsAxes ? rawWidth : rawHeight))
+        let targetWidth = Int(size.width)
+        let targetHeight = Int(size.height)
         let options = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,

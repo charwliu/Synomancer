@@ -6570,6 +6570,7 @@ struct ReaderLibraryTests {
         precondition(duplicate.id == book.id && duplicate.title == "My Title" && duplicate.author == "My Author")
         precondition(duplicate.originalTitle == book.title && duplicate.originalAuthor == book.author && duplicate.coverPreview == cover)
         try await checkNativeEPUBSVGCover(in: root)
+        try await checkNativeEPUBGuideCover(in: root)
 
         let missingSection = try makeEPUB(in: root, name: "Missing Chapter", omitChapter: true)
         let protected = try makeEPUB(in: root, name: "Protected", algorithm: "http://www.w3.org/2001/04/xmlenc#aes256-cbc")
@@ -23738,6 +23739,94 @@ struct ReaderLibraryTests {
         let noCover = try await library.importBook(from: damaged)
         precondition(noCover.coverPreview == nil)
         print("EPUB SVG covers retained geometry and background and reached the catalog and sync through import and reopening")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBGuideCover(in root: URL) async throws {
+        let wrapper = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title></head>
+              <body id="jacket" style="margin:0">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384">
+                  <rect width="640" height="384" fill="#d82820"/>
+                  <rect x="320" width="320" height="384" fill="#2548d9"/>
+                </svg>
+              </body>
+            </html>
+            """
+        let typeset = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title>
+              <meta name="viewport" content="width=360,height=720"/>
+              <link rel="stylesheet" href="layout.css" />
+            </head><body id="jacket"><h1>Author's title</h1></body></html>
+            """
+        let wrappedBitmap = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>Cover</title></head>
+              <body id="jacket" style="margin:0"><img src="cover.png" alt="Book jacket"/></body></html>
+            """
+        let styles = """
+            body { margin:0; background:#d82820; }
+            h1 { position:absolute; left:16px; top:20px; color:white; }
+            """
+        let libraryRoot = root.appending(path: "Legacy guide cover library")
+        let library = ReaderLibrary(root: libraryRoot)
+        for (name, markup, declared, damaged, expectedHeight) in [
+            ("Guide only", wrapper, false, false, 86),
+            ("Broken preferred cover", wrapper, true, true, 86),
+            ("Working preferred cover", wrapper, true, false, 288),
+            ("Styled XHTML guide", typeset, false, false, 288),
+            ("Bitmap inside guide", wrappedBitmap, false, false, 288)
+        ] {
+            _ = try makeEPUB(in: root, name: name, damagedCover: damaged,
+                             additionalChapters: [markup], stylesheet: styles)
+            let source = root.appending(path: name)
+            let opf = source.appending(path: "book.opf")
+            var package = try String(contentsOf: opf, encoding: .utf8)
+                .replacingOccurrences(of: #"<itemref idref="extra0"/>"#, with: "")
+                .replacingOccurrences(of: "</package>", with:
+                    #"<guide><reference type="cover" href="chapter-2.xhtml#jacket"/></guide></package>"#)
+            if !declared {
+                package = package.replacingOccurrences(of: #" properties="cover-image""#, with: "")
+                    .replacingOccurrences(of: #"version="3.0" unique-identifier"#, with: #"version="2.0" unique-identifier"#)
+            }
+            try package.write(to: opf, atomically: true, encoding: .utf8)
+            let file = root.appending(path: "\(name) declared jacket.epub")
+            try zipEPUB(file, source: source, entries: ["META-INF/container.xml", "book.opf", "nav.xhtml",
+                "chapter.xhtml", "chapter-2.xhtml", "cover.png", "layout.css"])
+            let book = try await library.importBook(from: file)
+            guard let preview = book.coverPreview, ReaderPublicationMetadata.isDisplayableCover(preview),
+                  let source = CGImageSourceCreateWithData(preview as CFData, nil),
+                  let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                preconditionFailure("Could not render the cover: \(name)")
+            }
+            precondition(image.width == 144 && image.height == expectedHeight, name)
+            if expectedHeight == 86 || name == "Styled XHTML guide" {
+                let color = image.cropping(to: CGRect(x: 20, y: image.height / 2, width: 1, height: 1))!
+                let pixel = FormulaBitmap.make(size: CGSize(width: 1, height: 1))
+                pixel.draw(color, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                let bytes = pixel.data!.assumingMemoryBound(to: UInt8.self)
+                precondition(bytes[0] > 175 && bytes[1] < 85 && bytes[2] < 85, name)
+            }
+            if name == "Guide only" {
+                var legacy = book
+                legacy.coverPreview = nil
+                let database = try ReaderDatabase(url: libraryRoot.appending(path: "Library.sqlite"))
+                try database.save(legacy, kind: .book, id: legacy.id)
+                let stored = try await library.file(for: book)
+                let lease = try await library.acquireReadingLease(for: book.generation)
+                let session = ReaderEPUBSession(library: library, readingLease: lease)
+                defer { session.stop() }
+                session.setViewport(CGSize(width: 520, height: 450))
+                await session.open(file: stored, book: legacy, edition: nil, initialPosition: nil, appearance: .init(),
+                                   location: { _, _, _ in }, restored: nil, external: { _ in })
+                var repaired = try await library.readingState(for: book.id)?.book.coverPreview
+                for _ in 0..<150 where repaired == nil {
+                    try await Task.sleep(for: .milliseconds(10))
+                    repaired = try await library.readingState(for: book.id)?.book.coverPreview
+                }
+                precondition(session.ready && repaired == preview, "Reopening did not fill the guide-only cover")
+            }
+        }
+        print("EPUB guide covers rendered non-spine XHTML, nested SVG, bitmap wrappers and legacy styles, with declared cover priority")
     }
 
     @MainActor

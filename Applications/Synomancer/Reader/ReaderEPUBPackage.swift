@@ -393,6 +393,11 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     var supportsFixedSpreads: Bool { true }
     let spread: String?
     let cover: ReaderEPUBReference?
+    private let guideCover: ReaderEPUBReference?
+
+    var coverReferences: [ReaderEPUBReference] {
+        [cover, guideCover == cover ? nil : guideCover].compactMap { $0 }
+    }
 
     private let archive: ReaderEPUBArchive
     private let svgImagePaths: Set<String>
@@ -509,6 +514,12 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         self.dataNavigationPath = dataNav
         self.ncxPath = spine.attributes["toc"].flatMap { resources[$0]?.reference?.path } ?? ncx
         self.cover = cover ?? legacyCoverID.flatMap { resources[$0]?.reference }
+        self.guideCover = package.child("guide")?.children.lazy.compactMap { entry -> ReaderEPUBReference? in
+            guard entry.name == "reference", entry.attributes["type"]?.lowercased() == "cover",
+                  let href = entry.attributes["href"], let reference = ReaderEPUBReference(href: href, from: path),
+                  resources.values.contains(where: { $0.reference?.path == reference.path }) else { return nil }
+            return reference
+        }.first
         self.readingDirection = spine.attributes["page-progression-direction"]
         self.spine = try spine.children.enumerated().compactMap { index, item in
             guard item.name == "itemref" else { return nil }

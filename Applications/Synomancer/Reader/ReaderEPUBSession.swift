@@ -423,7 +423,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             self.chapter = chapter
             rebuild()
             if !readOnly {
-                if edition == nil, book.coverPreview == nil, let epub = package as? ReaderEPUBPackage, epub.cover != nil {
+                if edition == nil, book.coverPreview == nil, let epub = package as? ReaderEPUBPackage, !epub.coverReferences.isEmpty {
                     recoverCover(in: epub, for: book.generation)
                 }
                 openIndex(package, book: book, format: format)
