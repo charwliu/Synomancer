@@ -6577,6 +6577,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedFlex(in: root)
         try await checkNativeEPUBFixedInlineFlow(in: root)
         try await checkNativeEPUBFixedInlineSpacing(in: root)
+        try await checkNativeEPUBFixedVerticalInlineFlow(in: root)
         try await checkNativeEPUBFixedXHTMLBoxDecoration(in: root)
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
@@ -11191,6 +11192,129 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedVerticalInlineFlow(in root: URL) async throws {
+        func panel(_ name: String, mode: String, x: Int) -> String {
+            """
+            <div class="panel" style="left:\(x)px;writing-mode:\(mode)">
+              <span id="\(name)-start">春</span><a href="#destination"><img id="\(name)-photo" class="photo" src="art/flag.svg"/></a><span id="\(name)-mid">夏</span><span id="\(name)-badge" class="badge"><span id="\(name)-label">Label</span></span><span id="\(name)-tail">秋</span><br/><span id="\(name)-second">冬</span><span class="rack"><a id="\(name)-first" href="#destination" class="green"></a><a class="orange" href="#destination"></a></span><span id="\(name)-end">南</span><svg xmlns="http://www.w3.org/2000/svg" class="inset-svg" viewBox="0 0 26 43"><rect width="26" height="43" fill="#b800e0"/></svg>
+            </div>
+            <div class="wrap" style="left:\(x)px;writing-mode:\(mode)">
+              <span id="\(name)-wrap-a">春夏</span><a href="#destination"><img class="large" src="art/flag.svg"/></a><span id="\(name)-wrap-b">秋冬</span>
+            </div>
+            """
+        }
+        let xhtml = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=740,height=610"/>
+        <style>
+          .panel,.wrap { position:absolute; width:280px; font-size:23px; margin:0; }
+          .panel { top:40px; height:310px; }
+          .wrap { top:402px; height:96px; }
+          .photo { block-size:59px; inline-size:43px; margin:7px 7px 5px 9px; vertical-align:middle; }
+          .large { width:42px; height:66px; }
+          .badge { display:inline-block; writing-mode:horizontal-tb; width:84px; height:36px;
+                   background:#be1030; vertical-align:middle; overflow:hidden; }
+          .rack { display:inline-flex; inline-size:82px; block-size:52px; column-gap:8px; align-items:center; }
+          .rack > a { inline-size:37px; block-size:36px; }
+          .green { background:#007f00; }
+          .orange { background:#e47f00; }
+          .inset-svg { inline-size:43px; block-size:26px; }
+          #destination { position:absolute; left:45px; top:570px; }
+        </style></head><body>
+          \(panel("rl", mode: "vertical-rl", x: 38))
+          \(panel("lr", mode: "vertical-lr", x: 401))
+          <p id="destination">Original destination</p>
+        </body></html>
+        """
+        let flag = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="59" height="43" viewBox="0 0 59 43" preserveAspectRatio="none">
+          <rect width="59" height="16" fill="#1359fa"/>
+          <rect y="16" width="59" height="27" fill="#00b6ba"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Fixed XHTML vertical inline flow", chapterMarkup: xhtml, fixedLayout: true,
+                                svgImages: ["art/flag.svg": flag])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native, "Vertical inline boxes must enter the native reader")
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let destination = ReaderEPUBChapter.Link.book(.init(path: chapter.reference.path, fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 640, height: 560), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 740
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func textRect(_ id: String) -> CGRect {
+                let range = chapter.element(withFragment: id)!.range
+                precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+                let rect = layout.selectionRects(for: range, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+                precondition(!rect.isEmpty, "Missing vertical text \(id)")
+                return rect
+            }
+            func swatch(_ color: [UInt8], in box: CGRect) -> CGRect {
+                let region = CGRect(x: page.minX + box.minX * scale, y: page.minY + box.minY * scale,
+                                    width: box.width * scale, height: box.height * scale).integral
+                var result = CGRect.null
+                for y in Int(region.minY)..<Int(region.maxY) {
+                    for x in Int(region.minX)..<Int(region.maxX) {
+                        let byte = y * bitmap.bytesPerRow + x * 4
+                        if (0..<3).map({ pixels[byte + $0] }) == color {
+                            result = result.union(CGRect(x: x, y: y, width: 1, height: 1))
+                        }
+                    }
+                }
+                precondition(!result.isEmpty, "Missing color \(color) in \(box)")
+                return result
+            }
+            func verifySize(_ rect: CGRect, width: CGFloat, height: CGFloat, name: String) {
+                precondition(abs(rect.width / scale - width) < 2.2 && abs(rect.height / scale - height) < 2.2,
+                             "Unexpected size for \(name): \(rect.width / scale) × \(rect.height / scale)")
+            }
+            for (name, x, leftward) in [("rl", 38.0, true), ("lr", 401.0, false)] {
+                let region = CGRect(x: x, y: 40, width: 280, height: 310)
+                let upper = swatch([19, 89, 250], in: region), lower = swatch([0, 182, 186], in: region)
+                let photo = upper.union(lower)
+                verifySize(photo, width: 59, height: 43, name: name + " linked photo")
+                precondition(abs(upper.minX - lower.minX) < 1.1 && upper.minY < lower.minY, "Photo was rotated")
+                let start = textRect(name + "-start"), mid = textRect(name + "-mid"), tail = textRect(name + "-tail")
+                precondition(start.midY < photo.minY && photo.maxY < mid.midY && mid.midY < tail.midY,
+                             "Image did not consume the inline space between the original characters")
+                precondition(abs(start.midX - mid.midX) < 1.1 && abs(mid.midX - tail.midX) < 1.1)
+                let point = CGPoint(x: photo.midX, y: photo.midY)
+                precondition(layout.graphicalLink(at: point, onPage: 0) == destination && layout.hit(at: point, onPage: 0) == nil)
+                precondition(layout.imagePoint(at: point, onPage: 0) != nil)
+                let label = textRect(name + "-label")
+                let badge = swatch([190, 16, 48], in: region)
+                verifySize(badge, width: 84, height: 36, name: name + " horizontal label box")
+                precondition(label.width > label.height && badge.intersects(label) && badge.minY > mid.midY && badge.maxY < tail.midY)
+                let sourceHit = layout.hit(at: CGPoint(x: label.midX, y: label.midY), onPage: 0)
+                precondition(sourceHit.map { chapter.element(withFragment: name + "-label")!.range.contains($0.logicalOffset) } == true)
+
+                let second = textRect(name + "-second"), end = textRect(name + "-end")
+                precondition(leftward ? second.midX < start.midX : second.midX > start.midX)
+                let green = swatch([0, 127, 0], in: region), orange = swatch([228, 127, 0], in: region)
+                verifySize(green, width: 36, height: 37, name: name + " inline-flex child")
+                precondition(green.minY > second.midY && orange.minY > green.maxY && end.midY > orange.maxY)
+                precondition(abs(green.minX - orange.minX) < 1.1)
+                precondition(layout.graphicalLink(at: CGPoint(x: green.midX, y: green.midY), onPage: 0) == destination)
+                let svg = swatch([184, 0, 224], in: region)
+                verifySize(svg, width: 26, height: 43, name: name + " directly embedded SVG")
+                precondition(svg.minY > end.midY)
+
+                let wrapRegion = CGRect(x: x, y: 402, width: 280, height: 96)
+                let wrapped = swatch([19, 89, 250], in: wrapRegion).union(swatch([0, 182, 186], in: wrapRegion))
+                let before = textRect(name + "-wrap-a"), after = textRect(name + "-wrap-b")
+                verifySize(wrapped, width: 42, height: 66, name: name + " wrapped photo")
+                precondition(leftward ? wrapped.midX < before.midX : wrapped.midX > before.midX)
+                precondition(leftward ? after.midX < before.midX : after.midX > before.midX)
+                precondition(abs(wrapped.minY - (page.minY + 402 * scale)) < 2, "A wrapped image must start at the next column's inline origin")
+            }
+        }
+        print("Fixed XHTML vertical inline objects preserved both column orders, logical sizing, original glyph hits and upright artwork")
+    }
+
     private static func checkNativeEPUBFixedInlineSpacing(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=610,height=725"/>

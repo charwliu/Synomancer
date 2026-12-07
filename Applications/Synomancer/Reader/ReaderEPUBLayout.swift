@@ -2648,23 +2648,28 @@ final class ReaderEPUBLayout {
         return Line(bounds: bounds, baseline: baseline, layoutRange: range.location..<range.location + range.length, mode: mode, line: line)
     }
 
-    static func inlineLines(_ frame: CTFrame, in bounds: CGRect, projection: InlineProjection) -> [Line] {
-        framedColumn(frame, in: bounds, mode: .horizontal).lines.map { line in
+    static func inlineLines(_ lines: [Line], projection: InlineProjection) -> [Line] {
+        lines.map { line in
             let range = projection.originalRange(for: line.layoutRange) ?? 0..<0
-            return Line(bounds: line.bounds, baseline: line.baseline, layoutRange: range, mode: .horizontal,
+            return Line(bounds: line.bounds, baseline: line.baseline, layoutRange: range, mode: line.mode,
                         line: line.line, projection: projection)
         }
     }
 
-    static func inlineObjects(_ frame: CTFrame, in bounds: CGRect, offsets: Set<Int>)
+    static func inlineObjects(_ lines: [Line], offsets: Set<Int>)
         -> [(offset: Int, baseline: CGPoint, lineBox: CGRect)] {
-        framedColumn(frame, in: bounds, mode: .horizontal).lines.flatMap { line in
+        lines.flatMap { line in
             (CTLineGetGlyphRuns(line.line) as! [CTRun]).compactMap { run in
                 let range = CTRunGetStringRange(run)
                 guard range.length == 1, offsets.contains(range.location), CTRunGetGlyphCount(run) > 0 else { return nil }
                 var origin = CGPoint.zero
                 CTRunGetPositions(run, CFRange(location: 0, length: 1), &origin)
-                return (range.location, CGPoint(x: line.baseline.x + origin.x, y: line.baseline.y), line.bounds)
+                // An invisible, sideways marker has no vertical glyph bearings. Core Text reports
+                // its position on the line's inline axis for either frame progression.
+                let baseline = line.mode == .horizontal
+                    ? CGPoint(x: line.baseline.x + origin.x, y: line.baseline.y)
+                    : CGPoint(x: line.baseline.x, y: line.baseline.y + origin.x)
+                return (range.location, baseline, line.bounds)
             }
         }
     }
