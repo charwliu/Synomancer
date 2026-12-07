@@ -6599,6 +6599,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
+        try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGShapeRadii(in: root)
         try await checkNativeEPUBSVGStrokes(in: root)
         try await checkNativeEPUBSVGStrokeEffects(in: root)
@@ -13900,6 +13901,73 @@ struct ReaderLibraryTests {
             precondition(abs(center.x - 0.2) < 0.001 && abs(center.y - 140.0 / 360) < 0.001)
         }
         print("Fixed SVG arcs preserved both sweeps, rotated ellipses, corrected radii, compact flags and the same geometry for drawing, links and bookmarks")
+    }
+
+    private static func checkNativeEPUBSVGShapeRendering(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="600" height="250">
+          <style>
+            .precise { shape-rendering: geometricPrecision; shape-rendering: unknown; }
+            .fast { --mode: optimizeSpeed; shape-rendering: var(--mode); }
+          </style>
+          <defs><path id="triangle" d="M10.3 10.2 L100.3 23.7 L69.4 94.1 Z"/></defs>
+          <g shape-rendering="crispEdges">
+            <a href="#destination"><path d="M10.3 10.2 L100.3 23.7 L69.4 94.1 Z"/></a>
+            <use href="#triangle" x="120"/>
+            <use href="#triangle" x="240" class="precise" shape-rendering="crispEdges"/>
+            <use href="#triangle" x="360" shape-rendering="initial"/>
+            <a href="#destination"><path fill="none" stroke="black" stroke-width="4" d="M15.6 132.3 L100.3 192.8"/></a>
+            <path class="precise" fill="none" stroke="black" stroke-width="4" d="M135.6 132.3 L220.3 192.8"/>
+            <text id="destination" x="250" y="168" font-size="23">Searchable SVG caption</text>
+          </g>
+          <use href="#triangle" x="480" class="fast"/>
+        </svg>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG shape rendering", chapterMarkup: svg, fixedLayout: true, svgChapter: true)
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 495, height: 255), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func project(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func checkEdges(_ x: CGFloat, _ y: CGFloat, soft: Bool) {
+                let start = project(x, y)
+                let end = project(x + 110, y + 100)
+                let edges = (Int(start.y.rounded(.up))..<Int(end.y)).reduce(0) { count, row in
+                    count + (Int(start.x.rounded(.up))..<Int(end.x)).count { column in
+                        (8...247).contains(pixels[row * bitmap.bytesPerRow + column * 4])
+                    }
+                }
+                precondition(soft ? edges > 40 : edges == 0, "Unexpected SVG edge smoothing at \(x), \(y): \(edges)")
+            }
+            checkEdges(0, 0, soft: false)
+            checkEdges(120, 0, soft: false)
+            checkEdges(240, 0, soft: true)
+            checkEdges(360, 0, soft: true)
+            checkEdges(480, 0, soft: false)
+            checkEdges(0, 112, soft: false)
+            checkEdges(120, 112, soft: true)
+            checkEdges(250, 112, soft: true)
+            for point in [project(58, 48), project(57.95, 162.55)] {
+                precondition(layout.graphicalLink(at: point, onPage: 0)
+                    == .book(.init(path: chapter.reference.path, fragment: "destination")))
+            }
+            precondition(layout.graphicalLink(at: project(15, 85), onPage: 0) == nil)
+            let caption = (chapter.text.string as NSString).range(of: "Searchable SVG caption")
+            precondition(caption.location != NSNotFound)
+            let selection = layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0)
+            precondition(!selection.isEmpty)
+        }
+        print("Native SVG edge hints changed fill and stroke pixels while preserving paths and selectable text")
     }
 
     private static func checkNativeEPUBSVGShapeRadii(in root: URL) async throws {

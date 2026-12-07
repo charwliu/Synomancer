@@ -5,7 +5,8 @@ import Foundation
 struct ReaderEPUBFixedPage {
     private static let svgInheritedStyles = Set(["fill", "stroke", "stroke-width", "fill-rule", "color",
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
-        "stroke-dasharray", "stroke-dashoffset", "paint-order", "text-anchor", "text-align", "direction", "dominant-baseline"])
+        "stroke-dasharray", "stroke-dashoffset", "paint-order", "shape-rendering",
+        "text-anchor", "text-align", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
     private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
     private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties)
@@ -68,9 +69,17 @@ struct ReaderEPUBFixedPage {
 
             let path: CGPath
             let source: Source
+            var antialiasesEdges: Bool? = nil
 
             func draw(in context: CGContext, using rule: CGPathFillRule, pixelLimit: Int?,
                       drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+                if let antialiasesEdges {
+                    context.saveGState()
+                    context.setShouldAntialias(antialiasesEdges)
+                }
+                defer {
+                    if antialiasesEdges != nil { context.restoreGState() }
+                }
                 switch source {
                 case .empty: break
                 case .color(let color):
@@ -1105,6 +1114,11 @@ struct ReaderEPUBFixedPage {
             properties["paint-order"] = inherited["paint-order"]
         } else if let order = properties["paint-order"], order != "initial", Vector.PaintOperation.order(order) == nil {
             properties["paint-order"] = inherited["paint-order"]
+        }
+        switch properties["shape-rendering"]?.lowercased() {
+        case "auto", "optimizespeed", "crispedges", "geometricprecision": break
+        case "initial": properties["shape-rendering"] = "auto"
+        default: properties["shape-rendering"] = inherited["shape-rendering"]
         }
         for key in ReaderEPUBSVGMarkers.properties + ["fill", "stroke"] {
             if properties[key] == "inherit" || properties[key] == "unset" { properties[key] = inherited[key] }
@@ -4271,6 +4285,11 @@ struct ReaderEPUBFixedPage {
                                   viewport: CGSize,
                                   source: (String, CGRect, CGFloat) throws -> Vector.Paint.Source?) throws -> Vector {
         var map = transform
+        let antialiasesEdges: Bool? = switch style["shape-rendering"]?.lowercased() {
+        case "crispedges", "optimizespeed": false
+        case "geometricprecision": true
+        default: nil
+        }
         func paint(_ key: String, outline: CGPath, inHostSpace: Bool = false) throws -> Vector.Paint? {
             let opacity = svgOpacity(style["\(key)-opacity"], inheriting: 1) ?? 1
             let ink = inHostSpace ? ReaderEPUBSVGClips.map(outline, through: transform.inverted()).boundingBoxOfPath
@@ -4278,7 +4297,7 @@ struct ReaderEPUBFixedPage {
             let mapped = inHostSpace ? outline : outline.copy(using: &map)
             guard let mapped, !mapped.isEmpty, let paint = try source(key, ink, opacity) else { return nil }
             if case .empty = paint { return nil }
-            return Vector.Paint(path: mapped, source: paint)
+            return Vector.Paint(path: mapped, source: paint, antialiasesEdges: antialiasesEdges)
         }
         let fill = try paint("fill", outline: path)
         let stroke: Vector.Paint?

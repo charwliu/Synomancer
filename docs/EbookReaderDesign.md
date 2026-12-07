@@ -188,7 +188,9 @@ flowchart LR
     Parse --> Source["章节、样式、资源与原文位置"]
     Source --> Layout["文字排版（Core Text）"]
     Source --> Fixed["固定页合成（Core Graphics）"]
-    Source --> SVG["原生 SVG 几何与样式（Swift）"]
+    Source --> SVG["SVG 样式、坐标与图元（Swift）"]
+    Source --> Glyphs["SVG 字体匹配和字形塑形（Core Text）"]
+    Glyphs --> SVG
     SVG --> Fixed
     Layout --> Fixed
     Reader <--> Layout
@@ -254,7 +256,7 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 固定页的 SVG 图形、文字、渐变和滤镜，以及 XHTML 的前景色、背景、边框和阴影共用颜色解析。支持 148 个 CSS 命名色、带透明度的十六进制、传统和空格分隔的 RGB 与 HSL、HWB，以及 `color()` 的 sRGB、Display P3 和各自的线性空间。实色保留原色彩空间，由 Core Graphics 按输出设备转换。渐变和滤镜继续在各自指定的工作色彩空间内处理。绘制时按属性的继承结果解析 `currentColor`。 [CSS Color 4](https://www.w3.org/TR/css-color-4/)
 
-**原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的位置、路径和变换摆放这些字形，复杂填充、描边及裁剪共用字形轮廓。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
+**原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
 SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支持常见旧式 `tb` 和 `tb-rl` 写法。混排时保留汉字和标点的竖排字形，拉丁文字可侧转，也可显式设为直立。逐字坐标和偏移使用书页物理坐标，锚点和 `textLength` 沿文字前进方向计算。路径文字以曲线切线为基准，填充、描边、裁剪和选区沿用同一字形位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm) · [CSS 竖排字形方向](https://www.w3.org/TR/css-writing-modes-3/#text-orientation)
 
@@ -321,6 +323,8 @@ Mac 阅读窗口和 iPad 模拟器打开嵌套视口样书，截图核对了百�
 Mac 适页和原尺寸回归核对了移动后的裁剪链接、不同参考盒的变换原点、路径文字、选区和图形书签。iPad 模拟器从书库打开同一样书，核对了变换后的屏幕像素，点按裁剪区外留在原页，点按可见图形后跳到 XHTML 页并核对其中的 SVG 旋转。
 
 固定页的 SVG 矢量图形由 Core Graphics 绘制。`path` 的椭圆弧按端点、半径、旋转与弧长和扫向标记计算，支持相对坐标、紧凑标记及半径修正。矢量路径的填充、描边、书内链接热区和图形书签使用同一份变换后的几何。[SVG 路径规范](https://www.w3.org/TR/SVG2/paths.html#PathDataEllipticalArcCommands)
+
+SVG 图形按继承后的 `shape-rendering` 提示绘制填充和描边。`crispEdges` 和 `optimizeSpeed` 关闭这些路径边缘的抗锯齿，`geometricPrecision` 开启抗锯齿，`auto` 沿用系统绘制设置。提示在绘制时作用于各图形，书页坐标、书内链接热区和文字选区沿用原版几何。 [SVG 图形渲染提示](https://www.w3.org/TR/SVG2/painting.html#ShapeRendering)
 
 描边先在图形自己的坐标系中应用线宽、端点、接角和虚线样式，再把描边轮廓变换到页面坐标系。绘制、书内链接命中和图形定位共用轮廓。回归覆盖非等比变换、虚线空隙、路径长度校准及填充和描边透明度。
 

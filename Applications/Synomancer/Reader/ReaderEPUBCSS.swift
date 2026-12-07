@@ -124,7 +124,7 @@ struct ReaderEPUBCSS {
         "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
-        "paint-order", "vector-effect",
+        "paint-order", "vector-effect", "shape-rendering",
         "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
         "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
@@ -475,6 +475,7 @@ struct ReaderEPUBCSS {
                 value = Self.expandShorthand(shorthand, value: expanded)[key]
             }
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
+            if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
             if value == nil, includePresentationAttributes,
                element.attributes[key] != nil || declaration.shorthand.map({ element.attributes[$0] != nil }) == true {
                 value = Self.invalidPresentationValue(key)
@@ -704,6 +705,11 @@ struct ReaderEPUBCSS {
         ["inherit", "initial", "unset", "revert"].contains(value) || ReaderEPUBFixedPage.Vector.PaintOperation.order(value) != nil
     }
 
+    private static func validShapeRendering(_ value: String) -> Bool {
+        ["auto", "optimizespeed", "crispedges", "geometricprecision",
+         "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased())
+    }
+
     private static func expandShorthand(_ property: String, value: String) -> [String: String] {
         switch property {
         case "mask":
@@ -741,6 +747,7 @@ struct ReaderEPUBCSS {
             guard custom || !value.isEmpty else { continue }
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
+            if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }
