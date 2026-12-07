@@ -45,8 +45,7 @@ final class ReaderEPUBLayout {
         }
     }
 
-    /// The text in an inline formatting context omits the contents of its atomic boxes.
-    /// Each remaining span points back to the chapter's original layout indices.
+    /// Maps Core Text indices in a substring or inline formatting context to the chapter's layout indices.
     struct InlineProjection {
         struct Span {
             let local: Range<Int>
@@ -2753,7 +2752,8 @@ final class ReaderEPUBLayout {
             if case .positionedText(let text) = layer.content {
                 guard item.selectable, layer.svgVisible else { return }
                 let line = if let cluster = text.cluster {
-                    Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal, line: text.line)
+                    Line(bounds: cluster.bounds, baseline: text.baseline, layoutRange: cluster.range, mode: .horizontal,
+                         line: text.line, projection: cluster.projection)
                 } else {
                     makeLine(text.line, baseline: text.baseline, mode: .horizontal)
                 }

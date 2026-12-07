@@ -280,11 +280,12 @@ struct ReaderEPUBFixedPage {
         }
 
         struct Cluster {
-            let range: Range<Int>
+            var range: Range<Int>
             let bounds: CGRect
             let runs: [RunSlice]
             var glyphPlacement: GlyphPlacement? = nil
             var advanceScale: CGFloat = 1
+            var projection: ReaderEPUBLayout.InlineProjection? = nil
         }
 
         let line: CTLine
@@ -5442,9 +5443,42 @@ struct ReaderEPUBFixedPage {
                     if lineIndex > 0 { lineOffset += previousBelow + metrics.above }
                     previousBelow = metrics.below
                 }
-                guard let line else { continue }
-                let clusters = try Self.shapedClusters(on: line, in: actual, string: layoutSource,
-                                                       measureAdvance: vertical || !lengths.isEmpty, vertical: vertical)
+                guard var line else { continue }
+                let measureAdvance = vertical || !lengths.isEmpty
+                var clusters = try Self.shapedClusters(on: line, in: actual, string: layoutSource,
+                                                       measureAdvance: measureAdvance, vertical: vertical)
+                if !automaticallyWrapped {
+                    var boundaries: [Int] = []
+                    for cluster in clusters where cluster.range.count > 1 {
+                        let start = insertionIndex(for: cluster.range.lowerBound + 1, inLayout: true)
+                        let end = insertionIndex(for: cluster.range.upperBound, inLayout: true)
+                        for entry in entries[start..<end] {
+                            if entry.x != nil || (entry.y != nil && entry.path == nil),
+                               layoutSource.rangeOfComposedCharacterSequence(at: entry.layoutOffset).location == entry.layoutOffset {
+                                boundaries.append(entry.layoutOffset - actual.lowerBound)
+                            }
+                        }
+                    }
+                    if !boundaries.isEmpty {
+                        // Keep shaping within a chunk, but prevent a ligature from crossing an authored position.
+                        let rowText = NSMutableAttributedString(attributedString: text.attributedSubstring(from: NSRange(actual)))
+                        let local = 0..<rowText.length
+                        let key = NSAttributedString.Key("ReaderSVGTextChunk")
+                        for (index, start) in boundaries.enumerated() {
+                            let end = index + 1 < boundaries.count ? boundaries[index + 1] : local.upperBound
+                            rowText.addAttribute(key, value: index, range: NSRange(start..<end))
+                        }
+                        line = CTLineCreateWithAttributedString(rowText)
+                        clusters = try Self.shapedClusters(on: line, in: local, string: rowText.string as NSString,
+                                                           measureAdvance: measureAdvance, vertical: vertical)
+                        let projection = ReaderEPUBLayout.InlineProjection(spans: [.init(local: local, original: actual)])
+                        for index in clusters.indices {
+                            let range = clusters[index].range
+                            clusters[index].range = (range.lowerBound + actual.lowerBound)..<(range.upperBound + actual.lowerBound)
+                            clusters[index].projection = projection
+                        }
+                    }
+                }
                 var offsets = [CGFloat](repeating: 0, count: clusters.count)
                 if vertical, clusters.contains(where: { $0.advanceScale != 1 }) {
                     var advance: CGFloat = 0

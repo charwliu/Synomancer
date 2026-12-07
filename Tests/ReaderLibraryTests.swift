@@ -13900,6 +13900,7 @@ struct ReaderLibraryTests {
             <text x="150 260 360" y="330" rotate="0 90"><tspan id="first">M</tspan><tspan id="second">M</tspan><tspan id="third">M</tspan></text>
             <text x="65 230 400" y="64" dy="0 15 0" rotate="0"><tspan id="accent">A\u{0301}</tspan><tspan id="after">Z</tspan></text>
             <text id="rtl" x="565" y="360" direction="rtl" rotate="0">كتاب</text>
+            <text id="positioned-ligature" x="84 200 350" y="394">flA</text>
           </g>
         </svg>
         """
@@ -13933,6 +13934,16 @@ struct ReaderLibraryTests {
             near(author("after").minX, 400, "combining mark consumes its own x slot")
             near(author("after").maxY - author("accent").maxY, 15, "relative adjustment carried beyond cluster")
             near(author("rtl").maxX, 565, "RTL start anchor")
+
+            let ligatureStart = source("positioned-ligature").lowerBound
+            for (index, x) in [84.0, 200.0, 350.0].enumerated() {
+                let offset = ligatureStart + index
+                let glyph = offset..<(offset + 1)
+                let cell = layout.selectionRects(for: glyph, onPage: 0).first!
+                near((cell.minX - page.minX) / scale, x, "authored position within a potential ligature")
+                precondition(layout.sourceCharacter(at: CGPoint(x: cell.midX, y: cell.midY), onPage: 0) == glyph)
+                precondition(chapter.selector(for: glyph).flatMap(chapter.logicalRange(for:)) == glyph)
+            }
 
             let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
             let selected = FormulaBitmap.make(size: layout.pages[0].size)
