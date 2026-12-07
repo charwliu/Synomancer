@@ -298,7 +298,7 @@ SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支�
 
 固定版式 SVG 按文档内和书包内样式表的 `white-space` 规则处理空格及显式换行，并支持旧书的 `xml:space`。保留的换行在横排中向下推进，在竖排中沿作者指定的列方向推进，按 `line-height` 设置间距。每行独立应用文字对齐，逐字坐标、路径文字和裁剪共用原生字形。书内定位和选取保留对应字符的原文偏移。 [SVG 多行文字](https://www.w3.org/TR/SVG2/text.html#TextLayoutPreFormatted) · [CSS 空白处理](https://www.w3.org/TR/css-text-3/#white-space-property)
 
-SVG 与 XHTML 的 `word-spacing` 按原文元素的样式为普通空格和不换行空格增减宽度，与字距叠加。折叠空格沿用提供该空格的原文样式。词距参与横排和竖排的断行，并保留 SVG 指定的绝对字符坐标。竖排字形的选区按实际定位的字形计算。 [CSS 词距](https://www.w3.org/TR/css-text-3/#word-spacing-property)
+SVG 与 XHTML 的 `word-spacing` 按原文元素的样式为普通空格和不换行空格增减宽度，与字距叠加。词距和字距可使用 CSS 长度算式，`em` 按元素字号解析，`initial` 恢复默认间距。折叠空格沿用提供该空格的原文样式。词距参与横排和竖排的断行，并保留 SVG 指定的绝对字符坐标。竖排字形的选区按实际定位的字形计算。 [CSS 词距](https://www.w3.org/TR/css-text-3/#word-spacing-property) · [CSS 长度算式](https://www.w3.org/TR/css-values-4/#calc-func)
 
 固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
 

@@ -25,11 +25,11 @@ struct ReaderEPUBCSSMeasurement {
             }
         }
 
-        func factor(relative: Double, em: Double, viewport: CGSize?) -> Double {
+        func factor(relative: Double, em: Double, rem: Double, viewport: CGSize?) -> Double {
             switch self {
             case .percent: relative / 100
             case .em: em
-            case .rem: 16
+            case .rem: rem
             case .pt: 4 / 3
             case .pc: 16
             case .inch: 96
@@ -154,13 +154,13 @@ struct ReaderEPUBCSSMeasurement {
         case function(Function, [Value])
         case rounded(Rounding, Value, Value)
 
-        func resolve(relative: Double, em: Double, viewport: CGSize? = nil) -> Double {
+        func resolve(relative: Double, em: Double, rem: Double = 16, viewport: CGSize? = nil) -> Double {
             switch self {
             case let .literal(value, unit):
-                return value * (unit?.factor(relative: relative, em: em, viewport: viewport) ?? 1)
+                return value * (unit?.factor(relative: relative, em: em, rem: rem, viewport: viewport) ?? 1)
             case let .operation(op, left, right):
-                let lhs = left.resolve(relative: relative, em: em, viewport: viewport)
-                let rhs = right.resolve(relative: relative, em: em, viewport: viewport)
+                let lhs = left.resolve(relative: relative, em: em, rem: rem, viewport: viewport)
+                let rhs = right.resolve(relative: relative, em: em, rem: rem, viewport: viewport)
                 switch op {
                 case "+": return lhs + rhs
                 case "-": return lhs - rhs
@@ -168,10 +168,10 @@ struct ReaderEPUBCSSMeasurement {
                 default: return lhs / rhs
                 }
             case let .function(function, children):
-                return function.resolve(children.map { $0.resolve(relative: relative, em: em, viewport: viewport) })
+                return function.resolve(children.map { $0.resolve(relative: relative, em: em, rem: rem, viewport: viewport) })
             case let .rounded(strategy, value, step):
-                return strategy.resolve(value.resolve(relative: relative, em: em, viewport: viewport),
-                                        step: step.resolve(relative: relative, em: em, viewport: viewport))
+                return strategy.resolve(value.resolve(relative: relative, em: em, rem: rem, viewport: viewport),
+                                        step: step.resolve(relative: relative, em: em, rem: rem, viewport: viewport))
             }
         }
     }
@@ -221,7 +221,7 @@ struct ReaderEPUBCSSMeasurement {
                 let dimension: Dimension
                 if token.text == "/" {
                     guard rhs.dimension == .number || lhs.dimension == rhs.dimension,
-                          rhs.value.resolve(relative: .nan, em: .nan) != 0 else { return nil }
+                          rhs.value.resolve(relative: .nan, em: .nan, rem: .nan) != 0 else { return nil }
                     dimension = lhs.dimension == rhs.dimension ? .number : lhs.dimension
                 } else {
                     guard lhs.dimension == .number || rhs.dimension == .number else { return nil }
@@ -345,8 +345,8 @@ struct ReaderEPUBCSSMeasurement {
         return amount?.resolve(relative: 1, em: 0)
     }
 
-    func resolve(relative: CGFloat, em: CGFloat, viewport: CGSize? = nil) -> CGFloat {
-        let result = value.resolve(relative: Double(relative), em: Double(em), viewport: viewport)
+    func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize? = nil) -> CGFloat {
+        let result = value.resolve(relative: Double(relative), em: Double(em), rem: Double(rem), viewport: viewport)
         if result.isNaN { return 0 }
         return CGFloat(min(1_000_000, max(nonnegative ? 0 : -1_000_000, result)))
     }

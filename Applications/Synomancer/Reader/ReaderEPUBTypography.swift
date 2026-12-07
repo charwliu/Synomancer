@@ -363,16 +363,17 @@ struct ReaderEPUBTypography {
                         attributes[NSAttributedString.Key(kCTWritingDirectionAttributeName as String)] = [item.style.direction.rawValue]
                     }
                 }
-                if let definitionRange {
-                    definitionOutput.addAttributes(attributes, range: NSRange(definitionRange))
-                } else {
-                    if element.name == "foreignobject" {
-                        output.removeAttribute(Self.svgPaint, range: NSRange(element.range))
-                        output.removeAttribute(Self.svgBaselineOffset, range: NSRange(element.range))
-                        output.removeAttribute(Self.svgOrientation, range: NSRange(element.range))
-                    }
-                    output.addAttributes(attributes, range: NSRange(element.range))
+                let target = definitionRange == nil ? output : definitionOutput
+                let range = NSRange(definitionRange ?? element.range)
+                if item.style.letterSpacing == nil, parent.letterSpacing != nil, appearance.letterSpacing == .publication {
+                    target.removeAttribute(.init(kCTKernAttributeName as String), range: range)
                 }
+                if definitionRange == nil, element.name == "foreignobject" {
+                    target.removeAttribute(Self.svgPaint, range: range)
+                    target.removeAttribute(Self.svgBaselineOffset, range: range)
+                    target.removeAttribute(Self.svgOrientation, range: range)
+                }
+                target.addAttributes(attributes, range: range)
             }
         }
         let wordSpacings = styles.compactMapValues { $0.wordSpacing == 0 ? nil : $0.wordSpacing }
@@ -824,9 +825,13 @@ struct ReaderEPUBTypography {
            let size = length(authoredSize, em: inherited.size, rem: baseSize), size > 0, size <= 32_768 {
             style.size = size
         }
+        if let spacing = values["letter-spacing"]?.lowercased() {
+            if spacing == "normal" || spacing == "initial" { style.letterSpacing = nil }
+            else if let points = spacingLength(spacing, em: style.size, rem: baseSize) { style.letterSpacing = points }
+        }
         if let spacing = values["word-spacing"]?.lowercased() {
             if spacing == "normal" || spacing == "initial" { style.wordSpacing = 0 }
-            else if !spacing.hasSuffix("%"), let points = length(spacing, em: style.size, rem: baseSize), abs(points) <= 32_768 {
+            else if let points = spacingLength(spacing, em: style.size, rem: baseSize), abs(points) <= 32_768 {
                 style.wordSpacing = points
             }
         }
@@ -968,10 +973,6 @@ struct ReaderEPUBTypography {
         if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
             style.underline = decoration.lowercased().split(whereSeparator: \.isWhitespace).contains("underline")
         }
-        if let spacing = declarations["letter-spacing"] {
-            if spacing == "normal" { style.letterSpacing = 0 }
-            else if let amount = length(spacing, em: style.size, rem: baseSize) { style.letterSpacing = amount }
-        }
         if let height = declarations["line-height"] {
             if height == "normal" { style.lineHeight = nil }
             else if let multiple = Double(height), multiple.isFinite, multiple > 0 { style.lineHeight = min(multiple * style.size, 432) }
@@ -1004,6 +1005,12 @@ struct ReaderEPUBTypography {
             return number * scale
         }
         return value == "0" ? 0 : nil
+    }
+
+    private static func spacingLength(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
+        guard !value.contains("%") else { return nil }
+        if let points = length(value, em: em, rem: rem) { return points }
+        return ReaderEPUBCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)
     }
 
     private static func styledFont(for style: Style, appearance: ReaderWebAppearance,

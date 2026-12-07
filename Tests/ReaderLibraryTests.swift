@@ -14137,12 +14137,15 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNativeEPUBWordSpacing(in root: URL) throws {
+        let ratio = ReaderEPUBCSSMeasurement("calc(8px * (4px / (1rem - 16px)))")!
+        precondition(ratio.resolve(relative: 0, em: 20, rem: 18) == 16)
+
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 320" font-family="Menlo" font-size="20">
-          <style>.spaced { word-spacing: 0.8em; }</style>
+          <style>.spaced { --extra-spacing: 0.65em; word-spacing: calc(var(--extra-spacing) + 3px); }</style>
           <text id="base" x="40" y="36">A   B</text>
           <text id="spaced" class="spaced" x="40" y="70">A   <tspan word-spacing="normal">B</tspan></text>
-          <text id="narrow" x="40" y="104" word-spacing="-5">A&#160;B</text>
+          <text id="narrow" x="40" y="104" word-spacing="calc(2px - 0.35em)">A&#160;B</text>
           <text x="40" y="138" class="spaced"><tspan id="reset" word-spacing="initial">A&#160;B</tspan></text>
           <text id="absolute" x="40 65 120" y="172" class="spaced">A B</text>
           <text id="wrapBase" x="40" y="206" style="inline-size: 43px">A B</text>
@@ -14188,10 +14191,17 @@ struct ReaderLibraryTests {
         <html xmlns="http://www.w3.org/1999/xhtml">
           <head><meta name="viewport" content="width=480,height=320" />
             <link rel="stylesheet" type="text/css" href="layout.css" /></head>
-          <body><p id="base">A B</p><p id="spaced">A B</p></body>
+          <body><p id="base">A B</p><p id="spaced">A B</p><p id="plain">A B</p>
+            <p id="tracked">A B</p><p id="reset" class="tracked"><span>A B</span></p></body>
         </html>
         """
-        let styles = "p { font-family: Menlo; font-size: 20px; letter-spacing: 1px; } #spaced { word-spacing: 10px; }"
+        let styles = """
+        p { font-family: Menlo; font-size: 20px; }
+        #base, #spaced { letter-spacing: 1px; }
+        #spaced { word-spacing: calc(1rem - 0.5em); }
+        #tracked, .tracked { letter-spacing: calc(0.1em + 1px); }
+        #reset span { letter-spacing: initial; }
+        """
         for fixed in [false, true] {
             let file = try makeEPUB(in: root, name: "XHTML word spacing \(fixed)", chapterMarkup: xhtml,
                                     stylesheet: styles, fixedLayout: fixed)
@@ -14215,7 +14225,9 @@ struct ReaderLibraryTests {
                 return CGFloat(last) / 2
             }
             let delta = rightmostInk("spaced") - rightmostInk("base")
-            precondition(abs(delta / scale - 10) < 0.6, "Word spacing adds to the authored tracking")
+            precondition(abs(delta / scale - (fixed ? 6 : 8)) < 0.6, "Word spacing uses the reader's root font size")
+            precondition(abs((rightmostInk("tracked") - rightmostInk("plain")) / scale - 6) < 0.6)
+            precondition(abs((rightmostInk("reset") - rightmostInk("plain")) / scale) < 0.6)
         }
 
         print("Native EPUB word spacing honored collapsed and no-break spaces, tracking, SVG positions, wrapping and vertical text")
