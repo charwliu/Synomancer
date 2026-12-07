@@ -364,7 +364,7 @@ struct ReaderEPUBReadingSurface: View {
             }
         }
         #endif
-        if acceptsArrows, layout.pages[index].table?.needsHorizontalScroll == true {
+        if acceptsArrows, layout.pages[index].table?.needsScroll == true {
             page.positionWriter = positionWriter
             page.onTablePan = { offset in
                 guard let frame = pageFrames[address] else { return }
@@ -389,6 +389,12 @@ struct ReaderEPUBReadingSurface: View {
         .init(layout: ObjectIdentifier(layout), page: index, presentation: session.presentation)
     }
 
+    private func tableOffset(for address: ReaderEPUBPageFrames.Address, in layout: ReaderEPUBLayout) -> CGFloat? {
+        guard layout.pages.indices.contains(address.page), let table = layout.pages[address.page].table,
+              let content = pageFrames[address.table] else { return nil }
+        return -table.contentOffset(content)
+    }
+
     private func reportReadingViewport() {
         reportNarrationViewport()
         guard acceptsArrows || session.readOnly, magnification == nil, !userScrolling, let layout = session.layout else { return }
@@ -398,7 +404,7 @@ struct ReaderEPUBReadingSurface: View {
         if let mode = session.continuousWritingMode, !pageMode {
             visible = visible.intersection(layout.continuousFrame(onPage: address.page, mode: mode))
         }
-        let tableOffset = pageFrames[address.table].map { -$0.minX }
+        let tableOffset = tableOffset(for: address, in: layout)
         session.showReadingViewport(visible, tableOffset: tableOffset, for: address.presentation)
     }
 
@@ -427,7 +433,7 @@ struct ReaderEPUBReadingSurface: View {
                 ?? CGRect(origin: .zero, size: page.pages[key.page].size)
             let visible = viewport.intersection(content)
             guard !visible.isEmpty else { return nil }
-            return .init(layout: page, index: key.page, visible: visible, tableOffset: pageFrames[key.table].map { -$0.minX })
+            return .init(layout: page, index: key.page, visible: visible, tableOffset: tableOffset(for: key, in: page))
         }
         session.showNarrationViewport(pages, for: presentation)
     }
@@ -681,8 +687,9 @@ struct ReaderEPUBReadingSurface: View {
             let origin: CGPoint
             let rects: [CGRect]
             if let table = page.table {
-                let scroll = pageFrames[address.table]?.minX ?? 0
-                origin = CGPoint(x: frame.minX + (table.frame.minX + scroll) * scale, y: frame.minY + table.frame.minY * scale)
+                let scroll = table.displacement(tableOffset(for: address, in: layout) ?? 0)
+                origin = CGPoint(x: frame.minX + (table.frame.minX - scroll.x) * scale,
+                                 y: frame.minY + (table.frame.minY - scroll.y) * scale)
                 rects = layout.tableSelectionRects(for: range, onPage: address.page)
             } else {
                 origin = frame.origin
@@ -1109,7 +1116,7 @@ struct ReaderEPUBReadingSurface: View {
             let exposure = frame.intersection(viewport)
             guard exposure.width > 1, exposure.height > 1 else { return nil }
             let page = ContinuousPage(layout: layout, id: .init(section: layout.chapter.spineIndex, page: key.page))
-            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY), pageFrames[key.table].map { -$0.minX })
+            return (page, exposure.offsetBy(dx: -rect.minX, dy: -rect.minY), tableOffset(for: key, in: layout))
         }
 
         // Short chapters can share a viewport before the scroll view has any scrollable distance.
@@ -1181,7 +1188,7 @@ struct ReaderEPUBReadingSurface: View {
         guard acceptsArrows, let layout = session.layout,
               viewport.width > 0, viewport.height > 0, layout.pages.indices.contains(session.pageIndex),
               pageMode || (session.fixed && session.continuousWritingMode == nil) else { return nil }
-        if let table = layout.pages[session.pageIndex].table, table.needsHorizontalScroll { return nil }
+        if let table = layout.pages[session.pageIndex].table, table.needsScroll { return nil }
         return transitionScene(layout, spread: session.fixedSpread, index: session.pageIndex, viewport: viewport,
                                identity: session.presentation, requireWholePage: true)
     }

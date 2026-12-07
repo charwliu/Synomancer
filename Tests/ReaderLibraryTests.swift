@@ -6582,6 +6582,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
         try await checkNativeEPUBTableResume(in: root)
+        try await checkNativeEPUBReflowVerticalTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
         try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
@@ -11700,6 +11701,120 @@ struct ReaderLibraryTests {
             precondition(confirmed && reopened.readingOffset == anchor && updates.count == 1)
         }
         print("Native EPUB table panning saved the visible source once and restored it after reflow in both reading modes")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBReflowVerticalTables(in root: URL) async throws {
+        let entries = (0..<36).map { "記録\(Character(UnicodeScalar(0x4E00 + $0)!))" }
+        let contents = entries.joined(separator: "<br/>")
+        let library = ReaderLibrary(root: root.appending(path: "Vertical table library"))
+        for (direction, rightToLeft) in [("vertical-rl", true), ("vertical-lr", false)] {
+            let file = try makeEPUB(in: root, name: "Native reflow table \(direction)", chapterMarkup: """
+                <html style="writing-mode: \(direction)"><body>
+                  <table id="depth" style="min-height:1480px">
+                    <tr><td id="top" style="min-height:990px">上部の見本</td>
+                    <td id="bottom" style="min-height:490px">深い位置の本文と定点</td></tr>
+                  </table>
+                  <p id="intro">短い表の前に本文がある。</p>
+                  <table id="short"><tr><th id="near">科目</th><td id="next">項目</td></tr>
+                    <tr><th id="row2">計測</th><td>二十</td></tr></table>
+                  <p id="middle">表の後にも読み進められる。</p>
+                  <table id="long"><caption>標本の一覧</caption>
+                    <thead><tr><th id="heading">章の見出し</th><th>値</th></tr></thead>
+                    <tbody><tr><td id="entries">\(contents)</td><td>総数</td></tr></tbody>
+                  </table>
+                  <p id="end">表の後の最終段落。</p>
+                </body></html>
+                """)
+            let package = try ReaderEPUBPackage(file: file)
+            let chapter = try package.chapter(at: 0)
+            func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+            let viewport = CGSize(width: 365, height: 300)
+            let visible = CGRect(origin: .zero, size: viewport)
+            let appearance = ReaderWebAppearance(columns: .single)
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: viewport, appearance: appearance))
+            func pageIndex(_ id: String) -> Int { layout.pageIndex(forLogicalOffset: source(id).lowerBound)! }
+            let inlineIndex = pageIndex("near")
+            let inlinePage = layout.pages[inlineIndex]
+            precondition(pageIndex("intro") == inlineIndex && pageIndex("middle") == inlineIndex,
+                         "A small vertical table should share a page with adjacent prose")
+            let inlineTable = inlinePage.inlineTables.first!
+            let placed = inlineTable.fragment.cells
+            let near = placed.first { $0.source.id == "near" }!
+            let next = placed.first { $0.source.id == "next" }!
+            let row2 = placed.first { $0.source.id == "row2" }!
+            precondition(near.rect.minY < next.rect.minY && abs(near.rect.minX - next.rect.minX) < 0.01)
+            precondition(rightToLeft ? near.rect.minX > row2.rect.minX : near.rect.minX < row2.rect.minX)
+            precondition(!near.lines.isEmpty && near.lines.allSatisfy { $0.mode != .horizontal })
+            let selection = layout.selectionRects(for: source("near"), onPage: inlineIndex).first!
+            let hit = layout.hit(at: CGPoint(x: selection.midX, y: selection.midY), onPage: inlineIndex)!
+            precondition(hit.logicalOffset >= source("near").lowerBound && hit.logicalOffset <= source("near").upperBound)
+            let canvas = FormulaBitmap.make(size: viewport)
+            layout.draw(page: inlineIndex, in: canvas)
+            precondition(FormulaBitmap.hasInk(buffer: canvas))
+
+            let longPages = layout.pages.indices.filter { layout.pages[$0].table?.fragment.source == source("long") }
+            precondition(longPages.count >= 3 && pageIndex("end") >= longPages.last!)
+            let text = longPages.map { layout.visibleText(onPage: $0) }.joined(separator: "\n")
+            for entry in entries {
+                precondition(text.components(separatedBy: entry).count == 2, "A vertical continuation lost or duplicated \(entry)")
+            }
+            precondition(text.components(separatedBy: "章の見出し").count == 2)
+            for index in longPages.dropFirst() {
+                let fragment = layout.pages[index].table!.fragment
+                precondition(fragment.cells.contains { $0.source.id == "heading" && $0.repeatHeading })
+                precondition(fragment.cells.allSatisfy { cell in
+                    cell.lines.allSatisfy {
+                        $0.bounds.minX >= cell.rect.minX - 0.01 && $0.bounds.maxX <= cell.rect.maxX + 0.01
+                    }
+                }, "A vertical continuation clipped a line")
+            }
+
+            let book = try await library.importBook(from: file)
+            for flow in [ReaderWebAppearance.Flow.paginated, .scrolled] {
+                let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+                defer { session.stop() }
+                var updates: [ReaderLocation] = []
+                session.setViewport(viewport)
+                await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                                   appearance: .init(flow: flow, columns: .single),
+                                   location: { if $2 { updates.append($0) } }, restored: nil, external: { _ in })
+                let reading = session.layout!
+                let index = session.pageIndex
+                let table = reading.pages[index].table!
+                precondition(table.needsVerticalScroll && !table.needsHorizontalScroll)
+                let bottom = source("bottom")
+                let offset = reading.tableScrollOffset(for: bottom.lowerBound, onPage: index)!
+                precondition(offset > 0)
+                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible, tableOffset: 0) == false)
+                precondition(reading.searchTargetVisibility(.body(bottom), onPage: index, in: visible, tableOffset: offset) == true)
+                session.showReadingViewport(visible, tableOffset: offset, for: session.presentation)
+                session.tablePanned(on: reading, index: index, in: visible, tableOffset: offset, for: session.presentation)
+                session.tablePanned(on: reading, index: index, in: visible, tableOffset: offset, for: session.presentation)
+                guard let saved = updates.first else {
+                    throw ReaderFailure.storage("The vertical table did not save a location after panning.")
+                }
+                let anchor = session.readingOffset!
+                precondition(updates.count == 1 && bottom.contains(anchor))
+
+                let reopened = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+                defer { reopened.stop() }
+                let resized = CGSize(width: 310, height: 340)
+                reopened.setViewport(resized)
+                var restored = false
+                await reopened.open(file: file, book: book, edition: nil, initialPosition: saved,
+                                    appearance: .init(flow: flow, textSize: 140, columns: .single),
+                                    location: { _, _, _ in }, restored: { restored = true }, external: { _ in })
+                let reveal = reopened.layout!.tableScrollOffset(for: anchor, onPage: reopened.pageIndex)!
+                let newViewport = CGRect(origin: .zero, size: resized)
+                reopened.showReadingViewport(newViewport, tableOffset: 0, for: reopened.presentation)
+                precondition(!restored)
+                reopened.showReadingViewport(newViewport, tableOffset: reveal, for: reopened.presentation)
+                precondition(restored && reopened.readingOffset == anchor)
+            }
+        }
+        print("Native reflow vertical tables preserved cell orientation, horizontal fragmentation, repeated headers and panned source positions")
     }
 
     private static func checkNativeEPUBTables(in root: URL) throws {

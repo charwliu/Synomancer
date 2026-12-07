@@ -103,6 +103,19 @@ final class ReaderEPUBLayout {
         let whole: ReaderEPUBTableLayout.Fragment
         let frame: CGRect
         var needsHorizontalScroll: Bool { fragment.width > frame.width + 0.5 }
+        var needsVerticalScroll: Bool { fragment.height > frame.height + 0.5 }
+        var needsScroll: Bool { needsHorizontalScroll || needsVerticalScroll }
+        var maximumScrollOffset: CGFloat {
+            max(0, needsVerticalScroll ? fragment.height - frame.height : fragment.width - frame.width)
+        }
+
+        func contentOffset(_ visible: CGRect) -> CGFloat {
+            needsVerticalScroll ? visible.minY : visible.minX
+        }
+
+        func displacement(_ offset: CGFloat) -> CGPoint {
+            needsVerticalScroll ? CGPoint(x: 0, y: offset) : CGPoint(x: offset, y: 0)
+        }
     }
 
     fileprivate struct FixedDrawing {
@@ -322,7 +335,7 @@ final class ReaderEPUBLayout {
             pages = [image]
         } else {
             var prefix = previous?.pagesBeforeImageChanges(in: imageDimensions, updatedText: text) ?? []
-            let tables = writingMode == .horizontal ? ReaderEPUBTable.read(chapter) : []
+            let tables = ReaderEPUBTable.read(chapter)
             let layoutText = text
             let end = layoutText.attributed.length
             let paged = configuration.appearance.flow == .paginated
@@ -339,9 +352,9 @@ final class ReaderEPUBLayout {
             }
             let start = prefix.last?.layoutRange.upperBound ?? 0
             let continuation = prefix.last?.continuedCaption
-            if !text.horizontalBlocks.isEmpty {
+            if tables.isEmpty, !text.horizontalBlocks.isEmpty {
                 pages = prefix + (try Self.paginateMixedWritingModes(text, bounds: bounds, mode: writingMode,
-                                                                     viewport: size, startingAt: start))
+                                                                     viewport: size, range: start..<end))
             } else {
                 func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
                     if tables.isEmpty {
@@ -349,7 +362,9 @@ final class ReaderEPUBLayout {
                                                  range: range, continuedCaption: continuedCaption)
                     }
                     return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
-                                             viewport: size, range: range, inlineTables: paged, continuedCaption: continuedCaption)
+                                             mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
+                                             inlineTables: paged || typography.writingMode != .horizontal,
+                                             continuedCaption: continuedCaption)
                 }
                 var breakAt = end
                 if let pageStart, pageStart > max(start, continuation ?? start), pageStart < end {
@@ -582,6 +597,7 @@ final class ReaderEPUBLayout {
                 content = content.union(frame.intersection(column.clipInPage ?? sheet))
             }
         }
+        for table in page.inlineTables { content = content.union(table.frame) }
         for image in page.floatingImages { content = content.union(image.rect) }
         for image in page.spanningImages { content = content.union(image.rect) }
         let margin = configuration.margin
@@ -672,8 +688,9 @@ final class ReaderEPUBLayout {
         guard pages.indices.contains(index), let table = pages[index].table else {
             return rectangles.contains { !$0.intersection(visible).isEmpty }
         }
-        if table.needsHorizontalScroll && tableOffset == nil { return false }
-        let exposure = visible.intersection(table.frame).offsetBy(dx: tableOffset ?? 0, dy: 0)
+        if table.needsScroll && tableOffset == nil { return false }
+        let scroll = table.displacement(tableOffset ?? 0)
+        let exposure = visible.intersection(table.frame).offsetBy(dx: scroll.x, dy: scroll.y)
         return rectangles.contains { !$0.intersection(exposure).isEmpty }
     }
 
@@ -762,9 +779,10 @@ final class ReaderEPUBLayout {
         let columns: [Column]
         let visible: CGRect
         if let table = page.table {
-            if table.needsHorizontalScroll && tableOffset == nil { return nil }
+            if table.needsScroll && tableOffset == nil { return nil }
+            let scroll = table.displacement(tableOffset ?? 0)
             visible = rect.intersection(table.frame)
-                .offsetBy(dx: (tableOffset ?? 0) - table.frame.minX, dy: -table.frame.minY)
+                .offsetBy(dx: scroll.x - table.frame.minX, dy: scroll.y - table.frame.minY)
             columns = table.fragment.cells.filter { !$0.repeatHeading }.map { Column(bounds: $0.rect, lines: $0.lines, frame: nil) }
         } else {
             visible = rect.intersection(page.fixedDrawing?.rect ?? CGRect(origin: .zero, size: page.size))
@@ -958,7 +976,8 @@ final class ReaderEPUBLayout {
         let rectangles = rubyMatch.map { searchTargetRects(.ruby($0), onPage: index) }
             ?? readingAnchorRects(at: offset, onPage: index)
         guard let anchor = rectangles.first else { return nil }
-        return min(max(0, anchor.midX - table.frame.midX), max(0, table.fragment.width - table.frame.width))
+        let offset = table.needsVerticalScroll ? anchor.midY - table.frame.midY : anchor.midX - table.frame.midX
+        return min(max(0, offset), table.maximumScrollOffset)
     }
 
     func imagePoint(at point: CGPoint, onPage index: Int) -> ReaderPagePoint? {
@@ -1788,7 +1807,8 @@ final class ReaderEPUBLayout {
     }
 
     private static func paginate(_ tables: [ReaderEPUBTable], in chapter: ReaderEPUBChapter, text: ReaderEPUBLayoutText,
-                                 css: ReaderEPUBCSS, bounds: [CGRect], viewport: CGSize, range chapterRange: Range<Int>,
+                                 css: ReaderEPUBCSS, bounds: [CGRect], mode: ReaderEPUBWritingMode,
+                                 axes: [[Int]: ReaderEPUBTableAxes], viewport: CGSize, range chapterRange: Range<Int>,
                                  inlineTables: Bool, continuedCaption: Int?) throws -> [Page] {
         var pages: [Page] = []
         let start = chapterRange.lowerBound
@@ -1799,11 +1819,12 @@ final class ReaderEPUBLayout {
 
         func appendText(endingAt end: Int) throws {
             guard offset < end, !string.substring(with: NSRange(offset..<end)).allSatisfy(\.isWhitespace) else { return }
-            if let index = pages.indices.last, !pages[index].inlineTables.isEmpty,
+            let usesMixedModes = text.horizontalBlocks.contains { $0.range.overlaps(offset..<end) }
+            if let index = pages.indices.last, !pages[index].inlineTables.isEmpty, !usesMixedModes,
                text.nextSpan(in: offset..<end) == nil {
-                let available = remainingTableColumns(in: pages[index], bounds: bounds)
+                let available = remainingTableColumns(in: pages[index], bounds: bounds, mode: mode)
                 let fitted = try fillColumns(setter, captionSetter: captionSetter, layoutText: text, string: string,
-                                             range: offset..<end, bounds: available, mode: .horizontal,
+                                             range: offset..<end, bounds: available, mode: mode,
                                              pageHeight: viewport.height, allowClippedLine: false)
                 if fitted.end > offset {
                     pages[index].columns += fitted.columns
@@ -1813,20 +1834,29 @@ final class ReaderEPUBLayout {
                 }
             }
             if offset < end {
-                pages += try paginate(text, bounds: bounds, mode: .horizontal, viewport: viewport, range: offset..<end,
-                                      continuedCaption: offset == start ? continuedCaption : nil)
+                if usesMixedModes {
+                    pages += try paginateMixedWritingModes(text, bounds: bounds, mode: mode, viewport: viewport, range: offset..<end)
+                } else {
+                    pages += try paginate(text, bounds: bounds, mode: mode, viewport: viewport, range: offset..<end,
+                                          continuedCaption: offset == start ? continuedCaption : nil)
+                }
             }
+        }
+
+        func position(in slot: CGRect, width: CGFloat) -> CGPoint {
+            CGPoint(x: mode == .verticalRightToLeft ? slot.maxX - width : slot.minX, y: slot.minY)
         }
 
         func appendInline(_ fragment: ReaderEPUBTableLayout.Fragment, range: Range<Int>) {
             // Follow the previous text in the current column before advancing to the next.
             if let index = pages.indices.last, pages[index].table == nil, pages[index].continuedCaption == nil,
-               let slot = remainingTableColumns(in: pages[index], bounds: bounds).first(where: { fragment.height <= $0.height }) {
-                placeInlineTable(fragment, at: slot.origin, on: &pages[index])
+               let slot = remainingTableColumns(in: pages[index], bounds: bounds, mode: mode)
+                .first(where: { fragment.height <= $0.height && fragment.width <= $0.width + 0.5 }) {
+                placeInlineTable(fragment, at: position(in: slot, width: fragment.width), on: &pages[index])
                 pages[index].layoutRange = pages[index].layoutRange.lowerBound..<range.upperBound
             } else {
                 var page = Page(size: viewport, columns: [], layoutRange: range)
-                placeInlineTable(fragment, at: bounds[0].origin, on: &page)
+                placeInlineTable(fragment, at: position(in: bounds[0], width: fragment.width), on: &page)
                 pages.append(page)
             }
         }
@@ -1837,16 +1867,20 @@ final class ReaderEPUBLayout {
             guard !range.isEmpty, range.upperBound > offset else { continue }
             try appendText(endingAt: range.lowerBound)
             let slot = bounds[0]
+            let tableAxes = axes[table.element.path] ?? ReaderEPUBTableAxes(mode: mode, rightToLeft: false)
+            let capacity = tableAxes.transpose(slot.size)
             let layout = try ReaderEPUBTableLayout(table: table, text: text.attributed, chapter: chapter, css: css,
-                                                  width: slot.width, fitColumn: inlineTables, layoutRange: text.inclusiveLayoutRange)
+                                                  width: capacity.width, fitColumn: inlineTables, axes: tableAxes,
+                                                  layoutRange: text.inclusiveLayoutRange)
             let whole = layout.whole
             if inlineTables, whole.width <= slot.width + 0.5, whole.height <= slot.height {
                 appendInline(whole, range: range)
                 offset = range.upperBound
                 continue
             }
-            for fragment in try layout.fragments(height: slot.height) {
-                let rect = CGRect(x: slot.minX, y: slot.minY, width: min(fragment.width, slot.width), height: fragment.height)
+            for fragment in try layout.fragments(height: capacity.height) {
+                let visible = CGSize(width: min(fragment.width, slot.width), height: min(fragment.height, slot.height))
+                let rect = CGRect(origin: position(in: slot, width: visible.width), size: visible)
                 pages.append(Page(size: viewport, columns: [], layoutRange: range,
                                   table: TablePage(fragment: fragment, whole: whole, frame: rect)))
             }
@@ -1856,17 +1890,32 @@ final class ReaderEPUBLayout {
         return pages
     }
 
-    private static func remainingTableColumns(in page: Page, bounds: [CGRect]) -> [CGRect] {
+    private static func remainingTableColumns(in page: Page, bounds: [CGRect], mode: ReaderEPUBWritingMode = .horizontal) -> [CGRect] {
         var content = page.columns.flatMap { $0.lines.map(\.bounds) }
             + page.floatingImages.map(\.exclusion) + page.spanningImages.map(\.rect) + page.inlineTables.map(\.frame)
         if let image = page.followingIllustration { content.append(image.placement.rect) }
-        let bottoms = bounds.map { slot in content.lazy.filter { $0.intersects(slot) }.map(\.maxY).max() }
-        let first = bottoms.lastIndex { $0 != nil } ?? bounds.startIndex
+        let ends = bounds.map { slot -> CGFloat? in
+            let used = content.lazy.filter { $0.intersects(slot) }
+            switch mode {
+            case .horizontal: return used.map(\.maxY).max()
+            case .verticalRightToLeft: return used.map(\.minX).min()
+            case .verticalLeftToRight: return used.map(\.maxX).max()
+            }
+        }
+        let first = ends.lastIndex { $0 != nil } ?? bounds.startIndex
         return bounds.indices.dropFirst(first).compactMap { index in
             let slot = bounds[index]
-            let top = bottoms[index].map { $0 + 8 } ?? slot.minY
-            guard top < slot.maxY else { return nil }
-            return CGRect(x: slot.minX, y: top, width: slot.width, height: slot.maxY - top)
+            switch mode {
+            case .horizontal:
+                let top = ends[index].map { $0 + 8 } ?? slot.minY
+                return top < slot.maxY ? CGRect(x: slot.minX, y: top, width: slot.width, height: slot.maxY - top) : nil
+            case .verticalRightToLeft:
+                let right = ends[index].map { $0 - 8 } ?? slot.maxX
+                return right > slot.minX ? CGRect(x: slot.minX, y: slot.minY, width: right - slot.minX, height: slot.height) : nil
+            case .verticalLeftToRight:
+                let left = ends[index].map { $0 + 8 } ?? slot.minX
+                return left < slot.maxX ? CGRect(x: left, y: slot.minY, width: slot.maxX - left, height: slot.height) : nil
+            }
         }
     }
 
@@ -1948,10 +1997,11 @@ final class ReaderEPUBLayout {
     }
 
     private static func paginateMixedWritingModes(_ text: ReaderEPUBLayoutText, bounds: [CGRect], mode: ReaderEPUBWritingMode,
-                                                   viewport: CGSize, startingAt start: Int) throws -> [Page] {
+                                                   viewport: CGSize, range: Range<Int>) throws -> [Page] {
         let setter = CTFramesetterCreateWithAttributedString(text.flowText)
         let string = text.attributed.string as NSString
-        let end = string.length
+        let start = range.lowerBound
+        let end = range.upperBound
         let rightToLeft = mode == .verticalRightToLeft
         var widths: [Int: CGFloat] = [:]
         var offset = start
@@ -1981,7 +2031,7 @@ final class ReaderEPUBLayout {
                     var limit = block?.range.lowerBound ?? end
                     var field = remaining
                     if let block, isHorizontal {
-                        limit = block.range.upperBound
+                        limit = min(end, block.range.upperBound)
                         let width: CGFloat
                         if let cached = widths[block.range.lowerBound] {
                             width = cached
@@ -1995,7 +2045,7 @@ final class ReaderEPUBLayout {
                         guard width <= remaining.width + 0.01 else { break }
                         let x = rightToLeft ? remaining.maxX - width : remaining.minX
                         field = CGRect(x: x, y: remaining.minY, width: width, height: remaining.height)
-                    }
+                    } else { limit = min(end, limit) }
 
                     let fragment = try fillColumns(setter, captionSetter: setter, layoutText: text, string: string,
                         range: offset..<limit, bounds: [field], mode: isHorizontal ? .horizontal : mode,
@@ -2285,6 +2335,43 @@ final class ReaderEPUBLayout {
             break
         }
         return ColumnSet(columns: columns, floats: [], end: offset)
+    }
+
+    static func verticalTableLines(_ setter: CTFramesetter, text: NSString, range: Range<Int>, inline: CGFloat,
+                                   mode: ReaderEPUBWritingMode) throws -> (lines: [Line], block: CGFloat) {
+        let rightToLeft = mode == .verticalRightToLeft
+        let chunkWidth: CGFloat = 768
+        var used: CGFloat = 0
+        var offset = range.lowerBound
+        var lines: [Line] = []
+        while offset < range.upperBound {
+            try Task.checkCancellation()
+            let bounds = CGRect(x: rightToLeft ? -used - chunkWidth : used, y: 0, width: chunkWidth, height: inline)
+            let framed = try verticalColumns(setter, text: text, range: offset..<range.upperBound,
+                                             bounds: bounds, mode: mode, pageHeight: inline)
+            let chunk: [Line]
+            if framed.end > offset {
+                chunk = framed.columns.flatMap(\.lines)
+                offset = framed.end
+            } else {
+                // Keep even a glyph taller than the allocated track in the source sequence.
+                let end = min(range.upperBound, NSMaxRange(text.rangeOfComposedCharacterSequence(at: offset)))
+                let line = CTTypesetterCreateLine(CTFramesetterGetTypesetter(setter),
+                                                  CFRange(location: offset, length: end - offset))
+                var ascent: CGFloat = 0
+                var descent: CGFloat = 0
+                CTLineGetTypographicBounds(line, &ascent, &descent, nil)
+                let baseline = CGPoint(x: rightToLeft ? -used - ascent : used + descent, y: 0)
+                chunk = [makeLine(line, baseline: baseline, mode: mode)]
+                offset = end
+            }
+            lines += chunk
+            guard lines.count <= 120_000 else { throw ReaderEPUBError.resourceLimit }
+            if let extent = chunk.map({ rightToLeft ? -$0.bounds.minX : $0.bounds.maxX }).max() {
+                used = max(used, extent)
+            }
+        }
+        return (rightToLeft ? lines.map { $0.translated(x: used, y: 0) } : lines, used)
     }
 
     private static func verticalBreak(in text: NSString, after start: Int, at proposed: Int, before end: Int) -> Int? {
@@ -2829,7 +2916,7 @@ private struct ReaderEPUBLayoutText {
         for formula in chapter.formulas where !chapter.fixedMarkup || fixedMathRanges.contains(formula.range) {
             try Task.checkCancellation()
             let horizontal = horizontalBlock(at: formula.range.lowerBound)
-            let localMode = typography.fixedTextMode(at: formula.range.lowerBound) ?? (horizontal == nil ? mode : .horizontal)
+            let localMode = typography.localTextMode(at: formula.range.lowerBound) ?? (horizontal == nil ? mode : .horizontal)
             let item = Self.formula(formula, in: attributed, mode: localMode,
                                     limit: attachmentLimit(in: horizontal), package: package)
             edits.append(Edit(sourceOffset: formula.range.lowerBound, value: .formula(item)))
@@ -2851,7 +2938,7 @@ private struct ReaderEPUBLayoutText {
         for edit in ordered where edit.sourceOffset >= offset {
             output.append(attributed.attributedSubstring(from: NSRange(offset..<edit.sourceOffset)))
             let start = output.length
-            let localMode = edit.mode ?? typography.fixedTextMode(at: edit.sourceOffset)
+            let localMode = edit.mode ?? typography.localTextMode(at: edit.sourceOffset)
                 ?? (horizontalBlock(at: edit.sourceOffset) == nil ? mode : .horizontal)
             switch edit.value {
             case .lineBreak, .rubyJoiner:
@@ -2904,7 +2991,7 @@ private struct ReaderEPUBLayoutText {
             offset = edit.sourceRange.upperBound
         }
         output.append(attributed.attributedSubstring(from: NSRange(offset..<attributed.length)))
-        if mode != .horizontal || chapter.fixedMarkup {
+        if mode != .horizontal || chapter.fixedMarkup || typography.tableAxes.values.contains(where: \.vertical) {
             let foreground = NSAttributedString.Key(kCTForegroundColorAttributeName as String)
             let underline = NSAttributedString.Key(kCTUnderlineColorAttributeName as String)
             let clear = CGColor(gray: 0, alpha: 0)

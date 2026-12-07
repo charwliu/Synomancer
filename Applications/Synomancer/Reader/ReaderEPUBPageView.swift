@@ -137,20 +137,21 @@ struct ReaderEPUBPageView: View {
     @ViewBuilder
     private func tableContent(_ table: ReaderEPUBLayout.TablePage) -> some View {
         let size = CGSize(width: table.fragment.width, height: table.fragment.height)
-        if table.needsHorizontalScroll {
-            ScrollView(.horizontal) {
+        if table.needsScroll {
+            let axis: Axis = table.needsVerticalScroll ? .vertical : .horizontal
+            ScrollView(axis == .vertical ? .vertical : .horizontal) {
                 accessibleTable(size: size, table: table)
                     .background {
                         if let address = frameAddress {
                             GeometryReader { geometry in
                                 Color.clear.preference(key: ReaderEPUBPageFrames.self, value: [
-                                    address.table: geometry.frame(in: .scrollView(axis: .horizontal))
+                                    address.table: geometry.frame(in: .scrollView(axis: axis))
                                 ])
                             }
                         }
                     }
             }
-                .frame(width: table.frame.width, height: size.height)
+                .frame(width: table.frame.width, height: table.frame.height)
                 .scrollPosition($tableScroll)
             .onChange(of: frameAddress, initial: true) { _, _ in
                 clearTablePan()
@@ -161,14 +162,15 @@ struct ReaderEPUBPageView: View {
             }
             .onScrollGeometryChange(for: CGRect.self) { $0.visibleRect } action: { old, visible in
                 tableViewport = visible
+                let previous = table.contentOffset(old)
                 guard onTablePan != nil, tableScroll.isPositionedByUser, tableScrollPhase == .idle,
-                      old.size == visible.size, old.minX != visible.minX else { return }
-                if tablePanOrigin == nil { tablePanOrigin = old.minX }
+                      old.size == visible.size, previous != table.contentOffset(visible) else { return }
+                if tablePanOrigin == nil { tablePanOrigin = previous }
                 tableScrollSettling?.cancel()
                 tableScrollSettling = Task { @MainActor in
                     do { try await Task.sleep(for: .milliseconds(160)) }
                     catch { return }
-                    finishTablePan(at: tableViewport.minX)
+                    finishTablePan(at: table.contentOffset(tableViewport))
                 }
             }
             .onScrollPhaseChange { old, phase, context in
@@ -176,9 +178,13 @@ struct ReaderEPUBPageView: View {
                 switch phase {
                 case .tracking, .interacting:
                     tableScrollSettling?.cancel()
-                    if tablePanOrigin == nil, onTablePan != nil { tablePanOrigin = context.geometry.visibleRect.minX }
+                    if tablePanOrigin == nil, onTablePan != nil {
+                        tablePanOrigin = table.contentOffset(context.geometry.visibleRect)
+                    }
                 case .idle:
-                    if old == .interacting || old == .decelerating { finishTablePan(at: context.geometry.visibleRect.minX) }
+                    if old == .interacting || old == .decelerating {
+                        finishTablePan(at: table.contentOffset(context.geometry.visibleRect))
+                    }
                     else { clearTablePan() }
                 case .decelerating:
                     break
@@ -190,7 +196,7 @@ struct ReaderEPUBPageView: View {
             }
             .onReceive(NotificationCenter.default.publisher(for: ReaderReadingPositionWriter.captureVisiblePositions)) { event in
                 guard let positionWriter, event.object as? ReaderReadingPositionWriter === positionWriter else { return }
-                finishTablePan(at: tableViewport.minX)
+                finishTablePan(at: table.contentOffset(tableViewport))
             }
             .onChange(of: onTablePan != nil) { _, active in if !active { clearTablePan() } }
             .onDisappear { clearTablePan() }
@@ -200,9 +206,10 @@ struct ReaderEPUBPageView: View {
     }
 
     private func scrollTableToFocus() {
-        if let tableFocus, let x = layout.tableScrollOffset(for: tableFocus, onPage: index, rubyMatch: rubyMatch) {
-            tableScroll.scrollTo(x: x)
-        }
+        guard let table, let tableFocus,
+              let offset = layout.tableScrollOffset(for: tableFocus, onPage: index, rubyMatch: rubyMatch) else { return }
+        if table.needsVerticalScroll { tableScroll.scrollTo(y: offset) }
+        else { tableScroll.scrollTo(x: offset) }
     }
 
     private func clearTablePan() {
@@ -218,12 +225,22 @@ struct ReaderEPUBPageView: View {
     }
 
     private func accessibleTable(size: CGSize, table: ReaderEPUBLayout.TablePage) -> some View {
-        platformPage(size: size)
+        let cells = table.fragment.cells.filter { !$0.repeatHeading && !$0.lines.isEmpty }
+        return platformPage(size: size)
             .accessibilityElement(children: .contain)
             .accessibilityChildren {
-                ForEach(table.fragment.cells.filter { !$0.repeatHeading && !$0.lines.isEmpty }, id: \.source.path) { cell in
-                    Text(layout.tableCellText(cell))
+                ZStack(alignment: .topLeading) {
+                    ForEach(Array(cells.enumerated()), id: \.element.source.path) { index, cell in
+                        Color.clear
+                            .frame(width: cell.rect.width, height: cell.rect.height)
+                            .accessibilityElement()
+                            .accessibilityLabel(Text(verbatim: layout.tableCellText(cell)))
+                            .accessibilityAddTraits(.isStaticText)
+                            .accessibilitySortPriority(Double(cells.count - index))
+                            .position(x: cell.rect.midX, y: cell.rect.midY)
+                    }
                 }
+                .frame(width: size.width, height: size.height, alignment: .topLeading)
             }
     }
 

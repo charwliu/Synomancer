@@ -28,7 +28,7 @@ enum ReaderEPUBWritingMode: String {
 
 struct ReaderEPUBTypography {
     static let verticalDescenderLift = NSAttributedString.Key("SynomancerVerticalDescenderLift")
-    private static let fixedWritingMode = NSAttributedString.Key("SynomancerFixedWritingMode")
+    private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
     private static let svgStrokeProperties: Set<String> = [
@@ -197,6 +197,7 @@ struct ReaderEPUBTypography {
     let rubyGroups: [Ruby]
     let combinedText: [CombinedText]
     let horizontalBlocks: [HorizontalBlock]
+    let tableAxes: [[Int]: ReaderEPUBTableAxes]
     let authoredBlockBreaks: [Int]
     private let defaultAttributes: [NSAttributedString.Key: Any]
 
@@ -237,6 +238,8 @@ struct ReaderEPUBTypography {
         var styles: [[Int]: Style] = [:]
         var combinationScopes: [[Int]: [Int]] = [:]
         var horizontalCandidates: [HorizontalBlock] = []
+        var tableAxes: [[Int]: ReaderEPUBTableAxes] = [:]
+        var tableContent = Set<[Int]>()
         var blockBreaks: Set<Int> = []
         let source = chapter.text.string as NSString
         var documentMode = initialStyle.mode
@@ -250,6 +253,10 @@ struct ReaderEPUBTypography {
             let style = resolve(element, declarations: declarations, inherited: inherited)
             if element.name == "body" || element.path.isEmpty { documentMode = style.mode }
             styles[element.path] = style
+            if !chapter.fixedMarkup, element.name == "table" {
+                tableAxes[element.path] = ReaderEPUBTableAxes(mode: style.mode, rightToLeft: style.direction == .rightToLeft)
+            }
+            if tableAxes[element.path] != nil || tableContent.contains(parent) { tableContent.insert(element.path) }
             if style.combination != nil {
                 combinationScopes[element.path] = style.combination == inherited.combination
                     ? combinationScopes[parent] ?? element.path : element.path
@@ -282,10 +289,12 @@ struct ReaderEPUBTypography {
             }
         }
         horizontalBlocks = blocks
-        let horizontalRanges = blocks.map(\.element.range)
+        self.tableAxes = tableAxes
+        var horizontalPaths = Set(blocks.map(\.element.path))
+        var modeByPath: [[Int]: ReaderEPUBWritingMode] = [:]
         var stylesByRange: [[Int]: Style] = [:]
         var defaults = Self.attributes(for: documentStyle, mode: writingMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
-        if chapter.fixedMarkup { defaults[Self.fixedWritingMode] = writingMode.rawValue }
+        if chapter.fixedMarkup { defaults[Self.localWritingMode] = writingMode.rawValue }
         defaultAttributes = defaults
         let output = NSMutableAttributedString(string: chapter.text.string, attributes: defaults)
         let definitionOutput = NSMutableAttributedString(string: chapter.fixedMarkup ? chapter.svgDefinitionText.string : "",
@@ -293,13 +302,18 @@ struct ReaderEPUBTypography {
         for item in elements {
             try Task.checkCancellation()
             let element = item.element
-            let parent = stylesByRange[Array(element.path.dropLast())] ?? documentStyle
+            let parentPath = Array(element.path.dropLast())
+            let parent = stylesByRange[parentPath] ?? documentStyle
             stylesByRange[element.path] = item.style
+            if horizontalPaths.contains(parentPath) { horizontalPaths.insert(element.path) }
+            let local = chapter.fixedMarkup || tableContent.contains(element.path)
+            let runMode = local ? item.style.mode : horizontalPaths.contains(element.path) ? .horizontal : writingMode
+            let parentMode = modeByPath[parentPath] ?? writingMode
+            modeByPath[element.path] = runMode
             let definitionRange = chapter.fixedMarkup ? element.svgDefinitionRange : nil
-            if definitionRange != nil || (!element.range.isEmpty && item.style != parent) {
-                let runMode = chapter.fixedMarkup ? item.style.mode : writingMode
+            if definitionRange != nil || (!element.range.isEmpty && (item.style != parent || runMode != parentMode)) {
                 var attributes = Self.attributes(for: item.style, mode: runMode, appearance: appearance, fonts: &fontCache, embedded: &embedded)
-                if chapter.fixedMarkup { attributes[Self.fixedWritingMode] = runMode.rawValue }
+                if local || horizontalPaths.contains(element.path) { attributes[Self.localWritingMode] = runMode.rawValue }
                 // The inline language and font may change without changing the paragraph's alignment.
                 if let enclosing = Self.paragraphStyle(for: element, in: styles, chapter: chapter) {
                     attributes[NSAttributedString.Key(kCTParagraphStyleAttributeName as String)] = Self.paragraph(enclosing, appearance: appearance)
@@ -319,12 +333,12 @@ struct ReaderEPUBTypography {
             }
         }
         let verticalForms = NSAttributedString.Key(kCTVerticalFormsAttributeName as String)
-        var fixedHorizontal: [Range<Int>] = []
-        var hasFixedVertical = false
-        if chapter.fixedMarkup {
+        var horizontalRanges: [Range<Int>] = []
+        var hasVertical = false
+        if chapter.fixedMarkup || writingMode != .horizontal || tableAxes.values.contains(where: \.vertical) {
             output.enumerateAttribute(verticalForms, in: NSRange(location: 0, length: output.length)) { value, range, _ in
-                if value as? Bool == true { hasFixedVertical = true }
-                else { fixedHorizontal.append(range.location..<(range.location + range.length)) }
+                if value as? Bool == true { hasVertical = true }
+                else { horizontalRanges.append(range.location..<(range.location + range.length)) }
             }
         }
         rubyGroups = try chapter.rubyReadings.map { reading in
@@ -333,9 +347,7 @@ struct ReaderEPUBTypography {
             let baseFont = output.attribute(.init(kCTFontAttributeName as String), at: start, effectiveRange: nil) as! CTFont
             let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
             let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
-            let vertical = chapter.fixedMarkup
-                ? output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
-                : mode != .horizontal && !horizontalRanges.contains { $0.contains(start) }
+            let vertical = output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
             let annotation = NSAttributedString(string: reading.text.string, attributes: [
                 .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
@@ -344,11 +356,9 @@ struct ReaderEPUBTypography {
             return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
                         baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
         }
-        let excluded = chapter.fixedMarkup ? fixedHorizontal : horizontalRanges
-        let hasVertical = chapter.fixedMarkup ? hasFixedVertical : writingMode != .horizontal
-        if hasVertical { Self.orientVerticalRuns(in: output, excluding: excluded) }
+        if hasVertical { Self.orientVerticalRuns(in: output, excluding: horizontalRanges) }
         combinedText = if hasVertical, !combinationScopes.isEmpty {
-            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: excluded)
+            try Self.combineText(in: output, source: chapter.text, styles: styles, scopes: combinationScopes, excluding: horizontalRanges)
         } else { [] }
         attributed = NSAttributedString(attributedString: output)
         svgDefinitionText = NSAttributedString(attributedString: definitionOutput)
@@ -404,9 +414,9 @@ struct ReaderEPUBTypography {
         }
     }
 
-    func fixedTextMode(at offset: Int) -> ReaderEPUBWritingMode? {
+    func localTextMode(at offset: Int) -> ReaderEPUBWritingMode? {
         guard offset >= 0, attributed.length > 0,
-              let value = attributed.attribute(Self.fixedWritingMode, at: min(offset, attributed.length - 1),
+              let value = attributed.attribute(Self.localWritingMode, at: min(offset, attributed.length - 1),
                                                effectiveRange: nil) as? String else { return nil }
         return ReaderEPUBWritingMode(rawValue: value)
     }

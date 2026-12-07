@@ -784,9 +784,9 @@ final class ReaderEPUBSession: ReaderReflowSession {
                      for presentation: UUID) {
         guard ready, acceptsPageArrows, self.presentation == presentation, !selectionTurning, selectionDrag == nil,
               page.pages.indices.contains(index), let table = page.pages[index].table,
-              table.needsHorizontalScroll, tableOffset.isFinite else { return }
-        let horizontalOffset = min(max(0, tableOffset), table.fragment.width - table.frame.width)
-        guard let offset = page.firstVisibleTextOffset(onPage: index, in: visible, tableOffset: horizontalOffset) else { return }
+              table.needsScroll, tableOffset.isFinite else { return }
+        let clamped = min(max(0, tableOffset), table.maximumScrollOffset)
+        guard let offset = page.firstVisibleTextOffset(onPage: index, in: visible, tableOffset: clamped) else { return }
         if continuousWritingMode != nil {
             guard continuousLayouts.contains(where: { $0 === page }) else { return }
             let pageID = ReaderEPUBContinuousPageID(section: page.chapter.spineIndex, page: index)

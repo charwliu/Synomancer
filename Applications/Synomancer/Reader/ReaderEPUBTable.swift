@@ -459,33 +459,44 @@ struct ReaderEPUBTableLayout {
     }
 
     private let table: ReaderEPUBTable
+    private let axes: ReaderEPUBTableAxes
     private let cells: [PlacedCell]
     private let rowEdges: [CGFloat]
-    private let captionHeight: CGFloat
-    let width: CGFloat
-    private let height: CGFloat
+    private let captionBlock: CGFloat
+    private let logicalSize: CGSize
     private let tallestLine: CGFloat
     private let padding: CGFloat = 7
 
-    var whole: Fragment { Fragment(cells: cells, width: width, height: height, source: table.element.range) }
+    var whole: Fragment { fragment(cells, block: logicalSize.height) }
 
     init(table: ReaderEPUBTable, text: NSAttributedString, chapter: ReaderEPUBChapter, css: ReaderEPUBCSS,
-         width available: CGFloat, fitColumn: Bool, layoutRange: (Range<Int>) -> Range<Int>) throws {
+         width available: CGFloat, fitColumn: Bool,
+         axes: ReaderEPUBTableAxes = .init(mode: .horizontal, rightToLeft: false),
+         layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
+        self.axes = axes
         let typesetter = CTTypesetterCreateWithAttributedString(text)
+        let verticalSetter = axes.vertical ? CTFramesetterCreateWithAttributedString(text) : nil
         let string = text.string as NSString
         let reading = chapter.text.string as NSString
         let padding = self.padding
         let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
-                                     layoutRange: layoutRange) { _ in 2 * padding }
-        width = x.last!
-        var captionLines: [ReaderEPUBLayout.Line] = []
-        if let caption = table.caption {
-            captionLines = try Self.lines(in: layoutRange(caption.range), using: typesetter, string: string,
-                                         width: width - 2 * padding, text: text, alignment: 0)
+                                     vertical: axes.vertical, layoutRange: layoutRange) { _ in 2 * padding }
+        let inline = x.last!
+        func lines(_ element: ReaderEPUBChapter.Element, extent: CGFloat, alignment: CGFloat) throws
+            -> (lines: [ReaderEPUBLayout.Line], block: CGFloat) {
+            let range = layoutRange(element.range)
+            if let verticalSetter {
+                return try ReaderEPUBLayout.verticalTableLines(verticalSetter, text: string, range: range,
+                                                               inline: max(1, extent - 2 * padding), mode: axes.mode)
+            }
+            let laidOut = try Self.lines(in: range, using: typesetter, string: string,
+                                         width: extent - 2 * padding, text: text, alignment: alignment)
+            return (laidOut, laidOut.last?.bounds.maxY ?? 0)
         }
-        captionHeight = captionLines.last.map { $0.bounds.maxY + 2 * padding } ?? 0
-        var measured: [[ReaderEPUBLayout.Line]] = []
+        let caption = try table.caption.map { try lines($0, extent: inline, alignment: 0) }
+        captionBlock = caption.map { $0.block > 0 ? $0.block + 2 * padding : 0 } ?? 0
+        var measured: [(lines: [ReaderEPUBLayout.Line], block: CGFloat)] = []
         var tallest: CGFloat = 1
         for cell in table.cells {
             let style = css.declarations(for: cell.element)
@@ -495,34 +506,43 @@ struct ReaderEPUBTableLayout {
             case "left", "start": 0
             default: cell.header ? 0.5 : 0
             }
-            let available = x[cell.columns.upperBound] - x[cell.column] - 2 * padding
-            let lines = try Self.lines(in: layoutRange(cell.element.range), using: typesetter,
-                                       string: string, width: available, text: text, alignment: alignment)
-            tallest = max(tallest, lines.map { $0.bounds.height }.max() ?? 0)
-            measured.append(lines)
+            let extent = x[cell.columns.upperBound] - x[cell.column]
+            let content = try lines(cell.element, extent: extent, alignment: alignment)
+            tallest = max(tallest, content.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
+            measured.append(content)
         }
         let rowHeights = [CGFloat](repeating: 2 * padding + 5, count: table.rowCount)
-        let heights = measured.map { $0.last.map { $0.bounds.maxY + 2 * padding } ?? 0 }
-        let y = Self.rowEdges(for: table, startingAt: captionHeight, requested: rowHeights, cellHeights: heights)
+        let heights = measured.map { $0.block > 0 ? $0.block + 2 * padding : 0 }
+        let y = Self.rowEdges(for: table, startingAt: captionBlock, requested: rowHeights, cellHeights: heights)
         rowEdges = Array(y.dropFirst())
-        height = y.last!
-        tallestLine = max(tallest, captionLines.map { $0.bounds.height }.max() ?? 0)
+        logicalSize = CGSize(width: inline, height: y.last!)
+        tallestLine = max(tallest, caption?.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
+
+        func position(_ content: (lines: [ReaderEPUBLayout.Line], block: CGFloat), in rect: CGRect) -> [ReaderEPUBLayout.Line] {
+            let x = axes.mode == .verticalRightToLeft ? rect.maxX - padding - content.block : rect.minX + padding
+            return content.lines.map { $0.translated(x: x, y: rect.minY + padding) }
+        }
         var placements: [PlacedCell] = []
-        if let caption = table.caption, captionHeight > 0 {
-            placements.append(PlacedCell(source: caption, rect: CGRect(x: 0, y: 0, width: width, height: captionHeight),
-                                         lines: captionLines.map { $0.translated(x: padding, y: padding) },
+        if let source = table.caption, let caption, captionBlock > 0 {
+            let rect = axes.physical(CGRect(x: 0, y: 0, width: inline, height: captionBlock), in: logicalSize, at: .zero)
+            placements.append(PlacedCell(source: source, rect: rect, lines: position(caption, in: rect),
                                          header: false, repeatHeading: false, caption: true, headings: []))
         }
-        for (cell, lines) in zip(table.cells, measured) {
-            let rect = CGRect(x: x[cell.column], y: y[cell.row], width: x[cell.columns.upperBound] - x[cell.column],
-                              height: y[cell.rows.upperBound] - y[cell.row])
+        for (cell, content) in zip(table.cells, measured) {
+            let rect = axes.physical(CGRect(x: x[cell.column], y: y[cell.row],
+                width: x[cell.columns.upperBound] - x[cell.column], height: y[cell.rows.upperBound] - y[cell.row]),
+                in: logicalSize, at: .zero)
             let headings = table.headings(for: cell).filter { !$0.element.range.isEmpty }
                 .map { reading.substring(with: NSRange($0.element.range)) }
-            placements.append(PlacedCell(source: cell.element, rect: rect,
-                                         lines: lines.map { $0.translated(x: rect.minX + padding, y: rect.minY + padding) },
+            placements.append(PlacedCell(source: cell.element, rect: rect, lines: position(content, in: rect),
                                          header: cell.header, repeatHeading: false, caption: false, headings: headings))
         }
         cells = placements
+    }
+
+    private func fragment(_ cells: [PlacedCell], block: CGFloat) -> Fragment {
+        let size = axes.transpose(CGSize(width: logicalSize.width, height: block))
+        return Fragment(cells: cells, width: size.width, height: size.height, source: table.element.range)
     }
 
     static func columnEdges(for table: ReaderEPUBTable, text: NSAttributedString, css: ReaderEPUBCSS,
@@ -550,14 +570,20 @@ struct ReaderEPUBTableLayout {
             try Task.checkCancellation()
             let style = css.declarations(for: cell.element)
             let padding = horizontalPadding(cell)
-            let metrics = measure(layoutRange(cell.element.range), text: text, string: string,
+            let range = layoutRange(cell.element.range)
+            let metrics = measure(range, text: text, string: string,
                                   minimumTrack: minimumTrack, padding: padding)
+            let minimumGlyph: CGFloat
+            if vertical, !range.isEmpty,
+               let font = text.attribute(.init(kCTFontAttributeName as String), at: range.lowerBound, effectiveRange: nil) {
+                minimumGlyph = ceil(CTFontGetSize(font as! CTFont)) + padding
+            } else { minimumGlyph = 0 }
             let declared = width(style[dimension] ?? style["inline-size"] ?? cell.element.attributes[dimension], available: available) ?? 0
             let minWidth = width(style[minDimension] ?? style["min-inline-size"], available: available) ?? 0
             let requested = fixed && style["box-sizing"] != "border-box" && declared > 0 ? declared + padding : declared
             let media = mediaWidth(cell.element) + (fixed ? padding : 0)
             let spannedGaps = CGFloat(cell.columnSpan - 1) * inlineSpacing
-            extend(&minimum, in: cell.columns, to: max(metrics.minimum, media, minWidth, fitColumn ? 0 : requested) - spannedGaps)
+            extend(&minimum, in: cell.columns, to: max(metrics.minimum, minimumGlyph, media, minWidth, fitColumn ? 0 : requested) - spannedGaps)
             extend(&preferred, in: cell.columns, to: max(metrics.preferred, media, minWidth, requested) - spannedGaps)
         }
         for index in preferred.indices { preferred[index] = max(minimum[index], preferred[index]) }
@@ -590,22 +616,23 @@ struct ReaderEPUBTableLayout {
     }
 
     func fragments(height available: CGFloat) throws -> [Fragment] {
-        let headerEnd = table.headerCount > 0 ? rowEdges[table.headerCount - 1] : captionHeight
-        let headerHeight = headerEnd - captionHeight
-        let repeatable = headerHeight > 0 && headerHeight <= available * 0.4
-        let continuationCapacity = available - (repeatable ? headerHeight : 0)
-        let lineEnds = cells.flatMap(\.lines).map { $0.bounds.maxY }.sorted()
+        let headerEnd = table.headerCount > 0 ? rowEdges[table.headerCount - 1] : captionBlock
+        let headerExtent = headerEnd - captionBlock
+        let repeatable = headerExtent > 0 && headerExtent <= available * 0.4
+        let continuationCapacity = available - (repeatable ? headerExtent : 0)
+        let lineEnds = cells.flatMap(\.lines).map { blockBounds(of: $0.bounds).upperBound }.sorted()
+        let tableEnd = logicalSize.height
         var nextLine = 0
         var start: CGFloat = 0
         var fragments: [Fragment] = []
-        while start < height {
+        while start < tableEnd {
             try Task.checkCancellation()
             let repeatHeader = start >= headerEnd && repeatable
-            let headerSpace = repeatHeader ? headerHeight : 0
+            let headerSpace = repeatHeader ? headerExtent : 0
             let capacity = max(1, available - headerSpace)
             let reserve = min(tallestLine, max(0, capacity - 1))
-            let limit = min(height, start + capacity - reserve)
-            let breaks = ([captionHeight] + rowEdges).last { $0 > start && $0 <= limit }
+            let limit = min(tableEnd, start + capacity - reserve)
+            let breaks = ([captionBlock] + rowEdges).last { $0 > start && $0 <= limit }
             var end = breaks ?? limit
             // A row that will need several pages can start in the space left on this one.
             if let boundary = breaks, let next = rowEdges.first(where: { $0 > boundary }), next - boundary > continuationCapacity {
@@ -613,33 +640,72 @@ struct ReaderEPUBTableLayout {
             }
             while nextLine < lineEnds.count, lineEnds[nextLine] <= start { nextLine += 1 }
             if nextLine < lineEnds.count, lineEnds[nextLine] > end {
-                end = min(height, max(end, min(lineEnds[nextLine], start + capacity)))
+                end = min(tableEnd, max(end, min(lineEnds[nextLine], start + capacity)))
             }
-            let expanded = strip(start..<end, top: headerSpace, capacity: capacity, repeated: false)
-            let headers = repeatHeader ? strip(captionHeight..<headerEnd, top: 0, capacity: headerHeight, repeated: true) : []
-            let source = table.element.range
-            let bottom = max(headerSpace + end - start, expanded.map { $0.rect.maxY }.max() ?? 0)
-            fragments.append(Fragment(cells: headers + expanded, width: width, height: min(available, bottom), source: source))
+            let body = strip(start..<end, top: headerSpace, capacity: capacity, repeated: false)
+            let headings = repeatHeader
+                ? strip(captionBlock..<headerEnd, top: 0, capacity: headerExtent, repeated: true) : []
+            let extent = min(available, max(headerSpace + end - start, body.map(\.block.upperBound).max() ?? 0))
+            fragments.append(fragment((headings + body).map { materialize($0, extent: extent) }, block: extent))
             start = end
             if fragments.count > 4096 { throw ReaderEPUBError.resourceLimit }
         }
         return fragments
     }
 
-    private func strip(_ band: Range<CGFloat>, top: CGFloat, capacity: CGFloat, repeated: Bool) -> [PlacedCell] {
-        cells.prefix(while: { $0.rect.minY < band.upperBound }).compactMap { cell in
-            let first = max(band.lowerBound, cell.rect.minY)
-            let last = min(band.upperBound, cell.rect.maxY)
-            guard first < last else { return nil }
-            let owned = cell.lines.filter { $0.bounds.maxY > band.lowerBound && $0.bounds.maxY <= band.upperBound }
-            let shift = owned.first.map { max(0, first - $0.bounds.minY) } ?? 0
-            let move = top - band.lowerBound
-            let lines = owned.map { $0.translated(x: 0, y: move + shift) }
-            let bottom = min(top + capacity, max(last + move, lines.last?.bounds.maxY ?? 0))
-            let rect = CGRect(x: cell.rect.minX, y: first + move, width: cell.rect.width, height: max(0, bottom - first - move))
-            return PlacedCell(source: cell.source, rect: rect, lines: lines, header: cell.header,
-                              repeatHeading: repeated, caption: cell.caption, headings: cell.headings)
+    private struct CellSlice {
+        let cell: PlacedCell
+        let block: Range<CGFloat>
+        let lines: [ReaderEPUBLayout.Line]
+        let move: CGFloat
+        let repeated: Bool
+    }
+
+    private func blockBounds(of rect: CGRect) -> Range<CGFloat> {
+        switch axes.mode {
+        case .horizontal: return rect.minY..<rect.maxY
+        case .verticalLeftToRight: return rect.minX..<rect.maxX
+        case .verticalRightToLeft: return (logicalSize.height - rect.maxX)..<(logicalSize.height - rect.minX)
         }
+    }
+
+    private func strip(_ band: Range<CGFloat>, top: CGFloat, capacity: CGFloat, repeated: Bool) -> [CellSlice] {
+        cells.prefix(while: { blockBounds(of: $0.rect).lowerBound < band.upperBound }).compactMap { cell in
+            let bounds = blockBounds(of: cell.rect)
+            let first = max(band.lowerBound, bounds.lowerBound)
+            let last = min(band.upperBound, bounds.upperBound)
+            guard first < last else { return nil }
+            let owned = cell.lines.filter {
+                let end = blockBounds(of: $0.bounds).upperBound
+                return end > band.lowerBound && end <= band.upperBound
+            }
+            let shift = owned.first.map { max(0, first - blockBounds(of: $0.bounds).lowerBound) } ?? 0
+            let move = top - band.lowerBound
+            let bottom = min(top + capacity,
+                             max(last + move, owned.last.map { blockBounds(of: $0.bounds).upperBound + move + shift } ?? 0))
+            return CellSlice(cell: cell, block: (first + move)..<max(first + move, bottom),
+                             lines: owned, move: move + shift, repeated: repeated)
+        }
+    }
+
+    private func materialize(_ slice: CellSlice, extent: CGFloat) -> PlacedCell {
+        let cell = slice.cell
+        let rect: CGRect
+        let move: CGPoint
+        switch axes.mode {
+        case .horizontal:
+            rect = CGRect(x: cell.rect.minX, y: slice.block.lowerBound, width: cell.rect.width, height: slice.block.upperBound - slice.block.lowerBound)
+            move = CGPoint(x: 0, y: slice.move)
+        case .verticalLeftToRight:
+            rect = CGRect(x: slice.block.lowerBound, y: cell.rect.minY, width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
+            move = CGPoint(x: slice.move, y: 0)
+        case .verticalRightToLeft:
+            rect = CGRect(x: extent - slice.block.upperBound, y: cell.rect.minY,
+                          width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
+            move = CGPoint(x: extent - logicalSize.height - slice.move, y: 0)
+        }
+        return PlacedCell(source: cell.source, rect: rect, lines: slice.lines.map { $0.translated(x: move.x, y: move.y) },
+                          header: cell.header, repeatHeading: slice.repeated, caption: cell.caption, headings: cell.headings)
     }
 
     private static func width(_ value: String?, available: CGFloat) -> CGFloat? {
