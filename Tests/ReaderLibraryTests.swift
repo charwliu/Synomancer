@@ -6587,6 +6587,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
+        try await checkNativeEPUBSVGWhitespace(in: root)
         try await checkNativeEPUBSVGTextStroke(in: root)
         try await checkNativeEPUBSVGTextPaint(in: root)
         try await checkNativeEPUBSVGTextLength(in: root)
@@ -12548,6 +12549,126 @@ struct ReaderLibraryTests {
             precondition(!stroke.isNull && stroke.height > stroke.width)
         }
         print("Native SVG vertical text honoured orientation, authored coordinates, anchoring, path text, clips, outlines and source hits")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSVGWhitespace(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 360" font-family="Menlo" font-size="20">
+          <style>@import url("layout.css"); .collapsed { white-space: normal !important; }</style>
+          <defs>
+            <path id="rule" d="M 38 293 H 260"/>
+            <clipPath id="letters">
+              <text style="white-space: pre; line-height: 32px" x="395" y="206">E&#10;F</text>
+            </clipPath>
+          </defs>
+          <text id="preserved" class="preserve" x="42" y="45" fill="#bd171c"><tspan id="first">  A  B</tspan>&#10;<tspan id="second">CC</tspan>&#10;&#10;<tspan id="last">D</tspan></text>
+          <g xml:space="preserve">
+            <text id="xml" x="50" y="192"><tspan id="xmlFirst"> L</tspan>&#10;&#9; <tspan id="xmlLast">M </tspan></text>
+            <text class="collapsed" id="override" x="50" y="222" style="white-space: pre"> X  Y&#10;Z </text>
+            <text xml:space="default" id="default" x="50" y="250"> T&#10;U&#9; W </text>
+          </g>
+          <text class="breaks" id="center" x="177" y="45" text-anchor="middle" fill="#8347b0"><tspan id="center1">UV WX</tspan> &#9;&#10; <tspan id="center2">YZ</tspan></text>
+          <text class="breaks" x="347" y="33" writing-mode="vertical-rl" fill="#0d8040"><tspan id="right1">山 海</tspan>&#10;<tspan id="right2">風 雨</tspan></text>
+          <text class="breaks" x="414" y="33" writing-mode="vertical-lr" fill="#115bce"><tspan id="left1">日 月</tspan>&#10;<tspan id="left2">水 火</tspan></text>
+          <text class="breaks" x="257 278 305" y="74 90 122">P&#10;<tspan id="positioned">Q</tspan></text>
+          <text class="breaks" x="261" y="164">&#10;<tspan id="afterBlank">S</tspan></text>
+          <text class="preserve"><textPath id="along" href="#rule">P&#10;Q</textPath></text>
+          <rect x="385" y="182" width="50" height="81" fill="#ea8014" clip-path="url(#letters)"/>
+        </svg>
+        """
+        let styles = """
+        .preserve { white-space: pre; line-height: 32px; }
+        .breaks { white-space: pre-line; line-height: 34px; }
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG authored whitespace", chapterMarkup: svg,
+                                stylesheet: styles, fixedLayout: true, svgChapter: true)
+        try await ReaderEPUBSession.validateNative(file: file, format: .epub)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let plain = chapter.text.string as NSString
+        func source(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        func label(_ id: String) -> String { plain.substring(with: NSRange(source(id))) }
+        precondition(label("preserved") == "  A  B\nCC\n\nD")
+        precondition(label("center") == "UV WX\nYZ")
+        precondition(label("xml") == " L   M ")
+        precondition(label("override") == "X Y Z")
+        precondition(label("default") == "TU W")
+        precondition(label("along") == "P Q")
+        let sourcePoint = chapter.text.sourcePoint(at: source("second").lowerBound, affinity: .after)!
+        precondition(sourcePoint.path == chapter.element(withFragment: "second")!.path + [1] && sourcePoint.offset == 0)
+        let selector = chapter.selector(for: source("second"))!
+        precondition(chapter.logicalRange(for: selector) == source("second"))
+
+        let viewport = CGSize(width: 620, height: 470)
+        var anchor: ReaderPagePoint?
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let config = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: .init(fixedZoom: zoom))
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter, configuration: config)
+            let paper = layout.fixedPageBounds(onPage: 0)!
+            let scale = paper.width / 500
+            func boxes(_ range: Range<Int>) -> [CGRect] { layout.selectionRects(for: range, onPage: 0) }
+            func relative(_ rect: CGRect) -> CGRect {
+                CGRect(x: (rect.minX - paper.minX) / scale, y: (rect.minY - paper.minY) / scale,
+                       width: rect.width / scale, height: rect.height / scale)
+            }
+            func extent(_ id: String) -> CGRect {
+                let rects = boxes(source(id))
+                precondition(!rects.isEmpty, "Missing selection geometry for \(id)")
+                return relative(rects.reduce(CGRect.null) { $0.union($1) })
+            }
+            let first = extent("first")
+            let second = extent("second")
+            let last = extent("last")
+            precondition(abs(first.minX - second.minX) < 1 && first.width > second.width * 2.5)
+            precondition(abs(second.midY - first.midY - 32) < 1)
+            precondition(abs(last.midY - second.midY - 64) < 1)
+            let center1 = extent("center1")
+            let center2 = extent("center2")
+            precondition(abs(center1.midX - 177) < 1 && abs(center2.midX - 177) < 1)
+            precondition(abs(center2.midY - center1.midY - 34) < 1)
+            precondition(abs(extent("right1").midX - extent("right2").midX - 34) < 1)
+            precondition(abs(extent("left2").midX - extent("left1").midX - 34) < 1)
+            precondition(abs(extent("right1").minY - extent("right2").minY) < 1)
+            precondition(abs(extent("left1").minY - extent("left2").minY) < 1)
+            precondition(abs(extent("positioned").minX - 305) < 1)
+            precondition(extent("afterBlank").minY > 174)
+            precondition(abs(extent("xmlFirst").midY - extent("xmlLast").midY) < 1)
+            precondition(extent("xmlLast").minX > extent("xmlFirst").maxX + 24)
+            let character = source("second").lowerBound..<(source("second").lowerBound + 1)
+            let rect = boxes(character).first!
+            let hit = layout.sourceCharacter(at: CGPoint(x: rect.midX, y: rect.midY), onPage: 0)
+            precondition(hit == character)
+            let point = layout.fixedTextPoint(for: hit!.lowerBound, onPage: 0)!
+            if let anchor { precondition(abs(point.x - anchor.x) < 0.001 && abs(point.y - anchor.y) < 0.001) }
+            anchor = point
+
+            let canvas = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: canvas, selection: source("second"))
+            let bytes = canvas.data!.assumingMemoryBound(to: UInt8.self)
+            func hasOrange(at y: CGFloat, height: CGFloat = 20) -> Bool {
+                let area = CGRect(x: paper.minX + 389 * scale, y: paper.minY + y * scale,
+                                  width: 26 * scale, height: height * scale).integral
+                return (Int(area.minY)..<Int(area.maxY)).contains { line in
+                    (Int(area.minX)..<Int(area.maxX)).contains { column in
+                        let i = line * canvas.bytesPerRow + column * 4
+                        return bytes[i] > 200 && (90...159).contains(bytes[i + 1]) && bytes[i + 2] < 50
+                    }
+                }
+            }
+            precondition(hasOrange(at: 189) && hasOrange(at: 221))
+            precondition(!hasOrange(at: 207, height: 10), "The forced line break in the SVG clip must leave a blank gap")
+        }
+        let inlineOnly = try makeEPUB(in: root, name: "Native SVG uppercase whitespace",
+            chapterMarkup: """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100">
+              <text x="10" y="20" style="WHITE-SPACE: PRE">A  B&#10;C</text>
+            </svg>
+            """, fixedLayout: true, svgChapter: true)
+        let inlineBook = try ReaderEPUBPackage(file: inlineOnly)
+        let inlineText = try inlineBook.chapter(at: 0).text.string
+        precondition(inlineText == "A  B\nC")
+        print("Native SVG preserved authored spaces, forced horizontal and vertical lines, zoomed source selection, path text and glyph clips")
     }
 
     private static func checkNativeEPUBSVGTextStroke(in root: URL) async throws {

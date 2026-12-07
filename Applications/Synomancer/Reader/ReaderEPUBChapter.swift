@@ -319,7 +319,8 @@ extension ReaderEPUBPackage {
             return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: reference)
         }
         let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
-        try builder.read(root, publicationLanguage: language, fixedMarkup: isFixedLayout(spine[spineIndex]))
+        try builder.read(root, publicationLanguage: language, fixedMarkup: isFixedLayout(spine[spineIndex]),
+                         stylesheetPublication: self)
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
                               fixedMarkup: isFixedLayout(spine[spineIndex]))
     }
@@ -334,6 +335,7 @@ struct ReaderEPUBChapterBuilder {
         var preservingWhitespace = false
         var inSVG = false
         var inSVGText = false
+        var inSVGTextPath = false
         var inSVGDefinitions = false
         var fixedMarkup = false
     }
@@ -349,6 +351,7 @@ struct ReaderEPUBChapterBuilder {
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
     private var viewport: String?
     private var hasViewport = false
+    private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
 
     init(reference: ReaderEPUBReference, usesMobipocketAttributes: Bool = false,
          preferredSVGLanguages: [String] = ReaderEPUBChapterBuilder.preferredSVGLanguages,
@@ -359,8 +362,42 @@ struct ReaderEPUBChapterBuilder {
         self.resolveReference = resolveReference ?? { ReaderEPUBReference(href: $0, from: reference.path) }
     }
 
-    mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false) throws {
-        try visit(root, path: [], inherited: Context(language: publicationLanguage, fixedMarkup: fixedMarkup))
+    mutating func read(_ root: ReaderEPUBMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false,
+                       stylesheetPublication: (any ReaderReflowPublication)? = nil,
+                       sharedStyles: [ReaderEPUBChapter.Stylesheet] = []) throws {
+        let context = Context(language: publicationLanguage, fixedMarkup: fixedMarkup)
+        try visit(root, path: [], inherited: context)
+        guard fixedMarkup,
+              elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && $0.name == "text" }),
+              !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: {
+                  $0.attributes["xml:space"] != nil || $0.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
+                      || $0.attributes["white-space"] != nil
+                      || $0.attributes["style"]?.localizedCaseInsensitiveContains("white-space") == true
+              }) else { return }
+        // Stylesheet selectors depend on the complete tree, including sheets following the text.
+        // Rebuild source spans only for documents whose SVG rules change whitespace handling.
+        var preview = self
+        let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true, sharedStyles: sharedStyles)
+        let css = if let stylesheetPublication { ReaderEPUBCSS(chapter: chapter, publication: stylesheetPublication) }
+                  else { ReaderEPUBCSS(embeddedSVG: chapter) }
+        var modes: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
+        for element in elements {
+            try Task.checkCancellation()
+            let svg = element.namespace == ReaderEPUBMarkup.svgNamespace
+            let declarations = svg ? css.svgDeclarations(for: element) : css.declarations(for: element)
+            let xml = element.attributes["xml:space"] ?? element.attributes["{http://www.w3.org/XML/1998/namespace}space"]
+            let inherited = modes[Array(element.path.dropLast())] ?? .normal
+            let mode = ReaderEPUBTextBuilder.SVGWhitespace.resolve(css: declarations["white-space"], xml: xml, inherited: inherited)
+            if mode != .normal { modes[element.path] = mode }
+        }
+        guard elements.contains(where: {
+            $0.namespace == ReaderEPUBMarkup.svgNamespace && ["text", "tspan", "textpath", "a"].contains($0.name)
+                && modes[$0.path] != nil
+        }) else { return }
+        self = .init(reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
+                     preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
+        svgWhitespace = modes
+        try visit(root, path: [], inherited: context)
     }
 
     mutating func finish(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], imagePage: ReaderEPUBReference?,
@@ -453,6 +490,7 @@ struct ReaderEPUBChapterBuilder {
         var context = inherited
         context.inSVG = isSVG && !embedsMarkup
         context.inSVGText = isSVG && (inherited.inSVGText || svgText)
+        context.inSVGTextPath = context.inSVGText && (inherited.inSVGTextPath || name == "textpath")
         context.inSVGDefinitions = isSVG && (inherited.inSVGDefinitions || name == "defs" || name == "symbol" || name == "clippath" || name == "mask" || name == "filter" || name == "pattern" || name == "marker"
                                              || ReaderEPUBSVGGradients.elementNames.contains(name))
         context.language = node.attributes["xml:lang"] ?? node.attributes["lang"] ?? inherited.language
@@ -519,11 +557,18 @@ struct ReaderEPUBChapterBuilder {
                     previousChunkLength += value.utf16.count
                     // A switch's direct character data is outside its selected artwork.
                     guard !switchesArtwork else { continue }
-                    if !context.inSVGDefinitions {
-                        try text.append(value, at: path + [childIndex * 2 + 1], preservingWhitespace: context.preservingWhitespace)
+                    let sourcePath = path + [childIndex * 2 + 1]
+                    if context.inSVGText, context.fixedMarkup {
+                        let mode = svgWhitespace[path] ?? .normal
+                        if context.inSVGDefinitions {
+                            try svgDefinitionText.appendSVG(value, at: sourcePath, mode: mode, onPath: context.inSVGTextPath)
+                        } else {
+                            try text.appendSVG(value, at: sourcePath, mode: mode, onPath: context.inSVGTextPath)
+                        }
+                    } else if !context.inSVGDefinitions {
+                        try text.append(value, at: sourcePath, preservingWhitespace: context.preservingWhitespace)
                     } else if context.inSVGText {
-                        try svgDefinitionText.append(value, at: path + [childIndex * 2 + 1],
-                                                     preservingWhitespace: context.preservingWhitespace)
+                        try svgDefinitionText.append(value, at: sourcePath, preservingWhitespace: context.preservingWhitespace)
                     }
                 }
             }

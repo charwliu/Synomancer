@@ -36,6 +36,7 @@ struct ReaderEPUBTypography {
     private static let localWritingMode = NSAttributedString.Key("SynomancerLocalWritingMode")
     static let svgPaint = NSAttributedString.Key("SynomancerSVGTextPaint")
     static let svgBaselineOffset = NSAttributedString.Key("SynomancerSVGTextBaselineOffset")
+    static let svgLineHeight = NSAttributedString.Key("SynomancerSVGTextLineHeight")
     static let svgUprightGlyph = NSAttributedString.Key("SynomancerSVGUprightGlyph")
     private static let svgOrientation = NSAttributedString.Key("SynomancerSVGTextOrientation")
     private static let verticalVariants = try! NSRegularExpression(pattern: #"^[\p{vo=U}\p{vo=Tu}\p{vo=Tr}]"#)
@@ -625,10 +626,10 @@ struct ReaderEPUBTypography {
         for range in horizontal { text.addAttribute(key, value: false, range: NSRange(range)) }
     }
 
-    static func svgUsesVerticalLayout(in text: NSAttributedString, at offset: Int) -> Bool {
+    static func svgWritingMode(in text: NSAttributedString, at offset: Int) -> ReaderEPUBWritingMode {
         guard (0..<text.length).contains(offset),
-              let orientation = text.attribute(svgOrientation, at: offset, effectiveRange: nil) as? String else { return false }
-        return SVGTextOrientation(rawValue: orientation) != nil
+              let mode = text.attribute(localWritingMode, at: offset, effectiveRange: nil) as? String else { return .horizontal }
+        return ReaderEPUBWritingMode(rawValue: mode) ?? .horizontal
     }
 
     private static func formatSVGVerticalForms(in text: NSMutableAttributedString) {
@@ -967,6 +968,8 @@ struct ReaderEPUBTypography {
         }
         if style.svgBaseline.inText {
             attributes[svgBaselineOffset] = style.svgBaseline.offset
+            attributes[svgLineHeight] = style.svgBaseline.lineHeight.points(in: font)
+            attributes[localWritingMode] = mode.rawValue
             attributes[svgOrientation] = mode == .horizontal ? "horizontal" : style.svgOrientation.rawValue
         }
         return attributes

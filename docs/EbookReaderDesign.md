@@ -258,6 +258,8 @@ Mac 与 iPad 使用同一份 Swift 源码处理导入校验、章节解析、原
 
 SVG 竖排文字按原书的 `writing-mode` 和 `text-orientation` 布置，支持常见旧式 `tb` 和 `tb-rl` 写法。混排时保留汉字和标点的竖排字形，拉丁文字可侧转，也可显式设为直立。逐字坐标和偏移使用书页物理坐标，锚点和 `textLength` 沿文字前进方向计算。路径文字以曲线切线为基准，填充、描边、裁剪和选区沿用同一字形位置。 [SVG 文字排版规范](https://www.w3.org/TR/SVG2/text.html#TextLayoutAlgorithm) · [CSS 竖排字形方向](https://www.w3.org/TR/css-writing-modes-3/#text-orientation)
 
+固定版式 SVG 按文档内和书包内样式表的 `white-space` 规则处理空格及显式换行，并支持旧书的 `xml:space`。保留的换行在横排中向下推进，在竖排中沿作者指定的列方向推进，按 `line-height` 设置间距。每行独立应用文字对齐，逐字坐标、路径文字和裁剪共用原生字形。书内定位和选取保留对应字符的原文偏移。 [SVG 多行文字](https://www.w3.org/TR/SVG2/text.html#TextLayoutPreFormatted) · [CSS 空白处理](https://www.w3.org/TR/css-text-3/#white-space-property)
+
 矩形和椭圆的百分比半径按当前 SVG 视口的对应轴计算。`auto` 使用另一轴已解析的长度，显式零半径使矩形保持直角或使椭圆为空。图形绘制、裁剪和链接命中使用同一条路径。 [SVG 几何属性](https://www.w3.org/TR/SVG2/geometry.html#RxProperty)
 
 固定版式 SVG 的 `foreignObject` 在指定矩形内使用原生 XHTML 排版。段落、图片、表格、公式和内嵌 SVG 随外层图形一起变换和裁剪。选区、链接命中和图形位置使用相同的变换，文字保留原书的位置和 CSS 颜色。书包中作为图片使用的 SVG 也绘制其内嵌的静态 XHTML 文字。 [SVG 内嵌内容规范](https://www.w3.org/TR/SVG2/embedded.html#ForeignObjectElement)

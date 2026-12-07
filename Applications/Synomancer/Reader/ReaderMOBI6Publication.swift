@@ -113,7 +113,7 @@ struct ReaderMOBI6Publication: ReaderReflowPublication {
         let inherited = index == 0 ? nil : documentStyle
         let root = try markup(at: index)
         try builder.read(inherited.map { Self.inheritingBody($0.body, in: root) } ?? root, publicationLanguage: language,
-                         fixedMarkup: file.isFixedLayout)
+                         fixedMarkup: file.isFixedLayout, stylesheetPublication: self, sharedStyles: inherited?.stylesheets ?? [])
         var chapter = builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
                                      fixedMarkup: file.isFixedLayout, fixedPageSize: file.originalResolution,
                                      sharedStyles: inherited?.stylesheets ?? [], sharedViewport: inherited?.viewport)

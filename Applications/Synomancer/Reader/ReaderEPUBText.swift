@@ -123,6 +123,25 @@ struct ReaderEPUBText: Sendable {
 }
 
 struct ReaderEPUBTextBuilder {
+    enum SVGWhitespace {
+        case normal, preformatted, preLine, xmlDefault, xmlPreserve
+
+        static func resolve(css: String?, xml: String?, inherited: Self) -> Self {
+            switch css?.lowercased() {
+            case "pre", "pre-wrap", "break-spaces": return .preformatted
+            case "pre-line": return .preLine
+            case "normal", "nowrap", "initial": return .normal
+            case "inherit", "unset": return inherited
+            default:
+                switch xml {
+                case "default": return .xmlDefault
+                case "preserve": return .xmlPreserve
+                default: return inherited
+                }
+            }
+        }
+    }
+
     private(set) var length = 0
     private var text = ""
     private var spans: [ReaderEPUBText.Span] = []
@@ -132,17 +151,17 @@ struct ReaderEPUBTextBuilder {
     private var pendingSpace: [ReaderEPUBText.Source] = []
     private var mayAddSpace = false
 
-    mutating func append(_ value: String, at path: [Int], preservingWhitespace: Bool) throws {
+    mutating func append(_ value: String, at path: [Int], preservingWhitespace: Bool, sourceOffset: Int = 0) throws {
         let units = value.utf16
         if preservingWhitespace && !units.isEmpty {
             emitSpace()
             beginParagraph()
-            append(value, count: units.count, source: .init(path: path, range: 0..<units.count))
+            append(value, count: units.count, source: .init(path: path, range: sourceOffset..<sourceOffset + units.count))
             mayAddSpace = true
             return
         }
         var start = units.startIndex
-        var offset = 0
+        var offset = sourceOffset
         while start < units.endIndex {
             try Task.checkCancellation()
             let whitespace = Self.isCollapsible(units[start])
@@ -163,6 +182,47 @@ struct ReaderEPUBTextBuilder {
             }
             start = end
             offset = next
+        }
+    }
+
+    mutating func appendSVG(_ value: String, at path: [Int], mode: SVGWhitespace, onPath: Bool) throws {
+        if mode == .normal || (onPath && mode == .preLine) {
+            try append(value, at: path, preservingWhitespace: false)
+            return
+        }
+        // Preserve the original source offsets when a line feed or tab is changed or discarded.
+        let input = value as NSString
+        let separators = CharacterSet(charactersIn: mode == .xmlPreserve ? "\r\n\u{000C}\t" : "\r\n\u{000C}")
+        let preserve = mode == .preformatted || mode == .xmlPreserve
+        var start = 0
+        while start < input.length {
+            try Task.checkCancellation()
+            let separator = input.rangeOfCharacter(from: separators, range: NSRange(start..<input.length))
+            let end = separator.location == NSNotFound ? input.length : separator.location
+            if start < end {
+                try append(input.substring(with: NSRange(start..<end)), at: path,
+                           preservingWhitespace: preserve, sourceOffset: start)
+            }
+            guard end < input.length else { break }
+            let count = input.character(at: end) == 0x0d && end + 1 < input.length
+                && input.character(at: end + 1) == 0x0a ? 2 : 1
+            if mode != .xmlDefault {
+                let space = mode == .xmlPreserve || onPath
+                if space { emitSpace() }
+                else { pendingSpace.removeAll(keepingCapacity: true) }
+                beginParagraph()
+                let source = ReaderEPUBText.Source(path: path, range: end..<end + count)
+                let character = space ? " " : "\n"
+                if count == 1 {
+                    append(character, count: 1, source: source)
+                } else {
+                    spans.append(.init(logical: length..<length + 1, sources: [source], linear: false))
+                    text += character
+                    length += 1
+                }
+                mayAddSpace = space
+            }
+            start = end + count
         }
     }
 
