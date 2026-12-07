@@ -396,6 +396,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
     private let archive: ReaderEPUBArchive
     private let svgImagePaths: Set<String>
+    private let fallbackIDsByPath: [String: [String]]
+    private let fallbackParents: [String: [String]]
     private var spineContent: [Int: Resource] = [:]
     private let navigationPath: String?
     private let dataNavigationPath: String?
@@ -521,6 +523,18 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         }
         guard !self.spine.isEmpty else { throw ReaderEPUBError.invalidPackage }
         svgImagePaths = Set(resources.values.filter { $0.mediaType == "image/svg+xml" }.compactMap { $0.reference?.path })
+        var parents: [String: [String]] = [:]
+        for resource in resources.values {
+            if let fallback = resource.fallbackID, resources[fallback] != nil {
+                parents[fallback, default: []].append(resource.id)
+            }
+        }
+        fallbackParents = parents
+        var targets: [String: [String]] = [:]
+        for id in parents.keys {
+            if let path = resources[id]?.reference?.path { targets[path, default: []].append(id) }
+        }
+        fallbackIDsByPath = targets
         spineContent = try resolveSpineContent()
     }
 
@@ -544,6 +558,17 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
 
     func contentResource(for item: SpineItem) -> Resource? {
         item.cfiSteps.last.flatMap { spineContent[$0.index] }
+    }
+
+    func fallbackSourceIDs(for path: String) -> Set<String> {
+        guard var pending = fallbackIDsByPath[path] else { return [] }
+        var visited = Set(pending)
+        while let target = pending.popLast() {
+            for parent in fallbackParents[target] ?? [] where visited.insert(parent).inserted {
+                pending.append(parent)
+            }
+        }
+        return visited
     }
 
     func isFixedLayout(_ item: SpineItem) -> Bool {

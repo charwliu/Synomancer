@@ -1747,7 +1747,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
             return package.fixedSection(for: position, revision: revision)
         }
         let resource = position.resource.map { $0.precomposedStringWithCanonicalMapping }
-        let resourceIndices = resource.flatMap { path in
+        var resourceIndices = resource.flatMap { path in
             spineByPath[path] ?? path.removingPercentEncoding.flatMap { spineByPath[$0.precomposedStringWithCanonicalMapping] }
         }
         if let savedRevision = position.publicationRevision, savedRevision != revision {
@@ -1755,6 +1755,12 @@ final class ReaderEPUBSession: ReaderReflowSession {
             // Only a uniquely identified resource can scope quotation matching in another edition.
             guard package is ReaderEPUBPackage, let resourceIndices, resourceIndices.count == 1 else { return nil }
             return resourceIndices[0]
+        }
+        if resourceIndices == nil, position.publicationRevision == revision,
+           let resource, !ReaderEPUBAnchor.normalize(position.quote ?? "").isEmpty {
+            let sections = navigationSections(for: resource)
+            let decoded = sections.isEmpty ? resource.removingPercentEncoding : nil
+            resourceIndices = Array(decoded.map(navigationSections(for:)) ?? sections)
         }
         // A catalogue path can recover a chapter, but only the original text can verify its anchor.
         let chapterPath: [String]?
@@ -1792,11 +1798,19 @@ final class ReaderEPUBSession: ReaderReflowSession {
         if let epub = package as? ReaderEPUBPackage, target.path == epub.path {
             return target.fragment.flatMap(ReaderEPUBCFI.init).flatMap { section(for: $0) }
         }
-        let key = target.path.precomposedStringWithCanonicalMapping
-        guard let indices = spineByPath[key] else { return nil }
+        let indices = navigationSections(for: target.path)
         // A link within a reused document stays in the occurrence it was tapped in.
         if let originatingSection, indices.contains(originatingSection) { return originatingSection }
         return indices.count == 1 ? indices.first : nil
+    }
+
+    private func navigationSections(for path: String) -> Set<Int> {
+        let key = path.precomposedStringWithCanonicalMapping
+        if let direct = spineByPath[key] { return Set(direct) }
+        guard let epub = package as? ReaderEPUBPackage else { return [] }
+        var sections: Set<Int> = []
+        for id in epub.fallbackSourceIDs(for: key) { sections.formUnion(spineByID[id] ?? []) }
+        return sections
     }
 
     private func resolved(_ location: ReaderLocation, in chapter: ReaderEPUBChapter) -> Address? {
@@ -1949,8 +1963,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
                                     panelLocator: entry.panelLocator))
                 let label = ReaderEPUBAnchor.normalize(entry.title)
                 let labels = parent.map { label.isEmpty ? $0 : $0 + [label] }
-                let sections = section.map { [$0] } ?? entry.target.flatMap { spineByPath[$0.path] }
-                if let labels, !label.isEmpty, let sections,
+                let sections = section.map { Set([$0]) } ?? entry.target.map { navigationSections(for: $0.path) } ?? []
+                if let labels, !label.isEmpty, !sections.isEmpty,
                    let bytes = try? encoder.encode(labels), let serialized = String(data: bytes, encoding: .utf8),
                    serialized.utf16.count <= 1024 {
                     if sectionsByPath[labels] == nil { chapterPaths.append((labels, serialized)) }
@@ -2866,7 +2880,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var lower = 0
         var upper = chapter.text.length
         for entry in contentsEntries {
-            guard let target = entry.target, target.path == chapter.reference.path,
+            guard let target = entry.target, entry.section == chapter.spineIndex,
                   let start = chapter.offset(for: target), (0..<chapter.text.length).contains(start) else { continue }
             if start <= offset { lower = max(lower, start) }
             else { upper = min(upper, start) }
