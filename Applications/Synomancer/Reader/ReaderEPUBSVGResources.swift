@@ -208,8 +208,8 @@ final class ReaderEPUBSVGResources {
         do {
             guard let document = try document(for: reference) else { return .missing }
             guard let fallback = document.chapter.fixedPageSize,
-                  let size = ReaderEPUBFixedPage.dimensions(document.chapter, viewport: fallback),
-                  ReaderEPUBFixedPage.supports(document.chapter, css: document.stylesheet) else { return .unsupported }
+                  let size = ReaderEPUBFixedPage.dimensions(document.chapter, viewport: fallback, embeddedSVG: true),
+                  ReaderEPUBFixedPage.supports(document.chapter, css: document.stylesheet, embeddedSVGSize: size) else { return .unsupported }
             return .document(document, size: size)
         } catch ReaderEPUBError.invalidPackage {
             return .unsupported

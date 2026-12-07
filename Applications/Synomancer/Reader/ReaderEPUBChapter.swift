@@ -314,15 +314,17 @@ extension ReaderEPUBPackage {
             throw ReaderEPUBError.invalidPackage
         }
         var builder = ReaderEPUBChapterBuilder(reference: reference)
-        let packageSteps = spine[spineIndex].cfiSteps
+        let item = spine[spineIndex]
+        let packageSteps = item.cfiSteps
         if resource.mediaType.hasPrefix("image/"), resource.mediaType != "image/svg+xml" {
             return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: reference)
         }
         let root = try ReaderEPUBMarkup.readChapter(data, mediaType: resource.mediaType)
-        try builder.read(root, publicationLanguage: language, fixedMarkup: isFixedLayout(spine[spineIndex]),
+        let fixed = isFixedLayout(item)
+        try builder.read(root, publicationLanguage: language, fixedMarkup: fixed,
                          stylesheetPublication: self)
         return builder.finish(spineIndex: spineIndex, packageSteps: packageSteps, imagePage: nil,
-                              fixedMarkup: isFixedLayout(spine[spineIndex]))
+                              fixedMarkup: fixed, fixedPageSize: fixed ? fixedViewportFallback(for: item) : nil)
     }
 }
 

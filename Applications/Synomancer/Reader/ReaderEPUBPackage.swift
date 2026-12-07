@@ -303,6 +303,8 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     private let navigationPath: String?
     private let ncxPath: String?
     private let legacyFixedLayout: Bool
+    private let renditionViewport: CGSize?
+    private let spineViewports: [String: CGSize]
     private let fontPaths: Set<String>
     private let obfuscatedFonts: [String: FontObfuscation]
     private let fontKeys: [FontObfuscation: [UInt8]]
@@ -350,6 +352,20 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         self.language = metadata?.child("language", namespace: Self.dublinCore)?.label
         self.layout = metadata?.children.first { $0.name == "meta" && $0.attributes["property"] == "rendition:layout" }?.label
         self.spread = metadata?.children.first { $0.name == "meta" && $0.attributes["property"] == "rendition:spread" }?.label
+        var renditionViewport: CGSize?
+        var spineViewports: [String: CGSize] = [:]
+        for child in metadata?.children ?? [] where child.name == "meta" && child.attributes["property"] == "rendition:viewport" {
+            guard let label = child.label, let size = ReaderEPUBFixedPage.viewportDimensions(label) else { continue }
+            if let target = child.attributes["refines"] {
+                guard let reference = ReaderEPUBReference(href: target, from: path), reference.path == path,
+                      let id = reference.fragment else { continue }
+                if spineViewports[id] == nil { spineViewports[id] = size }
+            } else if renditionViewport == nil {
+                renditionViewport = size
+            }
+        }
+        self.renditionViewport = renditionViewport
+        self.spineViewports = spineViewports
         self.legacyFixedLayout = ["com.apple.ibooks.display-options.xml", "com.kobobooks.display-options.xml"].contains { name in
             guard let options = try? Self.xml("META-INF/\(name)", in: archive) else { return false }
             return options.firstDescendant { node in
@@ -433,6 +449,10 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         if item.properties.contains("rendition:layout-reflowable") { return false }
         if item.properties.contains("rendition:layout-pre-paginated") { return true }
         return layout == "pre-paginated" || (layout == nil && legacyFixedLayout)
+    }
+
+    func fixedViewportFallback(for item: SpineItem) -> CGSize? {
+        item.elementID.flatMap { spineViewports[$0] } ?? renditionViewport
     }
 
     struct Navigation: Sendable {

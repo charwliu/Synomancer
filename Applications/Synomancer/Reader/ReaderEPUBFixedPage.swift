@@ -930,9 +930,11 @@ struct ReaderEPUBFixedPage {
         return parts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
-    static func dimensions(_ chapter: ReaderEPUBChapter, viewport: CGSize) -> CGSize? {
+    static func dimensions(_ chapter: ReaderEPUBChapter, viewport: CGSize, embeddedSVG: Bool = false) -> CGSize? {
         if let root = chapter.elements.first, root.name == "svg" {
             let box = viewBox(root)
+            // A standalone EPUB SVG uses its viewBox as the book page's containing block.
+            if !embeddedSVG, let box, !box.isEmpty { return box.size }
             func authoredLength(_ attribute: String) -> CGFloat? {
                 guard let value = root.attributes[attribute], !value.hasSuffix("%"),
                       let size = length(value), size > 0 else { return nil }
@@ -948,22 +950,25 @@ struct ReaderEPUBFixedPage {
                 return size
             }
         }
-        guard let viewportMeta = chapter.viewport else { return chapter.fixedPageSize }
+        return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
+    }
+
+    static func viewportDimensions(_ viewport: String, device: CGSize? = nil) -> CGSize? {
         var width: CGFloat?
         var height: CGFloat?
-        for token in viewportMeta.split(whereSeparator: { $0 == "," || $0 == ";" }) {
+        for token in viewport.split(whereSeparator: { $0 == "," || $0 == ";" }) {
             let pair = token.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
             guard pair.count == 2 else { continue }
             switch pair[0] {
             case "width" where width == nil:
-                width = pair[1] == "device-width" ? viewport.width : Double(pair[1]).map { CGFloat($0) }
+                width = pair[1] == "device-width" ? device?.width : Double(pair[1]).map { CGFloat($0) }
             case "height" where height == nil:
-                height = pair[1] == "device-height" ? viewport.height : Double(pair[1]).map { CGFloat($0) }
+                height = pair[1] == "device-height" ? device?.height : Double(pair[1]).map { CGFloat($0) }
             default: break
             }
         }
         guard let width, let height, width > 0, width <= 32_768, height > 0, height <= 32_768
-            else { return chapter.fixedPageSize }
+            else { return nil }
         return CGSize(width: width, height: height)
     }
 
@@ -985,8 +990,10 @@ struct ReaderEPUBFixedPage {
     }
 
     static func supports(_ chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, svgResources: ReaderEPUBSVGResources? = nil,
+                         embeddedSVGSize: CGSize? = nil,
                          maskContent: (root: ReaderEPUBChapter.Element, viewport: CGSize)? = nil) -> Bool {
-        guard let size = maskContent?.viewport ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768)) else { return false }
+        guard let size = maskContent?.viewport ?? embeddedSVGSize ?? dimensions(chapter, viewport: CGSize(width: 1024, height: 768))
+            else { return false }
         let svgElements = svgShapeNames.union(["svg", "symbol", "g", "switch", "defs", "use", "a", "image", "foreignobject", "title", "desc", "metadata", "view",
                                                "tspan", "textpath", "stop", "clippath", "mask", "pattern", "marker"])
             .union(ReaderEPUBMarkup.svgTextRoots).union(ReaderEPUBMarkup.svgFlowBlocks)

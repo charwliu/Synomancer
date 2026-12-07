@@ -6584,6 +6584,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBTableResume(in: root)
         try await checkNativeEPUBReflowVerticalTables(in: root)
         try checkNativeEPUBFixedPages(in: root)
+        try await checkNativeEPUBBookPageViewports(in: root)
         try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
@@ -12360,6 +12361,142 @@ struct ReaderLibraryTests {
         print("Fixed EPUB authored viewport, raster and vector layers, link hits, text ranges and normalized zoom passed")
     }
 
+    private static func checkNativeEPUBBookPageViewports(in root: URL) async throws {
+        let source = root.appending(path: "EPUB viewport fixtures")
+        let target = root.appending(path: "Fixed book viewports.epub")
+        try FileManager.default.createDirectory(at: source.appending(path: "META-INF"), withIntermediateDirectories: true)
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="900" height="900" viewBox="40 50 800 400">
+          <rect x="40" y="50" width="800" height="400" fill="#00ff00"/>
+          <a href="override.xhtml#target">
+            <rect id="panel" x="240" y="150" width="40" height="40" fill="#ff0000"/>
+          </a>
+          <text x="320" y="310" font-size="36">SVG artwork viewport</text>
+        </svg>
+        """
+        func xhtml(head: String = "", body: String) -> String {
+            """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head>\(head)</head><body style="margin:0">\(body)</body></html>
+            """
+        }
+        let files = [
+            "mimetype": "application/epub+zip",
+            "META-INF/container.xml": """
+                <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0"><rootfiles>
+                <rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>
+                """,
+            "book.opf": """
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="id">
+                  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                    <dc:identifier id="id">urn:uuid:92184d29-a83b-4721-9f09-9b276ac47943</dc:identifier>
+                    <dc:title>Fixed Book Viewports</dc:title><dc:language>en</dc:language>
+                    <meta property="dcterms:modified">2026-12-07T00:00:00Z</meta>
+                    <meta property="rendition:layout">pre-paginated</meta>
+                    <meta property="rendition:viewport" refines="#local-ref">width=720, height=500</meta>
+                    <meta property="rendition:viewport" refines="#override-ref">height=520, width=680</meta>
+                    <meta property="rendition:viewport" refines="#global">width=990, height=980</meta>
+                    <meta property="rendition:viewport">width=device-width, height=800</meta>
+                    <meta property="rendition:viewport">width=600, height=450</meta>
+                  </metadata>
+                  <manifest>
+                    <item id="svg" href="art.svg" media-type="image/svg+xml"/>
+                    <item id="override" href="override.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="global" href="global.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="local" href="local.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="reflow" href="reflow.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                  </manifest>
+                  <spine>
+                    <itemref idref="svg" properties="rendition:page-spread-left"/>
+                    <itemref id="override-ref" idref="override" properties="rendition:page-spread-right"/>
+                    <itemref id="global-ref" idref="global"/>
+                    <itemref id="local-ref" idref="local"/>
+                    <itemref idref="reflow" properties="rendition:layout-reflowable"/>
+                  </spine>
+                </package>
+                """,
+            "nav.xhtml": """
+                <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+                  <body><nav epub:type="toc"><ol>
+                    <li><a href="art.svg">Artwork</a></li>
+                    <li><a href="override.xhtml#target">Inset</a></li>
+                    <li><a href="global.xhtml">Global page</a></li>
+                    <li><a href="local.xhtml">Local size</a></li>
+                  </ol></nav></body>
+                </html>
+                """,
+            "art.svg": svg,
+            "override.xhtml": xhtml(body: """
+                <p id="target" style="position:absolute;left:20px;top:30px;font-size:30px">Packaged viewport</p>
+                <img src="art.svg" alt="Inset artwork" style="position:absolute;left:30px;top:110px;width:300px;height:300px"/>
+                <a href="art.svg#panel" style="position:absolute;left:365px;top:145px;width:100px;height:70px;background:#0000ff"></a>
+                """),
+            "global.xhtml": xhtml(head: #"<meta name="viewport" content="width=invalid,height=0"/>"#,
+                                  body: "<p>Publication viewport</p>"),
+            "local.xhtml": xhtml(head: """
+                <meta name="viewport" content="width=660,height=420"/>
+                <meta name="viewport" content="width=1000,height=1000"/>
+                """, body: "<p>Local viewport</p>"),
+            "reflow.xhtml": xhtml(body: "<p>Reflowable chapter</p>"),
+        ]
+        for (path, contents) in files {
+            try Data(contents.utf8).write(to: source.appending(path: path))
+        }
+        try zipEPUB(target, source: source, entries: files.keys.filter { $0 != "mimetype" }.sorted())
+        let opens = await ReaderEPUBSession.canOpenNative(file: target, format: .epub)
+        precondition(opens)
+        let book = try ReaderEPUBPackage(file: target)
+        let chapters = try book.spine.indices.map(book.chapter(at:))
+        let viewport = CGSize(width: 510, height: 340)
+        let sizes: [CGSize] = [.init(width: 800, height: 400), .init(width: 680, height: 520),
+                               .init(width: 600, height: 450), .init(width: 660, height: 420)]
+        for (chapter, size) in zip(chapters, sizes) {
+            let actual = try ReaderEPUBLayout.fixedDimensions(chapter, in: book, viewport: viewport)
+            precondition(actual == size, "\(chapter.reference.path) has dimensions \(String(describing: actual)), expected \(size)")
+        }
+        precondition(!chapters[4].isFixedPage && chapters[4].fixedPageSize == nil)
+        let imageSize = try ReaderEPUBLayout.imageSize(.init(path: "art.svg"), in: book)
+        precondition(imageSize == CGSize(width: 900, height: 900))
+        let spread = try ReaderEPUBFixedSpread(plan: .init(left: 0, right: 1, joinsArtwork: true),
+            chapters: Array(chapters.prefix(2)), package: book,
+            configuration: .init(viewport: viewport, appearance: .init(fixedZoom: .actualSize)))
+        precondition(spread?.geometry.rect(for: 0)?.size == sizes[0] && spread?.geometry.rect(for: 1)?.size == sizes[1])
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            for index in 0...1 {
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapters[index],
+                    configuration: .init(viewport: viewport, appearance: .init(fixedZoom: zoom)))
+                let frame = layout.fixedPageBounds(onPage: 0)!
+                let scale = frame.width / sizes[index].width
+                let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+                layout.draw(page: 0, in: bitmap)
+                let pixels = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                }
+                func pixel(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+                    let sample = point(x, y)
+                    let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                    return (0..<3).map { pixels[offset + $0] }
+                }
+                if index == 0 {
+                    precondition(pixel(220, 120) == [255, 0, 0] && pixel(15, 15) == [0, 255, 0])
+                    precondition(layout.graphicalLink(at: point(220, 120), onPage: 0)
+                        == .book(.init(path: "override.xhtml", fragment: "target")))
+                    let anchor = layout.fixedGraphicPoint(for: chapters[0].element(withFragment: "panel")!)
+                    precondition(anchor.map { abs($0.x - 0.275) < 0.001 && abs($0.y - 0.30) < 0.001 } == true)
+                    precondition(layout.visibleText(onPage: 0).contains("SVG artwork viewport"))
+                } else {
+                    // A square image viewport letterboxes the same SVG artwork.
+                    precondition(pixel(43, 125) == [255, 255, 255] && pixel(43, 200) == [0, 255, 0])
+                    precondition(layout.graphicalLink(at: point(410, 180), onPage: 0)
+                        == .book(.init(path: "art.svg", fragment: "panel")))
+                    precondition(layout.visibleText(onPage: 0).contains("Packaged viewport"))
+                }
+            }
+        }
+        print("Fixed EPUB used authored SVG page viewBoxes and OPF fallback sizes while preserving image sizing, links and anchors")
+    }
+
     private static func checkNativeEPUBSVGText(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="480" viewBox="40 20 600 480">
@@ -12375,8 +12512,6 @@ struct ReaderLibraryTests {
         </svg>
         """
         for standalone in [false, true] {
-            let viewportWidth: CGFloat = standalone ? 800 : 600
-            let inset = (viewportWidth - 600) / 2
             let fixture = standalone ? svg.replacingOccurrences(of: #"width="600""#, with: #"width="800""#) : """
                 <html xmlns="http://www.w3.org/1999/xhtml"><head>
                 <meta name="viewport" content="width=600,height=480"/></head><body>\(svg)</body></html>
@@ -12394,13 +12529,13 @@ struct ReaderLibraryTests {
                 let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
                     configuration: .init(viewport: .init(width: 520, height: 420), appearance: appearance))
                 let page = layout.fixedPageBounds(onPage: 0)!
-                let scale = page.width / viewportWidth
+                let scale = page.width / 600
                 precondition(abs(page.height / scale - 480) < 0.01)
                 func selected(_ id: String) -> CGRect {
                     layout.selectionRects(for: source(id), onPage: 0).reduce(.null) { $0.union($1) }
                 }
                 func author(_ id: String) -> CGRect {
-                    selected(id).offsetBy(dx: -page.minX - inset * scale, dy: -page.minY)
+                    selected(id).offsetBy(dx: -page.minX, dy: -page.minY)
                         .applying(.init(scaleX: 1 / scale, y: 1 / scale))
                 }
                 let centered = author("centered")
