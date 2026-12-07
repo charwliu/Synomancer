@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Applies the typography declarations understood by the native layout. Rules and URLs remain data.
@@ -119,11 +120,12 @@ struct ReaderEPUBCSS {
         "display", "visibility", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
         "padding", "padding-top", "padding-right", "padding-bottom", "padding-left", "z-index", "box-sizing",
         "background", "background-color", "background-image", "background-size", "background-position", "background-repeat",
-        "background-origin", "background-clip", "background-attachment", "box-shadow",
+        "background-origin", "background-clip", "background-attachment", "background-blend-mode", "box-shadow",
         "fill", "stroke", "stroke-width", "fill-rule", "marker", "marker-start", "marker-mid", "marker-end",
         "stroke-linecap", "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset",
         "paint-order", "vector-effect",
         "transform", "transform-origin", "transform-box", "float", "clip-path", "filter", "opacity", "overflow",
+        "mix-blend-mode", "isolation",
         "text-anchor", "fill-opacity", "stroke-opacity", "dominant-baseline", "alignment-baseline", "baseline-shift",
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
@@ -360,9 +362,39 @@ struct ReaderEPUBCSS {
     func backgrounds(for element: ReaderEPUBChapter.Element) -> ReaderEPUBCSSBackground {
         let values = resolved(for: element)
         let path = values["background-image"]?.path ?? chapter.reference.path
-        return ReaderEPUBCSSBackground(style: values.mapValues(\.value)) { address in
+        var style = values.mapValues(\.value)
+        style["background-blend-mode"] = compositingValue(style["background-blend-mode"], for: "background-blend-mode", at: element)
+        return ReaderEPUBCSSBackground(style: style) { address in
             Self.reference(address, from: path, publication: publication)
         }
+    }
+
+    func compositingValue(_ specified: String?, for property: String, at element: ReaderEPUBChapter.Element) -> String? {
+        guard specified?.lowercased() == "inherit" else { return specified }
+        for depth in (0..<element.path.count).reversed() {
+            guard let ancestor = chapter.element(at: Array(element.path.prefix(depth))) else { continue }
+            let value = declarations(for: ancestor)[property]
+            if value?.lowercased() != "inherit" { return value }
+        }
+        return nil
+    }
+
+    static func blendMode(_ value: String?) -> CGBlendMode? {
+        value.flatMap { blendModes[$0.lowercased()] }
+    }
+
+    private static let blendModes: [String: CGBlendMode] = [
+        "normal": .normal, "multiply": .multiply, "screen": .screen, "overlay": .overlay,
+        "darken": .darken, "lighten": .lighten, "color-dodge": .colorDodge, "color-burn": .colorBurn,
+        "hard-light": .hardLight, "soft-light": .softLight, "difference": .difference, "exclusion": .exclusion,
+        "hue": .hue, "saturation": .saturation, "color": .color, "luminosity": .luminosity, "plus-lighter": .plusLighter
+    ]
+
+    private static func validCompositingValue(_ value: String, property: String) -> Bool {
+        let normalized = value.lowercased()
+        if ["initial", "inherit", "unset", "revert", "revert-layer"].contains(normalized) { return true }
+        if property == "isolation" { return normalized == "auto" || normalized == "isolate" }
+        return blendMode(normalized) != nil
     }
 
     private func cascaded(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]?) -> [String: Declaration] {
@@ -702,6 +734,8 @@ struct ReaderEPUBCSS {
             let usesVariables = mayUseVariables(value)
             if property == "paint-order", !usesVariables, !validPaintOrder(value) { continue }
             if property == "box-shadow", !usesVariables, !ReaderEPUBBoxShadow.supports(value) { continue }
+            if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
+               !validCompositingValue(value, property: property) { continue }
             if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
             let pending = usesVariables && (property == "mask" || property == "marker"
                 || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property))

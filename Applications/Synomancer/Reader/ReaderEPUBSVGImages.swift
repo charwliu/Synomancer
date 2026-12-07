@@ -78,7 +78,7 @@ final class ReaderEPUBSVGImages {
         defer { context.restoreGState() }
         context.clip(to: rect)
         context.translateBy(x: rect.minX, y: rect.minY)
-        ReaderEPUBFixedPage.drawLayers(layout.page.layers, in: context, scale: Self.density(in: context)) { _, range, rect, canvas in
+        layout.page.draw(in: context, scale: Self.density(in: context)) { _, range, rect, canvas in
             let bounds = CGRect(x: rect.minX, y: -rect.maxY, width: rect.width, height: rect.height)
             let frame = CTFramesetterCreateFrame(layout.text, CFRange(location: range.lowerBound, length: range.count),
                                                  CGPath(rect: bounds, transform: nil), nil)

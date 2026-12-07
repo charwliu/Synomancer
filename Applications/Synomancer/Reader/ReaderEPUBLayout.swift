@@ -1507,7 +1507,7 @@ final class ReaderEPUBLayout {
         context.concatenate(fixed.transform)
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(origin: .zero, size: fixed.page.size))
-        ReaderEPUBFixedPage.drawLayers(fixed.page.layers, in: context, scale: fixed.scale) { address, _, _, context in
+        fixed.page.draw(in: context, scale: fixed.scale) { address, _, _, context in
             if let column = fixed.textLayers[address] { self.drawColumn(column, pageHeight: fixed.page.size.height, in: context) }
         } drawImage: { reference, rect, context, decodeSize, svgImageElement in
             self.drawImage(.init(reference: reference, rect: rect), in: context,

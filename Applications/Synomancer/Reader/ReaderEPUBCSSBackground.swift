@@ -35,6 +35,7 @@ struct ReaderEPUBCSSBackground {
         let source: Source
         let placement: ReaderEPUBMaskImage
         let fixedToPage: Bool
+        let blendMode: CGBlendMode
     }
 
     struct Paint {
@@ -66,7 +67,7 @@ struct ReaderEPUBCSSBackground {
     private static let initial: [String: String] = [
         "background-image": "none", "background-position": "0% 0%", "background-size": "auto",
         "background-repeat": "repeat", "background-origin": "padding-box", "background-clip": "border-box", "background-attachment": "scroll",
-        "background-color": "transparent"
+        "background-color": "transparent", "background-blend-mode": "normal"
     ]
     private static let global = ["initial", "inherit", "unset", "revert", "revert-layer"]
 
@@ -90,6 +91,7 @@ struct ReaderEPUBCSSBackground {
         let sizes = list("background-size")
         let repeats = list("background-repeat")
         let attachments = list("background-attachment")
+        let blendModes = list("background-blend-mode")
         func clip(at index: Int) -> Box { Self.box(String(clips[index % clips.count])) ?? .border }
         colorClip = clip(at: max(0, images.count - 1))
         layers = images.prefix(32).enumerated().compactMap { index, value in
@@ -111,7 +113,8 @@ struct ReaderEPUBCSSBackground {
                     ?? .dimensions(nil, nil),
                 horizontal: horizontal, vertical: vertical)
             return Layer(source: source, placement: placement,
-                         fixedToPage: attachments[index % attachments.count].lowercased() == "fixed")
+                         fixedToPage: attachments[index % attachments.count].lowercased() == "fixed",
+                         blendMode: ReaderEPUBCSS.blendMode(String(blendModes[index % blendModes.count])) ?? .normal)
         }
     }
 
@@ -128,6 +131,7 @@ struct ReaderEPUBCSSBackground {
             case "background-size": return Placement.Size.parse(normalized, allowsViewportUnits: true) != nil
             case "background-repeat": return Placement.Repeat.pair(normalized) != nil
             case "background-attachment": return ["scroll", "local", "fixed"].contains(normalized)
+            case "background-blend-mode": return ReaderEPUBCSS.blendMode(normalized) != nil
             case "background-origin", "background-clip": return box(normalized) != nil
             case "background-color":
                 return values.count == 1 && (normalized == "currentcolor" || ReaderEPUBCSSColor.resolve(normalized) != nil)
@@ -150,12 +154,13 @@ struct ReaderEPUBCSSBackground {
                 guard index == parts.count - 1 else { return [:] }
                 color = declaredColor
             }
-            for (key, fallback) in initial where key != "background-color" {
+            for (key, fallback) in initial where key != "background-color" && key != "background-blend-mode" {
                 entries[key, default: []].append(layer[key] ?? fallback)
             }
         }
         var result = entries.mapValues { $0.joined(separator: ", ") }
         result["background-color"] = color
+        result["background-blend-mode"] = initial["background-blend-mode"]
         return result
     }
 

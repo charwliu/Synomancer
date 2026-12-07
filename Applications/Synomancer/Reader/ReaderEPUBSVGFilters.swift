@@ -1220,7 +1220,7 @@ final class ReaderEPUBSVGFilters {
                     }
                 case "feblend":
                     guard let other = input(values["in2"]),
-                          let mode = Self.blendModes[values["mode"] ?? "normal"] else { return nil }
+                          let mode = ReaderEPUBCSS.blendMode(values["mode"] ?? "normal") else { return nil }
                     inputs.append(other)
                     operation = .composite(mode)
                 case "fecolormatrix":
@@ -1246,13 +1246,6 @@ final class ReaderEPUBSVGFilters {
         }
         return Definition(units: units, primitiveUnits: primitiveUnits, region: region, primitives: primitives, linearRGB: colorSpace != "sRGB")
     }
-
-    private static let blendModes: [String: CGBlendMode] = [
-        "normal": .normal, "multiply": .multiply, "screen": .screen, "overlay": .overlay,
-        "darken": .darken, "lighten": .lighten, "color-dodge": .colorDodge, "color-burn": .colorBurn,
-        "hard-light": .hardLight, "soft-light": .softLight, "difference": .difference, "exclusion": .exclusion,
-        "hue": .hue, "saturation": .saturation, "color": .color, "luminosity": .luminosity
-    ]
 
     private static func arithmetic(_ values: [String: String]) -> SIMD4<Float>? {
         let terms = ["k1", "k2", "k3", "k4"].compactMap { number(values[$0] ?? "0").map(Float.init) }

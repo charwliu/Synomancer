@@ -6576,6 +6576,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBFixedXHTMLBoxShadows(in: root)
         try await checkNativeEPUBFixedXHTMLBackgrounds(in: root)
         try await checkNativeEPUBFixedCSSColors(in: root)
+        try await checkNativeEPUBFixedCompositing(in: root)
         try await checkNativeEPUBSVGForeignObject(in: root)
         try await checkNativeEPUBSVGConditionalArtwork(in: root)
         try checkNativeEPUBTables(in: root)
@@ -10925,6 +10926,152 @@ struct ReaderLibraryTests {
                          .book(.init(path: "chapter-2.xhtml", fragment: "destination")))
         }
         print("Fixed ebook colors matched names, wide and linear RGB, translucent paint, gradients, filters, borders and selectable text")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBFixedCompositing(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=620,height=420"/>
+            <style>
+              body { margin:0 }
+              .box { position:absolute }
+              .back { width:100px; height:62px; background:cyan }
+              .red { width:70px; height:36px; left:10px; top:10px; background:red; mix-blend-mode:multiply }
+              #link { left:48px; top:54px; width:80px; height:36px; display:block; z-index:2;
+                      background:red; mix-blend-mode:multiply; mix-blend-mode:invalid; opacity:.5 }
+              #ordered { left:30px; top:42px; width:86px; z-index:1 }
+              #tiles { left:415px; top:42px; width:165px; height:62px;
+                       background:linear-gradient(red, red) 0 0 / 50% 100% no-repeat, none,
+                                  linear-gradient(blue, blue) lime;
+                       background-blend-mode:screen, multiply; }
+              #reset { left:30px; top:140px; width:90px; height:48px;
+                       background-blend-mode:multiply; background:linear-gradient(blue, blue) red }
+              #independent { left:163px; top:140px; width:72px; height:48px;
+                             background:linear-gradient(red, red); background-blend-mode:multiply }
+              #hosted { left:492px; top:140px; background:red; opacity:.5; mix-blend-mode:multiply }
+            </style>
+          </head>
+          <body>
+            <div class="box" style="left:30px;top:12px">Blend specimen</div>
+            <a class="box" id="link" href="chapter-2.xhtml#destination"><img src="art/blended.svg" style="width:80px;height:36px"/></a>
+            <div class="box back" id="ordered"></div>
+            <div class="box back" style="left:150px;top:42px"></div>
+            <div class="box" style="left:152px;top:42px;width:90px;height:62px"><div class="box red"></div></div>
+            <div class="box back" style="left:275px;top:42px"></div>
+            <div class="box" style="left:277px;top:42px;width:90px;height:62px;isolation:isolate">
+              <div class="box" style="left:40px;top:10px;width:40px;height:36px;background:lime"></div>
+              <div class="box red"></div>
+            </div>
+            <div class="box" id="tiles"></div>
+            <div class="box" id="reset"></div>
+            <div class="box back" style="left:150px;top:132px"></div><div class="box" id="independent"></div>
+            <div class="box back" style="left:275px;top:132px"></div>
+            <div class="box" style="left:275px;top:132px;width:90px;height:62px;transform:translateX(3px)">
+              <div class="box red"></div>
+            </div>
+            <div class="box back" style="left:393px;top:132px;width:82px"></div>
+            <img class="box" src="art/blended.svg" style="left:397px;top:140px;width:72px;height:48px"/>
+            <div class="box back" style="left:485px;top:132px"></div>
+            <svg xmlns="http://www.w3.org/2000/svg" class="box" id="hosted" width="82" height="48">
+              <rect x="64" y="15" width="10" height="16" fill="red"/>
+            </svg>
+            <svg xmlns="http://www.w3.org/2000/svg" class="box" width="580" height="170" style="left:20px;top:226px">
+              <defs>
+                <clipPath id="cut"><rect x="20" y="16" width="40" height="42"/></clipPath>
+                <mask id="half" mask-type="alpha" maskContentUnits="objectBoundingBox" x="0" y="0" width="1" height="1">
+                  <rect width="1" height="1" fill="white" opacity=".5"/>
+                </mask>
+                <filter id="flood" x="0" y="0" width="1" height="1"><feFlood flood-color="red"/></filter>
+              </defs>
+              <rect x="10" y="16" width="90" height="42" fill="cyan"/>
+              <g clip-path="url(#cut)" transform="translate(6 0)">
+                <a href="chapter-2.xhtml#destination">
+                  <rect x="10" y="16" width="90" height="42" fill="red" style="mix-blend-mode:multiply"/>
+                </a>
+              </g>
+              <rect x="130" y="16" width="90" height="42" fill="cyan"/>
+              <g isolation="isolate">
+                <rect x="135" y="20" width="75" height="34" fill="red" mix-blend-mode="multiply"/>
+              </g>
+              <rect x="250" y="16" width="90" height="42" fill="cyan"/>
+              <g opacity=".5" style="mix-blend-mode:multiply">
+                <rect x="255" y="20" width="45" height="34" fill="lime"/>
+                <rect x="275" y="20" width="40" height="34" fill="red"/>
+              </g>
+              <rect x="370" y="16" width="90" height="42" fill="cyan"/>
+              <rect x="375" y="20" width="75" height="34" fill="white" filter="url(#flood)" mask="url(#half)"
+                    style="mix-blend-mode:multiply"/>
+              <rect x="490" y="16" width="65" height="34" fill="#401020" mix-blend-mode="difference"/>
+              <text x="20" y="120" font-size="24" fill="black" style="mix-blend-mode:multiply">Selectable blend text</text>
+            </svg>
+          </body>
+        </html>
+        """
+        let asset = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="72" height="48">
+          <rect width="72" height="48" fill="red" style="mix-blend-mode:multiply"/>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=620,height=420"/></head>
+          <body><p id="destination">Blend destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native fixed compositing", chapterMarkup: markup,
+                                additionalChapters: [destination], fixedLayout: true,
+                                svgImages: ["art/blended.svg": asset])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let caption = (chapter.text.string as NSString).range(of: "Selectable blend text")
+        precondition(caption.location != NSNotFound)
+        let cyan = [0, 255, 255], red = [255, 0, 0], black = [0, 0, 0], white = [255, 255, 255]
+        let halfCyan = [0, 127, 127]
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 570, height: 395), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 620
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                let actual = (0..<3).map { Int(bytes[offset + $0]) }
+                precondition(zip(actual, expected).allSatisfy { abs($0 - $1) <= 7 },
+                             "Fixed blend at \(x),\(y) with \(zoom): \(actual), expected \(expected)")
+            }
+            check(65, 70, halfCyan)
+            check(123, 70, [255, 127, 127])
+            check(195, 70, black)
+            check(303, 70, red)
+            check(336, 70, black)
+            check(451, 70, white)
+            check(537, 70, cyan)
+            check(60, 155, [0, 0, 255])
+            check(185, 155, red)
+            check(310, 161, red)
+            check(430, 161, red)
+            check(525, 161, halfCyan)
+            check(52, 261, black)
+            check(91, 261, cyan)
+            check(170, 261, red)
+            check(306, 261, halfCyan)
+            check(412, 261, halfCyan)
+            check(535, 261, [64, 16, 32])
+            precondition(layout.graphicalLink(at: point(65, 70), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(52, 261), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(91, 261), onPage: 0) == nil)
+            precondition(!layout.selectionRects(for: caption.location..<(caption.location + caption.length), onPage: 0).isEmpty)
+        }
+        print("Fixed ebook blending matched SVG and XHTML backdrops, clipping, opacity, masks, images and cyclic background layer lists")
     }
 
     @MainActor
@@ -16799,6 +16946,8 @@ struct ReaderLibraryTests {
             <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
           </filter></defs>
           <rect x="24" y="115" width="26" height="18" fill="rgb(217 38 89)" filter="url(#convolution)"/>
+          <rect x="100" y="111" width="16" height="18" fill="cyan"/>
+          <rect x="100" y="111" width="16" height="18" fill="red" mix-blend-mode="multiply"/>
           <switch>
             <text x="10" y="18" requiredExtensions="urn:missing:mobi">Inactive MOBI text</text>
             <path d="M10 10 L140 10 L10 120 Z" fill="#08bd71"></path>
@@ -16873,6 +17022,7 @@ struct ReaderLibraryTests {
             precondition(vectorPixel(268, 70) == [8, 189, 113] && vectorPixel(365, 145) == [255, 255, 255])
             precondition(vectorPixel(410, 110) == [75, 32, 99])
             precondition(vectorPixel(261, 164) == [217, 38, 89] && vectorPixel(286, 164) == [255, 255, 255])
+            precondition(vectorPixel(348, 160) == [0, 0, 0])
         }
 
         let library = ReaderLibrary(root: root.appending(path: "Fixed Legacy MOBI library"))
@@ -17006,6 +17156,8 @@ struct ReaderLibraryTests {
             <feConvolveMatrix order="3 1" kernelMatrix="1 0 0" kernelUnitLength="8" edgeMode="none"/>
           </filter></defs>
           <rect x="24" y="47" width="30" height="16" fill="rgb(217 38 89)" filter="url(#convolution)"/>
+          <rect x="90" y="10" width="15" height="20" fill="cyan"/>
+          <rect x="90" y="10" width="15" height="20" fill="red" mix-blend-mode="multiply"/>
           <switch>
             <text x="10" y="30" requiredExtensions="urn:missing:kf8">Inactive Kindle text</text>
             <rect width="60" height="40" fill="#0067c0"/>
@@ -17147,6 +17299,8 @@ struct ReaderLibraryTests {
                 precondition([pixels[artwork], pixels[artwork + 1], pixels[artwork + 2]] == [0, 103, 192])
                 let convolution = Int(rect.minY + 364 * scale) * bitmap.bytesPerRow + Int(rect.minX + 44 * scale) * 4
                 precondition([pixels[convolution], pixels[convolution + 1], pixels[convolution + 2]] == [217, 38, 89])
+                let blended = Int(rect.minY + 325 * scale) * bitmap.bytesPerRow + Int(rect.minX + 121 * scale) * 4
+                precondition([pixels[blended], pixels[blended + 1], pixels[blended + 2]] == [0, 0, 0])
                 let shadow = Int(rect.minY + 344 * scale) * bitmap.bytesPerRow + Int(rect.minX + 145 * scale) * 4
                 precondition([pixels[shadow], pixels[shadow + 1], pixels[shadow + 2]] == [75, 32, 99])
                 let region = text.integral.intersection(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))

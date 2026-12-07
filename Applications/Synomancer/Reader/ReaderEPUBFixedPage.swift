@@ -7,7 +7,8 @@ struct ReaderEPUBFixedPage {
         "fill-opacity", "stroke-opacity", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
         "stroke-dasharray", "stroke-dashoffset", "paint-order", "text-anchor", "direction", "dominant-baseline"])
         .union(ReaderEPUBSVGMarkers.properties)
-    private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"])
+    private static let svgCompositingProperties = ["mix-blend-mode", "isolation"]
+    private static let svgCarriedStyles = svgInheritedStyles.union(["vector-effect"] + svgCompositingProperties)
     private static let svgCoordinates = ["x", "y", "dx", "dy"]
     static let svgShapeNames: Set<String> = ["rect", "circle", "ellipse", "line", "polygon", "polyline", "path"]
 
@@ -352,12 +353,14 @@ struct ReaderEPUBFixedPage {
     }
 
     struct Layer {
-        struct TransparencyGroup {
+        struct CompositingGroup {
             let opacity: CGFloat
             let bounds: CGRect
             let clip: CGPath?
             let mask: ReaderEPUBSVGMask?
             let filter: ReaderEPUBSVGFilters.Plan?
+            let blendMode: CGBlendMode
+            let isolated: Bool
             let layers: Int
         }
 
@@ -365,7 +368,7 @@ struct ReaderEPUBFixedPage {
         let clip: CGRect
         let link: ReaderEPUBChapter.Link?
         var pathClip: CGPath?
-        private(set) var groupsStarting: [TransparencyGroup] = []
+        private(set) var groupsStarting: [CompositingGroup] = []
         private(set) var skipsPainting = false
         fileprivate var objectGeometry: (path: CGPath, transform: CGAffineTransform)?
         fileprivate var anchorPaths: [[Int]] = []
@@ -394,8 +397,10 @@ struct ReaderEPUBFixedPage {
 
         fileprivate static func composite(_ opacity: CGFloat, clip: CGPath? = nil, mask: ReaderEPUBSVGMask? = nil,
                                           filter: ReaderEPUBSVGFilters.Plan? = nil,
+                                          blendMode: CGBlendMode = .normal, isolate: Bool = false,
                                           layers: inout [Layer], in range: Range<Int>) {
-            guard !range.isEmpty, opacity < 1 || clip != nil || mask != nil || filter != nil else { return }
+            let isolated = isolate || opacity < 1 || mask != nil || filter != nil || blendMode != .normal
+            guard !range.isEmpty, isolated || clip != nil else { return }
             var bounds = CGRect.null
             if opacity > 0 {
                 bounds = filter?.bounds ?? layers[range].reduce(CGRect.null) { $0.union($1.paintBounds) }
@@ -409,8 +414,8 @@ struct ReaderEPUBFixedPage {
                 return
             }
             // An enclosing SVG element starts before, and ends after, the groups already on these layers.
-            let group = TransparencyGroup(opacity: opacity, bounds: bounds, clip: clip, mask: mask,
-                                          filter: filter, layers: range.count)
+            let group = CompositingGroup(opacity: opacity, bounds: bounds, clip: clip, mask: mask, filter: filter,
+                                         blendMode: blendMode, isolated: isolated, layers: range.count)
             layers[range.lowerBound].groupsStarting.insert(group, at: 0)
         }
 
@@ -527,6 +532,7 @@ struct ReaderEPUBFixedPage {
     let size: CGSize
     let layers: [Layer]
     let graphicAnchors: [[Int]: CGRect]
+    private let usesBlending: Bool
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, text: NSAttributedString, definitionText: NSAttributedString,
          svgTextInstance: @escaping ReaderEPUBTypography.SVGTextInstance,
@@ -607,7 +613,9 @@ struct ReaderEPUBFixedPage {
         } else if let root {
             composed = try composer.box(root, flow: sheet, containing: sheet, clip: sheet, link: nil, resources: resources).layers
         } else { composed = [] }
+        var usesBlending = false
         Self.forEachLayer(composed) { item in
+            if !usesBlending { usesBlending = item.layer.groupsStarting.contains { $0.blendMode != .normal } }
             guard item.selectable, !item.layer.anchorPaths.isEmpty, !item.layer.graphicBounds.isEmpty else { return }
             let local = item.layer.graphicBounds
             let bounds: CGRect
@@ -631,9 +639,18 @@ struct ReaderEPUBFixedPage {
         clearGeometry(&composed)
         layers = composed
         graphicAnchors = anchors
+        self.usesBlending = usesBlending
     }
 
     typealias DrawText = ([Int], Range<Int>, CGRect, CGContext) -> Void
+
+    func draw(in context: CGContext, scale: CGFloat,
+              drawText: DrawText?, drawImage: ((ReaderEPUBReference, CGRect, CGContext, CGFloat?, Bool) -> Void)?) {
+        // A book page or an SVG image has its own backdrop. The reader's paper and an image's host are outside it.
+        if usesBlending { context.beginTransparencyLayer(in: CGRect(origin: .zero, size: size), auxiliaryInfo: nil) }
+        Self.drawLayers(layers, in: context, scale: scale, drawText: drawText, drawImage: drawImage)
+        if usesBlending { context.endTransparencyLayer() }
+    }
 
     static func drawLayers(_ layers: [Layer], in context: CGContext, scale: CGFloat = 1, maskPixels: Int? = nil,
                            drawText: DrawText? = nil,
@@ -706,8 +723,11 @@ struct ReaderEPUBFixedPage {
                     }
                     if !applied { context.clip(to: .zero) }
                 }
-                context.setAlpha(group.opacity)
-                context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
+                if group.isolated {
+                    context.setAlpha(group.opacity)
+                    context.setBlendMode(group.blendMode)
+                    context.beginTransparencyLayer(in: group.bounds, auxiliaryInfo: nil)
+                }
                 if let filter = group.filter {
                     filter.draw(in: context, limit: limit) { bitmap, density, budget in
                         draw(members, in: bitmap, scale: density, limit: budget, skipping: groupIndex + 1)
@@ -715,7 +735,7 @@ struct ReaderEPUBFixedPage {
                 } else {
                     draw(members, in: context, scale: scale, limit: limit, skipping: groupIndex + 1)
                 }
-                context.endTransparencyLayer()
+                if group.isolated { context.endTransparencyLayer() }
                 context.restoreGState()
                 index = members.upperBound
             }
@@ -981,6 +1001,10 @@ struct ReaderEPUBFixedPage {
         }
         let effect = css["vector-effect"] ?? attributes["vector-effect"]
         properties["vector-effect"] = effect == "inherit" ? inherited["vector-effect"] : effect
+        for key in svgCompositingProperties {
+            let value = css[key] ?? attributes[key]
+            properties[key] = value?.lowercased() == "inherit" ? inherited[key] : value
+        }
         switch properties["color"]?.lowercased() {
         case "currentcolor", "inherit", "unset", "revert", "revert-layer": properties["color"] = inherited["color"]
         case "initial": properties["color"] = "black"
@@ -1549,7 +1573,9 @@ struct ReaderEPUBFixedPage {
                 return BoxLayout(height: 0, layers: [], boxHeight: 0)
             }
             let transformValue = element.name != "svg" ? ReaderEPUBFixedPage.transformValue(style) : nil
-            let opacity = svgOpacity(style["opacity"], inheriting: parentOpacity) ?? 1
+            let svgHost = element.name == "svg"
+            let opacity = svgOpacity(style["opacity"] ?? (svgHost ? element.attributes["opacity"] : nil),
+                                     inheriting: parentOpacity) ?? 1
             let appliesCSSFilter = element.name != "svg" && filters.applies(style["filter"])
             let absolute = cellHeight == nil && style["position"] == "absolute"
             let relative = style["position"] == "relative"
@@ -1692,7 +1718,7 @@ struct ReaderEPUBFixedPage {
             } else if element.name == "svg" {
                 if !measureOnly {
                     contents = try svg(element, in: contentFrame, clip: drawingClip, link: link, resources: resources,
-                                       parentOpacity: parentOpacity)
+                                       parentOpacity: parentOpacity, compositedByBox: true)
                 }
                 flowHeight = contentFrame.height
             } else if let table, let columns, let tableBorders {
@@ -1780,7 +1806,11 @@ struct ReaderEPUBFixedPage {
                                                               em: metrics.em, currentColor: currentColor)
                     var layers = [Layer(content: .background(paint), clip: clip, link: link)]
                     if corners.isRounded { Layer.clip(&layers, to: box.path(for: background.placement.clip)) }
+                    Layer.composite(1, blendMode: background.blendMode, layers: &layers, in: layers.indices)
                     decoration += layers
+                }
+                if backgrounds.layers.contains(where: { $0.blendMode != .normal }) {
+                    Layer.composite(1, isolate: true, layers: &decoration, in: decoration.indices)
                 }
             }
             if corners.isRounded, ["img", "svg"].contains(element.name) {
@@ -1808,7 +1838,15 @@ struct ReaderEPUBFixedPage {
                                         clip: clip, link: nil))
             }
             var layers = decoration + contents
-            if element.name != "svg" {
+            let mix = style["mix-blend-mode"] ?? (svgHost ? element.attributes["mix-blend-mode"] : nil)
+            let isolationValue = style["isolation"] ?? (svgHost ? element.attributes["isolation"] : nil)
+            let blend = ReaderEPUBCSS.blendMode(css.compositingValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
+            let isolation = css.compositingValue(isolationValue, for: "isolation", at: element)
+            let positionedStack = (absolute || relative) && style["z-index"].flatMap { Int($0) } != nil
+            let isolates = isolation?.lowercased() == "isolate" || positionedStack || transform != nil
+            if svgHost {
+                Layer.composite(opacity, blendMode: blend, isolate: isolates, layers: &layers, in: layers.indices)
+            } else {
                 var maskStyle = style
                 if style["mask-image"]?.localizedCaseInsensitiveContains("currentcolor") == true,
                    ReaderEPUBCSSColor.resolve(style["color"]) == nil {
@@ -1847,7 +1885,8 @@ struct ReaderEPUBFixedPage {
                         for index in layers.indices { layers[index].intersectClip(pathClip) }
                     }
                 } else { pathClip = nil }
-                Layer.composite(opacity, clip: pathClip, mask: mask, filter: filter, layers: &layers, in: layers.indices)
+                Layer.composite(opacity, clip: pathClip, mask: mask, filter: filter, blendMode: blend,
+                                isolate: isolates || pathClip != nil, layers: &layers, in: layers.indices)
             }
             if element.id != nil, element.name != "svg", element.range.isEmpty || element.name == "img" {
                 for index in layers.indices { layers[index].anchorPaths.append(element.path) }
@@ -2031,19 +2070,19 @@ struct ReaderEPUBFixedPage {
 
         func svg(_ element: ReaderEPUBChapter.Element, in rect: CGRect, clip: CGRect,
                  link: ReaderEPUBChapter.Link?, resources: Resources, stretchesViewBox: Bool = false,
-                 parentOpacity: CGFloat = 1) throws -> [Layer] {
+                 parentOpacity: CGFloat = 1, compositedByBox: Bool = false) throws -> [Layer] {
             let direction = clips.rightToLeft(element, style: css.svgDeclarations(for: element)) ? "rtl" : "ltr"
             return try svgNode(element, transform: .identity, clip: clip,
                            inherited: ["fill": "black", "stroke": "none", "direction": direction], link: link,
                            viewport: rect.size, resources: resources, parentOpacity: parentOpacity,
-                           rootViewport: (rect, stretchesViewBox))
+                           rootViewport: (rect, stretchesViewBox, compositedByBox))
         }
 
         private func svgNode(_ element: ReaderEPUBChapter.Element, transform: CGAffineTransform, clip: CGRect,
                              inherited: [String: String], link inheritedLink: ReaderEPUBChapter.Link?,
                              viewport parentViewport: CGSize, resources: Resources, needsGeometry: Bool = false,
                              parentOpacity: CGFloat = 1, resourceChain: Set<ReaderEPUBReference> = [], isMaskSource: Bool = false,
-                             rootViewport: (frame: CGRect, stretchesViewBox: Bool)? = nil,
+                             rootViewport: (frame: CGRect, stretchesViewBox: Bool, compositedByBox: Bool)? = nil,
                              parentViewBox: CGRect? = nil, isMarkerSource: Bool = false, markerClip: CGPath? = nil,
                              contextPaint: ContextPaint? = nil, instance: UseInstance? = nil) throws -> [Layer] {
             try Task.checkCancellation()
@@ -2161,7 +2200,11 @@ struct ReaderEPUBFixedPage {
                     filter = filters.plan(for: style["filter"], bounds: objectBounds, ink: ink, viewport: viewport,
                                           transform: clipSpace, clip: clip, em: filterStyle.em, color: filterStyle.color)
                 } else { filter = nil }
-                Layer.composite(opacity, clip: groupClip, mask: groupMask, filter: filter, layers: &layers, in: layers.indices)
+                let compositedByBox = rootViewport?.compositedByBox == true
+                let blend = compositedByBox ? .normal : ReaderEPUBCSS.blendMode(style["mix-blend-mode"]) ?? .normal
+                let isolates = !compositedByBox && style["isolation"]?.lowercased() == "isolate"
+                Layer.composite(compositedByBox ? 1 : opacity, clip: groupClip, mask: groupMask, filter: filter, blendMode: blend,
+                                isolate: isolates, layers: &layers, in: layers.indices)
                 return layers
             }
             if element.name == "use" {
