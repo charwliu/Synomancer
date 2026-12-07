@@ -5325,6 +5325,7 @@ struct ReaderEPUBFixedPage {
             let axes = vertical ? CGAffineTransform(rotationAngle: .pi / 2) : .identity
             let range = layoutRange(sourceRange)
             guard !range.isEmpty, range.upperBound <= text.length else { return ([], [], nil, []) }
+            let layoutSource = text.string as NSString
             var entries: [TextPosition] = []
             var hardLines: [Range<Int>] = []
             var start = sourceRange.lowerBound
@@ -5362,6 +5363,7 @@ struct ReaderEPUBFixedPage {
                 let end = insertionIndex(for: bounds.upperBound)
                 let lists = svgCoordinates.map { textList(style[$0]) }
                 let rotations = textList(style["rotate"]).compactMap(textAngle)
+                var glyphPositions: [Int: CGFloat]?
                 if start < end, range.contains(entries[start].layoutOffset) {
                     let value = text.attribute(.init(kCTFontAttributeName as String), at: entries[start].layoutOffset,
                                                effectiveRange: nil)
@@ -5377,6 +5379,20 @@ struct ReaderEPUBFixedPage {
                                                   scaleGlyphs: adjust?.lowercased() == "spacingandglyphs",
                                                   rightToLeft: !vertical && style["direction"] == "rtl"))
                     }
+                    if !automaticallyWrapped, !vertical, (node.name == "text" || node.name == "tspan"),
+                       style["direction"] != "rtl", style["text-anchor"] == nil || style["text-anchor"] == "start",
+                       style["rotate"] == nil, textLength(style) == nil,
+                       children[node.path, default: []].isEmpty,
+                       lists[0].count >= 6, lists[0].count < end - start,
+                       lists[1].count <= 1, lists[2].isEmpty, lists[3].isEmpty,
+                       entries[(start + 1)..<end].allSatisfy({ $0.x == nil && $0.y == nil }) {
+                        let span = layoutRange(bounds)
+                        if !span.isEmpty, span.upperBound <= text.length,
+                           layoutSource.rangeOfCharacter(from: .newlines, range: NSRange(span)).location == NSNotFound {
+                            glyphPositions = try Self.authoredGlyphPositions(lists[0], in: span, source: layoutSource,
+                                                                            typesetter: typesetter, em: em)
+                        }
+                    }
                 }
                 let endOfPositions = wrapping == nil ? end : min(end, 1)
                 for index in start..<max(start, endOfPositions) {
@@ -5389,7 +5405,7 @@ struct ReaderEPUBFixedPage {
                         guard lists[slot].indices.contains(ordinal) else { return nil }
                         return length(String(lists[slot][ordinal]), relative: relative, em: em)
                     }
-                    let x = coordinate(0, relative: viewport.width)
+                    let x = glyphPositions == nil ? coordinate(0, relative: viewport.width) : glyphPositions?[layout]
                     let y = coordinate(1, relative: viewport.height)
                     let inline = vertical ? y : x
                     let cross = vertical ? x.map { -$0 } : y
@@ -5419,7 +5435,6 @@ struct ReaderEPUBFixedPage {
             var resolved: [TextCluster] = []
             var lineOffset: CGFloat = 0
             var previousBelow: CGFloat = 0
-            let layoutSource = text.string as NSString
             let lines: [LineRange]
             if let shape {
                 var alignments: [Int: FlowAlignment] = [:]
@@ -5826,6 +5841,33 @@ struct ReaderEPUBFixedPage {
                 trailingShift += advanceChanges[index]
                 clusters[index].shift += trailingShift
             }
+        }
+
+        private static func authoredGlyphPositions(_ list: [Substring], in range: Range<Int>, source: NSString,
+                                                   typesetter: CTTypesetter, em: CGFloat) throws -> [Int: CGFloat]? {
+            let coordinates = list.compactMap { Double($0) }
+            guard coordinates.count == list.count, coordinates.allSatisfy(\.isFinite) else { return nil }
+            let line = CTTypesetterCreateLine(typesetter, CFRange(location: range.lowerBound, length: range.count))
+            let clusters = try shapedClusters(on: line, in: range, string: source, measureAdvance: false, vertical: false)
+            guard clusters.count == coordinates.count,
+                  let first = clusters.first, first.range.lowerBound == range.lowerBound else { return nil }
+            var confirmsLigature = false
+            var positions: [Int: CGFloat] = [:]
+            let tolerance = max(0.015, em * 0.025)
+            for (index, cluster) in clusters.enumerated() {
+                let authored = coordinates[index] - coordinates[0]
+                let shaped = cluster.bounds.minX - first.bounds.minX
+                guard cluster.runs.count == 1, cluster.runs[0].glyphs.count == 1,
+                      abs(authored - shaped) <= tolerance else { return nil }
+                if cluster.range.count > 1 {
+                    let letters = source.substring(with: NSRange(cluster.range)).utf8
+                    guard letters.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }) else { return nil }
+                    // Require later glyph positions to corroborate the shared coordinate.
+                    confirmsLigature = confirmsLigature || index + 2 < clusters.count
+                }
+                positions[cluster.range.lowerBound] = coordinates[index]
+            }
+            return confirmsLigature ? positions : nil
         }
 
         private static func shapedClusters(on line: CTLine, in range: Range<Int>, string: NSString,

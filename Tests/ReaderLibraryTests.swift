@@ -6629,6 +6629,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBBookPageViewports(in: root)
         try await checkNativeEPUBFixedVertical(in: root)
         try await checkNativeEPUBSVGText(in: root)
+        try await checkNativeEPUBExportedSVGGlyphPositions(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
         try checkNativeEPUBWordSpacing(in: root)
@@ -14112,6 +14113,59 @@ struct ReaderLibraryTests {
                                                    requiringExactAnchor: true) == source("second"))
         }
         print("Fixed EPUB SVG text preserved author size, alignment, color, rotated hits and highlights, links and source anchors")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBExportedSVGGlyphPositions(in root: URL) throws {
+        let value = "A fine office"
+        let font = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: value,
+            attributes: [.init(kCTFontAttributeName as String): font]))
+        let runs = CTLineGetGlyphRuns(line) as! [CTRun]
+        precondition(runs.count == 1)
+        let count = CTRunGetGlyphCount(runs[0])
+        var indices = [CFIndex](repeating: 0, count: count)
+        var positions = [CGPoint](repeating: .zero, count: count)
+        CTRunGetStringIndices(runs[0], CFRange(), &indices)
+        CTRunGetPositions(runs[0], CFRange(), &positions)
+        precondition(indices == [0, 1, 2, 4, 5, 6, 7, 8, 9, 11, 12])
+        let exported = positions.map { $0.x + 30 }
+        var partial = exported
+        partial[3] += 12
+        func coordinates(_ values: [CGFloat]) -> String {
+            values.map { String(format: "%.5f", locale: Locale(identifier: "en_US_POSIX"), $0) }.joined(separator: " ")
+        }
+        let markup = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 180" font-family="Helvetica" font-size="24">
+              <text><tspan id="exported" x="\(coordinates(exported))" y="55">\(value)</tspan></text>
+              <text id="partial" x="\(coordinates(partial))" y="115">\(value)</text>
+            </svg>
+            """
+        let file = try makeEPUB(in: root, name: "SVG export with glyph coordinates", chapterMarkup: markup,
+                                fixedLayout: true, svgChapter: true)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 300, height: 180), appearance: .init(fixedZoom: .actualSize)))
+        func check(_ range: Range<Int>, x: CGFloat, line: UInt = #line) {
+            guard let rect = layout.selectionRects(for: range, onPage: 0).first else {
+                preconditionFailure("Missing drawing range for \(range)")
+            }
+            precondition(abs(rect.minX - x) < 0.1, "Drawing x \(rect.minX) differed from \(x)", line: line)
+            precondition(chapter.selector(for: range).flatMap(chapter.logicalRange(for:)) == range)
+        }
+        let normal = chapter.element(withFragment: "exported")!.range.lowerBound
+        let source = value as NSString
+        for (index, offset) in indices.enumerated() {
+            // Core Text may trim the selection cell at a word separator.
+            guard source.character(at: offset) != 0x20 else { continue }
+            let end = index + 1 < count ? indices[index + 1] : source.length
+            check((normal + offset)..<(normal + end), x: exported[index])
+        }
+        let strict = chapter.element(withFragment: "partial")!.range.lowerBound
+        check((strict + 2)..<(strict + 3), x: partial[2])
+        check((strict + 3)..<(strict + 4), x: partial[3])
+        print("SVG glyph-coordinate compatibility retained verified ligatures and ordinary partial coordinate lists")
     }
 
     @MainActor
