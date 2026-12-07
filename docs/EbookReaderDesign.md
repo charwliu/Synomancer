@@ -376,6 +376,8 @@ Mac 回归在适页和原尺寸下核对了重复单元的位置、位图与透�
 
 固定 SVG 图形和有独立布局盒的 XHTML 元素支持 CSS `clip-path` 的 `circle()`、`ellipse()`、`inset()`、`polygon()`、`path()`、`rect()`、`xywh()` 和 `shape()`。圆角可指定各角的水平及垂直半径，路径及多边形可使用不同的填充规则。百分比及常用长度单位按选定的参考框解析。固定 XHTML 使用排出的盒模型，SVG 使用填充边界、描边边界或最近 `viewBox` 的坐标。裁剪随元素变换并与父级裁剪取交集，绘制、点击、选区和图形定位共用结果。 [CSS 裁剪属性](https://www.w3.org/TR/css-masking-1/#the-clip-path) · [CSS 基本形状](https://www.w3.org/TR/css-shapes-1/#basic-shapes)
 
+书页裁剪定义内的 `use` 可直连本页或书包内 SVG 的基本图形和文字。实例沿用引用处的字体及 CSS 变量，并按定义文件解析图形自身的样式、变换和局部裁剪。指向图形组、另一个实例或缺失目标时，忽略该裁剪定义并保留书页。循环中的裁剪定义按失效引用处理。环外的裁剪引用环内定义时，仍使用自身轮廓。裁剪素材不加入选区或阅读顺序。 [SVG 裁剪定义](https://www.w3.org/TR/css-masking-1/#ClipPathElement) · [SVG 循环引用](https://www.w3.org/TR/SVG2/linking.html)
+
 裁剪声明先通过语法检查，再参与层叠。无效声明让有效的样式表、行内声明或 SVG 呈现属性继续生效，其相对路径仍按原声明所在文件解析。层叠选中的声明在变量代换后才失效时，采用初始值 `none`。SVG 的无效呈现属性也按无裁剪处理，书页仍可正常打开。显式 `inherit` 取父元素的计算值，在当前元素的参考框内绘制。 [CSS 语法错误处理](https://www.w3.org/TR/css-syntax-3/#error-handling) · [CSS 变量代换](https://www.w3.org/TR/css-variables-1/#invalid-variables)
 
 适页和原尺寸回归核对了圆角、非零 `viewBox`、描边边界、原文选区及完全裁掉的图形定位。iPad 模拟器从书库打开合成样书，点按镂空区域后留在第 1 页，点按有效图形后跳到第 2 页，并核对了 XHTML 的裁剪像素。

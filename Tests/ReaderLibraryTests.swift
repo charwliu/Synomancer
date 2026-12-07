@@ -6612,6 +6612,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGMarkers(in: root)
         try await checkNativeEPUBSVGClips(in: root)
         try await checkNativeEPUBSVGExternalClips(in: root)
+        try await checkNativeEPUBSVGClipReferences(in: root)
         try await checkNativeEPUBCSSShapeClips(in: root)
         try await checkNativeEPUBCSSCalculatedClips(in: root)
         try await checkNativeEPUBCSSViewportClips(in: root)
@@ -16402,9 +16403,9 @@ struct ReaderLibraryTests {
               <defs>\(definitions)</defs><rect width="100" height="100" clip-path="\(value)"/>
             </svg>
             """
-            let unsupported = try makeEPUB(in: root, name: name, chapterMarkup: markup, fixedLayout: true, svgChapter: true)
-            let canOpenNative = await ReaderEPUBSession.canOpenNative(file: unsupported, format: .epub)
-            precondition(!canOpenNative, "Unsupported clip entered native reader: \(name)")
+            let recovered = try makeEPUB(in: root, name: name, chapterMarkup: markup, fixedLayout: true, svgChapter: true)
+            let canOpenNative = await ReaderEPUBSession.canOpenNative(file: recovered, format: .epub)
+            precondition(canOpenNative, "Invalid clip prevented the page from opening: \(name)")
         }
         print("Native SVG clip paths preserved painted geometry, image and text hits, selection, visible anchors and compatibility routing")
     }
@@ -16943,8 +16944,90 @@ struct ReaderLibraryTests {
         let cycleBook = try makeEPUB(in: root, name: "Native SVG cycle in packaged clip", chapterMarkup: cyclic,
                                      fixedLayout: true, svgChapter: true, svgImages: assets)
         let acceptsCycle = await ReaderEPUBSession.canOpenNative(file: cycleBook, format: .epub)
-        precondition(!acceptsCycle)
+        precondition(acceptsCycle)
         print("Native SVG clips resolved packaged shapes, scoped glyph contours, links, exposed images and visible anchors")
+    }
+
+    private static func checkNativeEPUBSVGClipReferences(in root: URL) async throws {
+        let resource = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="900" height="800">
+          <style>#shape { width:var(--clip-width, 5px); transform:translate(6px, 4px); }</style>
+          <defs>
+            <clipPath id="edge"><rect width="40" height="70"/></clipPath>
+            <rect id="shape" x="10" width="5" height="54" clip-path="url(#edge)"/>
+            <text id="glyph" y="70">O</text>
+          </defs>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="560" height="300">
+          <style>.stencil {font-family:Helvetica; font-size:78px;}</style>
+          <defs>
+            <g id="wrong"><rect width="10" height="10"/></g>
+            <clipPath id="cycle-a" clip-path="url(#cycle-b)"><rect x="20" y="20" width="10" height="70"/></clipPath>
+            <clipPath id="cycle-b"><rect width="30" height="40" clip-path="url(#cycle-a)"/></clipPath>
+            <clipPath id="outside" clip-path="url(#cycle-a)"><rect x="20" y="20" width="80" height="70"/></clipPath>
+            <clipPath id="direct"><use href="art/Clip%20Parts.svg#shape" x="205" y="25" style="--clip-width:50px"/></clipPath>
+            <clipPath id="letters"><use href="art/Clip%20Parts.svg#glyph" x="390" y="20" class="stencil"/></clipPath>
+            <clipPath id="indirect"><rect width="10" height="10"/><use href="#wrong"/></clipPath>
+          </defs>
+          <a href="chapter-2.xhtml#destination"><rect x="20" y="20" width="130" height="70" fill="red" clip-path="url(#outside)"/></a>
+          <a href="chapter-2.xhtml#destination"><rect x="205" y="20" width="130" height="90" fill="blue" clip-path="url(#direct)"/></a>
+          <a href="chapter-2.xhtml#destination"><rect x="375" y="20" width="155" height="90" fill="purple" clip-path="url(#letters)"/></a>
+          <a href="chapter-2.xhtml#destination"><rect x="20" y="140" width="130" height="70" fill="green" clip-path="url(#cycle-a)"/></a>
+          <a href="chapter-2.xhtml#destination"><rect x="205" y="140" width="130" height="70" fill="orange" clip-path="url(#indirect)"/></a>
+          <text x="20" y="270">Clip reference plate</text>
+        </svg>
+        """
+        let html = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=560,height=300"/></head>
+          <body style="margin:0"><p id="destination">The reference link arrived.</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG clip reference fallback", chapterMarkup: svg,
+                                additionalChapters: [html], fixedLayout: true, svgChapter: true, svgImages: ["art/Clip Parts.svg": resource])
+        let native = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(native)
+        let publication = try ReaderEPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 0)
+        precondition(chapter.text.string.trimmingCharacters(in: .whitespacesAndNewlines) == "Clip reference plate")
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        let white = [255, 255, 255]
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
+                configuration: .init(viewport: .init(width: 480, height: 280), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 560
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: Int, _ y: Int) -> CGPoint {
+                CGPoint(x: page.minX + CGFloat(x) * scale, y: page.minY + CGFloat(y) * scale)
+            }
+            func rgb(_ point: CGPoint) -> [Int] {
+                let offset = Int(point.y) * bitmap.bytesPerRow + Int(point.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: Int, _ y: Int, _ color: [Int]) {
+                let p = point(x, y)
+                precondition(rgb(p) == color, "Unexpected clip at \(x), \(y): \(rgb(p)), expected \(color)")
+                precondition(layout.graphicalLink(at: p, onPage: 0) == (color == white ? nil : link))
+            }
+            check(85, 45, [255, 0, 0])
+            check(120, 45, white)
+            check(236, 52, [0, 0, 255])
+            check(216, 52, white)
+            check(259, 52, white)
+            check(115, 175, [0, 128, 0])
+            check(311, 175, [255, 165, 0])
+            let glyph = (26..<110).flatMap { y in (389..<463).map { x in point(x, y) }.filter { rgb($0) == [128, 0, 128] } }
+            precondition(glyph.count > 500, "The external glyph did not inherit the referencing text style")
+            let center = CGPoint(x: (glyph.map(\.x).min()! + glyph.map(\.x).max()!) / 2,
+                                 y: (glyph.map(\.y).min()! + glyph.map(\.y).max()!) / 2)
+            precondition(rgb(center) == white && layout.graphicalLink(at: center, onPage: 0) == nil)
+            precondition(layout.graphicalLink(at: glyph[glyph.count / 2], onPage: 0) == link)
+        }
+        print("Native SVG clips retained valid silhouettes around cycles and resolved packaged shapes and glyphs with source styles")
     }
 
     private static func checkNativeEPUBSVGTextClips(in root: URL) async throws {

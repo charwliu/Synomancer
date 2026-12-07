@@ -1011,7 +1011,9 @@ struct ReaderEPUBFixedPage {
         let markers = ReaderEPUBSVGMarkers(page: scope, resources: svgResources)
         let clipTextReferences = Set(elements.compactMap { element -> [Int]? in
             guard element.name == "use", chapter.element(at: Array(element.path.dropLast()))?.name == "clippath",
-                  let target = svgFragment(element).flatMap(chapter.element(withFragment:)),
+                  let href = element.attributes["href"], let reference = ReaderEPUBReference(href: href, from: chapter.reference.path),
+                  reference.path == chapter.reference.path,
+                  let target = reference.fragment.flatMap(chapter.element(withFragment:)),
                   ReaderEPUBMarkup.svgTextRoots.contains(target.name), target.svgDefinitionRange != nil else { return nil }
             return target.path
         })
@@ -3008,8 +3010,8 @@ struct ReaderEPUBFixedPage {
                               rightToLeft: Bool, resources: Resources) throws -> CGPath? {
             let coordinates = ReaderEPUBClipCoordinates(pageViewport: resources.pageViewport, em: em, rightToLeft: rightToLeft)
             return try clips.path(for: value, bounds: bounds, viewport: viewport, transform: transform,
-                                  geometry: geometry, margin: margin, coordinates: coordinates) { scope, text, host, style, viewport in
-                try resources.clipTextLayout(scope).clipGeometry(for: text, host: host, style: style, viewport: viewport)
+                                  geometry: geometry, margin: margin, coordinates: coordinates) { scope, text, instance, style, viewport in
+                try resources.clipTextLayout(scope).clipGeometry(for: text, instance: instance, style: style, viewport: viewport)
             }
         }
 
@@ -3099,15 +3101,18 @@ struct ReaderEPUBFixedPage {
             self.svgResources = svgResources
         }
 
-        func clipGeometry(for element: ReaderEPUBChapter.Element, host: ReaderEPUBChapter.Element?, style: [String: String],
+        func clipGeometry(for element: ReaderEPUBChapter.Element, instance: ReaderEPUBTypography.SVGInstance?, style: [String: String],
                           viewport: CGSize) throws -> (outline: CGPath, cells: CGPath) {
             let outline = CGMutablePath()
             let cells = CGMutablePath()
-            let instance = host.map { ReaderEPUBTypography.SVGInstance.clip(host: $0) }
+            let variables: ReaderEPUBCSS.Variables = switch instance {
+            case .clip(let host): css.computedVariables(for: host)
+            case .use(_, _, let variables): variables
+            case nil: [:]
+            }
             let layers = try self.layers(for: element, style: style, transform: .identity, clip: .infinite, link: nil,
                                          viewport: viewport, opacity: 1, asClip: true, instance: instance,
-                                         instanceRoot: host == nil ? nil : element.path,
-                                         instanceVariables: host.map { css.computedVariables(for: $0) } ?? [:])
+                                         instanceRoot: instance == nil ? nil : element.path, instanceVariables: variables)
             for layer in layers where layer.svgVisible {
                 let text: PositionedText
                 switch layer.content {

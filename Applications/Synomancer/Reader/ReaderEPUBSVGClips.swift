@@ -6,12 +6,16 @@ import Foundation
 final class ReaderEPUBSVGClips {
     typealias Element = ReaderEPUBChapter.Element
     typealias Scope = ReaderEPUBSVGResources.Scope
-    typealias TextGeometry = (Scope, Element, Element?, [String: String], CGSize) throws -> (outline: CGPath, cells: CGPath)
+    typealias TextGeometry = (Scope, Element, ReaderEPUBTypography.SVGInstance?, [String: String], CGSize) throws
+        -> (outline: CGPath, cells: CGPath)
+
+    private typealias Target = (reference: ReaderEPUBReference, scope: Scope, element: Element)
+    private enum Status { case usable, invalid, unsupported }
 
     private static let inheritedKeys = ["clip-rule", "visibility", "text-anchor", "direction", "dominant-baseline"]
     private let page: Scope
     private let resources: ReaderEPUBSVGResources?
-    private var validated: [ReaderEPUBReference: Bool] = [:]
+    private var validation: [ReaderEPUBReference: Status] = [:]
 
     init(chapter: ReaderEPUBChapter, css: ReaderEPUBCSS, children: [[Int]: [Element]], resources: ReaderEPUBSVGResources?) {
         page = Scope(chapter: chapter, css: css, children: children)
@@ -35,45 +39,65 @@ final class ReaderEPUBSVGClips {
     }
 
     func supports(_ value: String?) -> Bool {
-        supports(value, in: page, visited: [])
+        supports(value, in: page, ancestors: [])
     }
 
     func localDefinition(_ value: String?) -> Element? {
-        guard let definition = definition(value, in: page), definition.reference.path == page.chapter.reference.path else { return nil }
+        guard let definition = definition(value, in: page), definition.reference.path == page.chapter.reference.path,
+              status(of: definition, ancestors: []) == .usable else { return nil }
         return definition.element
     }
 
-    private func supports(_ value: String?, in scope: Scope, visited: Set<ReaderEPUBReference>) -> Bool {
+    private func supports(_ value: String?, in scope: Scope, ancestors: [ReaderEPUBReference]) -> Bool {
         guard let value, value != "none" else { return true }
         if ReaderEPUBBasicClip(value) != nil { return true }
         guard Self.address(value) != nil else { return false }
-        guard let (reference, scope, element) = definition(value, in: scope) else { return true }
-        // Keep circular definitions on the compatibility route.
-        guard !visited.contains(reference), visited.count < 64 else { return false }
-        if let supported = validated[reference] { return supported }
-        let next = visited.union([reference])
+        guard let definition = definition(value, in: scope) else { return true }
+        return status(of: definition, ancestors: ancestors) != .unsupported
+    }
+
+    private func status(of target: Target, ancestors: [ReaderEPUBReference]) -> Status {
+        let (reference, scope, element) = target
+        guard !Task.isCancelled else { return .unsupported }
+        if let cached = validation[reference] { return cached }
+        if let start = ancestors.firstIndex(of: reference) {
+            // A definition that only refers to the cycle can still use its own silhouette.
+            for member in ancestors[start...] { validation[member] = .invalid }
+            return .invalid
+        }
+        guard ancestors.count < 64 else { return .unsupported }
+        let children = scope.children[element.path, default: []]
+        // An indirect <use> is an error for the enclosing clipPath, not for the page.
+        if children.contains(where: { $0.name == "use" && geometryReference($0, in: scope) == nil }) {
+            validation[reference] = .invalid
+            return .invalid
+        }
+        let next = ancestors + [reference]
         let style = scope.properties(of: element)
         let supported = ["userSpaceOnUse", "objectBoundingBox"].contains(units(for: element))
             && ReaderEPUBFixedPage.supportsSVGTransform(element, style: style)
-            && supports(style["clip-path"], in: scope, visited: next)
-            && scope.children[element.path, default: []].allSatisfy { child in
+            && supports(style["clip-path"], in: scope, ancestors: next)
+            && children.allSatisfy { child in
                 if Self.descriptive(child) { return true }
                 let style = scope.properties(of: child)
                 guard ReaderEPUBFixedPage.supportsSVGTransform(child, style: style),
-                      supports(style["clip-path"], in: scope, visited: next) else { return false }
+                      supports(style["clip-path"], in: scope, ancestors: next) else { return false }
                 if child.name == "use" {
-                    guard let target = geometryReference(child, in: scope) else { return false }
+                    guard let (_, targetScope, target) = geometryReference(child, in: scope) else { return false }
                     let variables = scope.css.computedVariables(for: child)
-                    let targetStyle = scope.properties(of: target, instanceRoot: target.path, instanceVariables: variables,
-                                                       instancePathData: style["d"])
+                    let targetStyle = targetScope.properties(of: target, instanceRoot: target.path, instanceVariables: variables,
+                                                             instancePathData: style["d"])
                     return ReaderEPUBFixedPage.supportsSVGTransform(target, style: targetStyle)
-                        && supports(targetStyle["clip-path"], in: scope, visited: next)
-                        && supportsGeometry(target, style: targetStyle, in: scope, instanceRoot: target.path, instanceVariables: variables)
+                        && supports(targetStyle["clip-path"], in: targetScope, ancestors: next)
+                        && supportsGeometry(target, style: targetStyle, in: targetScope, instanceRoot: target.path,
+                                            instanceVariables: variables)
                 }
                 return supportsGeometry(child, style: style, in: scope)
             }
-        if supported || visited.isEmpty { validated[reference] = supported }
-        return supported
+        if let cached = validation[reference] { return cached }
+        let result: Status = supported ? .usable : .unsupported
+        if supported || ancestors.isEmpty { validation[reference] = result }
+        return result
     }
 
     private func supportsGeometry(_ element: Element, style: [String: String], in scope: Scope,
@@ -117,8 +141,10 @@ final class ReaderEPUBSVGClips {
             return Self.map(basic.path(in: .svg(fill: bounds, stroke: bounds, viewport: view),
                                        margin: nil, coordinates: coordinates), through: transform)
         }
-        guard let (reference, scope, element) = definition(value, in: scope), visited.count < 64,
-              !visited.contains(reference) else { return nil }
+        guard let definition = definition(value, in: scope),
+              visited.count < 64, !visited.contains(definition.reference),
+              status(of: definition, ancestors: []) == .usable else { return nil }
+        let (reference, scope, element) = definition
         try Task.checkCancellation()
         let objectBounds = units(for: element) == "objectBoundingBox"
         if objectBounds && bounds.isEmpty { return CGMutablePath() }
@@ -153,10 +179,13 @@ final class ReaderEPUBSVGClips {
         -> (path: CGPath, bounds: CGRect)? {
         let style = scope.properties(of: element)
         let reference = element.name == "use" ? geometryReference(element, in: scope) : nil
-        let geometry = reference ?? element
+        if element.name == "use", reference == nil { return nil }
+        let geometry = reference?.element ?? element
+        let geometryScope = reference?.scope ?? scope
+        let variables = reference == nil ? [:] : scope.css.computedVariables(for: element)
         let shapeStyle = reference.map {
-            scope.properties(of: $0, instanceRoot: $0.path, instanceVariables: scope.css.computedVariables(for: element),
-                                instancePathData: style["d"])
+            $0.scope.properties(of: $0.element, instanceRoot: $0.element.path, instanceVariables: variables,
+                                 instancePathData: style["d"])
         } ?? style
         guard style["display"] != "none", shapeStyle["display"] != "none",
               Self.cascaded("visibility", in: [shapeStyle, style, inherited]) != "hidden",
@@ -168,7 +197,17 @@ final class ReaderEPUBSVGClips {
             for key in Self.inheritedKeys {
                 values[key] = Self.cascaded(key, in: [shapeStyle, style, inherited])
             }
-            let text = try textGeometry(scope, geometry, reference == nil ? nil : element, values, view.size)
+            let instance: ReaderEPUBTypography.SVGInstance?
+            if reference == nil { instance = nil }
+            else if geometryScope.chapter.reference.path == scope.chapter.reference.path { instance = .clip(host: element) }
+            else {
+                let ancestors = (0...element.path.count).compactMap { depth -> ReaderEPUBTypography.SVGAncestor? in
+                    guard let ancestor = scope.chapter.element(at: Array(element.path.prefix(depth))) else { return nil }
+                    return (ancestor, scope.css.svgDeclarations(for: ancestor))
+                }
+                instance = .use(root: geometry.path, ancestors: ancestors, variables: variables)
+            }
+            let text = try textGeometry(geometryScope, geometry, instance, values, view.size)
             outline = text.outline
             raw = text.cells
         } else {
@@ -180,12 +219,12 @@ final class ReaderEPUBSVGClips {
         var result = outline.normalized(using: rule)
         let hostDirection = Self.rightToLeft(element, style: style, in: scope)
         let direction = Self.direction(shapeStyle["direction"] ?? shapeStyle["dir"]) ?? hostDirection
-        try clip(&result, to: shapeStyle["clip-path"], in: scope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
+        try clip(&result, to: shapeStyle["clip-path"], in: geometryScope, bounds: raw.boundingBoxOfPath, view: view, visited: visited,
                  pageViewport: pageViewport, rightToLeft: direction, textGeometry: textGeometry)
         guard var map = affine(element, style: style, view: view, in: scope, pageViewport: pageViewport,
                                    shape: reference == nil ? raw : nil) else { return nil }
         if reference != nil {
-            guard let referenceTransform = affine(geometry, style: shapeStyle, view: view, in: scope,
+            guard let referenceTransform = affine(geometry, style: shapeStyle, view: view, in: geometryScope,
                                                   pageViewport: pageViewport, shape: raw) else { return nil }
             result = Self.map(result, through: referenceTransform)
             raw = Self.map(raw, through: referenceTransform)
@@ -240,8 +279,14 @@ final class ReaderEPUBSVGClips {
         return address.url
     }
 
-    private func definition(_ value: String?, in scope: Scope) -> (reference: ReaderEPUBReference, scope: Scope, element: Element)? {
-        guard let url = value.flatMap(Self.address), let reference = ReaderEPUBReference(href: url, from: scope.chapter.reference.path),
+    private func definition(_ value: String?, in scope: Scope) -> Target? {
+        guard let url = value.flatMap(Self.address), let target = referencedElement(url, in: scope),
+              target.element.name == "clippath", target.element.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }
+        return target
+    }
+
+    private func referencedElement(_ url: String, in scope: Scope) -> Target? {
+        guard let reference = ReaderEPUBReference(href: url, from: scope.chapter.reference.path),
               let fragment = reference.fragment else { return nil }
         let target: Scope
         if reference.path == scope.chapter.reference.path {
@@ -252,16 +297,14 @@ final class ReaderEPUBSVGClips {
                   let document = try? resources?.document(for: reference) else { return nil }
             target = document.scope
         }
-        guard let element = target.chapter.element(withFragment: fragment),
-              element.name == "clippath", element.namespace == ReaderEPUBMarkup.svgNamespace else { return nil }
+        guard let element = target.chapter.element(withFragment: fragment) else { return nil }
         return (reference, target, element)
     }
 
-    private func geometryReference(_ element: Element, in scope: Scope) -> Element? {
-        guard let href = element.attributes["href"], href.hasPrefix("#"),
-              let reference = href.dropFirst().removingPercentEncoding.flatMap(scope.chapter.element(withFragment:)),
-              Self.isGeometry(reference) else { return nil }
-        return reference
+    private func geometryReference(_ element: Element, in scope: Scope) -> Target? {
+        guard let href = element.attributes["href"], let target = referencedElement(href, in: scope),
+              Self.isGeometry(target.element) else { return nil }
+        return target
     }
 
     private func inheritedProperties(at path: [Int], in scope: Scope) -> [String: String] {
