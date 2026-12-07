@@ -942,9 +942,26 @@ final class ReaderDatabase {
         try recordPayload(table: "reader_records", kind: record.kind, id: record.id)
     }
 
-    private func noteAttachmentReferenceIDs() throws -> Set<UUID> {
-        Set(try read(.noteRevision, as: ReaderNoteRevision.self)
-            .flatMap { ReaderNoteAttachmentReference.read($0.markdown).map(\.id) })
+    private func noteAttachmentReferenceIDs(includingStaged: Bool = false) throws -> Set<UUID> {
+        let applied = "SELECT payload FROM reader_records WHERE kind = 'noteRevision'"
+        let staged = "SELECT payload FROM reader_cloud_inbox WHERE kind = 'noteRevision' AND payload IS NOT NULL"
+        let query = includingStaged ? "\(applied) UNION ALL \(staged)" : applied
+        let decoder = JSONDecoder()
+        return try withStatement(query) { statement in
+            var references = Set<UUID>()
+            while true {
+                switch sqlite3_step(statement) {
+                case SQLITE_DONE: return references
+                case SQLITE_ROW:
+                    guard let payload = data(statement, 0), !payload.isEmpty else {
+                        throw ReaderFailure.storage(String(localized: "A library record is unreadable."))
+                    }
+                    let revision = try decoder.decode(ReaderNoteRevision.self, from: payload)
+                    references.formUnion(ReaderNoteAttachmentReference.read(revision.markdown).map(\.id))
+                default: throw failure
+                }
+            }
+        }
     }
 
     func reclaimableNoteAttachments() throws -> [ReaderNoteAttachment] {
@@ -959,7 +976,7 @@ final class ReaderDatabase {
         guard !acknowledged.isEmpty else { return [] }
         let attachments = try read(.noteAttachment, as: ReaderNoteAttachment.self).filter { acknowledged.contains($0.noteID) }
         guard !attachments.isEmpty else { return [] }
-        let referenced = try noteAttachmentReferenceIDs()
+        let referenced = try noteAttachmentReferenceIDs(includingStaged: true)
         return try attachments.filter { attachment in
             guard !referenced.contains(attachment.id),
                   let published = try recordPayload(table: "reader_cloud_values", kind: .noteAttachment, id: attachment.id.uuidString)

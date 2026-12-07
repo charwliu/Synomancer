@@ -4130,7 +4130,8 @@ struct ReaderLibraryTests {
     }
 
     private static func checkNoteAttachmentCacheReclamation(in root: URL) async throws {
-        let library = ReaderLibrary(root: root.appending(path: "Retired Attachment Cache"))
+        let libraryRoot = root.appending(path: "Retired Attachment Cache")
+        let library = ReaderLibrary(root: libraryRoot)
         let owner = UUID()
         let fixture = root.appending(path: "Cached Source.txt")
         let bytes = Data("Retain this attachment in recovered and trashed notes.".utf8)
@@ -4178,6 +4179,33 @@ struct ReaderLibraryTests {
         precondition(candidates.map(\.id) == [orphan.id])
         let skippedByCursor = try await library.reclaimableNoteAttachmentCaches(after: orphan.id, limit: 10)
         precondition(skippedByCursor.isEmpty)
+
+        let remoteRevision = try ReaderNoteRevision(noteID: UUID(), parents: [], title: "Offline attachment reference",
+                                                    source: Data(orphan.markdown.utf8))
+        let remote = ReaderRemoteRecord(change: .init(kind: .noteRevision, id: remoteRevision.id.uuidString,
+                                                     version: "offline-reference", payload: try JSONEncoder().encode(remoteRevision)),
+                                        systemFields: Data([1]))
+        try await library.stageCloudChanges([remote, remote])
+        let reopened = ReaderLibrary(root: libraryRoot)
+        let notesBeforeReplay = try await reopened.personalNotes()
+        precondition(!notesBeforeReplay.contains { $0.id == remoteRevision.noteID })
+        let stagedCandidates = try await reopened.reclaimableNoteAttachmentCaches(after: nil, limit: 10)
+        let removedBeforeReplay = try await reopened.reclaimNoteAttachmentCaches(candidates)
+        precondition(stagedCandidates.isEmpty && !removedBeforeReplay,
+                     "A durably staged remote note revision must pin its attachment before replay")
+        precondition(FileManager.default.fileExists(atPath: oldURL.path)
+                     && FileManager.default.fileExists(atPath: orphanCache.payload.path))
+        let checkpoint = Data([8])
+        let account = "attachment-cache-replay"
+        let applied = try await reopened.advanceCloudCheckpoint(account, to: checkpoint)
+        let savedCheckpoint = try await reopened.cloudCheckpoint(account)
+        let notesAfterReplay = try await reopened.personalNotes()
+        precondition(applied && savedCheckpoint == checkpoint)
+        precondition(notesAfterReplay.filter { $0.id == remoteRevision.noteID }.map(\.current) == [remoteRevision])
+        let removedAfterReplay = try await reopened.reclaimNoteAttachmentCaches(candidates)
+        precondition(!removedAfterReplay)
+        try await reopened.trashPersonalNote(remoteRevision.noteID)
+        try await reopened.retirePersonalNote(remoteRevision.noteID)
 
         let newReference = UUID()
         _ = try await library.savePersonalNote(noteID: newReference, revisionID: UUID(), baseID: nil,
@@ -4227,7 +4255,7 @@ struct ReaderLibraryTests {
         let recovered = notes.first { $0.id == recoveredID }!.current
         let exported = try await library.prepareNoteExport(recovered)
         precondition(exported.source == draft.source && exported.directory != nil)
-        print("Attachment cache reclamation preserved trashed references, open previews and late drafts")
+        print("Attachment cache reclamation preserved staged and trashed references, open previews and late drafts")
     }
 
     private static func checkPersonalNotes(in root: URL) async throws {
