@@ -942,6 +942,7 @@ struct ReaderEPUBCSS {
             if let shorthand = declaration.shorthand {
                 value = value.flatMap { Self.expandShorthand(shorthand, value: $0)[key] }
                 if shorthand == "inset", value == nil { value = "auto" }
+                if shorthand == "margin", value == nil { value = "0" }
             }
             if key == "paint-order", let candidate = value, !Self.validPaintOrder(candidate) { value = nil }
             if key == "shape-rendering", value.map(Self.validShapeRendering) != true { value = "unset" }
@@ -1359,8 +1360,8 @@ struct ReaderEPUBCSS {
             return ReaderEPUBGridLayout.abbreviation(property, value: value, pending: mayUseVariables(value))
         }
         switch property {
-        case "inset":
-            let sides = ["top", "right", "bottom", "left"]
+        case "inset", "margin":
+            let sides = ReaderEPUBBoxBorder.Side.allCases.map { property == "margin" ? "margin-\($0.rawValue)" : $0.rawValue }
             if mayUseVariables(value) { return Dictionary(uniqueKeysWithValues: sides.map { ($0, value) }) }
             let insets = words(in: value[...]).map { $0.lowercased() }
             if insets.count == 1, ["inherit", "initial", "unset", "revert", "revert-layer"].contains(insets[0]) {
@@ -1428,7 +1429,10 @@ struct ReaderEPUBCSS {
             if ["mix-blend-mode", "isolation"].contains(property), !usesVariables,
                !validCompositingValue(value, property: property) { continue }
             if property.hasPrefix("background-"), !usesVariables, !ReaderEPUBCSSBackground.supports(property, value) { continue }
-            let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset"
+            if ["margin-top", "margin-right", "margin-bottom", "margin-left"].contains(property), !usesVariables,
+               !["auto", "inherit", "initial", "unset", "revert", "revert-layer"].contains(value.lowercased()),
+               ReaderEPUBCSSMeasurement(value, allowsViewportUnits: true) == nil { continue }
+            let pending = usesVariables && (property == "mask" || property == "marker" || property == "inset" || property == "margin"
                 || property == "border-radius" || property == "background" || ReaderEPUBBoxBorder.isShorthand(property)
                 || ReaderEPUBFlexLayout.shorthands.contains(property) || ReaderEPUBGridLayout.shorthands.contains(property))
             for (key, component) in expandShorthand(property, value: value) {

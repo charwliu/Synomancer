@@ -6599,6 +6599,7 @@ struct ReaderLibraryTests {
         try checkNativeEPUBSpanningImages(in: root)
         try checkNativeEPUBFloatAfterSpanningImage(in: root)
         try checkNativeEPUBFloatClearance(in: root)
+        try checkNativeEPUBFloatMargins(in: root)
         try await checkNativeEPUBStandaloneIllustration(in: root)
         try checkNativeEPUBImageAlternatives(in: root)
         try await checkNativeEPUBImageTheme(in: root)
@@ -10233,6 +10234,103 @@ struct ReaderLibraryTests {
             precondition(boundaryChapter.logicalRange(for: locator) == resume)
         }
         print("Native EPUB clear left, right and both preserved one-sided wrapping, empty clearing blocks, floated images and original text")
+    }
+
+    private static func checkNativeEPUBFloatMargins(in root: URL) throws {
+        let prose = String(repeating: "The adjacent text wraps beside the image and then resumes its full width. ", count: 18)
+        let left = """
+            <html><body><p><a href="#next">
+            <img src="cover.png" style="float:left; width:75px; margin-left:99px; margin:12px 26px 18px 7px; margin-top:8px !important; margin-bottom:invalid"/>
+            </a>The opening line wraps beside the figure.</p>
+            <p id="next" style="clear:both">The next paragraph remains anchored.</p><p>\(prose)</p></body></html>
+            """
+        let right = """
+            <html><body style="font-size:18px"><p><img src="cover.png"
+              style="float:right; width:62px; --edges:.5em 4% 3% auto; margin:var(--edges)"/>\(prose)</p></body></html>
+            """
+        let figure = """
+            <html><body><figure style="float:right; width:112px; margin:10px 6px 17px 23px">
+            <img src="cover.png"/><figcaption id="label">Harbour field note.</figcaption></figure><p>\(prose)</p></body></html>
+            """
+        let negative = """
+            <html><body><p><a href="#end"><img src="cover.png" style="float:left; width:78px; margin:-6px -18px 0 -7px"/></a>
+              <span id="overlap">Selection stays above the overlapping picture.</span></p><p id="end">End of the chapter.</p></body></html>
+            """
+        let file = try makeEPUB(in: root, name: "Native float margins", chapterMarkup: left, additionalChapters: [right, figure, negative])
+        let book = try ReaderEPUBPackage(file: file)
+        for section in 0..<4 {
+            let chapter = try book.chapter(at: section)
+            for viewport in [CGSize(width: 440, height: 490), CGSize(width: 730, height: 490)] {
+                let appearance = ReaderWebAppearance(columns: viewport.width > 600 ? .double : .single)
+                let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                    configuration: .init(viewport: viewport, appearance: appearance))
+                let page = layout.pages[0]
+                let image = page.floatingImages.first!
+                let col = page.columns[0].bounds
+                let box = image.exclusion
+                func equal(_ actual: CGFloat, _ expected: CGFloat, line: UInt = #line) {
+                    precondition(abs(actual - expected) < 0.12,
+                                 "Expected \(expected), got \(actual) in section \(section)", line: line)
+                }
+                switch section {
+                case 0:
+                    equal(image.rect.minX - col.minX, 7)
+                    equal(image.rect.minY - box.minY, 8)
+                    equal(box.maxX - image.rect.maxX, 26)
+                    equal(box.maxY - image.rect.maxY, 18)
+                    let center = CGPoint(x: image.rect.midX, y: image.rect.midY)
+                    let gap = CGPoint(x: image.rect.maxX + 10, y: image.rect.midY)
+                    precondition(layout.graphicalLink(at: center, onPage: 0) == .book(.init(path: "chapter.xhtml", fragment: "next")))
+                    precondition(layout.graphicalLink(at: gap, onPage: 0) == nil && layout.sourceCharacter(at: gap, onPage: 0) == nil)
+                    precondition(col.width > box.width)
+                    precondition(page.columns[0].lines.contains { $0.bounds.intersection(box).isEmpty && $0.bounds.minX >= box.maxX
+                        && $0.bounds.minY < box.maxY })
+                    let next = chapter.element(withFragment: "next")!.range
+                    precondition(layout.selectionRects(for: next, onPage: 0).first!.minY >= box.maxY - 0.12)
+                case 1:
+                    equal(col.maxX - image.rect.maxX, 0.04 * col.width)
+                    equal(image.rect.minY - box.minY, 9)
+                    equal(image.rect.minX, box.minX)
+                    equal(box.maxY - image.rect.maxY, 0.03 * col.width)
+                case 2:
+                    let caption = chapter.element(withFragment: "label")!.range
+                    let selector = chapter.selector(for: caption)!
+                    let label = layout.selectionRects(for: caption, onPage: 0).first!
+                    let captionColumn = page.columns.first { abs($0.bounds.width - 112) < 0.12 }!
+                    equal(captionColumn.bounds.minX - box.minX, 23)
+                    equal(col.maxX - captionColumn.bounds.maxX, 6)
+                    equal(image.rect.minY - box.minY, 10)
+                    equal(box.maxY - captionColumn.bounds.maxY, 17)
+                    precondition(label.minY > image.rect.maxY && layout.pageIndex(forSelector: selector) == 0)
+                    precondition(chapter.logicalRange(for: selector) == caption)
+                default:
+                    equal(image.rect.minX - col.minX, -7)
+                    equal(image.rect.minY - box.minY, -6)
+                    equal(box.maxX - image.rect.maxX, -18)
+                    let start = chapter.element(withFragment: "overlap")!.range.lowerBound
+                    let glyph = layout.selectionRects(for: start..<(start + 1), onPage: 0).first!
+                    let ink = CGPoint(x: glyph.midX, y: glyph.midY)
+                    precondition(image.rect.contains(ink) && !box.contains(ink))
+                    precondition(layout.sourceCharacter(at: ink, onPage: 0) == start..<(start + 1))
+                    precondition(layout.graphicalLink(at: ink, onPage: 0) == nil && layout.imagePreview(at: ink, onPage: 0) == nil)
+                    precondition(layout.graphicalLink(at: CGPoint(x: image.rect.midX, y: image.rect.midY), onPage: 0)
+                                 == .book(.init(path: "chapter-4.xhtml", fragment: "end")))
+                    let bitmap = FormulaBitmap.make(size: page.size)
+                    layout.draw(page: 0, in: bitmap)
+                    let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+                    let overlap = glyph.intersection(image.rect)
+                    let darkGlyph = (Int(ceil(overlap.minY))..<Int(floor(overlap.maxY))).contains { y in
+                        (Int(ceil(overlap.minX))..<Int(floor(overlap.maxX))).contains { x in
+                            let pixel = y * bitmap.bytesPerRow + x * 4
+                            return bytes[pixel] < 85 && bytes[pixel + 1] < 85 && bytes[pixel + 2] < 85
+                        }
+                    }
+                    precondition(darkGlyph, "The glyph must be painted in front of the image")
+                }
+                precondition(layout.pages.indices.map { layout.visibleText(onPage: $0) }.joined() == chapter.text.string)
+            }
+        }
+        print("Native EPUB float margins preserved the cascade, percentages, caption layout, signed offsets, text hits and links")
     }
 
     private static func checkNativeEPUBImageAlternatives(in root: URL) throws {
