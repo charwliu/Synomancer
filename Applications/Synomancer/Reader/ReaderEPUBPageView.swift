@@ -146,10 +146,19 @@ struct ReaderEPUBPageView: View {
                     case .cell(let source, _, _): source
                     default: nil
                     }
-                    let paragraph = element.accessibilityActions { pageActions(in: block.source, tableSource: tableSource) }
+                    let formula = block.formula.flatMap { $0.canExpand ? $0 : nil }
+                    let paragraph = element.accessibilityActions {
+                        pageActions(in: block.source, tableSource: tableSource)
+                        if block.link != nil, let formula, let onOpenFormula {
+                            Button("Open Formula") { onOpenFormula(formula) }
+                        }
+                    }
                     if let link = block.link, case .text(let hit) = link.activation, let onTextHit {
                         accessibleHeading(paragraph.accessibilityAddTraits(.isLink)
                             .accessibilityAction { onTextHit(hit, link.point) }, level: block.headingLevel)
+                    } else if let formula, let onOpenFormula {
+                        accessibleHeading(paragraph.accessibilityAddTraits(.isButton)
+                            .accessibilityAction { onOpenFormula(formula) }, level: block.headingLevel)
                     } else {
                         accessibleHeading(paragraph.accessibilityAddTraits(.isStaticText), level: block.headingLevel)
                     }
@@ -186,10 +195,8 @@ struct ReaderEPUBPageView: View {
         if let onReadFromHere, let range = paragraph ?? layout.logicalRange(onPage: index), !range.isEmpty {
             Button("Read from Here") { onReadFromHere(range.lowerBound) }
         }
-        if let onOpenFormula {
-            ForEach(layout.expandableFormulas(onPage: index).filter {
-                paragraph?.contains($0.formula.range.lowerBound) ?? true
-            }) { formula in
+        if paragraph == nil, table == nil, let onOpenFormula {
+            ForEach(layout.expandableFormulas(onPage: index)) { formula in
                 Button(formula.formula.description) { onOpenFormula(formula) }
             }
         }

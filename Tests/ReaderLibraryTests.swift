@@ -6607,6 +6607,7 @@ struct ReaderLibraryTests {
         try checkNativeKF8Fonts(in: root)
         try checkNativeEPUBMath(in: root)
         try await checkNativeEPUBFixedMath(in: root)
+        try checkNativeEPUBAccessibleTableFormula(in: root)
         try await checkNativeEPUBFixedTable(in: root)
         try await checkNativeEPUBFixedTableBorders(in: root)
         try await checkNativeEPUBFixedVerticalTables(in: root)
@@ -10872,6 +10873,16 @@ struct ReaderLibraryTests {
                     preconditionFailure("Formula \(id) has no native bounds at \(font)%")
                 }
                 precondition(formula.formula.range == textRange, "Hit returned a different formula at \(id)")
+                let viewport = CGRect(origin: .zero, size: layout.pages[page].size)
+                let matching = layout.accessibilityBlocks(onPage: page, in: viewport).filter { $0.source.overlaps(textRange) }
+                precondition(matching.count == 1 && matching[0].source == textRange, "Formula repeated in paragraph speech at \(id)")
+                let accessible = matching[0]
+                precondition(accessible.formula?.id == formula.id && accessible.label == formula.formula.description)
+                precondition(accessible.formula?.canExpand == (id == "large"))
+                precondition(accessible.frame.contains(CGPoint(x: rect.midX, y: rect.midY)))
+                let crop = CGRect(x: rect.midX, y: rect.midY, width: rect.width, height: rect.height)
+                let cropped = layout.accessibilityBlocks(onPage: page, in: crop).first { $0.formula?.id == formula.id }
+                precondition(cropped?.frame == accessible.frame.intersection(crop))
                 let start = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.2, y: rect.midY), onPage: page)
                 let end = layout.hit(at: CGPoint(x: rect.minX + rect.width * 0.8, y: rect.midY), onPage: page)
                 precondition(start?.logicalOffset == textRange.lowerBound && end?.logicalOffset == textRange.upperBound)
@@ -10961,6 +10972,8 @@ struct ReaderLibraryTests {
                 }
                 let expected = range(id)
                 precondition(item.formula.range == expected)
+                let exposed = layout.accessibilityBlocks(onPage: 0, in: page).filter { $0.formula?.id == item.id }
+                precondition(exposed.count == 1 && exposed[0].source == expected && exposed[0].frame == rect)
                 precondition(layout.hit(at: point(0.2), onPage: 0)?.logicalOffset == expected.lowerBound)
                 precondition(layout.hit(at: point(0.8), onPage: 0)?.logicalOffset == expected.upperBound)
                 let interior = expected.lowerBound + 1
@@ -10968,6 +10981,8 @@ struct ReaderLibraryTests {
                 if id == "fraction", let hit = layout.hit(at: point(0.5), onPage: 0) {
                     let target = ReaderEPUBReference(path: "chapter-2.xhtml", fragment: "target")
                     precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(target))
+                    precondition(exposed[0].link?.destination == .book(target))
+                    precondition(exposed[0].label == "Thirty-five divided by seventy-nine")
                 }
                 if id == "fallback", case .math = item.drawing {
                     preconditionFailure("MathML image fallback was replaced with text")
@@ -10985,6 +11000,8 @@ struct ReaderLibraryTests {
             }
             fractionInAuthorSpace = authored
             precondition(layout.expandableFormulas(onPage: 0).map(\.formula.range) == [range("oversized")])
+            let formulaBlocks = layout.accessibilityBlocks(onPage: 0, in: page).filter { $0.formula != nil }
+            precondition(formulaBlocks.map(\.source) == ["fraction", "matrix", "fallback", "oversized"].map(range))
         }
         print("Native fixed MathML bitmap, display flow, fallback image, expandable bounds, zoom and whole-formula CFI passed")
         let library = ReaderLibrary(root: root.appending(path: "Fixed MathML library"))
@@ -10997,6 +11014,41 @@ struct ReaderLibraryTests {
         guard let layout = session.layout, !layout.selectionRects(for: fraction, onPage: 0).isEmpty else {
             preconditionFailure("Library reading session did not show the first formula")
         }
+    }
+
+    private static func checkNativeEPUBAccessibleTableFormula(in root: URL) throws {
+        let formula = """
+            <math xmlns="http://www.w3.org/1998/Math/MathML" id="formula" alttext="Three quarters">
+              <mfrac><mn>3</mn><mn>4</mn></mfrac>
+            </math>
+            """
+        let url = try makeEPUB(in: root, name: "Table formula", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body><table>
+              <tr><th scope="col">Label</th><th scope="col">Ratio</th></tr>
+              <tr><td>Sample</td><td><a href="https://example.org/ratio">\(formula)</a></td></tr>
+            </table></body></html>
+            """)
+        let package = try ReaderEPUBPackage(file: url)
+        let chapter = try package.chapter(at: 0)
+        let source = chapter.element(withFragment: "formula")!.range
+        let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 470, height: 360), appearance: .init(columns: .single)))
+        guard let table = layout.pages[0].inlineTables.first else { preconditionFailure("Inline table did not fit") }
+        let viewport = CGRect(origin: .zero, size: layout.pages[0].size)
+        let inline = layout.accessibilityBlocks(onPage: 0, in: viewport).filter { $0.formula != nil }
+        let enlarged = layout.accessibilityTableBlocks(table.whole).filter { $0.formula != nil }
+        precondition(inline.count == 1 && enlarged.count == 1)
+        let inlineFormula = inline[0]
+        let enlargedFormula = enlarged[0]
+        precondition(inlineFormula.source == source && enlargedFormula.source == source)
+        precondition(inlineFormula.label == "Ratio, Three quarters" && enlargedFormula.label == inlineFormula.label)
+        precondition(inlineFormula.link?.destination == .web(URL(string: "https://example.org/ratio")!))
+        precondition(enlargedFormula.link?.destination == inlineFormula.link?.destination)
+        let inlinePoint = CGPoint(x: inlineFormula.frame.midX, y: inlineFormula.frame.midY)
+        let enlargedPoint = CGPoint(x: enlargedFormula.frame.midX, y: enlargedFormula.frame.midY)
+        precondition(layout.formula(at: inlinePoint, onPage: 0)?.formula.range == source)
+        precondition(layout.tableFormula(at: enlargedPoint, in: table.whole)?.formula.range == source)
+        print("Native EPUB table formulas retained headings, link targets and pointer geometry in the page and detail")
     }
 
     @MainActor

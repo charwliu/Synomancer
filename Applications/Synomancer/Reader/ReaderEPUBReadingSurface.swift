@@ -1459,6 +1459,7 @@ private struct ReaderEPUBTableDetail: View {
     let onLink: (ReaderEPUBLayout.Hit) -> Void
     nonisolated let id = UUID()
     @Environment(\.dismiss) private var dismiss
+    @State private var expandedFormula: ReaderEPUBFormulaDetail?
 
     private let tileHeight: CGFloat = 480
     private let margin: CGFloat = 16
@@ -1484,8 +1485,15 @@ private struct ReaderEPUBTableDetail: View {
                                     .accessibilityLabel(Text(verbatim: block.label))
                                     .accessibilitySortPriority(Double(blocks.count - order))
                                     .position(x: block.frame.midX * scale, y: block.frame.midY * scale)
+                                let formula = block.formula.flatMap { $0.canExpand ? $0 : nil }
                                 if let link = block.link, case .text(let hit) = link.activation {
-                                    element.accessibilityAddTraits(.isLink).accessibilityAction { onLink(hit) }
+                                    element.accessibilityAddTraits(.isLink)
+                                        .accessibilityAction { onLink(hit) }
+                                        .accessibilityActions {
+                                            if let formula { Button("Open Formula") { openFormula(formula) } }
+                                        }
+                                } else if let formula {
+                                    element.accessibilityAddTraits(.isButton).accessibilityAction { openFormula(formula) }
                                 } else {
                                     element.accessibilityAddTraits(.isStaticText)
                                 }
@@ -1509,6 +1517,7 @@ private struct ReaderEPUBTableDetail: View {
             .navigationBarTitleDisplayMode(.inline)
             #endif
         }
+        .sheet(item: $expandedFormula) { $0 }
         #if os(macOS)
         .frame(minWidth: 640, minHeight: 480)
         .onExitCommand { dismiss() }
@@ -1529,10 +1538,18 @@ private struct ReaderEPUBTableDetail: View {
         .contentShape(Rectangle())
         .onTapGesture { location in
             let point = CGPoint(x: location.x / scale, y: y + location.y / scale)
+            if let formula = layout.tableFormula(at: point, in: table), formula.canExpand {
+                openFormula(formula)
+                return
+            }
             guard let hit = layout.tableHit(at: point, in: table),
                   layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil else { return }
             onLink(hit)
         }
+    }
+
+    private func openFormula(_ formula: ReaderEPUBLayout.EmbeddedFormula) {
+        expandedFormula = ReaderEPUBFormulaDetail(layout: layout, formula: formula)
     }
 }
 
@@ -1630,7 +1647,9 @@ private struct ReaderEPUBFormulaDetail: View, Identifiable {
                 }
                 .frame(width: formula.size.width * scale, height: formula.size.height * scale)
                 .padding(24)
-                .accessibilityLabel(formula.formula.description)
+                .accessibilityRepresentation {
+                    Text(verbatim: formula.formula.description)
+                }
             }
             .background(Color(cgColor: ReaderEPUBTypography.background(layout.configuration.appearance.theme)))
             .simultaneousGesture(MagnifyGesture().onEnded { adjust(by: $0.magnification) })

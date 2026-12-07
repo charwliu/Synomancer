@@ -701,6 +701,7 @@ final class ReaderEPUBLayout {
         let frame: CGRect
         let headingLevel: Int?
         var link: AccessibilityLink?
+        var formula: EmbeddedFormula?
 
         var isImage: Bool {
             switch id {
@@ -733,8 +734,8 @@ final class ReaderEPUBLayout {
                 if paragraph.lowerBound >= content.upperBound { break }
                 let paragraphRange = paragraph.clamped(to: content)
                 let runs = accessibilityTextRuns(in: paragraphRange, links: links)
-                for (range, destination) in runs {
-                    let label = text.accessibleSourceText(in: range, source: source)
+                for (range, destination, formula) in runs {
+                    let label = (formula?.formula.description ?? text.accessibleSourceText(in: range, source: source))
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if label.isEmpty { continue }
                     let rectangles = selectionRects(for: range, onPage: index)
@@ -745,7 +746,9 @@ final class ReaderEPUBLayout {
                         rectangles.reduce(CGRect.null) { $0.union($1) }.intersection(viewport)
                     }
                     if rectangles.isEmpty {
-                        if let fixed {
+                        if formula != nil {
+                            continue
+                        } else if let fixed {
                             // SVG page descriptions and elided text may have no selectable glyphs.
                             frame = fixed.rect.intersection(viewport)
                         } else if runs.count == 1 && destination == nil {
@@ -757,7 +760,7 @@ final class ReaderEPUBLayout {
                         accessibilityLink(to: destination, in: range, frames: exposed, onPage: index)
                     }
                     blocks.append(.init(id: .text(range.lowerBound), source: range, label: label, frame: frame,
-                                        headingLevel: headings[range.lowerBound], link: link))
+                                        headingLevel: headings[range.lowerBound], link: link, formula: formula))
                 }
             }
             return true
@@ -801,18 +804,30 @@ final class ReaderEPUBLayout {
     }
 
     private func accessibilityTextRuns(in source: Range<Int>, links: [ReaderEPUBChapter.Element])
-        -> [(range: Range<Int>, destination: ReaderEPUBChapter.Link?)] {
+        -> [(range: Range<Int>, destination: ReaderEPUBChapter.Link?, formula: EmbeddedFormula?)] {
         let enclosing = links.filter { $0.range.overlaps(source) }
-        guard !enclosing.isEmpty else { return [(source, nil)] }
+        let start = text.layoutOffset(forSource: source.lowerBound, affinity: .before)
+        let end = text.layoutOffset(forSource: source.upperBound, affinity: .before)
+        let formulas = text.formulas(in: start..<max(start, end)).filter {
+            source.lowerBound <= $0.formula.range.lowerBound && $0.formula.range.upperBound <= source.upperBound
+        }
+        guard !enclosing.isEmpty || !formulas.isEmpty else { return [(source, nil, nil)] }
         var boundaries = Set([source.lowerBound, source.upperBound])
         for link in enclosing {
             let range = link.range.clamped(to: source)
             boundaries.insert(range.lowerBound)
             boundaries.insert(range.upperBound)
         }
+        for formula in formulas {
+            let range = formula.formula.range
+            boundaries.subtract(boundaries.filter { range.lowerBound < $0 && $0 < range.upperBound })
+            boundaries.insert(range.lowerBound)
+            boundaries.insert(range.upperBound)
+        }
+        let formulasByStart = Dictionary(uniqueKeysWithValues: formulas.map { ($0.id, $0) })
         let ordered = boundaries.sorted()
         return zip(ordered, ordered.dropFirst()).map { lower, upper in
-            (lower..<upper, enclosing.last { $0.range.contains(lower) }?.link)
+            (lower..<upper, enclosing.last { $0.range.contains(lower) }?.link, formulasByStart[lower])
         }
     }
 
@@ -903,7 +918,7 @@ final class ReaderEPUBLayout {
             let content = first.layoutRange.lowerBound..<last.layoutRange.upperBound
             let source = text.sourceOffset(forLayout: content.lowerBound)..<text.sourceOffset(forLayout: content.upperBound)
             let runs = accessibilityTextRuns(in: source, links: links)
-            if !runs.contains(where: { $0.destination != nil }) {
+            if !runs.contains(where: { $0.destination != nil || $0.formula != nil }) {
                 let label = tableCellText(cell)
                 guard !label.isEmpty else { return [] }
                 return [.init(id: .cell(table: fragment.source, path: cell.source.path), source: source, label: label,
@@ -911,7 +926,7 @@ final class ReaderEPUBLayout {
             }
             let column = Column(bounds: cell.rect, lines: cell.lines, frame: nil)
             var blocks: [AccessibilityBlock] = []
-            for (range, destination) in runs {
+            for (range, destination, formula) in runs {
                 let lower = range.lowerBound == source.lowerBound ? content.lowerBound
                     : text.layoutOffset(forSource: range.lowerBound, affinity: .before)
                 let upper = range.upperBound == source.upperBound ? content.upperBound
@@ -919,14 +934,13 @@ final class ReaderEPUBLayout {
                 guard lower < upper else { continue }
                 let layoutRange = lower..<upper
                 let visibleLines = cell.lines.filter { $0.layoutRange.overlaps(layoutRange) }
-                let speech = visibleLines.compactMap { line -> String? in
-                    let label = text.accessibleText(in: line.layoutRange.clamped(to: layoutRange), source: string)
+                let speech = formula?.formula.description ?? visibleLines.map { line in
+                    text.accessibleText(in: line.layoutRange.clamped(to: layoutRange), source: string)
                         .trimmingCharacters(in: .whitespacesAndNewlines)
-                    return label.isEmpty ? nil : label
-                }.joined(separator: " ")
+                }.filter { !$0.isEmpty }.joined(separator: " ")
                 guard !speech.isEmpty else { continue }
                 let glyphs = selectionRects(for: range, in: [column])
-                let frames = glyphs.isEmpty && destination == nil ? visibleLines.map(\.bounds) : glyphs
+                let frames = glyphs.isEmpty && destination == nil && formula == nil ? visibleLines.map(\.bounds) : glyphs
                 let rectangles = frames
                     .map { $0.offsetBy(dx: origin.x, dy: origin.y).intersection(exposed) }
                     .filter { !$0.isEmpty }
@@ -941,7 +955,7 @@ final class ReaderEPUBLayout {
                 guard !bounds.isEmpty else { continue }
                 let label = blocks.isEmpty ? (cell.headings + [speech]).filter { !$0.isEmpty }.joined(separator: ", ") : speech
                 blocks.append(.init(id: .cell(table: fragment.source, path: cell.source.path, start: range.lowerBound),
-                                    source: range, label: label, frame: bounds, headingLevel: nil, link: link))
+                                    source: range, label: label, frame: bounds, headingLevel: nil, link: link, formula: formula))
             }
             return blocks
         }
@@ -1398,7 +1412,12 @@ final class ReaderEPUBLayout {
     }
 
     func tableFormula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
-        guard let cell = tableCell(at: point, onPage: index) else { return nil }
+        guard pages.indices.contains(index), let table = pages[index].table else { return nil }
+        return tableFormula(at: point, in: table.fragment)
+    }
+
+    func tableFormula(at point: CGPoint, in table: ReaderEPUBTableLayout.Fragment) -> EmbeddedFormula? {
+        guard let cell = table.cells.first(where: { $0.rect.contains(point) }) else { return nil }
         return cell.lines.lazy.flatMap(formulaPlacements).first { $0.rect.contains(point) }?.item
     }
 
@@ -1966,6 +1985,10 @@ final class ReaderEPUBLayout {
     func formula(at point: CGPoint, onPage index: Int) -> EmbeddedFormula? {
         guard pages.indices.contains(index) else { return nil }
         let page = pages[index]
+        if let table = page.inlineTables.first(where: { $0.frame.contains(point) }) {
+            return tableFormula(at: CGPoint(x: point.x - table.frame.minX, y: point.y - table.frame.minY),
+                                in: table.fragment)
+        }
         if let fixed = page.fixedDrawing, !fixed.rect.contains(point) { return nil }
         let point = page.fixedDrawing.map { point.applying($0.transform.inverted()) } ?? point
         let columns = page.fixedDrawing == nil ? page.columns : Array(page.columns.reversed())
