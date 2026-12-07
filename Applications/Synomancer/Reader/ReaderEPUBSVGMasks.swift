@@ -545,6 +545,13 @@ final class ReaderEPUBSVGMasks {
         case gradient(ReaderEPUBCSSGradient)
     }
 
+    private typealias MaskDefinition = (reference: ReaderEPUBReference, scope: Scope, element: Element)
+
+    private enum URLTarget {
+        case definition(MaskDefinition)
+        case image(address: ReaderEPUBReference, isSVG: Bool)
+    }
+
     private struct LayerReference {
         let source: ImageSource
         let mode: Mode?
@@ -575,8 +582,11 @@ final class ReaderEPUBSVGMasks {
         return true
     }
 
-    private static func targetsFragment(_ address: String) -> Bool {
-        address.firstIndex(of: "#").map { address.index(after: $0) < address.endIndex } ?? false
+    private func target(for address: String, in origin: Scope) -> URLTarget? {
+        if let definition = definition(address, in: origin) { return .definition(definition) }
+        guard origin.chapter.reference.path == page.chapter.reference.path,
+              let image = resources?.maskImage(address, from: origin.chapter.reference.path) else { return nil }
+        return .image(address: image.address, isSVG: image.isSVG)
     }
 
     func supports(_ properties: [String: String], viewport: CGSize) -> Bool {
@@ -590,9 +600,12 @@ final class ReaderEPUBSVGMasks {
             case .none: return false
             case .gradient: return true
             case .url(let address):
-                if !Self.targetsFragment(address) { return true }
-                guard let definition = definition(address, in: page) else { return false }
-                return usesObjectBounds(definition.element) || Self.usesObjectContent(definition.element)
+                switch target(for: address, in: page) {
+                case .definition(let definition):
+                    return usesObjectBounds(definition.element) || Self.usesObjectContent(definition.element)
+                case .image: return true
+                case nil: return false
+                }
             }
         }
     }
@@ -624,11 +637,14 @@ final class ReaderEPUBSVGMasks {
                     let color = ReaderEPUBCSSColor.resolve(properties["color"]) ?? CGColor(gray: 0, alpha: 1)
                     plan = .gradient(gradient, layer.mode ?? .alpha, layer.image, color)
                 case .url(let address):
-                    if Self.targetsFragment(address) {
-                        plan = self.plan(for: address, mode: layer.mode, objectBounds: objectBounds, viewport: viewport,
+                    switch target(for: address, in: page) {
+                    case .definition(let definition):
+                        plan = self.plan(for: definition, mode: layer.mode, objectBounds: objectBounds, viewport: viewport,
                                          transform: transform, visited: visited).map(Plan.svg)
-                    } else {
-                        plan = self.imagePlan(for: address, mode: layer.mode ?? .alpha, placement: layer.image)
+                    case .image(let reference, let isSVG):
+                        plan = self.imagePlan(for: reference, isSVG: isSVG, mode: layer.mode ?? .alpha, placement: layer.image)
+                    case nil:
+                        plan = nil
                     }
                 }
                 return (plan, layer.composite)
@@ -636,20 +652,19 @@ final class ReaderEPUBSVGMasks {
         }
     }
 
-    private func imagePlan(for address: String, mode: Mode, placement: ReaderEPUBMaskImage) -> Plan? {
-        guard let resources, let reference = resources.maskImage(address, from: page.chapter.reference.path) else { return nil }
+    private func imagePlan(for reference: ReaderEPUBReference, isSVG: Bool, mode: Mode, placement: ReaderEPUBMaskImage) -> Plan? {
         let intrinsic: ReaderEPUBImageIntrinsicSize?
-        if reference.isSVG {
-            guard case .document(let document, _) = resources.image(for: reference.address) else { return nil }
+        if isSVG {
+            guard case .document(let document, _) = resources?.image(for: reference) else { return nil }
             intrinsic = document.intrinsicSize
         } else { intrinsic = nil }
-        return .image(reference.address, mode, placement, intrinsic: intrinsic)
+        return .image(reference, mode, placement, intrinsic: intrinsic)
     }
 
-    private func plan(for address: String, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
+    private func plan(for definition: MaskDefinition, mode: Mode?, objectBounds: CGRect, viewport: CGSize,
                       transform: CGAffineTransform, visited: Set<ReaderEPUBReference>) -> DefinitionPlan? {
-        guard let (reference, scope, element) = definition(address, in: page),
-              visited.count < Self.maximumDepth, !visited.contains(reference) else { return nil }
+        let (reference, scope, element) = definition
+        guard visited.count < Self.maximumDepth, !visited.contains(reference) else { return nil }
         let objectRegion = usesObjectBounds(element)
         let objectContent = Self.usesObjectContent(element)
         guard !(objectRegion || objectContent) || !objectBounds.isEmpty else { return nil }
@@ -682,22 +697,23 @@ final class ReaderEPUBSVGMasks {
         case .layers(let layers):
             return layers.allSatisfy {
                 guard case .url(let address) = $0.source else { return true }
-                if !Self.targetsFragment(address) {
-                    guard origin.chapter.reference.path == page.chapter.reference.path,
-                          let resources, let reference = resources.maskImage(address, from: origin.chapter.reference.path),
-                          reference.isSVG else { return true }
-                    return resources.image(for: reference.address).supported
+                switch target(for: address, in: origin) {
+                case .definition(let definition):
+                    return supports(definition, in: origin, viewport: viewport, visited: visited)
+                case .image(let reference, isSVG: true):
+                    return resources?.image(for: reference).supported ?? true
+                case .image, nil:
+                    return true
                 }
-                return supports(address, in: origin, viewport: viewport, visited: visited)
             }
         }
     }
 
-    private func supports(_ address: String, in origin: Scope, viewport: CGSize, visited: Set<ReaderEPUBReference>) -> Bool {
-        guard remainingValidationNodes > 0 else { return false }
+    private func supports(_ definition: MaskDefinition, in origin: Scope, viewport: CGSize, visited: Set<ReaderEPUBReference>) -> Bool {
+        let (reference, scope, element) = definition
+        guard remainingValidationNodes > 0, visited.count < Self.maximumDepth,
+              !visited.contains(reference), !Task.isCancelled else { return false }
         remainingValidationNodes -= 1
-        guard let (reference, scope, element) = definition(address, in: origin) else { return true }
-        guard visited.count < Self.maximumDepth, !visited.contains(reference), !Task.isCancelled else { return false }
         let contentViewport = Self.usesObjectContent(element) ? CGSize(width: 1, height: 1) : viewport
         if visited.isEmpty, validated[reference] == contentViewport { return true }
         let own = scope.properties(of: element)
@@ -879,7 +895,7 @@ final class ReaderEPUBSVGMasks {
         return .layers(layers)
     }
 
-    private func definition(_ address: String, in origin: Scope) -> (reference: ReaderEPUBReference, scope: Scope, element: Element)? {
+    private func definition(_ address: String, in origin: Scope) -> MaskDefinition? {
         guard let reference = ReaderEPUBReference(href: address, from: origin.chapter.reference.path),
               let fragment = reference.fragment else { return nil }
         let target: Scope

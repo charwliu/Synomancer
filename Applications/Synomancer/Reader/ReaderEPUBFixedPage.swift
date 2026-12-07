@@ -2955,12 +2955,15 @@ struct ReaderEPUBFixedPage {
             let path = input.origin.chapter.reference.path
             guard let reference = resources.imageReference(input.href, path) ?? ReaderEPUBReference(href: input.href, from: path)
             else { return nil }
-            guard let fragment = reference.fragment else {
+            let externalView = reference.fragment != nil && reference.path != path
+                && reference.path != textLayout.chapter.reference.path && textLayout.svgResources?.isImageView(reference) == true
+            if reference.fragment == nil || externalView {
                 guard let size = resources.imageSize(reference), size.width > 0, size.height > 0 else { return nil }
                 let attributes = input.aspectRatio.map { ["preserveAspectRatio": $0] } ?? [:]
                 let fitted = resources.svgImageHasAspectRatio(reference) ? fitSVG(size, into: frame, attributes: attributes) : frame
                 return .resource(reference, fitted)
             }
+            guard let fragment = reference.fragment else { return nil }
             let scope: ReaderEPUBSVGResources.Scope
             if reference.path == path {
                 scope = input.origin

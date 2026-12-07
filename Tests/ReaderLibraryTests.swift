@@ -6650,6 +6650,7 @@ struct ReaderLibraryTests {
         try await checkNativeSVGPathRecovery(in: root)
         try await checkNativeCSSSVGPathData(in: root)
         try await checkNativeFixedObjectArtwork(in: root)
+        try await checkNativeSVGEffectImageViews(in: root)
         try checkNativeEPUBFixedImageAlternatives(in: root)
         try await checkNativeEPUBFixedSpreads(in: root)
         try await checkNativeFixedKindle(in: root)
@@ -23082,6 +23083,109 @@ struct ReaderLibraryTests {
             precondition(!visible.contains("Inactive"))
         }
         print("Native fixed XHTML object artwork chose local images or original fallback content and preserved links, previews, and source anchors")
+    }
+
+    @MainActor
+    private static func checkNativeSVGEffectImageViews(in root: URL) async throws {
+        let sprite = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+          <view id="left" viewBox="0 0 100 100"/>
+          <view id="cyan" viewBox="200 0 100 100"/>
+          <defs>
+            <mask id="element-mask" maskContentUnits="objectBoundingBox" style="mask-type:alpha">
+              <rect width="1" height=".5" fill="white"/>
+            </mask>
+          </defs>
+          <rect width="50" height="100" fill="white"/>
+          <rect x="100" width="50" height="100" fill="black"/>
+          <rect x="150" width="50" height="100" fill="white"/>
+          <rect x="200" width="100" height="100" fill="#00ffff"/>
+          <rect x="300" width="100" height="100" fill="#00ff00"/>
+        </svg>
+        """
+        let stylesheet = """
+        .masked { mask-image:url('../sprite.svg#left'); mask-size:100% 100%; mask-repeat:no-repeat; }
+        """
+        let artwork = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <head><meta name="viewport" content="width=600,height=400"/><link rel="stylesheet" href="styles/effects.css"/></head>
+          <body style="background:#fff">
+            <a class="masked" href="chapter-2.xhtml" style="position:absolute;left:30px;top:30px;width:100px;height:100px;background:#ff0000"></a>
+            <svg xmlns="http://www.w3.org/2000/svg" width="600" height="260" viewBox="0 0 600 260"
+                 style="position:absolute;left:0;top:0">
+              <defs>
+                <filter id="image-view" x="0" y="0" width="1" height="1">
+                  <feImage href="sprite.svg#cyan" preserveAspectRatio="none"/>
+                </filter>
+                <filter id="explicit-view" x="0" y="0" width="1" height="1">
+                  <feImage href="sprite.svg#svgView(viewBox(300,0,100,100))" preserveAspectRatio="none"/>
+                </filter>
+                <rect id="shape" x="290" y="166" width="100" height="70" fill="#0000ff"/>
+                <filter id="element-input" x="0" y="0" width="1" height="1">
+                  <feImage href="#shape"/>
+                </filter>
+                <filter id="missing-input" x="0" y="0" width="1" height="1">
+                  <feImage href="sprite.svg#unresolved"/>
+                </filter>
+              </defs>
+              <g transform="translate(160,30)" style="mask-image:url('sprite.svg#svgView(viewBox(100,0,100,100))');
+                     mask-size:100% 100%;mask-repeat:no-repeat;mask-mode:luminance">
+                <a href="chapter-2.xhtml"><rect width="100" height="100" fill="#0000ff"/></a>
+              </g>
+              <rect x="290" y="30" width="100" height="100" fill="#ff00ff" mask="url(sprite.svg#element-mask)"/>
+              <rect x="420" y="30" width="100" height="100" fill="#ff0000" mask="url(sprite.svg#unresolved)"/>
+              <a href="chapter-2.xhtml"><rect x="30" y="166" width="100" height="70" fill="black" filter="url(#image-view)"/></a>
+              <rect x="160" y="166" width="100" height="70" fill="black" filter="url(#explicit-view)"/>
+              <rect x="290" y="166" width="100" height="70" fill="black" filter="url(#element-input)"/>
+              <rect x="420" y="166" width="100" height="70" fill="black" filter="url(#missing-input)"/>
+            </svg>
+            <p style="position:absolute;left:30px;top:300px;font-size:24px">SVG effect image views</p>
+          </body>
+        </html>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+          <body><p>Effect view destination</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "Native SVG effect image views", chapterMarkup: artwork,
+                                additionalChapters: [destination], stylesheet: stylesheet, stylesheetPath: "styles/effects.css",
+                                fixedLayout: true, svgImages: ["sprite.svg": sprite])
+        let opens = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opens)
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let red: [UInt8] = [255, 0, 0], blue: [UInt8] = [0, 0, 255], green: [UInt8] = [0, 255, 0]
+        let white: [UInt8] = [255, 255, 255], magenta: [UInt8] = [255, 0, 255], cyan: [UInt8] = [0, 255, 255]
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml"))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 510, height: 340), appearance: .init(fixedZoom: zoom)))
+            let frame = layout.fixedPageBounds(onPage: 0)!
+            let scale = frame.width / 600
+            let context = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            layout.draw(page: 0, in: context)
+            let pixels = context.data!.assumingMemoryBound(to: UInt8.self)
+            func check(_ x: CGFloat, _ y: CGFloat, color: [UInt8], linked: Bool = false) {
+                let point = CGPoint(x: frame.minX + x * scale, y: frame.minY + y * scale)
+                let offset = Int(point.y) * context.bytesPerRow + Int(point.x) * 4
+                let actual = (0..<3).map { pixels[offset + $0] }
+                precondition(actual == color, "Unexpected SVG effect at \(x), \(y): \(actual), expected \(color)")
+                if linked { precondition(layout.graphicalLink(at: point, onPage: 0) == link) }
+            }
+            check(55, 65, color: red, linked: true)
+            check(105, 65, color: white)
+            check(183, 65, color: white)
+            check(234, 65, color: blue, linked: true)
+            check(335, 52, color: magenta)
+            check(335, 103, color: white)
+            check(460, 65, color: white)
+            check(75, 200, color: cyan, linked: true)
+            check(205, 200, color: green)
+            check(335, 200, color: blue)
+            check(465, 200, color: white)
+            precondition(layout.visibleText(onPage: 0).contains("SVG effect image views"))
+        }
+        print("Native SVG image views worked in CSS and SVG masks and feImage while preserving element references and book links")
     }
 
     @MainActor

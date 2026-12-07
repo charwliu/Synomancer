@@ -159,8 +159,17 @@ final class ReaderEPUBSVGResources {
         return publication.styleResource(url, from: source)
     }
 
+    func isImageView(_ reference: ReaderEPUBReference) -> Bool {
+        guard let fragment = reference.fragment, let document = try? document(for: reference) else { return false }
+        return View(fragment: fragment, in: document.chapter) != nil
+    }
+
     func maskImage(_ url: String, from source: String) -> (address: ReaderEPUBReference, isSVG: Bool)? {
-        guard let reference = imageReference(url, from: source), reference.fragment == nil else { return nil }
+        guard let reference = imageReference(url, from: source) else { return nil }
+        if reference.fragment != nil {
+            // A selected image view renders the SVG root, which cannot mask itself.
+            guard reference.path != source, isImageView(reference) else { return nil }
+        }
         return (reference, publication.isSVGImage(reference))
     }
 
