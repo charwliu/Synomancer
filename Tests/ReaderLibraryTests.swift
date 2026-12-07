@@ -11673,6 +11673,7 @@ struct ReaderLibraryTests {
         print("Fixed XHTML grid repeat preserved auto-fill, auto-fit, named lines, spanning items, gutters, and logical routes")
     }
 
+    @MainActor
     private static func checkNativeEPUBFixedInlineGrid(in root: URL) async throws {
         let markup = """
         <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=840,height=650"/>
@@ -11703,6 +11704,10 @@ struct ReaderLibraryTests {
          #vertLeftGrid { background:#aa2977; }
          #orthogonal { writing-mode:horizontal-tb; display:inline-grid; grid:30px / 56px; vertical-align:middle;
                        background:#dd6600; }
+         #mixture { left:350px; top:267px; width:120px; height:245px; writing-mode:vertical-lr; }
+         #mixedLatin { font-size:26px; }
+         #mixedHan { font-size:18px; }
+         #mixedObject { display:inline-block; width:83px; height:36px; background:#55746b; }
         </style></head><body>
           <p class="line" id="first"><span id="firstBefore">Ink</span> <span class="badge" id="firstGrid">
             <span id="firstLabel">Ink</span><a class="mark" id="firstArt" href="#firstLabel"></a><span id="firstTail">End</span>
@@ -11725,6 +11730,7 @@ struct ReaderLibraryTests {
           <p class="vert" id="vl"><span id="vlBefore">春</span><span class="vertGrid" id="vertLeftGrid">
             <span id="vlText">春</span><a class="mark" id="vlArt" href="#vlAfter"></a><span id="vlTail">冬</span>
           </span><span id="vlAfter">春</span></p>
+          <p class="vert" id="mixture"><span id="mixedLatin">gl</span><span id="mixedHan">漢</span><span id="mixedObject"></span></p>
         </body></html>
         """
         let file = try makeEPUB(in: root, name: "Fixed XHTML inline grid", chapterMarkup: markup, fixedLayout: true)
@@ -11732,6 +11738,32 @@ struct ReaderLibraryTests {
         precondition(canOpen, "Fixed inline grid must open in the native reader")
         let publication = try ReaderEPUBPackage(file: file)
         let chapter = try publication.chapter(at: 0)
+
+        func paintBounds(in layout: ReaderEPUBLayout, selection: Range<Int>? = nil,
+                         highlights: [ReaderEPUBLayout.Highlight] = []) -> CGRect {
+            let size = layout.pages[0].size
+            let base = FormulaBitmap.make(size: size)
+            let colored = FormulaBitmap.make(size: size)
+            layout.draw(page: 0, in: base)
+            layout.draw(page: 0, in: colored, selection: selection, highlights: highlights)
+            let a = base.data!.assumingMemoryBound(to: UInt8.self)
+            let b = colored.data!.assumingMemoryBound(to: UInt8.self)
+            var minX = base.width, minY = base.height, maxX = -1, maxY = -1
+            for y in 0..<base.height {
+                for x in 0..<base.width {
+                    let i = y * base.bytesPerRow + x * 4
+                    if a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] {
+                        minX = min(minX, x)
+                        minY = min(minY, y)
+                        maxX = max(maxX, x)
+                        maxY = max(maxY, y)
+                    }
+                }
+            }
+            guard maxX >= minX, maxY >= minY else { return .null }
+            return CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
+        }
+
         for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
             let layout = try ReaderEPUBLayout(package: publication, chapter: chapter,
                 configuration: .init(viewport: CGSize(width: 742, height: 590), appearance: .init(fixedZoom: zoom)))
@@ -11795,7 +11827,9 @@ struct ReaderLibraryTests {
             }
             for (row, top, aligned, offset) in [("first", 23.0, "Label", "Tail"), ("last", 118.0, "Tail", "Label")] {
                 let before = textRect(row + "Before"), after = textRect(row + "After")
-                _ = textRect(row + aligned)
+                let label = textRect(row + aligned)
+                precondition(before.height <= label.height + 2 && after.height <= label.height + 2,
+                             "Inline grid height spread the horizontal word selection: \(before.height), \(after.height), \(label.height)")
                 _ = textRect(row + offset)
                 let beforeY = baseline(row + "Before").y, afterY = baseline(row + "After").y
                 let gridY = baseline(row + aligned).y, otherY = baseline(row + offset).y
@@ -11838,6 +11872,18 @@ struct ReaderLibraryTests {
                 let art = swatches.first { abs($0.width / scale - 32) < 2.5 && abs($0.height / scale - 52) < 2.5 }!
                 checkLink(art, prefix + "After")
                 let preceding = chapter.element(withFragment: prefix + "Before")!.range
+                let following = chapter.element(withFragment: prefix + "After")!.range
+                precondition(before.width < 30 * scale && after.width < 30 * scale,
+                             "The selection around a grid should hug each vertical glyph: \(before), \(after)")
+                let span = preceding.lowerBound..<following.upperBound
+                let selected = layout.selectionRects(for: span, onPage: 0)
+                let artwork = CGPoint(x: art.midX, y: art.midY)
+                precondition(selected.contains { $0.contains(CGPoint(x: label.midX, y: label.midY)) }
+                    && selected.contains { $0.contains(CGPoint(x: nextColumn.midX, y: nextColumn.midY)) }
+                    && selected.allSatisfy { !$0.contains(artwork) }, "Cross-grid selection must reach the text in both columns")
+                let painted = paintBounds(in: layout, selection: preceding)
+                precondition(!painted.isNull && before.insetBy(dx: -1.2, dy: -1.2).contains(painted)
+                    && painted.width > before.width - 3, "The actual painted selection left the glyph band: \(painted) vs \(before)")
                 for fraction in [0.22, 0.78] {
                     let point = CGPoint(x: page.minX + beforeX * scale, y: before.minY + before.height * fraction)
                     precondition(layout.sourceCharacter(at: point, onPage: 0).map(preceding.overlaps) == true,
@@ -11848,8 +11894,46 @@ struct ReaderLibraryTests {
                 .first { abs($0.width / scale - 56) < 2.5 }!
             checkSize(perpendicular, 56, 30, "orthogonal inline grid")
             checkLink(perpendicular, "vrBefore")
+            let sideways = textRect("mixedLatin"), upright = textRect("mixedHan")
+            precondition(sideways.width > upright.width && sideways.width < 39 * scale && upright.width < 25 * scale,
+                         "The adjacent vertical runs should retain their own font dimensions: \(sideways), \(upright)")
         }
-        print("Fixed XHTML inline grid used intrinsic tracks, generated baselines, whitespace, wrap, vertical axes, and source hits")
+
+        let libraryRoot = root.appending(path: "Inline grid selection library")
+        let library = ReaderLibrary(root: libraryRoot)
+        let book = try await library.importBook(from: file)
+        let editing = ReaderEPUBSession(library: library, readingLease: nil)
+        defer { editing.stop() }
+        editing.setViewport(.init(width: 713, height: 566))
+        await editing.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(fixedZoom: .fitPage),
+                           location: { _, _, _ in }, restored: nil, external: { _ in })
+        let editorPage = editing.layout!
+        let selected = editorPage.chapter.element(withFragment: "vrBefore")!.range
+        editing.select(selected, on: editorPage)
+        let selector = editing.selectedLocation!.selector!
+        let copied = await editing.selectionText(selector)
+        precondition(copied == "春")
+        editing.addTextMark(color: .green)
+        var marks: [ReaderTextMark] = []
+        for _ in 0..<200 {
+            marks = try await library.textMarks(for: book.id)
+            if !marks.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(marks.count == 1 && marks[0].location.quote == "春" && marks[0].location.selector == selector)
+        let reopened = ReaderEPUBSession(library: ReaderLibrary(root: libraryRoot), readingLease: nil)
+        defer { reopened.stop() }
+        reopened.setViewport(.init(width: 688, height: 558))
+        await reopened.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(fixedZoom: .actualSize),
+                            location: { _, _, _ in }, restored: nil, external: { _ in })
+        await reopened.reloadMarks()
+        let reopenedPage = reopened.layout!
+        let highlights = reopened.displayedHighlights(in: reopenedPage)
+        precondition(highlights.count == 1 && highlights[0].markID == marks[0].id && highlights[0].range == selected)
+        let expectedBand = reopenedPage.selectionRects(for: selected, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+        let marked = paintBounds(in: reopenedPage, highlights: highlights)
+        precondition(!marked.isNull && expectedBand.width < 30 && expectedBand.insetBy(dx: -1.2, dy: -1.2).contains(marked))
+        print("Fixed XHTML inline grid used intrinsic tracks, generated baselines, wrap, source hits, and glyph-sized selection and saved highlighting")
     }
 
     private static func checkNativeEPUBFixedGrid(in root: URL) async throws {

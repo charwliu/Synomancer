@@ -1372,6 +1372,12 @@ final class ReaderEPUBLayout {
                 rectangles += combinations.flatMap { combinedSelection(selection, in: $0) }
                     .map { $0.intersection(column.bounds) }.filter { !$0.isEmpty }
                 let runs = CTLineGetGlyphRuns(line.line) as! [CTRun]
+                // Projected inlines contain invisible object runs that can widen or heighten
+                // the line. The object reserves layout space, while selection follows the text.
+                let hasInlineObject = line.projection != nil && runs.contains { run in
+                    line.originalRange(of: run) == nil
+                        && (CTRunGetAttributes(run) as NSDictionary)[kCTRunDelegateAttributeName] != nil
+                }
                 for run in runs {
                     guard let range = line.originalRange(of: run) else { continue }
                     if !line.isFloatingCaption, text.isConcealedCaption(at: range.lowerBound) { continue }
@@ -1388,7 +1394,9 @@ final class ReaderEPUBLayout {
                     if let visual {
                         let a = Self.caret(on: line.line, at: first, inside: visual)
                         let b = Self.caret(on: line.line, at: last, inside: visual)
-                        let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a)).intersection(column.bounds)
+                        let band = hasInlineObject ? Self.selectionBand(for: run, upright: line.mode != .horizontal && nativeVertical) : nil
+                        let rect = inlineRect(on: line, start: min(a, b), length: abs(b - a), band: band)
+                            .intersection(column.bounds)
                         if !rect.isNull, rect.width > 0, rect.height > 0 { rectangles.append(rect) }
                     }
                 }
@@ -1852,11 +1860,35 @@ final class ReaderEPUBLayout {
         line.mode == .horizontal ? point.x - line.baseline.x : point.y - line.baseline.y
     }
 
-    private func inlineRect(on line: Line, start: CGFloat, length: CGFloat) -> CGRect {
-        if line.mode == .horizontal {
-            return CGRect(x: line.baseline.x + start, y: line.bounds.minY, width: length, height: line.bounds.height)
+    private static func selectionBand(for run: CTRun, upright: Bool) -> ClosedRange<CGFloat>? {
+        var ascent: CGFloat = 0
+        var descent: CGFloat = 0
+        _ = CTRunGetTypographicBounds(run, CFRange(), &ascent, &descent, nil)
+        if upright, let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as AnyObject?,
+           CFGetTypeID(font) == CTFontGetTypeID() {
+            // Upright runs use the central baseline. Their typographic bounds can include
+            // vertical layout bearings, while the painted glyph is centered in its em box.
+            ascent = CTFontGetSize(font as! CTFont) / 2
+            descent = ascent
         }
-        return CGRect(x: line.bounds.minX, y: line.baseline.y + start, width: line.bounds.width, height: length)
+        guard ascent.isFinite, descent.isFinite, ascent + descent > 0 else { return nil }
+        let ink = CTRunGetImageBounds(run, nil, CFRange())
+        if !ink.isEmpty, ink.minY.isFinite, ink.maxY.isFinite {
+            ascent = max(ascent, ink.maxY)
+            descent = max(descent, -ink.minY)
+        }
+        return -descent...ascent
+    }
+
+    private func inlineRect(on line: Line, start: CGFloat, length: CGFloat, band: ClosedRange<CGFloat>?) -> CGRect {
+        if line.mode == .horizontal {
+            let top = band.map { line.baseline.y - $0.upperBound } ?? line.bounds.minY
+            let bottom = band.map { line.baseline.y - $0.lowerBound } ?? line.bounds.maxY
+            return CGRect(x: line.baseline.x + start, y: top, width: length, height: bottom - top)
+        }
+        let left = band.map { line.baseline.x + $0.lowerBound } ?? line.bounds.minX
+        let right = band.map { line.baseline.x + $0.upperBound } ?? line.bounds.maxX
+        return CGRect(x: left, y: line.baseline.y + start, width: right - left, height: length)
     }
 
     private static func caretAffinity(on line: CTLine, at offset: Int, to value: CGFloat) -> ReaderEPUBAffinity {
