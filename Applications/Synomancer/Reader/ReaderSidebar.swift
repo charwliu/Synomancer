@@ -99,7 +99,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var publicationTitle: String? = nil
     var publicationTheme: ReaderWebAppearance.Theme = .light
     var publicationPosition: String? = nil
-    var publicationPrintPages: Binding<Bool>? = nil
     var publicationDeletion: ((ReaderSidebarSection) -> ReaderPublicationDeletion?)? = nil
     var spreadChapterTitle: String? = nil
     var independentAI: Binding<Bool>? = nil
@@ -181,7 +180,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .overlay {
             if showsPublicationNavigator, let publicationTitle, let current = section {
                 ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
-                                           printPages: publicationPrintPages, deletion: publicationDeletion?(current),
+                                           deletion: publicationDeletion?(current),
                                            sections: sections.filter(\.isPublicationNavigation),
                                            current: current, select: { section = $0 }, close: { section = nil }) {
                     panel(current) { if section == current { section = nil } }
@@ -513,7 +512,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 private struct ReaderPublicationNavigator<Content: View>: View {
     let title: String
     let position: String?
-    let printPages: Binding<Bool>?
     let deletion: ReaderPublicationDeletion?
     let sections: [ReaderSidebarSection]
     let current: ReaderSidebarSection
@@ -673,21 +671,7 @@ private struct ReaderPublicationNavigator<Content: View>: View {
 
     @ViewBuilder
     private var positionLabel: some View {
-        if current == .contents, let printPages {
-            Menu {
-                Picker("Navigation", selection: printPages) {
-                    Text("Contents").tag(false)
-                    Text("Print Pages").tag(true)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(position ?? current.title)
-                    Image(systemName: "chevron.down").imageScale(.small)
-                }
-                .font(.footnote)
-            }
-            .menuIndicator(.hidden)
-        } else if let position {
+        if let position {
             Text(position).font(.footnote).foregroundStyle(.secondary)
         }
     }

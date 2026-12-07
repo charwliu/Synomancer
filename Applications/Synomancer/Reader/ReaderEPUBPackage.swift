@@ -468,13 +468,14 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
     }
 
     func navigation() throws -> Navigation {
+        try Task.checkCancellation()
         var result = Navigation()
-        if let navigationPath, let document = try Self.xml(navigationPath, in: archive) {
+        if let navigationPath, let document = try optionalNavigationDocument(at: navigationPath) {
             result.contents = Self.htmlNavigation("toc", in: document, from: navigationPath)
             result.pages = Self.htmlNavigation("page-list", in: document, from: navigationPath)
         }
         if result.contents.isEmpty || result.pages.isEmpty,
-           let ncxPath, let document = try Self.xml(ncxPath, in: archive) {
+           let ncxPath, let document = try optionalNavigationDocument(at: ncxPath) {
             if result.contents.isEmpty, let map = document.child("navMap") {
                 result.contents = Self.ncxItems(map, childName: "navPoint", from: ncxPath)
             }
@@ -483,6 +484,18 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
             }
         }
         return result
+    }
+
+    private func optionalNavigationDocument(at path: String) throws -> ReaderEPUBMarkup.Node? {
+        do {
+            return try Self.xml(path, in: archive)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A damaged optional index must not discard the lists supplied by the other index.
+            try Task.checkCancellation()
+            return nil
+        }
     }
 
     private static let dublinCore = "http://purl.org/dc/elements/1.1/"

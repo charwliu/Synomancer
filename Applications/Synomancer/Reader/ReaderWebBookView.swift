@@ -113,10 +113,9 @@ struct ReaderReflowBookView: View {
     private var readerAndSidebar: some View {
         let sections: [ReaderSidebarSection] = bookmarkPanel == nil ? [.contents, .annotations, .ai]
             : [.contents, .bookmarks, .annotations, .ai]
-        let printPages: Binding<Bool>? = session.pages.isEmpty ? nil : $showingOriginalPages
         let layout = ReaderSidebarLayout(section: $sidebarSection, sections: sections,
                                          publicationTitle: book.title, publicationTheme: appearance.theme,
-                                         publicationPosition: publicationNavigatorPosition, publicationPrintPages: printPages,
+                                         publicationPosition: publicationNavigatorPosition,
                                          publicationDeletion: publicationDeletion,
                                          spreadChapterTitle: spreadChapterTitle) {
             readingContent
@@ -646,13 +645,14 @@ struct ReaderReflowBookView: View {
                 .foregroundStyle(.secondary)
                 .padding([.horizontal, .top], 10)
             }
-            if !usesPublicationNavigator && !session.pages.isEmpty {
+            if !session.pages.isEmpty {
                 Picker("Navigation", selection: $showingOriginalPages) {
                     Text("Contents").tag(false)
                     Text("Print Pages").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 10)
+                .padding(.top, usesPublicationNavigator ? 10 : 0)
             }
             let printPages = showingOriginalPages && !session.pages.isEmpty
             let currentID = printPages ? session.progress?.pageID : session.progress?.chapterID

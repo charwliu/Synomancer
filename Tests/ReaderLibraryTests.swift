@@ -6574,6 +6574,7 @@ struct ReaderLibraryTests {
         let prefix = root.appending(path: "Truncated.epub")
         try Data(contentsOf: valid).prefix(58).write(to: prefix)
         try checkNativeEPUBPackage(in: root, valid: valid, protected: protected, oversized: oversized, truncated: prefix)
+        try await checkNativeEPUBNavigationRecovery(in: root)
         try await checkNativeEPUBChapter(in: root)
         try checkNativeEPUBLayout(in: root)
         try checkNativeEPUBAuthoredHeadingBreak(in: root)
@@ -22571,6 +22572,68 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBNavigationRecovery(in root: URL) async throws {
+        let contents = #"<nav epub:type="toc"><ol><li><a href="chapter-2.xhtml#heading">Modern chapter</a></li></ol></nav>"#
+        let printPages = #"<nav epub:type="page-list"><ol><li><a href="chapter-2.xhtml#folio">77</a></li></ol></nav>"#
+        let ncx = """
+        <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/">
+          <navMap><navPoint><navLabel><text>Legacy chapter</text></navLabel><content src="chapter-2.xhtml#heading"/></navPoint></navMap>
+          <pageList><pageTarget><navLabel><text>42</text></navLabel><content src="chapter-2.xhtml#folio"/></pageTarget></pageList>
+        </ncx>
+        """
+        let damaged = "</unopened>"
+        let cases: [(name: String, nav: String, ncx: String, contents: [String], pages: [String])] = [
+            ("Broken NCX", contents, damaged, ["Modern chapter"], []),
+            ("Broken EPUB 3 index", damaged, ncx, ["Legacy chapter"], ["42"]),
+            ("Complementary indexes", contents, ncx, ["Modern chapter"], ["42"]),
+            ("Modern indexes preferred", contents + printPages, ncx, ["Modern chapter"], ["77"]),
+            ("Modern page list", printPages, ncx, ["Legacy chapter"], ["77"]),
+            ("Both indexes broken", damaged, damaged, [], [])
+        ]
+        let second = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><body>
+          <h2 id="heading">The reading room</h2><p id="folio">The illuminated manuscript stayed on the oak desk.</p>
+        </body></html>
+        """
+        let library = ReaderLibrary(root: root.appending(path: "EPUB navigation recovery library"))
+        for example in cases {
+            let file = try makeEPUB(in: root, name: example.name, additionalChapters: [second],
+                                    navigationLists: example.nav, ncx: example.ncx)
+            let book = try await library.importBook(from: file)
+            let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+            defer { session.stop() }
+            session.setViewport(CGSize(width: 640, height: 540))
+            var writes: [ReaderLocation] = []
+            await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                               location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+            precondition(session.ready && session.layout?.chapter.spineIndex == 0, example.name)
+            precondition(session.outline.map(\.label) == example.contents, "\(example.name): chapter list")
+            precondition(session.pages.map(\.label) == example.pages, "\(example.name): print page list")
+            let entry = session.pages.first ?? session.outline.first
+            let originalPresentation = session.presentation
+            let originalWrites = writes.count
+            if let destination = entry?.href { session.navigate("location", destination) }
+            else { session.navigate("next", "") }
+            for _ in 0..<150 where session.presentation == originalPresentation { try await Task.sleep(for: .milliseconds(10)) }
+            guard let layout = session.layout, layout.chapter.spineIndex == 1,
+                  session.presentation != originalPresentation else {
+                preconditionFailure("\(example.name): navigation did not mount the second chapter")
+            }
+            if entry != nil { precondition(writes.count == originalWrites, "\(example.name): a jump requires viewport confirmation") }
+            session.showReadingViewport(CGRect(origin: .zero, size: layout.pages[session.pageIndex].size), for: session.presentation)
+            for _ in 0..<150 where writes.count == originalWrites { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(writes.count == originalWrites + 1 && writes.last?.resource == "chapter-2.xhtml", example.name)
+            if let entry {
+                let fragment = example.pages.isEmpty ? "heading" : "folio"
+                let selector = writes.last?.selector.flatMap(layout.chapter.logicalRange(for:))
+                precondition(selector?.lowerBound == layout.chapter.element(withFragment: fragment)?.range.lowerBound, example.name)
+                precondition((example.pages.isEmpty ? session.progress?.chapterID : session.progress?.pageID) == entry.id)
+            }
+        }
+        print("Damaged EPUB navigation indexes recovered independent contents and print pages, preserving confirmed jumps and ordinary reading")
+    }
+
+    @MainActor
     private static func checkMOBIPublications(in root: URL) async throws {
         let folder = root.appending(path: "Mobipocket")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -25904,7 +25967,7 @@ struct ReaderLibraryTests {
     private static func makeEPUB(in root: URL, name: String, omitChapter: Bool = false,
                                  algorithm: String? = nil, largeResource: Bool = false, damagedCover: Bool = false,
                                  chapterMarkup: String? = nil, notesMarkup: String? = nil,
-                                 notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil,
+                                 notesLinear: Bool = false, additionalChapters: [String] = [], navigationLists: String? = nil, ncx: String? = nil,
                                  stylesheet: String? = nil, pageDirection: String? = nil, stylesheetPath: String = "layout.css",
                                  fixedLayout: Bool = false, coverInSpine: Bool = false, svgChapter: Bool = false,
                                  coverImage: URL? = nil, svgImages: [String: String] = [:]) throws -> URL {
@@ -25935,6 +25998,7 @@ struct ReaderLibraryTests {
                 <item id="chapter" href="\(chapterPath)" media-type="\(chapterType)"/>
                 <item id="cover" href="cover.png" media-type="image/png" properties="cover-image"/>
                 <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+                \(ncx == nil ? "" : #"<item id="ncx" href="book.ncx" media-type="application/x-dtbncx+xml"/>"#)
                 \(notesMarkup == nil ? "" : #"<item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>"#)
                 \(additionalFiles.enumerated().map { #"<item id="extra\#($0.offset)" href="\#($0.element)" media-type="application/xhtml+xml"/>"# }.joined())
                 \(svgFiles.enumerated().map { #"<item id="vector\#($0.offset)" href="\#($0.element)" media-type="image/svg+xml"/>"# }.joined())
@@ -25964,6 +26028,10 @@ struct ReaderLibraryTests {
             try makePublicationCover(cover)
         }
         var entries = ["META-INF/container.xml", "book.opf", "nav.xhtml", "cover.png"]
+        if let ncx {
+            try Data(ncx.utf8).write(to: source.appending(path: "book.ncx"))
+            entries.append("book.ncx")
+        }
         for path in svgFiles {
             let location = source.appending(path: path)
             try FileManager.default.createDirectory(at: location.deletingLastPathComponent(), withIntermediateDirectories: true)
