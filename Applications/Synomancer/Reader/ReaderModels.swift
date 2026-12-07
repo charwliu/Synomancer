@@ -76,6 +76,13 @@ struct ReaderLocation: Codable, Equatable, Sendable {
     var kf8Source: ReaderKF8SourceRange?
     var epubRangeEnd: ReaderEPUBRangeEnd?
     var pdfPagePoint: ReaderPDFPagePoint?
+    var epubPanel: ReaderEPUBPanelAnchor?
+
+    func matchesLocationFromOlderReader(_ older: Self) -> Bool {
+        var comparable = self
+        if older.epubPanel == nil { comparable.epubPanel = nil }
+        return comparable == older
+    }
 
     var mayHaveTruncatedQuote: Bool {
         guard let quote else { return false }
@@ -83,6 +90,17 @@ struct ReaderLocation: Codable, Equatable, Sendable {
         // Before quoteExtent, a selection stored at most 768 UTF-16 units.
         return quoteExtent.map { $0.length > count } ?? (count == 768)
     }
+}
+
+struct ReaderEPUBPanelLocator: Codable, Equatable, Sendable {
+    let document: String
+    /// The authored route index followed by the nested list-item indices.
+    let path: [Int]
+}
+
+struct ReaderEPUBPanelAnchor: Codable, Equatable, Sendable {
+    let locator: ReaderEPUBPanelLocator
+    let detailed: Bool
 }
 
 struct ReaderEPUBRangeEnd: Codable, Equatable, Sendable {
@@ -191,7 +209,11 @@ struct ReaderPositionCandidate: Codable, Equatable, Sendable {
         }
         guard candidates.isEmpty || !remaining.isEmpty else { throw ReaderFailure.invalidCloudData }
         var result: [Self] = []
-        for (candidate, _) in remaining {
+        for (candidate, version) in remaining {
+            if candidate.location.epubPanel == nil, remaining.contains(where: { other, otherVersion in
+                otherVersion == version && other.location.epubPanel != nil &&
+                    other.location.matchesLocationFromOlderReader(candidate.location)
+            }) { continue }
             if !result.contains(where: { $0.location == candidate.location }) {
                 result.append(candidate)
                 if result.count == 2 { break }

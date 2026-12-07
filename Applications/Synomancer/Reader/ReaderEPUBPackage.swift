@@ -378,6 +378,7 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
         let target: ReaderEPUBReference?
         let children: [NavigationItem]
         var companionTarget: ReaderEPUBReference?
+        var panelLocator: ReaderEPUBPanelLocator?
     }
 
     let title: String?
@@ -712,9 +713,9 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
             }
             return target
         }
-        func items(in list: ReaderEPUBMarkup.Node, prefix: String) -> [NavigationItem] {
+        func items(in list: ReaderEPUBMarkup.Node, parent: [Int]) -> [NavigationItem] {
             list.children.filter { $0.name == "li" }.enumerated().compactMap { index, item in
-                let ordinal = prefix + String(index + 1)
+                let indices = parent + [index]
                 let link = item.child("a")
                 let group = item.child("span")
                 var target = link.flatMap(reference(for:))
@@ -724,18 +725,23 @@ struct ReaderEPUBPackage: ReaderReflowPublication {
                     target = first
                     companion = second
                 }
-                let children = item.child("ol").map { items(in: $0, prefix: ordinal + ".") } ?? []
+                let children = item.child("ol").map { items(in: $0, parent: indices) } ?? []
                 guard target != nil || !children.isEmpty else { return nil }
                 let title = link?.label ?? link?.attributes["title"] ?? group?.label ?? item.attributes["title"]
-                return NavigationItem(title: title ?? (prefix.isEmpty ? String(localized: "Panel \(index + 1)")
-                    : String(localized: "Region \(ordinal)")), target: target, children: children, companionTarget: companion)
+                let ordinal = indices.dropFirst().map { String($0 + 1) }.joined(separator: ".")
+                return NavigationItem(title: title ?? (parent.count == 1 ? String(localized: "Panel \(index + 1)")
+                    : String(localized: "Region \(ordinal)")), target: target, children: children, companionTarget: companion,
+                    panelLocator: ReaderEPUBPanelLocator(document: path, path: indices))
             }
         }
         var routes: [Navigation.RegionRoute] = []
+        var routeIndex = 0
         func collect(_ node: ReaderEPUBMarkup.Node) {
             if isNavigation(node, type: "region-based") {
+                let index = routeIndex
+                routeIndex += 1
                 guard let list = node.child("ol") else { return }
-                let regions = items(in: list, prefix: "")
+                let regions = items(in: list, parent: [index])
                 guard !regions.isEmpty else { return }
                 let title = node.attributes["title"]?.trimmingCharacters(in: .whitespacesAndNewlines)
                 routes.append(Navigation.RegionRoute(title: title?.isEmpty == false ? title : nil, items: regions))

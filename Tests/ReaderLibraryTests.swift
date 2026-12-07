@@ -6708,6 +6708,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBPageRegions(in: root)
         try await checkNativeEPUBRegionRoutes(in: root)
         try await checkNativeEPUBSpreadRegions(in: root)
+        try await checkNativeEPUBSavedPanel(in: root)
         try await checkNativeFixedReadingOrder(in: root)
         try await checkNativeFixedKindle(in: root)
         try await checkNativeLegacyFixedMOBI(in: root)
@@ -21509,6 +21510,157 @@ struct ReaderLibraryTests {
             precondition(!session.isReadingPanels && session.fixedSpread == nil)
         }
         print("EPUB cross-page panels shared one fitted viewport and route step in both directions, with complete visibility and history")
+    }
+
+    @MainActor
+    private static func checkNativeEPUBSavedPanel(in root: URL) async throws {
+        let left = """
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800">
+              <rect width="600" height="800" fill="white"/>
+              <rect id="strip" x="450" y="160" width="150" height="200" fill="firebrick"/>
+            </svg>
+            """
+        let right = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=800,height=600"/></head>
+            <body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" width="800" height="600">
+              <rect width="800" height="600" fill="navy"/>
+            </svg></body></html>
+            """
+        let shared = """
+            <span><a href="../chapter.svg#id=strip"></a><a href="../chapter-2.xhtml#xywh=percent:0,20,20,40"></a></span>
+            """
+        let lists = """
+            <nav epub:type="region-based"><ol><li title="Default joint scene">\(shared)</li></ol></nav>
+            <nav epub:type="region-based" title="Details"><ol>
+              <li><a href="../chapter.svg">Detail parent</a><ol>
+                <li title="Saved joint scene">\(shared)</li>
+                <li><a href="../chapter-2.xhtml#xywh=percent:30,35,30,25">Detail after scene</a></li>
+              </ol></li>
+              <li><a href="../chapter-2.xhtml">Overview after scene</a></li>
+            </ol></nav>
+            """
+        let file = try makeEPUB(in: root, name: "Fixed EPUB panel resume", chapterMarkup: left, additionalChapters: [right],
+                                dataNavigationLists: lists, fixedLayout: true, svgChapter: true)
+        let firstLibrary = ReaderLibrary(root: root.appending(path: "Guided reading sender"))
+        let peerRoot = root.appending(path: "Guided reading peer")
+        let peerLibrary = ReaderLibrary(root: peerRoot)
+        let book = try await firstLibrary.importBook(from: file)
+        let first = ReaderEPUBSession(library: firstLibrary, readingLease: nil, readOnly: true)
+        defer { first.stop() }
+        let wide = CGSize(width: 550, height: 390)
+        let narrow = CGSize(width: 360, height: 600)
+        first.setViewport(wide)
+        var sent: [ReaderLocation] = []
+        await first.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                         location: { if $2 { sent.append($0) } }, restored: nil, external: { _ in })
+        func row(_ title: String, in session: ReaderEPUBSession) -> ReaderReflowOutlineItem { session.outline.first { $0.label == title }! }
+        func expose(_ session: ReaderEPUBSession, size: CGSize) {
+            let offset = session.fixedPanOffset()!
+            let visible = CGRect(origin: offset, size: size)
+            let local = session.fixedSpread?.geometry.rect(for: session.layout!.chapter.spineIndex)
+                .map { visible.offsetBy(dx: -$0.minX, dy: -$0.minY) } ?? visible
+            session.showReadingViewport(local, for: session.presentation)
+        }
+        func deliver(_ sender: ReaderLibrary, to recipient: ReaderLibrary, at checkpoint: UInt8) async throws {
+            let change = try await sender.pendingCloudChanges().first { $0.kind == .book && $0.id == book.id }!
+            let fields = Data([checkpoint])
+            _ = try await sender.prepareCloudUpload(for: change)
+            _ = try await recipient.applyCloudCatalogPage([.init(change: change, systemFields: fields)],
+                                                         account: "guided-reading-fixture", checkpoint: fields)
+            try await sender.acknowledgeCloudChange(change, systemFields: fields)
+        }
+        let opening = first.presentation
+        first.navigate("location", row("Saved joint scene", in: first).href!)
+        for _ in 0..<150 where first.presentation == opening { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(first.fixedSpread?.geometry.focusedBounds != nil && sent.isEmpty)
+        expose(first, size: wide)
+        for _ in 0..<150 where sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let saved = sent.last!
+        precondition(sent.count == 1 && saved.epubPanel?.locator == .init(document: "guides/routes.xhtml", path: [1, 0, 0]))
+        precondition(saved.epubPanel?.detailed == true && saved.resource == "chapter.svg")
+        _ = try await firstLibrary.savePosition(saved, for: book.id, reachedEnd: false)
+        try await deliver(firstLibrary, to: peerLibrary, at: 1)
+        let peerFile = try await peerLibrary.installCloudFile(file, for: book)
+        let cached = ReaderLibrary(root: peerRoot)
+        let peerBook = try await cached.snapshot().books.first!
+        precondition(peerBook.location == saved)
+        let candidate = peerBook.primaryPosition!
+        var olderPosition = saved
+        olderPosition.epubPanel = nil
+        for keepRevision in [true, false] {
+            var olderBook = peerBook
+            olderBook.title = keepRevision ? "Older title with revision" : "Older title without revision"
+            olderBook.setReadingPositions([.init(location: olderPosition, lastReadAt: candidate.lastReadAt,
+                                                 revision: keepRevision ? candidate.revision : nil)])
+            let checkpoint = Data([keepRevision ? 4 : 5])
+            _ = try await firstLibrary.applyCloudCatalogPage([remote(olderBook, kind: .book, id: book.id,
+                version: "legacy-guide-\(keepRevision)")], account: "guided-reading-fixture", checkpoint: checkpoint)
+            let imported = try await firstLibrary.snapshot().books.first!
+            precondition(imported.readingPositions == [candidate])
+        }
+
+        let peer = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        defer { peer.stop() }
+        var restored = 0
+        var received: [ReaderLocation] = []
+        await peer.open(file: peerFile, book: peerBook, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
+                        location: { if $2 { received.append($0) } }, restored: { restored += 1 }, external: { _ in })
+        peer.setViewport(narrow)
+        let active = peer.fixedSpread!.geometry.rect(for: 0)!
+        peer.showReadingViewport(CGRect(origin: .zero, size: active.size), for: peer.presentation)
+        precondition(restored == 0 && received.isEmpty)
+        expose(peer, size: narrow)
+        precondition(restored == 1 && peer.progress?.chapterID == row("Saved joint scene", in: peer).id)
+        var savedFromRight = saved
+        savedFromRight.resource = "chapter-2.xhtml"
+        savedFromRight.spineID = try ReaderEPUBPackage(file: peerFile).spine[1].fixedLocationID
+        savedFromRight.pagePoint = .init(x: 0.1, y: 0.4)
+        let rightSession = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        defer { rightSession.stop() }
+        rightSession.setViewport(narrow)
+        await rightSession.open(file: peerFile, book: peerBook, edition: nil, initialPosition: savedFromRight,
+                                appearance: .init(columns: .single), location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(rightSession.layout?.chapter.spineIndex == 1 && rightSession.fixedSpread?.geometry.focusedBounds != nil)
+        precondition(rightSession.progress?.chapterID == row("Saved joint scene", in: rightSession).id)
+        let joined = peer.presentation
+        peer.navigate("next", "")
+        for _ in 0..<150 where peer.presentation == joined { try await Task.sleep(for: .milliseconds(10)) }
+        expose(peer, size: narrow)
+        for _ in 0..<150 where received.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let next = received.last!
+        precondition(peer.progress?.chapterID == row("Detail after scene", in: peer).id)
+        precondition(next.epubPanel?.locator.path == [1, 0, 1] && next.epubPanel?.detailed == true)
+        _ = try await cached.savePosition(next, for: book.id, reachedEnd: false)
+        try await deliver(cached, to: firstLibrary, at: 2)
+        let latest = try await firstLibrary.snapshot().books.first!.location!
+        precondition(latest == next)
+        let beforeResume = first.presentation
+        let resume = Task { await first.resumeReading(at: latest) }
+        for _ in 0..<150 where first.presentation == beforeResume { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(first.presentation != beforeResume && first.progress?.chapterID == row("Detail after scene", in: first).id)
+        expose(first, size: wide)
+        let confirmed = await resume.value
+        precondition(confirmed == latest && sent.count == 1)
+
+        var unavailable = saved
+        unavailable.epubPanel = .init(locator: .init(document: "guides/replaced.xhtml", path: [1, 0, 0]), detailed: true)
+        let fallback = ReaderEPUBSession(library: cached, readingLease: nil, readOnly: true)
+        defer { fallback.stop() }
+        fallback.setViewport(narrow)
+        await fallback.open(file: peerFile, book: peerBook, edition: nil, initialPosition: unavailable,
+                            appearance: .init(columns: .single), location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(!fallback.isReadingPanels && fallback.fixedPagePoint == saved.pagePoint)
+
+        peer.resetMagnification()
+        precondition(!peer.isReadingPanels && received.count == 1)
+        expose(peer, size: narrow)
+        for _ in 0..<150 where received.count == 1 { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(received.count == 2 && received.last?.epubPanel == nil)
+        _ = try await cached.savePosition(received.last!, for: book.id, reachedEnd: false)
+        try await deliver(cached, to: firstLibrary, at: 3)
+        let afterExit = try await firstLibrary.snapshot().books.first!.location!
+        precondition(afterExit == received.last && afterExit.epubPanel == nil)
+        print("Guided EPUB positions survived database reopen and bidirectional catalog delivery, with route, spread, fallback and exit verified")
     }
 
     @MainActor

@@ -452,7 +452,7 @@ enum ReaderCloudMerge {
         let compatible = candidates.map { candidate in
             guard candidate.revision == nil else { return candidate }
             // Older readers retain the position but omit its revision when they save book metadata.
-            return stamped.first { $0.location == candidate.location &&
+            return stamped.first { $0.location.matchesLocationFromOlderReader(candidate.location) &&
                 (candidate.lastReadAt == nil || $0.lastReadAt == candidate.lastReadAt)
             } ?? candidate
         }
