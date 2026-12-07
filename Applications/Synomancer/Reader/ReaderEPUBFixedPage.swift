@@ -711,7 +711,8 @@ struct ReaderEPUBFixedPage {
          svgTextInstance: @escaping ReaderEPUBTypography.SVGTextInstance,
          viewport: CGSize, embeddedImage: (viewport: CGSize, stretchesViewBox: Bool)? = nil,
          svgResources: ReaderEPUBSVGResources? = nil,
-         svgView: ReaderEPUBSVGResources.View? = nil, legacyPageImage: [Int]? = nil,
+         svgView: ReaderEPUBSVGResources.View? = nil, additionalAnchorPaths: Set<[Int]> = [],
+         legacyPageImage: [Int]? = nil,
          layoutRange: @escaping (Range<Int>) -> Range<Int>,
          alternativeText: @escaping (String, Int) -> NSAttributedString,
          svgImageHasAspectRatio: @escaping (ReaderEPUBReference) -> Bool = { _ in true },
@@ -758,6 +759,7 @@ struct ReaderEPUBFixedPage {
                                   svgImageHasAspectRatio: svgImageHasAspectRatio,
                                   svgIntrinsicSize: svgIntrinsicSize,
                                   legacyPageImage: legacyPageImage,
+                                  additionalAnchorPaths: additionalAnchorPaths,
                                   clipTextLayout: resourceTextLayout(for:),
                                   consumeResourceNode: {
                                       guard remainingResourceNodes > 0 else { throw ReaderEPUBError.resourceLimit }
@@ -791,8 +793,9 @@ struct ReaderEPUBFixedPage {
         var usesBlending = false
         Self.forEachLayer(composed) { item in
             if !usesBlending { usesBlending = item.layer.groupsStarting.contains { $0.blendMode != .normal } }
-            guard item.selectable, item.layer.svgVisible, !item.layer.anchorPaths.isEmpty, !item.layer.graphicBounds.isEmpty else { return }
+            guard item.selectable, item.layer.svgVisible, !item.layer.anchorPaths.isEmpty else { return }
             let local = item.layer.graphicBounds
+            guard !local.isEmpty else { return }
             let bounds: CGRect
             if let ancestor = item.ancestorClip {
                 var map = item.transform
@@ -1558,12 +1561,17 @@ struct ReaderEPUBFixedPage {
         let svgImageHasAspectRatio: (ReaderEPUBReference) -> Bool
         let svgIntrinsicSize: (ReaderEPUBReference) -> ReaderEPUBImageIntrinsicSize?
         let legacyPageImage: [Int]?
+        let additionalAnchorPaths: Set<[Int]>
         let clipTextLayout: (ReaderEPUBSVGResources.Scope) throws -> SVGTextLayout
         let consumeResourceNode: () throws -> Void
         let resourceComposer: (ReaderEPUBSVGResources.Scope) throws -> Composer
 
         func intrinsicSize(of reference: ReaderEPUBReference, natural: CGSize) -> ReaderEPUBImageIntrinsicSize {
             svgIntrinsicSize(reference) ?? .init(width: natural.width, height: natural.height, ratio: natural.width / natural.height)
+        }
+
+        func recordsAnchor(for element: ReaderEPUBChapter.Element) -> Bool {
+            element.id != nil || additionalAnchorPaths.contains(element.path)
         }
     }
 
@@ -2363,7 +2371,7 @@ struct ReaderEPUBFixedPage {
                                          rightToLeft: clips.rightToLeft(element, style: style))
                 var layer = Layer(content: .image(reference, placed), clip: drawingClip.intersection(contentBox), link: link)
                 layer.pointerRegion = .content
-                if element.id != nil { layer.anchorPaths.append(element.path) }
+                if resources.recordsAnchor(for: element) { layer.anchorPaths.append(element.path) }
                 appendContent([layer])
             }
             let surface = BoxSurface(rect: rect, paddingBox: paddingBox, contentBox: contentBox, paddingFrame: paddingFrame,
@@ -2514,7 +2522,8 @@ struct ReaderEPUBFixedPage {
                 decoration.append(layer)
             }
             func recordAnchor(in layers: inout [Layer]) {
-                guard !fittedImage, element.id != nil, !svgHost, element.range.isEmpty || element.name == "img" else { return }
+                guard !fittedImage, !svgHost, element.range.isEmpty || element.name == "img",
+                      resources.recordsAnchor(for: element) else { return }
                 for index in layers.indices { layers[index].anchorPaths.append(element.path) }
             }
             if !startsContext {
@@ -3948,7 +3957,7 @@ struct ReaderEPUBFixedPage {
                         layers[index].intersectClip(path)
                     }
                 }
-                if instance == nil, element.id != nil, ReaderEPUBFixedPage.isGraphicFragment(element) {
+                if instance == nil, ReaderEPUBFixedPage.isGraphicFragment(element), resources.recordsAnchor(for: element) {
                     for index in layers.indices { layers[index].anchorPaths.append(element.path) }
                 }
                 if !visible, !layers.contains(where: \.svgVisible) { return layers }

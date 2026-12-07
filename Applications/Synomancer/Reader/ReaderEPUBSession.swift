@@ -150,6 +150,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private var sectionByChapterPath: [[String]: Int] = [:]
     private var chapterPathBySection: [Int: String] = [:]
     private var contentsEntries: [Entry] = []
+    private var fixedIndexAnchorPaths: [Int: Set<[Int]>] = [:]
     private var sectionTitleEntries: [Int: [(reference: ReaderEPUBReference, title: String, id: Int)]] = [:]
     private var precedingSectionTitles: [Int: String] = [:]
     private var indexedPages: [Int: IndexedPages] = [:]
@@ -525,13 +526,17 @@ final class ReaderEPUBSession: ReaderReflowSession {
         let singleColumnInPortrait = false
         #endif
         return .init(viewport: viewport, appearance: appearance, fixedMagnification: fixedMagnification,
-                     singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart)
+                     singleColumnInPortrait: singleColumnInPortrait, pageStart: rotationPageStart,
+                     fixedAnchorPaths: fixedIndexAnchorPaths)
     }
 
     private func layout(for chapter: ReaderEPUBChapter, package: any ReaderReflowPublication,
-                        plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil)
+                        plan: ReaderEPUBSpread?, companion: ReaderEPUBChapter? = nil, fixedFragment: ReaderEPUBChapter.Element? = nil)
         throws -> (ReaderEPUBLayout, ReaderEPUBFixedSpread?) {
-        let settings = layoutConfiguration
+        var settings = layoutConfiguration
+        if let fixedFragment, fixedFragment.id == nil {
+            settings.fixedAnchorPaths[chapter.spineIndex, default: []].insert(fixedFragment.path)
+        }
         if let plan {
             let chapters = plan.sections.compactMap { section in
                 if section == chapter.spineIndex { return chapter }
@@ -620,7 +625,8 @@ final class ReaderEPUBSession: ReaderReflowSession {
             clearContinuousLayouts()
             return
         }
-        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance)
+        let configuration = ReaderEPUBLayout.Configuration(viewport: viewport, appearance: appearance,
+                                                          fixedAnchorPaths: fixedIndexAnchorPaths)
         if continuousConfiguration != configuration {
             let writingMode = continuousWritingMode ?? current.writingMode
             clearContinuousLayouts()
@@ -937,7 +943,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
         var resolved = destination
         resolved.offset = min(destination.offset, chapter.text.length)
         let currentPlan = spreadPlan(for: chapter)
-        let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan)
+        let (next, spread) = try layout(for: chapter, package: package, plan: currentPlan, fixedFragment: fixedFragment)
         resolved = presentationAddress(resolved, in: next)
         if let fixedFragment {
             if let point = next.fixedGraphicPoint(for: fixedFragment) {
@@ -1637,6 +1643,7 @@ final class ReaderEPUBSession: ReaderReflowSession {
     private func installNavigation(_ navigation: ReaderEPUBPackage.Navigation) {
         var nextID = 0
         destinations = [:]
+        fixedIndexAnchorPaths = [:]
         var sectionsByPath: [[String]: Set<Int>] = [:]
         var chapterPaths: [(labels: [String], serialized: String)] = []
         let encoder = JSONEncoder()
@@ -1651,6 +1658,13 @@ final class ReaderEPUBSession: ReaderReflowSession {
                     return value
                 }
                 let section = entry.target.flatMap { self.section(for: $0) }
+                if let section, let epub = package as? ReaderEPUBPackage, epub.isFixedLayout(epub.spine[section]),
+                   let fragment = entry.target?.fragment, let cfi = ReaderEPUBCFI(fragment),
+                   cfi.matchesPackage(epub.spine[section].cfiSteps),
+                   cfi.end == nil, cfi.start.offset == nil, cfi.start.steps.last?.index.isMultiple(of: 2) == true,
+                   cfi.start.steps.last?.id == nil {
+                    fixedIndexAnchorPaths[section, default: []].insert(cfi.start.steps.map(\.index))
+                }
                 result.append(Entry(item: .init(id: id, label: entry.title, href: href, progressID: id, depth: depth),
                                     target: entry.target, section: section))
                 let label = ReaderEPUBAnchor.normalize(entry.title)

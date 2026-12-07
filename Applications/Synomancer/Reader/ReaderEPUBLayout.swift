@@ -21,6 +21,7 @@ final class ReaderEPUBLayout {
         var fixedDocumentViewport: CGSize? = nil
         var singleColumnInPortrait = false
         var pageStart: PageStart?
+        var fixedAnchorPaths: [Int: Set<[Int]>] = [:]
 
         fileprivate var margin: CGFloat {
             let preferred: CGFloat = switch appearance.margins {
@@ -381,6 +382,7 @@ final class ReaderEPUBLayout {
                                                      svgTextInstance: typography.svgTextInstance,
                                                      viewport: documentViewport,
                                                      svgResources: svgImages.resources,
+                                                     additionalAnchorPaths: configuration.fixedAnchorPaths[chapter.spineIndex] ?? [],
                                                      legacyPageImage: package is ReaderMOBI6Publication
                                                          ? ReaderMOBI6Publication.unpositionedPageImage(in: chapter, css: css) : nil,
                                                      layoutRange: layoutText.inclusiveLayoutRange,

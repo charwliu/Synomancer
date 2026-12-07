@@ -21069,15 +21069,20 @@ struct ReaderLibraryTests {
           <text x="30" y="66" font-size="30" id="caption">The same artwork is reused.</text>
           <a href="#panel"><rect x="75" y="110" width="125" height="65" fill="blue"/></a>
           <g id="panel" transform="translate(365 210)"><rect width="90" height="70" fill="red"/></g>
+          <rect data-target="clip" x="550" y="270" width="100" height="80" fill="purple"/>
+          <g transform="translate(200 245) scale(2 1.5)"><rect data-target="body" width="30" height="40" fill="orange"/></g>
+          <rect data-target="hidden" x="460" y="215" width="80" height="65" fill="coral" display="none"/>
         </svg>
         """, to: "plate.svg")
         let indexedFile = root.appending(path: "Repeated target skeleton.epub")
         try zipEPUB(indexedFile, source: source, entries: ["META-INF/container.xml", "book.opf", "plate.svg"])
         let indexed = try ReaderEPUBPackage(file: indexedFile)
-        func graphicSelector(section: Int) throws -> String {
+        func graphicSelector(section: Int, unnamed: String? = nil) throws -> String {
             let chapter = try indexed.chapter(at: section)
+            let element = if let unnamed { chapter.elements.first { $0.attributes["data-target"] == unnamed }! }
+                else { chapter.element(withFragment: "panel")! }
             var path: [Int] = []
-            let steps = chapter.element(withFragment: "panel")!.path.map { index in
+            let steps = element.path.map { index in
                 path.append(index)
                 return ReaderEPUBCFI.Step(index: index, id: chapter.element(at: path)?.id)
             }
@@ -21085,6 +21090,9 @@ struct ReaderLibraryTests {
         }
         let firstTarget = try graphicSelector(section: 1)
         let secondTarget = try graphicSelector(section: 2)
+        let clippedTarget = try graphicSelector(section: 2, unnamed: "clip")
+        let bodyTarget = try graphicSelector(section: 2, unnamed: "body")
+        let hiddenTarget = try graphicSelector(section: 2, unnamed: "hidden")
         let malformedTarget = secondTarget.replacingOccurrences(of: "[second-art]", with: "[first-art]")
         precondition(malformedTarget != secondTarget)
         try write("""
@@ -21093,6 +21101,7 @@ struct ReaderLibraryTests {
           <text x="30" y="66" font-size="30">Repeated resource cover</text>
           <a href="plate.svg#panel"><rect x="60" y="130" width="135" height="75" fill="blue"/></a>
           <a href="book.opf#\(secondTarget)"><rect x="325" y="130" width="155" height="75" fill="green"/></a>
+          <a href="book.opf#\(bodyTarget)"><rect x="325" y="260" width="155" height="75" fill="orange"/></a>
         </svg></body></html>
         """, to: "cover.xhtml")
         try write("""
@@ -21103,10 +21112,13 @@ struct ReaderLibraryTests {
             <li><a href="book.opf#\(firstTarget)">First occurrence</a></li>
             <li><a href="book.opf#\(secondTarget)">Second occurrence</a></li>
             <li><a href="book.opf#\(malformedTarget)">Wrong assertion</a></li>
+            <li><a href="book.opf#\(clippedTarget)">Unnamed clipped panel</a></li>
+            <li><a href="book.opf#\(hiddenTarget)">Hidden panel</a></li>
           </ol></nav>
           <nav epub:type="page-list"><ol>
             <li><a href="book.opf#\(firstTarget)">11</a></li>
             <li><a href="book.opf#\(secondTarget)">12</a></li>
+            <li><a href="book.opf#\(clippedTarget)">13</a></li>
           </ol></nav>
         </body></html>
         """, to: "nav.xhtml")
@@ -21123,7 +21135,7 @@ struct ReaderLibraryTests {
         var writes: [ReaderLocation] = []
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(columns: .single),
                            location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
-        precondition(session.outline.map { session.pageNumber(for: $0) } == [1, nil, 2, 3, nil])
+        precondition(session.outline.map { session.pageNumber(for: $0) } == [1, nil, 2, 3, nil, 3, 3])
         func navigate(_ label: String) {
             session.navigate("location", session.outline.first { $0.label == label }!.href!)
         }
@@ -21180,7 +21192,51 @@ struct ReaderLibraryTests {
                             appearance: .init(columns: .single, fixedZoom: .actualSize),
                             location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(reopened.layout?.chapter.spineIndex == 2 && reopened.fixedPagePoint == point)
-        print("Native repeated fixed targets used OPF CFIs, rejected ambiguous links, and restored the selected artwork occurrence")
+
+        let clipped = ReaderPagePoint(x: 575.0 / 600, y: 310.0 / 400)
+        try await arrive(2) { session.navigate("location", session.pages.first { $0.label == "13" }!.href!) }
+        let clippedPosition = writes.last!
+        precondition(clippedPosition.pagePoint == clipped && session.progress?.chapter == "Unnamed clipped panel"
+                     && session.progress?.page == "13")
+        let bodyGraphic = session.layout!.chapter.elements.first { $0.attributes["data-target"] == "body" }!
+        precondition(session.layout?.fixedGraphicPoint(for: bodyGraphic) == nil, "Only indexed artwork is measured before a body-link jump")
+        try await verifyNoJump { navigate("Hidden panel") }
+        try await arrive(2) { session.navigate("back", "") }
+        precondition(writes.last?.pagePoint == point && session.progress?.page == "12")
+        try await arrive(2) { navigate("Unnamed clipped panel") }
+        precondition(writes.last?.pagePoint == clipped)
+
+        try await arrive(0) { navigate("Cover") }
+        let returning = session.layout!
+        let coverRect = returning.fixedPageBounds(onPage: 0)!
+        let bodyLink = returning.graphicalLink(at: CGPoint(x: coverRect.minX + 400, y: coverRect.minY + 290), onPage: 0)!
+        try await arrive(2) { session.tapLink(bodyLink, on: returning, point: nil) }
+        let transformed = ReaderPagePoint(x: 230.0 / 600, y: 275.0 / 400)
+        precondition(writes.last?.pagePoint == transformed && writes.last?.spineID == saved.spineID)
+        precondition(session.layout?.fixedGraphicPoint(for: bodyGraphic) == transformed)
+
+        let clippedReopen = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { clippedReopen.stop() }
+        clippedReopen.setViewport(.init(width: 470, height: 660))
+        await clippedReopen.open(file: file, book: book, edition: nil, initialPosition: clippedPosition,
+                                 appearance: .init(columns: .single, fixedZoom: .actualSize),
+                                 location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(clippedReopen.layout?.chapter.spineIndex == 2 && clippedReopen.fixedPagePoint == clipped
+                     && clippedReopen.progress?.page == "13")
+
+        let htmlFile = try makeEPUB(in: root, name: "Unnamed fixed XHTML image", chapterMarkup: """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+            <body style="margin:0"><img src="cover.png" alt="Picture"
+              style="position:absolute;left:70px;top:90px;width:100px;height:80px;transform:translate(240px,20px)"/></body>
+            </html>
+            """, fixedLayout: true)
+        let htmlBook = try ReaderEPUBPackage(file: htmlFile)
+        let htmlChapter = try htmlBook.chapter(at: 0)
+        let picture = htmlChapter.elements.first { $0.name == "img" }!
+        let imageLayout = try ReaderEPUBLayout(package: htmlBook, chapter: htmlChapter,
+            configuration: .init(viewport: viewport, appearance: .init(), fixedAnchorPaths: [0: [picture.path]]))
+        precondition(imageLayout.fixedGraphicPoint(for: picture) == .init(x: 360.0 / 600, y: 150.0 / 400))
+        print("Native fixed targets resolved named and unnamed artwork, clipped geometry, repeated spine entries and history")
     }
 
     @MainActor
