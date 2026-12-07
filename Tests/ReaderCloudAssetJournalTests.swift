@@ -78,6 +78,7 @@ struct ReaderCloudAssetJournalTests {
         try await checkLegacyMigration(root: filesRoot.directory, server: server, journal: journal)
         try await checkCatalogBeforeOriginal(root: filesRoot.directory, server: server, journal: journal)
         try await checkNoteAttachmentTransfer(root: filesRoot.directory, server: server, journal: journal)
+        try await checkNoteAttachmentRecovery(root: filesRoot.directory, server: server, journal: journal)
         try await checkDownloadResumption(root: filesRoot.directory, server: server, journal: journal)
         print("Cloud asset checks passed for catalog-first publication, interrupted transfers, legacy migration, and scope isolation")
     }
@@ -282,6 +283,7 @@ struct ReaderCloudAssetJournalTests {
                                           name: "Empty.txt", revision: try .advancing())
         try Data().write(to: source)
         try await transfer.ensureNoteAttachment(empty, source: source)
+        try await transfer.verifyNoteAttachmentRecovery(empty)
         let emptyDownload = root.appending(path: "Empty attachment download")
         let emptyCache = ReaderCloudDownloadCache.noteAttachment(in: accountRoot, attachment: empty)
         try await transfer.withDownloadedNoteAttachment(empty, cache: emptyCache) { url in
@@ -289,6 +291,65 @@ struct ReaderCloudAssetJournalTests {
         }
         precondition((try? Data(contentsOf: emptyDownload)) == Data() && !files.fileExists(atPath: emptyCache.directory.path))
         print("Note attachment downloads reused verified chunks across interruption, renaming and local publish failure")
+    }
+
+    private static func checkNoteAttachmentRecovery(root: URL, server: SimulatedAssetServer,
+                                                    journal: ReaderCloudAssetJournal) async throws {
+        var contents = Data(repeating: 0xa1, count: ReaderCloudAssetJournal.chunkSize)
+        contents.append(0xb2)
+        let bytes = contents
+        let file = ReaderFileIdentity(fingerprint: digest(bytes), bytes: Int64(bytes.count))
+        let attachment = ReaderNoteAttachment(id: UUID(), noteID: UUID(), filename: "Recovery.txt", file: file,
+                                              isImage: false, name: "Recovery.txt", revision: try .advancing())
+        let prefix = "note-attachment.\(attachment.id.uuidString).\(file.fingerprint)."
+        let manifest = CKRecord.ID(recordName: prefix + "manifest", zoneID: journal.fileZone)
+        let last = CKRecord.ID(recordName: prefix + "1", zoneID: journal.fileZone)
+        let source = root.appending(path: "Recovery source")
+        try bytes.write(to: source)
+        let transfer = ReaderCloudAssetTransfer(journal: journal)
+        try await transfer.ensureNoteAttachment(attachment, source: source)
+        try await server.access.delete([last])
+        let manifestMatches = try await transfer.hasNoteAttachmentManifest(attachment)
+        precondition(manifestMatches)
+        do {
+            try await transfer.verifyNoteAttachmentRecovery(attachment)
+            preconditionFailure("A matching manifest with a missing chunk authorized eviction")
+        } catch ReaderFailure.cloudFileNotReady {}
+
+        await server.beforeNextChunkSave { await server.failNextBodyFetch(last) }
+        do {
+            try await transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: { source })
+            preconditionFailure("An interrupted post-repair check authorized eviction")
+        } catch SimulatedAssetServer.Failure.interrupted {}
+        try await transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: {
+            preconditionFailure("A complete attachment asked for a local copy")
+        })
+        try await server.access.delete([manifest])
+        try await transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: { source })
+
+        let corruptSource = root.appending(path: "Wrong cloud chunk")
+        let corrupt = Data([0xff])
+        try corrupt.write(to: corruptSource)
+        let chunk = try await server.access.fetch(last, nil)!
+        chunk["asset"] = CKAsset(fileURL: corruptSource)
+        chunk["fingerprint"] = digest(corrupt)
+        _ = try await server.access.save([chunk], [])
+        do {
+            try await transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: {
+                preconditionFailure("A digest mismatch is not a missing cloud record")
+            })
+            preconditionFailure("Self-consistent chunks with the wrong combined digest authorized eviction")
+        } catch ReaderFailure.invalidCloudData {}
+
+        try await server.access.delete([last])
+        try await transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: { source })
+        try FileManager.default.removeItem(at: source)
+        let cache = ReaderCloudDownloadCache.noteAttachment(in: root, attachment: attachment)
+        try await transfer.withDownloadedNoteAttachment(attachment, cache: cache) { url in
+            let downloaded = try Data(contentsOf: url)
+            precondition(downloaded == bytes)
+        }
+        print("Attachment recovery verified cloud bytes, repaired missing records and kept an independent late download")
     }
 
     private static func checkCatalogBeforeOriginal(root: URL, server: SimulatedAssetServer, journal: ReaderCloudAssetJournal)

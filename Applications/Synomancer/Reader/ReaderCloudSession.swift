@@ -116,9 +116,20 @@ actor ReaderCloudSession: CKSyncEngineDelegate {
         for attachment in batch {
             try check(engine)
             do {
-                if try await assets.transfer.hasNoteAttachmentManifest(attachment) { verified.append(attachment) }
+                try await assets.transfer.verifyNoteAttachmentRecovery(attachment, repairMissingFrom: {
+                    try await self.check(engine)
+                    do { return try await self.library.file(for: attachment) }
+                    catch ReaderNoteAttachmentError.notDownloaded { return nil }
+                }, betweenChunks: {
+                    try await self.check(engine)
+                })
+                verified.append(attachment)
+            } catch ReaderFailure.cloudFileNotReady {
+                continue
             } catch ReaderFailure.invalidCloudData {
                 await notify(.report(ReaderFailure.invalidCloudData.localizedDescription))
+            } catch ReaderNoteAttachmentError.integrity {
+                await notify(.report(ReaderNoteAttachmentError.integrity.localizedDescription))
             }
         }
         try check(engine)

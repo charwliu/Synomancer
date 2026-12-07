@@ -212,12 +212,16 @@ struct ReaderCloudAssetTransfer: Sendable {
     func ensureNoteAttachment(_ attachment: ReaderNoteAttachment, source: URL?,
                               betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
         if try await hasNoteAttachmentManifest(attachment) { return }
-        let file = attachment.file
-        let recordID: (String) -> CKRecord.ID = { noteRecordID(attachment, suffix: $0) }
         guard let source else { throw ReaderFailure.cloudFileNotReady }
+        try await writeNoteAttachment(attachment, from: source, betweenChunks: betweenChunks)
+    }
+
+    private func writeNoteAttachment(_ attachment: ReaderNoteAttachment, from source: URL,
+                                     betweenChunks: (@Sendable () async throws -> Void)?) async throws {
         let handle = try FileHandle(forReadingFrom: source)
         defer { try? handle.close() }
-        try await writeFile(file, from: handle, recordID: recordID, save: saveNoteFileRecord,
+        try await writeFile(attachment.file, from: handle, recordID: { noteRecordID(attachment, suffix: $0) },
+                            save: saveNoteFileRecord,
                             betweenChunks: betweenChunks)
     }
 
@@ -338,6 +342,35 @@ struct ReaderCloudAssetTransfer: Sendable {
     func hasNoteAttachmentManifest(_ attachment: ReaderNoteAttachment) async throws -> Bool {
         guard attachment.isValid else { throw ReaderFailure.invalidCloudData }
         return try await hasManifest(attachment.file, id: noteRecordID(attachment, suffix: "manifest"))
+    }
+
+    func verifyNoteAttachmentRecovery(_ attachment: ReaderNoteAttachment,
+                                      repairMissingFrom: (@Sendable () async throws -> URL?)? = nil,
+                                      betweenChunks: (@Sendable () async throws -> Void)? = nil) async throws {
+        func verify() async throws {
+            try Task.checkCancellation()
+            guard try await hasNoteAttachmentManifest(attachment) else { throw ReaderFailure.cloudFileNotReady }
+            let file = attachment.file
+            var aggregate = SHA256()
+            for index in 0..<parts(file) {
+                if index > 0 { try await betweenChunks?() }
+                try Task.checkCancellation()
+                let id = noteRecordID(attachment, suffix: String(index))
+                let chunk = try await verifiedChunk(id: id, length: expectedLength(file, index: index))
+                aggregate.update(data: chunk.bytes)
+            }
+            try Task.checkCancellation()
+            guard hex(aggregate.finalize()) == file.fingerprint else { throw ReaderFailure.invalidCloudData }
+        }
+
+        do {
+            try await verify()
+        } catch ReaderFailure.cloudFileNotReady {
+            guard let source = try await repairMissingFrom?() else { throw ReaderFailure.cloudFileNotReady }
+            // Reuse the existing attachment IDs and verify the server copy again after repair.
+            try await writeNoteAttachment(attachment, from: source, betweenChunks: betweenChunks)
+            try await verify()
+        }
     }
 
     private func withVerifiedFile<Result: Sendable>(_ file: ReaderFileIdentity, cache: ReaderCloudDownloadCache?,
