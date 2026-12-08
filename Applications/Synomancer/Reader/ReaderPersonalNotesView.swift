@@ -19,6 +19,9 @@ struct ReaderUnifiedNotesWorkspace {
     let isLibraryTrashSelected: Bool
     let openLibraryTrash: () -> Void
     let openSettings: () -> Void
+    let tab: ReaderTabs.Selection
+    let didOpenNote: (ReaderPersonalNote) -> Void
+    let didRefreshNotes: ([ReaderPersonalNote]) -> Void
 }
 
 struct ReaderPersonalNotesView: View {
@@ -122,10 +125,14 @@ struct ReaderPersonalNotesView: View {
     var body: some View {
         navigation
         .onAppear {
-            if let position = drafts.takeReturnPosition() { positionToReturn = position }
+            if let tab = workspace?.tab, tab != .library {
+                restoreSelectedTab()
+            } else if let position = drafts.takeReturnPosition() {
+                positionToReturn = position
+            }
         }
         .onChange(of: scope) { _, _ in
-            if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
+            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
             }
             if scope == .recentlyDeleted || scope == .recoveredDrafts {
@@ -134,7 +141,7 @@ struct ReaderPersonalNotesView: View {
             }
         }
         .onChange(of: selectedTagID) { _, _ in
-            if let selection, !visibleNotes.contains(where: { $0.id == selection }) {
+            if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
                 changeSelection(nil)
             }
         }
@@ -144,6 +151,7 @@ struct ReaderPersonalNotesView: View {
                 openRequestedNote(id)
             }
         }
+        .onChange(of: workspace?.tab) { _, _ in restoreSelectedTab() }
         .sheet(item: $notebookRequest) { request in
             ReaderNotebookEditor(request: request, notebooks: notebooks, apply: updateNotebook)
         }
@@ -240,9 +248,21 @@ struct ReaderPersonalNotesView: View {
 
     private var notesAreActive: Bool { workspace?.showsNotes ?? true }
 
+    private var isShowingNoteTab: Bool {
+        if case .note = workspace?.tab { return true }
+        return false
+    }
+
     @ViewBuilder
     private var navigation: some View {
-        if let workspace {
+        if case .note(let id) = workspace?.tab {
+            if selection == id {
+                editor(for: id)
+            } else {
+                ProgressView("Opening Note")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        } else if let workspace {
             NavigationSplitView(preferredCompactColumn: workspace.column) {
                 unifiedSidebar(workspace)
                     .navigationSplitViewColumnWidth(min: 175, ideal: 220)
@@ -716,7 +736,7 @@ struct ReaderPersonalNotesView: View {
                                            systemImage: "note.text")
                 }
             } else {
-                List(selection: Binding(get: { selection }, set: changeSelection)) {
+                List(selection: Binding(get: { selection }, set: { changeSelection($0) })) {
                     if !pinned.isEmpty {
                         Section("Pinned Notes") { ForEach(pinned) { noteLinks($0, matches: results?.hits[$0.id]) } }
                     }
@@ -1143,7 +1163,9 @@ struct ReaderPersonalNotesView: View {
                 guard account == cloud.libraryRevision else { return }
                 ReaderNoteEditing.didSave()
                 await refresh()
-                if let selection, !visibleNotes.contains(where: { $0.id == selection }) { changeSelection(nil) }
+                if let selection, !isShowingNoteTab, !visibleNotes.contains(where: { $0.id == selection }) {
+                    changeSelection(nil)
+                }
             } catch {
                 if account == cloud.libraryRevision { self.error = error.localizedDescription }
             }
@@ -1302,6 +1324,7 @@ struct ReaderPersonalNotesView: View {
             for note in notes { drafts.editors[note.id]?.receive(note) }
             let availableNoteIDs = Set(notes.map(\.id))
             drafts.stopReading(except: availableNoteIDs)
+            workspace?.didRefreshNotes(notes)
             if let selection, !availableNoteIDs.contains(selection) {
                 changeSelection(nil)
                 showsAI = false
@@ -1311,9 +1334,11 @@ struct ReaderPersonalNotesView: View {
             if let requestedNote {
                 positionToReturn = nil
                 openRequestedNote(requestedNote)
+            } else if case .note(let id) = workspace?.tab {
+                if selection != id { openRequestedNote(id, opensTab: false) }
             } else if let position = positionToReturn, selection == nil {
                 positionToReturn = nil
-                openRequestedNote(position.noteID)
+                openRequestedNote(position.noteID, opensTab: false)
                 if selection == position.noteID { returnedPosition = position }
             }
         } catch {
@@ -1322,7 +1347,7 @@ struct ReaderPersonalNotesView: View {
         }
     }
 
-    private func changeSelection(_ id: UUID?) {
+    private func changeSelection(_ id: UUID?, opensTab: Bool = true) {
         guard selection != id else { return }
         if let selection {
             drafts.rememberOpenNote(selection)
@@ -1335,14 +1360,38 @@ struct ReaderPersonalNotesView: View {
             drafts.editors[id] = ReaderNoteEditing(note.current, library: library)
         }
         selection = id
+        if opensTab, let id, let note = notes.first(where: { $0.id == id }) {
+            workspace?.didOpenNote(note)
+        }
     }
 
-    private func openRequestedNote(_ id: UUID) {
+    private func restoreSelectedTab() {
+        switch workspace?.tab {
+        case .note(let id):
+            positionToReturn = nil
+            if selection != id { openRequestedNote(id, opensTab: false) }
+        case .newTab:
+            positionToReturn = nil
+            changeSelection(nil)
+            compactColumn = .content
+        case .library:
+            changeSelection(nil)
+            if let position = drafts.takeReturnPosition() {
+                openRequestedNote(position.noteID, opensTab: false)
+                if selection == position.noteID { returnedPosition = position }
+                else { positionToReturn = position }
+            }
+        case .book, nil:
+            break
+        }
+    }
+
+    private func openRequestedNote(_ id: UUID, opensTab: Bool = true) {
         guard let note = notes.first(where: { $0.id == id }) else { return }
         query = ""
         if let selectedTagID, !note.tagIDs.contains(selectedTagID) { self.selectedTagID = nil }
         scope = note.current.isPrivate ? .privateNotes : .all
-        changeSelection(id)
+        changeSelection(id, opensTab: opensTab)
         compactColumn = .detail
         requestedNote = nil
     }

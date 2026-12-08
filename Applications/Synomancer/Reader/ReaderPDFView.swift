@@ -27,7 +27,9 @@ struct ReaderPDFView: View {
     @Environment(\.readerControls) private var controls
     @Environment(\.openURL) private var openURL
     @Environment(\.readerPDFRevisionWrites) private var revisionWrites
+    #if os(iOS)
     @Environment(\.readerTabBar) private var tabBar
+    #endif
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
@@ -694,9 +696,8 @@ struct ReaderPDFView: View {
     #if os(macOS)
     private var overlaidToolbarHeight: CGFloat {
         guard controls?.hidden != true else { return 0 }
-        if pane != nil { return ReaderTabBar.height + 32 }
-        let tabs = tabBar == nil ? 0 : ReaderTabBar.height
-        return ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44) + tabs
+        if pane != nil { return 32 }
+        return ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44)
     }
     #endif
 
@@ -1554,9 +1555,11 @@ struct ReaderPDFView: View {
 
     private var documentNavigation: some View {
         HStack(spacing: 8) {
+            #if os(iOS)
             if let tabBar {
                 ReaderLibraryBackButton(dark: true) { tabBar.select(.library) }
             }
+            #endif
             Menu {
                 displayOptionsActions
             } label: {

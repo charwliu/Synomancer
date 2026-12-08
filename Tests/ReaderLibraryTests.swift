@@ -1782,6 +1782,31 @@ struct ReaderLibraryTests {
         renamed.removedAt = Date()
         tabs.reconcile(with: [renamed])
         precondition(tabs.books.isEmpty && tabs.selection == .library && tabs.bookToResume == nil)
+
+        tabs.openNewTab()
+        let firstNewTab = tabs.selection
+        tabs.openNewTab()
+        let secondNewTab = tabs.selection
+        precondition(firstNewTab != secondNewTab && tabs.order == [firstNewTab, secondNewTab])
+        tabs.select(firstNewTab)
+        tabs.open(first)
+        precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id), secondNewTab])
+        tabs.select(secondNewTab)
+        let note = UUID()
+        tabs.openNote(note, title: "A note")
+        precondition(tabs.selection == .note(note) && tabs.order == [.book(first.id), .note(note)])
+        tabs.openNewTab()
+        let thirdNewTab = tabs.selection
+        tabs.open(first)
+        precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id), .note(note), thirdNewTab])
+        tabs.select(.note(note))
+        tabs.reconcileNotes(with: [note: "Renamed note"])
+        precondition(tabs.noteTitles[note] == "Renamed note" && tabs.selection == .note(note))
+        tabs.reconcile(with: [first])
+        tabs.reconcileNotes(with: [:])
+        precondition(tabs.selection == thirdNewTab && tabs.noteTitles.isEmpty)
+        tabs.close(thirdNewTab)
+        precondition(tabs.selection == .book(first.id) && tabs.order == [.book(first.id)])
     }
 
     @MainActor

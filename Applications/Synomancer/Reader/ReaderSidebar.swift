@@ -207,7 +207,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         #if os(macOS)
         .toolbar {
             if !usesFullReader, controlsVisible {
-                ToolbarItem(placement: .principal) {
+                ToolbarItem(placement: .primaryAction) {
                     ReaderWindowToolbarStrip {
                         if publicationTitle != nil {
                             HStack(spacing: 12) {
@@ -221,6 +221,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             toolbarItems
                         }
                     }
+                    .environment(\.readerWindowWidth, max(300, width * 0.78))
                 }
             }
         }
@@ -236,12 +237,18 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                         publicationHeader(publicationTitle)
                         reader()
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            #if os(iOS)
                             .overlay(alignment: .top) {
                                 if controlsVisible, let tabBar { tabBar }
                             }
+                            #endif
                     }
                     .padding(.top, statusBarInset)
+                    #if os(macOS)
+                    .background(publicationChromeBackground, ignoresSafeAreaEdges: controls?.hidden == true ? .vertical : .bottom)
+                    #else
                     .background(publicationChromeBackground, ignoresSafeAreaEdges: .vertical)
+                    #endif
                 }
             } else if usesGroupedDocumentToolbar {
                 withStableTopInset { statusBarInset in
@@ -252,7 +259,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                                 VStack(spacing: 0) {
                                     toolbar
                                     documentToolOptions
+                                    #if os(iOS)
                                     if let tabBar { tabBar }
+                                    #endif
                                 }
                                 .padding(.top, statusBarInset)
                                 .background(alignment: .top) {
@@ -324,7 +333,9 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             publicationHeader(publicationTitle)
         } else if controlsVisible {
             toolbar
+            #if os(iOS)
             if let tabBar { tabBar }
+            #endif
         }
     }
 
@@ -413,9 +424,11 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let ink: Color = publicationTheme == .dark ? .white : .black
         return HStack(spacing: 12) {
             if showsPublicationBackButton {
+                #if os(iOS)
                 if let tabBar {
                     ReaderLibraryBackButton { tabBar.select(.library) }
                 }
+                #endif
             } else {
                 if let tabBar { tabBar.navigationMenu }
                 if let navigationToggle { navigationToggle }
@@ -466,15 +479,15 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var toolbarItems: some View {
         HStack(spacing: 10) {
+            #if os(iOS)
             if let tabBar {
                 if tabBar.showsLibraryTab {
-                    #if os(iOS)
                     Button("Library", systemImage: "chevron.left") { tabBar.select(.library) }
-                    #endif
                 } else {
                     ReaderLibraryBackButton(dark: usesGroupedDocumentToolbar) { tabBar.select(.library) }
                 }
             }
+            #endif
             if let navigationToggle { navigationToggle }
             if let bookToolbar { bookToolbar }
             tools()

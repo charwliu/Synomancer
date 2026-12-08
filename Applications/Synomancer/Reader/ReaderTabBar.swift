@@ -124,52 +124,115 @@ struct ReaderTabBar: View {
     static let height: CGFloat = 38
     let tabs: ReaderTabs
     let select: (ReaderTabs.Selection) -> Void
-    let close: (String) -> Void
+    let close: (ReaderTabs.Selection) -> Void
     var showsLibraryTab = true
+    var usesWindowTitlebar = false
+    var openNewTab: (() -> Void)?
 
     var body: some View {
-        ScrollViewReader { scroll in
-            ScrollView(.horizontal) {
-                HStack(spacing: 4) {
-                    if showsLibraryTab {
-                        tab(.library, title: String(localized: "Library"), icon: "books.vertical")
-                            .id(ReaderTabs.Selection.library)
+        Group {
+            if usesWindowTitlebar {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        tabsRow.fixedSize(horizontal: true, vertical: false)
+                        newTabButton
                     }
-                    ForEach(tabs.books) { book in
-                        tab(.book(book.id), title: book.title, icon: nil)
-                            .id(ReaderTabs.Selection.book(book.id))
+                    HStack(spacing: 6) {
+                        scrollingTabs
+                        navigationMenu
+                            .labelStyle(.iconOnly)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                        newTabButton
                     }
                 }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 32)
+            } else {
+                scrollingTabs
+                    .frame(height: Self.height)
+                    .background(.bar)
+                    .overlay(alignment: .bottom) { Divider() }
+            }
+        }
+        .accessibilityLabel("Reading Tabs")
+        .accessibilityIdentifier("ReaderReadingTabs")
+    }
+
+    @ViewBuilder
+    private var newTabButton: some View {
+        if let openNewTab {
+            Button(action: openNewTab) {
+                Image(systemName: "plus")
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 30, height: 30)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("New Tab")
+            .accessibilityIdentifier("ReaderNewTab")
+            .help("New Tab")
+        }
+    }
+
+    private var visibleTabs: [ReaderTabs.Selection] {
+        usesWindowTitlebar ? tabs.order : tabs.books.map { .book($0.id) }
+    }
+
+    private func title(for tab: ReaderTabs.Selection) -> String {
+        switch tab {
+        case .library: String(localized: "Library")
+        case .book(let id): tabs.books.first(where: { $0.id == id })?.title ?? ""
+        case .newTab: String(localized: "New Tab")
+        case .note(let id): tabs.noteTitles[id] ?? ""
+        }
+    }
+
+    private var scrollingTabs: some View {
+        ScrollViewReader { scroll in
+            ScrollView(.horizontal) {
+                tabsRow
             }
             .scrollIndicators(.hidden)
             .onChange(of: tabs.selection, initial: true) { _, selection in
                 scroll.scrollTo(selection, anchor: .center)
             }
         }
-        .frame(height: Self.height)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
-        .accessibilityLabel("Reading Tabs")
+    }
+
+    private var tabsRow: some View {
+        HStack(spacing: 4) {
+            if showsLibraryTab {
+                tab(.library, title: String(localized: "Library"), icon: "books.vertical")
+                    .id(ReaderTabs.Selection.library)
+            }
+            ForEach(visibleTabs, id: \.self) { item in
+                tab(item, title: title(for: item), icon: nil)
+                    .id(item)
+            }
+        }
+        .padding(.horizontal, usesWindowTitlebar ? 2 : 8)
+        .padding(.vertical, usesWindowTitlebar ? 1 : 4)
     }
 
     var navigationMenu: some View {
-        Menu("Open Books", systemImage: "books.vertical") {
-            Button("Library", systemImage: "books.vertical") { select(.library) }
-            Divider()
-            ForEach(tabs.books) { book in
-                Button { select(.book(book.id)) } label: {
-                    if tabs.selection == .book(book.id) {
-                        Label(book.title, systemImage: "checkmark")
+        Menu(usesWindowTitlebar ? "Open Tabs" : "Open Books", systemImage: "books.vertical") {
+            if !usesWindowTitlebar {
+                Button("Library", systemImage: "books.vertical") { select(.library) }
+                Divider()
+            }
+            ForEach(visibleTabs, id: \.self) { item in
+                Button { select(item) } label: {
+                    if tabs.selection == item {
+                        Label(title(for: item), systemImage: "checkmark")
                     } else {
-                        Text(book.title)
+                        Text(title(for: item))
                     }
                 }
             }
-            if case .book(let id) = tabs.selection {
+            if visibleTabs.contains(tabs.selection) {
                 Divider()
-                Button("Close Tab", systemImage: "xmark") { close(id) }
+                Button("Close Tab", systemImage: "xmark") { close(tabs.selection) }
             }
         }
     }
@@ -184,18 +247,18 @@ struct ReaderTabBar: View {
                 }
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .padding(.horizontal, 8)
-                .frame(minHeight: 30)
+                .frame(minHeight: usesWindowTitlebar ? 28 : 30)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .help(title)
 
-            if case .book(let id) = selection {
-                Button { close(id) } label: {
+            if selection != .library {
+                Button { close(selection) } label: {
                     Image(systemName: "xmark")
                         .font(.caption.weight(.medium))
-                        .frame(width: 28, height: 30)
+                        .frame(width: usesWindowTitlebar ? 24 : 28, height: usesWindowTitlebar ? 28 : 30)
                         .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
@@ -204,8 +267,23 @@ struct ReaderTabBar: View {
                 .help("Close Tab")
             }
         }
-        .frame(maxWidth: 220)
-        .background(selected ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.05), in: .rect(cornerRadius: 6))
+        .frame(maxWidth: usesWindowTitlebar ? 188 : 220)
+        .background {
+            if !usesWindowTitlebar {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(selected ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.05))
+            }
+        }
+        .overlay {
+            if usesWindowTitlebar, selected {
+                Capsule()
+                    .strokeBorder(
+                        LinearGradient(colors: [.purple, .orange], startPoint: .leading, endPoint: .trailing),
+                        lineWidth: 1
+                    )
+                    .allowsHitTesting(false)
+            }
+        }
     }
 }
 

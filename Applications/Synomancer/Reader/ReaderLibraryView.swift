@@ -198,7 +198,8 @@ struct ReaderLibraryView: View {
     @State private var citedEdition: ReaderCitedEditionPresentation?
     @State private var citedNote: ReaderCitedNote?
     @State private var excerptToSave: ReaderExcerptSaveRequest?
-    @State private var filter: Shelf? = .all
+    @State private var libraryShelf: Shelf? = .all
+    @State private var newTabShelves: [UUID: Shelf] = [:]
     @State private var libraryCompactColumn: NavigationSplitViewColumn = .detail
     @SceneStorage("reader.library.sidebar.expanded") private var libraryExpanded = true
     @State private var showingSettings = false
@@ -239,6 +240,23 @@ struct ReaderLibraryView: View {
 
     private enum BookInspectorSection: Hashable { case details, ai }
 
+    private var filter: Shelf? {
+        get {
+            switch selection {
+            case .newTab(let id): newTabShelves[id] ?? .all
+            case .note: .notes
+            case .library, .book: libraryShelf
+            }
+        }
+        nonmutating set {
+            if case .newTab(let id) = selection {
+                newTabShelves[id] = newValue
+            } else {
+                libraryShelf = newValue
+            }
+        }
+    }
+
     private enum Sort: String, CaseIterable {
         case recent, added, title, author, manual
 
@@ -265,15 +283,18 @@ struct ReaderLibraryView: View {
         get { tabState }
         nonmutating set {
             let previous = selection
-            if previous == .library, newValue.selection != .library, filter == .notes,
-               snapshotRevision == cloud.libraryRevision {
-                noteDrafts.captureOpenNote()
+            if previous != newValue.selection, filter == .notes, snapshotRevision == cloud.libraryRevision {
+                if previous == .library { noteDrafts.captureOpenNote() }
+                else if case .note(let id) = previous { noteDrafts.rememberOpenNote(id) }
             }
             if previous != newValue.selection, let scope = noteCitationRequest?.reference.source.bookScope,
                previous == .book(scope.bookID) {
                 noteCitationRequest = nil
             }
-            guard previous != .library, previous != newValue.selection else {
+            if case .newTab(let id) = previous, !newValue.order.contains(previous) {
+                newTabShelves.removeValue(forKey: id)
+            }
+            guard !previous.showsWorkspace, previous != newValue.selection else {
                 tabState = newValue
                 return
             }
@@ -298,9 +319,17 @@ struct ReaderLibraryView: View {
         snapshotRevision == cloud.libraryRevision ? readingTabs : ReaderTabs()
     }
 
-    private var isImmersive: Bool { controls.hidden && selection != .library }
+    private var isImmersive: Bool { controls.hidden && !selection.showsWorkspace }
 
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
+
+    #if os(macOS)
+    private var showsComparison: Bool {
+        guard case .book(let id) = selection,
+              let comparisonID = readingTabs.books.first(where: { $0.id == id && $0.format == .pdf })?.comparisonID else { return false }
+        return snapshot.books.contains { $0.id == comparisonID && $0.format == .pdf && $0.removedAt == nil }
+    }
+    #endif
 
     private var tabBar: ReaderTabBar? {
         guard usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
@@ -359,7 +388,7 @@ struct ReaderLibraryView: View {
 
     private var usesWideReadingLayout: Bool { !usesSeparateReadingPage && workspaceWidth >= 860 }
     private var readingNavigationVisible: Bool {
-        selection != .library && usesWideReadingLayout && showsReadingNavigation && !isImmersive
+        !selection.showsWorkspace && usesWideReadingLayout && showsReadingNavigation && !isImmersive
     }
 
     private var openBooksSidebar: ReaderOpenBooksSidebar {
@@ -368,7 +397,7 @@ struct ReaderLibraryView: View {
 
     private var workspace: some View {
         VStack(spacing: 0) {
-            if selection == .library, !usesSeparateReadingPage, let tabBar { tabBar }
+            if selection.showsWorkspace, !usesSeparateReadingPage, let tabBar { tabBar }
             HStack(spacing: 0) {
                 #if os(iOS)
                 if readingNavigationVisible {
@@ -377,7 +406,7 @@ struct ReaderLibraryView: View {
                 }
                 #endif
                 ZStack {
-                    if selection == .library {
+                    if selection.showsWorkspace {
                         if usesSeparateReadingPage || filter == .notes {
                             notesWorkspace
                         } else {
@@ -418,15 +447,27 @@ struct ReaderLibraryView: View {
         #if os(macOS)
         .environment(\.readerWindowWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
-        .toolbar(removing: selection == .library ? nil : .title)
-        .toolbarBackgroundVisibility(isImmersive ? .hidden : .automatic, for: .windowToolbar)
+        .toolbar(removing: showsWorkspaceTitle ? nil : .title)
+        .toolbarBackground(.background, for: .windowToolbar)
+        .toolbarBackgroundVisibility(isImmersive ? .hidden : .visible, for: .windowToolbar)
+        .toolbar {
+            if !isImmersive, snapshotRevision == cloud.libraryRevision {
+                ToolbarItem(placement: .navigation) {
+                    HStack(spacing: 6) {
+                        windowLibraryTab
+                        windowTabs
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        }
         .onExitCommand { controls.show() }
         #elseif os(iOS)
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         #endif
         .onChange(of: selection) { _, value in
-            if value == .library { controls.show() }
+            if value.showsWorkspace { controls.show() }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { saveReadingPositionsBeforeSuspension() }
@@ -464,6 +505,10 @@ struct ReaderLibraryView: View {
             citedNote = nil
             excerptToSave = nil
             previousShelf = .all
+            newTabShelves.removeAll()
+            var tabs = tabState
+            tabs.reconcileNotes(with: [:])
+            tabState = tabs
             inspectedBookID = nil
             inspectorSection = .details
             showsLibraryInspector = false
@@ -471,7 +516,7 @@ struct ReaderLibraryView: View {
             snapshotLibrary = nil
             selectingBooks = false
             selectedBooks.removeAll()
-            filter = .all
+            libraryShelf = .all
             pendingDeletion = nil
             editingEditions = nil
             editionSwitch = nil
@@ -565,6 +610,51 @@ struct ReaderLibraryView: View {
         }
     }
 
+    #if os(macOS)
+    private var showsWorkspaceTitle: Bool {
+        switch selection {
+        case .library, .newTab: true
+        case .book, .note: false
+        }
+    }
+
+    private var windowTabs: some View {
+        let available = showsWorkspaceTitle || showsComparison ? windowWidth * 0.4 : 900
+        let width = max(108, min(available, windowWidth - 208))
+        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { tab in
+            readingTabs.close(tab)
+            if case .newTab(let id) = tab { newTabShelves.removeValue(forKey: id) }
+        }, showsLibraryTab: false, usesWindowTitlebar: true, openNewTab: { readingTabs.openNewTab() })
+        .frame(width: readingTabs.order.isEmpty ? 36 : width)
+    }
+
+    private var windowLibraryTab: some View {
+        Button {
+            readingTabs.select(.library)
+            showShelf(.all)
+        } label: {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable()
+                .scaledToFit()
+                .frame(width: 25, height: 25)
+                .frame(width: 40, height: 32)
+                .contentShape(.rect)
+                .overlay {
+                    if selection == .library {
+                        Capsule()
+                            .strokeBorder(Color.accentColor.opacity(0.7), lineWidth: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Library")
+        .accessibilityIdentifier("ReaderWindowLibraryTab")
+        .accessibilityAddTraits(selection == .library ? .isSelected : [])
+        .help("Library")
+    }
+    #endif
+
     @ViewBuilder
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
         #if os(macOS)
@@ -584,7 +674,7 @@ struct ReaderLibraryView: View {
 
     private var libraryPane: some View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {
-            List(selection: $filter) {
+            List(selection: Binding(get: { filter }, set: { filter = $0 })) {
                 Section("Library") { libraryRows }
                 Section("Collections") { collectionRows }
             }
@@ -613,7 +703,12 @@ struct ReaderLibraryView: View {
             showsNotes: filter == .notes, column: $libraryCompactColumn,
             libraryNavigation: AnyView(unifiedLibraryNavigation), libraryDetail: AnyView(libraryDetail),
             showNotes: { showShelf(.notes) }, isLibraryTrashSelected: filter == .deleted,
-            openLibraryTrash: { showShelf(.deleted) }, openSettings: { showingSettings = true })
+            openLibraryTrash: { showShelf(.deleted) }, openSettings: { showingSettings = true },
+            tab: selection, didOpenNote: { note in readingTabs.openNote(note.id, title: note.displayTitle) },
+            didRefreshNotes: { notes in
+                guard !readingTabs.noteTitles.isEmpty else { return }
+                readingTabs.reconcileNotes(with: Dictionary(uniqueKeysWithValues: notes.map { ($0.id, $0.displayTitle) }))
+            })
     }
 
     @ViewBuilder
@@ -769,9 +864,9 @@ struct ReaderLibraryView: View {
     }
 
     private func openSavedNote(_ id: UUID) {
+        if !selection.showsWorkspace { readingTabs.select(.library) }
         requestedNote = id
-        filter = .notes
-        readingTabs.select(.library)
+        showShelf(.notes)
     }
 
     private func saveReadingPositionsBeforeSuspension() {
@@ -1276,7 +1371,10 @@ struct ReaderLibraryView: View {
     }
 
     private func showShelf(_ shelf: Shelf) {
-        if filter == .notes && shelf != .notes { noteDrafts.rememberOpenNote() }
+        if filter == .notes && shelf != .notes {
+            noteDrafts.rememberOpenNote()
+            if case .note = selection { readingTabs.select(.library) }
+        }
         filter = shelf
         libraryCompactColumn = .detail
     }
@@ -1372,6 +1470,7 @@ struct ReaderLibraryView: View {
         guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderAINoteCitationError.sourceUnavailable
         }
+        let sourceTab = selection
         let prepared = try await snapshotLibrary.prepareCitedBookEdition(for: reference, refreshCatalog: { [cloud] in
             try await cloud.refreshCitationCatalog(account: account)
         }) { [cloud] request in
@@ -1379,7 +1478,7 @@ struct ReaderLibraryView: View {
         }
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        guard selection == .library, filter == .notes else { throw CancellationError() }
+        guard selection == sourceTab, selection.showsWorkspace, filter == .notes else { throw CancellationError() }
         let edition = prepared.edition
         let presentation = ReaderCitedEditionPresentation(prepared: prepared, reference: reference,
                                                           library: snapshotLibrary, account: account)
@@ -1395,7 +1494,7 @@ struct ReaderLibraryView: View {
             guard noteCitationRequest?.id == id, account == cloud.libraryRevision else { return }
             noteCitationRequest = nil
             if !opened, selection == .book(edition.book.id) {
-                readingTabs.select(.library)
+                readingTabs.select(sourceTab)
                 if !wasOpen { readingTabs.close(edition.book.id) }
                 citedEdition = presentation
             }
@@ -1407,12 +1506,13 @@ struct ReaderLibraryView: View {
         guard let snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
             throw ReaderFailure.cloudAccountChanged
         }
+        let sourceTab = selection
         let passage = try await snapshotLibrary.prepareCitedNote(for: target) { [cloud] in
             try await cloud.refreshCitationCatalog(account: account)
         }
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-        guard selection == .library, filter == .notes else { throw CancellationError() }
+        guard selection == sourceTab, selection.showsWorkspace, filter == .notes else { throw CancellationError() }
         citedNote = passage
     }
 

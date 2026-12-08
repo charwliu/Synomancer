@@ -4,6 +4,13 @@ struct ReaderTabs {
     enum Selection: Hashable {
         case library
         case book(String)
+        case newTab(UUID)
+        case note(UUID)
+
+        var showsWorkspace: Bool {
+            if case .book = self { return false }
+            return true
+        }
     }
 
     struct Book: Identifiable {
@@ -14,6 +21,8 @@ struct ReaderTabs {
     }
 
     private(set) var books: [Book] = []
+    private(set) var order: [Selection] = []
+    private(set) var noteTitles: [UUID: String] = [:]
     private(set) var selection = Selection.library
     private var lastSelectedBookID: String?
 
@@ -21,27 +30,65 @@ struct ReaderTabs {
         books.first { $0.id == lastSelectedBookID } ?? books.last
     }
 
+    mutating func openNewTab() {
+        let tab = Selection.newTab(UUID())
+        order.append(tab)
+        select(tab)
+    }
+
     mutating func open(_ book: ReaderBook) {
         guard book.removedAt == nil else { return }
         if !books.contains(where: { $0.id == book.id }) {
             books.append(Book(id: book.id, title: book.title, format: book.format))
+            if case .newTab = selection, let index = order.firstIndex(of: selection) {
+                order[index] = .book(book.id)
+            } else {
+                order.append(.book(book.id))
+            }
         }
         select(.book(book.id))
     }
 
-    mutating func select(_ tab: Selection) {
-        if case .book(let id) = tab {
-            guard books.contains(where: { $0.id == id }) else { return }
-            lastSelectedBookID = id
+    mutating func openNote(_ id: UUID, title: String) {
+        switch selection {
+        case .newTab, .note: break
+        case .library, .book: return
         }
+        let tab = Selection.note(id)
+        if noteTitles[id] == nil {
+            guard let index = order.firstIndex(of: selection) else { return }
+            if case .note(let previous) = selection { noteTitles.removeValue(forKey: previous) }
+            order[index] = tab
+        }
+        noteTitles[id] = title
+        select(tab)
+    }
+
+    mutating func reconcileNotes(with titles: [UUID: String]) {
+        for tab in order {
+            guard case .note(let id) = tab else { continue }
+            if let title = titles[id] { noteTitles[id] = title }
+            else { close(tab) }
+        }
+    }
+
+    mutating func select(_ tab: Selection) {
+        guard tab == .library || order.contains(tab) else { return }
+        if case .book(let id) = tab { lastSelectedBookID = id }
         selection = tab
     }
 
     mutating func close(_ id: String) {
-        guard let index = books.firstIndex(where: { $0.id == id }) else { return }
-        books.remove(at: index)
-        if selection == .book(id) {
-            select(books.isEmpty ? .library : .book(books[min(index, books.count - 1)].id))
+        close(.book(id))
+    }
+
+    mutating func close(_ tab: Selection) {
+        guard let index = order.firstIndex(of: tab) else { return }
+        order.remove(at: index)
+        if case .book(let id) = tab { books.removeAll { $0.id == id } }
+        if case .note(let id) = tab { noteTitles.removeValue(forKey: id) }
+        if selection == tab {
+            select(order.isEmpty ? .library : order[min(index, order.count - 1)])
         }
     }
 
@@ -66,6 +113,10 @@ struct ReaderTabs {
             let comparison = tab.comparisonID.flatMap { availableByID[$0] }.flatMap { $0.format == .pdf ? $0.id : nil }
             return Book(id: book.id, title: book.title, format: book.format,
                         comparisonID: book.format == .pdf ? comparison : nil)
+        }
+        order.removeAll { tab in
+            if case .book(let id) = tab { return availableByID[id] == nil }
+            return false
         }
         if case .book(let id) = selection, availableByID[id] == nil { selection = .library }
     }

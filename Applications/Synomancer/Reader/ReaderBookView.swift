@@ -59,12 +59,14 @@ struct ReaderBookView: View {
                 catalogReader(catalogPreview)
             } else {
                 if let tabBar, controls?.hidden != true {
+                    #if os(iOS)
                     if !tabBar.showsLibraryTab {
                         ReaderLibraryBackButton { tabBar.select(.library) }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 5)
                     }
+                    #endif
                     tabBar
                 }
                 openingBook

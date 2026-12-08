@@ -39,7 +39,6 @@ struct ReaderPDFSplitView: View {
     let positionWriter: ReaderReadingPositionWriter
     let setComparison: (ReaderBook?) -> Void
     @Environment(\.readerTabIsActive) private var isTabActive
-    @Environment(\.readerTabBar) private var tabBar
     @Environment(\.readerControls) private var controls
     @State private var focus = ReaderPDFSplitFocus()
     @State private var choosingPDF = false
@@ -68,9 +67,6 @@ struct ReaderPDFSplitView: View {
             if let comparison {
                 pane(.comparison, bookID: comparison.id, title: comparison.title)
             }
-        }
-        .overlay(alignment: .top) {
-            if comparison != nil, controls?.hidden != true, let tabBar { tabBar }
         }
         .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
         .sheet(isPresented: $choosingPDF) { chooser }
@@ -124,7 +120,6 @@ struct ReaderPDFSplitView: View {
         .overlay(alignment: .top) {
             if split, controls?.hidden != true {
                 paneHeader(title, page: page, context: context)
-                    .padding(.top, tabBar == nil ? 0 : ReaderTabBar.height)
             }
         }
     }

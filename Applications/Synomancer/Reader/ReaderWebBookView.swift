@@ -321,8 +321,10 @@ struct ReaderReflowBookView: View {
                     .padding(.trailing, 12)
             }
         }
+        #if os(macOS)
+        .background(paper, ignoresSafeAreaEdges: .bottom)
+        #else
         .background(paper, ignoresSafeAreaEdges: .vertical)
-        #if os(iOS)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         #endif
     }
