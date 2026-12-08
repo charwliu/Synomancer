@@ -1400,7 +1400,7 @@ actor ReaderLibrary {
             try migrateLegacyPDFRecognition(key.fingerprint, database: database)
             try Task.checkCancellation()
             var current = lines
-            if let profile = key.profile.previous {
+            for profile in key.profile.fallbacks {
                 let previousKey = ReaderPDFRecognitionCacheKey(fingerprint: key.fingerprint, target: key.target, profile: profile)
                 if let previous = try database.pdfRecognitionResult(previousKey) {
                     var retained = Set<UUID>()
@@ -1414,6 +1414,7 @@ actor ReaderLibrary {
                         line.id = match.id
                         return line
                     }
+                    break
                 }
             }
             try Task.checkCancellation()

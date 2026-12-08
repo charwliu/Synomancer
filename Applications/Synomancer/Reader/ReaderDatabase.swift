@@ -455,23 +455,29 @@ final class ReaderDatabase {
 
     func pdfRecognitionSnapshot(_ fingerprint: String, profile: ReaderPDFRecognitionProfile, pageID: String?)
         throws -> (pages: [String: [ReaderPDFRecognizedLine]], completed: Set<String>) {
-        let pageFilter = pageID == nil ? "" : "AND result.page_id = ?4"
+        let profiles = [profile] + profile.fallbacks
+        let priorities = profiles.indices.map { "(?\($0 + 2), \($0))" }.joined(separator: ", ")
+        let pageParameter = Int32(profiles.count + 2)
+        let pageFilter = pageID == nil ? "" : "AND result.page_id = ?\(pageParameter)"
         return try withStatement("""
-            SELECT result.page_id, result.payload, result.region = '' AND result.profile = ?2
+            WITH profiles(identifier, priority) AS (VALUES \(priorities))
+            SELECT result.page_id, result.payload, result.region = '' AND active.priority = 0
             FROM reader_pdf_recognition_requests result
-            WHERE result.fingerprint = ?1 \(pageFilter) AND (
-                result.profile = ?2 OR (result.profile = ?3 AND NOT EXISTS (
-                    SELECT 1 FROM reader_pdf_recognition_requests refreshed
-                    WHERE refreshed.fingerprint = result.fingerprint AND refreshed.profile = ?2
-                      AND refreshed.page_id = result.page_id AND refreshed.region = result.region
-                ))
+            JOIN profiles active ON active.identifier = result.profile
+            WHERE result.fingerprint = ?1 \(pageFilter) AND NOT EXISTS (
+                SELECT 1 FROM reader_pdf_recognition_requests refreshed
+                JOIN profiles newer ON newer.identifier = refreshed.profile
+                WHERE refreshed.fingerprint = result.fingerprint
+                  AND refreshed.page_id = result.page_id AND refreshed.region = result.region
+                  AND newer.priority < active.priority
             )
             ORDER BY result.page_id, result.region
             """) { statement in
             try bind(fingerprint, at: 1, statement)
-            try bind(profile.cacheIdentifier, at: 2, statement)
-            try bind(profile.previous?.cacheIdentifier ?? profile.cacheIdentifier, at: 3, statement)
-            if let pageID { try bind(pageID, at: 4, statement) }
+            for (index, candidate) in profiles.enumerated() {
+                try bind(candidate.cacheIdentifier, at: Int32(index + 2), statement)
+            }
+            if let pageID { try bind(pageID, at: pageParameter, statement) }
             let decoder = JSONDecoder()
             var pages: [String: [ReaderPDFRecognizedLine]] = [:]
             var completed: Set<String> = []

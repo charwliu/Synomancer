@@ -33,13 +33,13 @@ struct ReaderPDFRecognitionTarget: Sendable {
 struct ReaderPDFRecognitionProfile: Equatable, Sendable {
     let languages: [String]
     let revision: Int
-    var cacheVersion = 2
+    var cacheVersion = 3
 
     var cacheIdentifier: String { "\(cacheVersion):\(revision):\(languages.joined(separator: ","))" }
 
-    var previous: Self? {
-        guard cacheVersion == 2 else { return nil }
-        return .init(languages: languages, revision: revision, cacheVersion: 1)
+    var fallbacks: [Self] {
+        guard cacheVersion > 1 else { return [] }
+        return (1..<cacheVersion).reversed().map { .init(languages: languages, revision: revision, cacheVersion: $0) }
     }
 }
 
@@ -128,7 +128,7 @@ enum ReaderPDFRecognition {
         let handler = VNImageRequestHandler(cgImage: image.bitmap)
         try handler.perform([request])
         try Task.checkCancellation()
-        let native = try nativeTextBounds(on: page, in: image.target)
+        let native = try nativeTextRuns(on: page, in: image.target)
         var lines: [ReaderPDFRecognizedLine] = []
         for observation in request.results ?? [] {
             guard let candidate = observation.topCandidates(1).first else { continue }
@@ -179,13 +179,18 @@ enum ReaderPDFRecognition {
         return glyphs
     }
 
-    private static func nativeTextBounds(on page: PDFPage, in region: CGRect) throws -> [CGRect] {
+    private struct NativeTextRun {
+        let text: String
+        let bounds: CGRect
+    }
+
+    private static func nativeTextRuns(on page: PDFPage, in region: CGRect) throws -> [NativeTextRun] {
         guard let source = page.string as NSString?,
               let selected = page.selection(for: region.insetBy(dx: -2, dy: -2)) else { return [] }
         let limit = min(source.length, page.numberOfCharacters)
         let separators = CharacterSet.whitespacesAndNewlines
         let visible = separators.inverted
-        var boxes: [CGRect] = []
+        var runs: [NativeTextRun] = []
         for index in 0..<selected.numberOfTextRanges(on: page) {
             let range = NSIntersectionRange(selected.range(at: index, on: page), NSRange(0..<limit))
             let end = NSMaxRange(range)
@@ -196,17 +201,18 @@ enum ReaderPDFRecognition {
                 guard first.location != NSNotFound else { break }
                 let separator = source.rangeOfCharacter(from: separators, range: NSRange(first.location..<end))
                 let stop = separator.location == NSNotFound ? end : separator.location
-                if let bounds = page.selection(for: NSRange(first.location..<stop))?.bounds(for: page),
+                let word = NSRange(first.location..<stop)
+                if let bounds = page.selection(for: word)?.bounds(for: page),
                    !bounds.isEmpty, !bounds.isInfinite, bounds.intersects(region) {
-                    boxes.append(bounds)
+                    runs.append(.init(text: normalized(source.substring(with: word)), bounds: bounds))
                 }
                 start = separator.location == NSNotFound ? end : NSMaxRange(separator)
             }
         }
-        return boxes
+        return runs
     }
 
-    private static func scannedFragments(of line: ReaderPDFRecognizedLine, native: [CGRect], on page: PDFPage)
+    private static func scannedFragments(of line: ReaderPDFRecognizedLine, native: [NativeTextRun], on page: PDFPage)
         -> [ReaderPDFRecognizedLine] {
         guard !native.isEmpty else { return [line] }
         guard let glyphs = line.glyphs, !glyphs.isEmpty else {
@@ -214,18 +220,48 @@ enum ReaderPDFRecognition {
         }
         let horizontal = line.baseline.map { abs($0.end.x - $0.start.x) >= abs($0.end.y - $0.start.y) }
             ?? (line.bounds.width >= line.bounds.height)
-        let nativeRuns = native.filter { $0.intersects(line.bounds) }
+        let nativeRuns = native.filter { $0.bounds.intersects(line.bounds) }
         guard !nativeRuns.isEmpty else { return [line] }
 
-        // Accurate Vision recognition may return the same rectangle for every glyph
-        // in a word. Compare that rectangle with native runs, not individual glyphs.
+        func dimensions(_ rect: CGRect) -> (along: CGFloat, across: CGFloat) {
+            horizontal ? (rect.width, rect.height) : (rect.height, rect.width)
+        }
+
+        // Vision may extend word boxes into the whitespace beside native text. An exact
+        // word match can use the smaller box as its reference, with overlap still required.
+        var nativeOffsets = IndexSet()
+        var remaining = glyphs[...]
+        let source = line.text
+        for token in source.split(whereSeparator: \.isWhitespace) {
+            let range = NSRange(token.startIndex..<token.endIndex, in: source)
+            remaining = remaining.drop(while: { $0.range.upperBound <= range.location })
+            let wordGlyphs = remaining.prefix(while: { $0.range.lowerBound < NSMaxRange(range) })
+            let box = wordGlyphs.reduce(CGRect.null) { $0.union($1.bounds) }
+            guard !box.isEmpty else { continue }
+            let word = normalized(String(token))
+            let recognized = dimensions(box)
+            if nativeRuns.contains(where: { run in
+                guard run.text == word, !word.isEmpty else { return false }
+                let intersection = run.bounds.intersection(box)
+                guard !intersection.isEmpty else { return false }
+                let covered = dimensions(intersection)
+                let authored = dimensions(run.bounds)
+                return covered.along >= 0.75 * min(authored.along, recognized.along)
+                    && covered.across >= 0.45 * min(authored.across, recognized.across)
+            }) {
+                nativeOffsets.insert(integersIn: range.location..<NSMaxRange(range))
+            }
+        }
+
+        // Keep the stricter geometric check for glyphs without an exact native word match.
         func belongsToNativeText(_ glyph: ReaderPDFRecognizedLine.Glyph) -> Bool {
-            nativeRuns.contains { native in
-                let covered = native.intersection(glyph.bounds)
-                guard !covered.isNull, !covered.isEmpty else { return false }
-                let along = horizontal ? covered.width / glyph.bounds.width : covered.height / glyph.bounds.height
-                let across = horizontal ? covered.height / glyph.bounds.height : covered.width / glyph.bounds.width
-                return along >= 0.78 && across >= 0.45
+            if nativeOffsets.contains(glyph.range.lowerBound) { return true }
+            let recognized = dimensions(glyph.bounds)
+            return nativeRuns.contains { native in
+                let intersection = native.bounds.intersection(glyph.bounds)
+                guard !intersection.isEmpty else { return false }
+                let covered = dimensions(intersection)
+                return covered.along >= 0.78 * recognized.along && covered.across >= 0.45 * recognized.across
             }
         }
 
@@ -245,6 +281,12 @@ enum ReaderPDFRecognition {
         if let fragment = fragment(of: line, glyphs: scanned) { fragments.append(fragment) }
         return fragments
     }
+
+    #if READER_LIBRARY_TESTS
+    static func scannedFragments(of line: ReaderPDFRecognizedLine, on page: PDFPage) throws -> [ReaderPDFRecognizedLine] {
+        try scannedFragments(of: line, native: nativeTextRuns(on: page, in: line.bounds), on: page)
+    }
+    #endif
 
     private static func fragment(of line: ReaderPDFRecognizedLine, glyphs: [ReaderPDFRecognizedLine.Glyph])
         -> ReaderPDFRecognizedLine? {

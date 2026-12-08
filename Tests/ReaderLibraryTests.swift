@@ -32050,6 +32050,22 @@ struct ReaderLibraryTests {
         precondition(first.glyphs?.map(\.range) == (0..<5).map { $0..<($0 + 1) })
         precondition(first.baseline.map { $0.start.x > 350 && $0.end.x > $0.start.x } == true)
 
+        let mixedPage = PDFDocument(data: original)!
+        let authoredPage = mixedPage.page(at: 0)!
+        let noticeRange = (authoredPage.string! as NSString).range(of: "NOTICE")
+        let notice = authoredPage.selection(for: noticeRange)!.bounds(for: authoredPage)
+        // Simulate Vision including adjacent whitespace in the box of every glyph of the native word.
+        let wideNotice = CGRect(x: notice.minX - 2, y: notice.minY, width: notice.width * 1.4, height: notice.height)
+        let scannedRaven = wideNotice.offsetBy(dx: wideNotice.width + 5, dy: 0)
+        let scannedNotice = scannedRaven.offsetBy(dx: scannedRaven.width + 5, dy: 0)
+        let wordGlyphs: [ReaderPDFRecognizedLine.Glyph] = [(0..<6, wideNotice), (7..<12, scannedRaven), (13..<19, scannedNotice)]
+            .flatMap { range, bounds in range.map { .init(range: $0..<($0 + 1), bounds: bounds) } }
+        let expanded = ReaderPDFRecognizedLine(pageID: pageID, text: "NOTICE RAVEN NOTICE",
+                                               bounds: wideNotice.union(scannedNotice), glyphs: wordGlyphs)
+        let scanned = try ReaderPDFRecognition.scannedFragments(of: expanded, on: authoredPage)
+        precondition(scanned.map(\.text) == ["RAVEN NOTICE"] && scanned[0].bounds == scannedRaven.union(scannedNotice))
+        precondition(scanned[0].glyphs?.first?.range == 0..<1 && scanned[0].glyphs?.last?.range == 11..<12)
+
         let output = try ReaderPDFTextLayer.write(into: original, lines: [0: scoped])
         let searchable = PDFDocument(data: output)!
         let text = searchable.page(at: 0)!.string ?? ""
@@ -32067,11 +32083,17 @@ struct ReaderLibraryTests {
         let libraryURL = root.appending(path: "Library")
         let library = ReaderLibrary(root: libraryURL)
         let book = try await library.importBook(from: source)
-        let previous = profile.previous!
+        let previous = profile.fallbacks[0]
+        let oldest = profile.fallbacks[1]
         let oldKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: whole, profile: previous)
+        let oldestKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: whole, profile: oldest)
         let newKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: whole, profile: profile)
         let outside = lines[2]
         let superseded = ReaderPDFRecognizedLine(pageID: pageID, text: "PORT MARINERS MUST REPORT", bounds: lines[1].bounds)
+        let obsolete = ReaderPDFRecognizedLine(pageID: pageID, text: "OLDEST FULL PAGE", bounds: outside.bounds)
+        _ = try await library.savePDFRecognitionResult([obsolete], key: oldestKey, for: book.generation)
+        let oldestVisible = try await library.pdfRecognitionForSummary(book.id, profile: profile)
+        precondition(oldestVisible.pages[pageID] == [obsolete] && oldestVisible.completed.isEmpty)
         _ = try await library.savePDFRecognitionResult([outside, superseded], key: oldKey, for: book.generation)
         let beforeRefresh = try await library.pdfRecognitionForSummary(book.id, profile: profile)
         precondition(beforeRefresh.pages[pageID] == [outside, superseded] && beforeRefresh.completed.isEmpty)
@@ -32088,7 +32110,7 @@ struct ReaderLibraryTests {
         let liveRefresh = try await library.cachedPDFRecognition(book.id, profile: profile, pageID: pageID)
         precondition(liveRefresh[pageID] == updated && liveRefresh[pageID]?.contains(superseded) == false)
 
-        let oldRegionKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: top, profile: previous)
+        let oldRegionKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: top, profile: oldest)
         let newRegionKey = ReaderPDFRecognitionCacheKey(fingerprint: book.id, target: top, profile: profile)
         let staleRegion = ReaderPDFRecognizedLine(pageID: pageID, text: "STALE REGION", bounds: first.bounds)
         _ = try await library.savePDFRecognitionResult([staleRegion], key: oldRegionKey, for: book.generation)
