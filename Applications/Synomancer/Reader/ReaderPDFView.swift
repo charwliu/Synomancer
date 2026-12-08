@@ -3456,10 +3456,13 @@ struct ReaderPDFView: View {
                 #endif
                 textToolButton
                 #if os(macOS)
-                annotationToolButton("Shapes", icon: "square.on.circle",
-                                     selected: shapeTool != nil, color: shapeStyle.stroke?.swiftUI) {
+                ReaderPDFAnnotationToolButton(title: "Shapes", selected: shapeTool != nil, action: {
                     toggleDrawingTool(.rectangle)
-                }
+                }) { showsStyle in
+                    Image(systemName: "square.on.circle")
+                        .font(.body)
+                        .foregroundStyle(showsStyle ? shapeStyle.stroke?.swiftUI ?? .primary : .primary)
+                }.disabled(writingMarks)
                 #else
                 Menu("Shapes", systemImage: "square.on.circle") {
                     ForEach([ReaderPDFDrawingTool.rectangle, .ellipse, .line, .arrow, .doubleArrow, .freehand]) { tool in
