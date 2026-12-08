@@ -470,8 +470,6 @@ struct ReaderPDFView: View {
     #if os(macOS)
     @State private var queuedNoteEdits: [[ReaderPDFMarkEdit]] = []
     #endif
-    @State private var markUndo: [[ReaderPDFMarkEdit]] = []
-    @State private var markRedo: [[ReaderPDFMarkEdit]] = []
     @State private var markFilter: ReaderPDFMark.Kind?
     @State private var selectedText = false
     @State private var selectedTranslationText = ""
@@ -3779,14 +3777,6 @@ struct ReaderPDFView: View {
                 }
                 .disabled(writingMarks)
             }
-            HStack(spacing: 4) {
-                annotationToolButton("Undo Annotation", icon: "arrow.uturn.backward", selected: false) {
-                    restoreMarkHistory(undo: true)
-                }.disabled(markUndo.isEmpty)
-                annotationToolButton("Redo Annotation", icon: "arrow.uturn.forward", selected: false) {
-                    restoreMarkHistory(undo: false)
-                }.disabled(markRedo.isEmpty)
-            }
         }
     }
 
@@ -3879,10 +3869,6 @@ struct ReaderPDFView: View {
             }
             .disabled(writingMarks)
             #endif
-            Button("Undo Annotation", systemImage: "arrow.uturn.backward") { restoreMarkHistory(undo: true) }
-                .disabled(writingMarks || (markUndo.isEmpty && !hasPendingAnnotationStyles))
-            Button("Redo Annotation", systemImage: "arrow.uturn.forward") { restoreMarkHistory(undo: false) }
-                .disabled(writingMarks || hasPendingAnnotationStyles || markRedo.isEmpty)
         }
     }
 
@@ -6301,7 +6287,7 @@ struct ReaderPDFView: View {
         pdfView.updateAnnotationSurface()
     }
 
-    private func flushAnnotationStyles(undoingChanges: Bool = false) {
+    private func flushAnnotationStyles() {
         annotationStyleWrite?.cancel()
         annotationStyleWrite = nil
         guard !writingMarks, !pendingAnnotationStyles.isEmpty else { return }
@@ -6311,17 +6297,7 @@ struct ReaderPDFView: View {
             return ReaderPDFMarkEdit(before: mark, after: updated)
         }
         pendingAnnotationStyles.removeAll()
-        if undoingChanges {
-            guard !edits.isEmpty else { return }
-            markRedo = [edits]
-            for edit in edits {
-                if let mark = edit.before { refreshRenderedAnnotation(mark.id) }
-            }
-            updateSelectedAnnotationProperties()
-            refreshSelectedAnnotationFrame()
-        } else {
-            commitMarkEdits(edits)
-        }
+        commitMarkEdits(edits)
     }
     #endif
 
@@ -6329,10 +6305,10 @@ struct ReaderPDFView: View {
         commitMarkEdits(changes.map { ReaderPDFMarkEdit(before: original, after: $0) })
     }
 
-    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit], fromHistory undo: Bool? = nil) {
+    private func commitMarkEdits(_ edits: [ReaderPDFMarkEdit]) {
         guard canAnnotate, !edits.isEmpty else { return }
         if writingMarks {
-            if undo == nil, edits.allSatisfy({ $0.before == nil }) { queuedMarkAdds.append(edits) }
+            if edits.allSatisfy({ $0.before == nil }) { queuedMarkAdds.append(edits) }
             return
         }
         writingMarks = true
@@ -6354,25 +6330,10 @@ struct ReaderPDFView: View {
             }
             do {
                 try await library.applyPDFMarkEdits(edits, for: book.id, expectedGeneration: book.generation.number)
-                switch undo {
-                case true?:
-                    if let saved = markUndo.popLast() { markRedo.append(saved) }
-                case false?:
-                    if let saved = markRedo.popLast() { markUndo.append(saved) }
-                case nil:
-                    if markUndo.count == 100 { markUndo.removeFirst() }
-                    markUndo.append(edits)
-                    markRedo.removeAll()
-                }
                 await loadMarks()
-                #if os(macOS)
-                if undo != nil { updateSelectedAnnotationProperties() }
-                #endif
                 announceMarks()
             } catch {
                 if case ReaderFailure.pdfMarkChanged = error {
-                    if undo == true { markUndo.removeLast() }
-                    if undo == false { markRedo.removeLast() }
                     await loadMarks()
                 }
                 #if os(macOS)
@@ -6385,25 +6346,6 @@ struct ReaderPDFView: View {
                 operationError = error.localizedDescription
             }
         }
-    }
-
-    private var hasPendingAnnotationStyles: Bool {
-        #if os(macOS)
-        !pendingAnnotationStyles.isEmpty
-        #else
-        false
-        #endif
-    }
-
-    private func restoreMarkHistory(undo: Bool) {
-        #if os(macOS)
-        if !pendingAnnotationStyles.isEmpty {
-            if undo { flushAnnotationStyles(undoingChanges: true) }
-            return
-        }
-        #endif
-        guard let edits = (undo ? markUndo : markRedo).last else { return }
-        commitMarkEdits(undo ? edits.reversed().map(\.inverse) : edits, fromHistory: undo)
     }
 
     private func announceMarks() {
