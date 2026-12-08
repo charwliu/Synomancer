@@ -1132,10 +1132,13 @@ final class ReaderPDFNavigationView: PDFView {
         update()
     }
 
-    func changeReadingLayout(to mode: PDFDisplayMode, finished: @escaping () -> Void) {
+    func changeReadingLayout(to mode: PDFDisplayMode, displaysAsBook: Bool? = nil, finished: @escaping () -> Void) {
         let page = readingFocusPage
         let anchor = page.flatMap { readingPagePoint(on: $0) }
-        prepareNavigation { configureReadingLayout(mode) }
+        prepareNavigation {
+            if let displaysAsBook, self.displaysAsBook != displaysAsBook { self.displaysAsBook = displaysAsBook }
+            configureReadingLayout(mode)
+        }
         refreshFit(preservingReadingPoint: false)
         restoreReadingPoint(anchor, on: page, finished: finished)
     }
@@ -1953,6 +1956,58 @@ final class ReaderPDFNavigationView: PDFView {
 
     #if os(macOS)
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
+
+    struct ComparisonViewport {
+        let pageIndex: Int
+        let scale: CGFloat
+        let pageAnchor: UnitPoint
+        let viewportAnchor: UnitPoint
+    }
+
+    var comparisonViewport: ComparisonViewport? {
+        guard window != nil, !isFitting, pendingRestore == nil, let document, !document.isLocked,
+              let page = readingFocusPage, page.document === document, scaleFactor.isFinite, scaleFactor > 0 else { return nil }
+        let viewport = readingViewport
+        let paper = convert(page.bounds(for: displayBox), from: page).standardized
+        let visible = viewport.intersection(paper)
+        guard !visible.isEmpty else { return nil }
+        let anchor = CGPoint(x: visible.midX, y: visible.midY)
+        return .init(pageIndex: document.index(for: page), scale: scaleFactor,
+                     pageAnchor: .init(x: (anchor.x - paper.minX) / paper.width, y: (anchor.y - paper.minY) / paper.height),
+                     viewportAnchor: .init(x: (anchor.x - viewport.minX) / viewport.width,
+                                           y: (anchor.y - viewport.minY) / viewport.height))
+    }
+
+    func applyComparisonViewport(_ viewport: ComparisonViewport) {
+        guard window != nil, pendingRestore == nil, let document, !document.isLocked, document.pageCount > 0,
+              let page = document.page(at: min(viewport.pageIndex, document.pageCount - 1)) else { return }
+        beginManualZoom()
+        let scale = boundedScale(viewport.scale)
+        prepareNavigation {
+            if needsFittedScale(scale) {
+                applyFittedScale(scale)
+                layoutReadingViewport()
+            }
+            if !displayMode.readerIsContinuous && !visiblePages.contains(where: { $0 === page }) {
+                go(to: page)
+                layoutReadingViewport()
+            }
+            guard let scrollView else { return }
+            let clip = scrollView.contentView
+            let paper = clip.convert(convert(page.bounds(for: displayBox), from: page), from: self).standardized
+            let bounds = clip.bounds
+            guard !paper.isEmpty, !bounds.isEmpty else { return }
+            let y = clip.isFlipped == isFlipped ? viewport.pageAnchor.y : 1 - viewport.pageAnchor.y
+            let viewportY = clip.isFlipped == isFlipped ? viewport.viewportAnchor.y : 1 - viewport.viewportAnchor.y
+            let target = CGRect(x: paper.minX + paper.width * viewport.pageAnchor.x - bounds.width * viewport.viewportAnchor.x,
+                                y: paper.minY + paper.height * y - bounds.height * viewportY,
+                                width: bounds.width, height: bounds.height)
+            let offset = clip.constrainBoundsRect(target).origin
+            guard abs(offset.x - bounds.minX) > 0.25 || abs(offset.y - bounds.minY) > 0.25 else { return }
+            clip.scroll(to: offset)
+            scrollView.reflectScrolledClipView(clip)
+        }
+    }
 
     func visibleBookmarkCorners(minimumTop: CGFloat) -> [Int: CGRect] {
         guard let document else { return [:] }

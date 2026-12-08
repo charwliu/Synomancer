@@ -14,10 +14,23 @@ struct ReaderTabs {
     }
 
     struct Book: Identifiable {
+        enum Comparison: Equatable {
+            case none
+            case choosing
+            case book(String)
+        }
+
         let id: String
-        let title: String
+        var title: String
         let format: ReaderFormat
-        var comparisonID: String?
+        var comparison: Comparison = .none
+        var replacementPDFID: String?
+        var primaryPDFID: String { replacementPDFID ?? id }
+
+        var comparisonID: String? {
+            if case .book(let id) = comparison { return id }
+            return nil
+        }
     }
 
     private(set) var books: [Book] = []
@@ -100,9 +113,24 @@ struct ReaderTabs {
     }
 
     mutating func setComparison(_ secondary: ReaderBook?, in primaryID: String) {
-        guard let index = books.firstIndex(where: { $0.id == primaryID && $0.format == .pdf }) else { return }
         if let secondary, secondary.format != .pdf || secondary.removedAt != nil { return }
-        books[index].comparisonID = secondary?.id
+        updateComparison(secondary.map { .book($0.id) } ?? .none, in: primaryID)
+    }
+
+    mutating func chooseComparison(in primaryID: String) {
+        updateComparison(.choosing, in: primaryID)
+    }
+
+    mutating func replacePrimaryPDF(in tabID: String, with book: ReaderBook) {
+        guard book.format == .pdf, book.removedAt == nil,
+              let index = books.firstIndex(where: { $0.id == tabID && $0.format == .pdf }) else { return }
+        books[index].replacementPDFID = book.id == tabID ? nil : book.id
+        books[index].title = book.title
+    }
+
+    private mutating func updateComparison(_ comparison: Book.Comparison, in primaryID: String) {
+        guard let index = books.firstIndex(where: { $0.id == primaryID && $0.format == .pdf }) else { return }
+        books[index].comparison = comparison
     }
 
     mutating func reconcile(with available: [ReaderBook]) {
@@ -110,9 +138,13 @@ struct ReaderTabs {
                                        uniquingKeysWith: { first, _ in first })
         books = books.compactMap { tab in
             guard let book = availableByID[tab.id] else { return nil }
-            let comparison = tab.comparisonID.flatMap { availableByID[$0] }.flatMap { $0.format == .pdf ? $0.id : nil }
-            return Book(id: book.id, title: book.title, format: book.format,
-                        comparisonID: book.format == .pdf ? comparison : nil)
+            var comparison = tab.comparison
+            if book.format != .pdf || (tab.comparisonID.map { availableByID[$0]?.format != .pdf } ?? false) {
+                comparison = .none
+            }
+            let replacement = tab.replacementPDFID.flatMap { availableByID[$0] }.flatMap { $0.format == .pdf ? $0 : nil }
+            return Book(id: book.id, title: replacement?.title ?? book.title, format: book.format,
+                        comparison: comparison, replacementPDFID: replacement?.id)
         }
         order.removeAll { tab in
             if case .book(let id) = tab { return availableByID[id] == nil }

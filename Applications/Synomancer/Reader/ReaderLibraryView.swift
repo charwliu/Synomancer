@@ -319,15 +319,20 @@ struct ReaderLibraryView: View {
         snapshotRevision == cloud.libraryRevision ? readingTabs : ReaderTabs()
     }
 
-    private var isImmersive: Bool { controls.hidden && !selection.showsWorkspace }
+    private var isImmersive: Bool {
+        #if os(macOS)
+        if showsComparison { return false }
+        #endif
+        return controls.hidden && !selection.showsWorkspace
+    }
 
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
 
     #if os(macOS)
     private var showsComparison: Bool {
         guard case .book(let id) = selection,
-              let comparisonID = readingTabs.books.first(where: { $0.id == id && $0.format == .pdf })?.comparisonID else { return false }
-        return snapshot.books.contains { $0.id == comparisonID && $0.format == .pdf && $0.removedAt == nil }
+              let tab = readingTabs.books.first(where: { $0.id == id && $0.format == .pdf }) else { return false }
+        return tab.comparison != .none
     }
     #endif
 
@@ -454,6 +459,9 @@ struct ReaderLibraryView: View {
             }
         })
         .onExitCommand { controls.show() }
+        .onChange(of: showsComparison, initial: true) { _, comparing in
+            if comparing, controls.hidden { controls.show() }
+        }
         #elseif os(iOS)
         .toolbarVisibility(isImmersive ? .hidden : .automatic, for: .statusBar)
         .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
@@ -616,7 +624,7 @@ struct ReaderLibraryView: View {
     }
 
     private var windowTabs: some View {
-        let available = showsWorkspaceTitle || showsComparison ? windowWidth * 0.4 : 900
+        let available = showsWorkspaceTitle ? windowWidth * 0.4 : 900
         let width = max(108, min(available, windowWidth - 208))
         let usesCompactTabs = windowWidth < 760 && !readingTabs.order.isEmpty
         let tabWidth: CGFloat? = if readingTabs.order.isEmpty {
@@ -630,6 +638,11 @@ struct ReaderLibraryView: View {
             readingTabs.close(tab)
             if case .newTab(let id) = tab { newTabShelves.removeValue(forKey: id) }
         }, showsLibraryTab: false, usesWindowTitlebar: true, usesCompactWindowTitlebar: usesCompactTabs,
+           comparisonTitle: { id in snapshot.books.first { $0.id == id }?.title },
+           closeComparison: { id in
+               positionWriter.captureVisibleReadingPositions()
+               readingTabs.setComparison(nil, in: id)
+           },
            openNewTab: { readingTabs.openNewTab() })
         .frame(width: tabWidth)
     }
@@ -666,9 +679,13 @@ struct ReaderLibraryView: View {
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
         #if os(macOS)
         if book.format == .pdf {
-            ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter) { secondary in
+            ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter, setComparison: { secondary in
                 readingTabs.setComparison(secondary, in: book.id)
-            }
+            }, setPrimary: { replacement in
+                readingTabs.replacePrimaryPDF(in: book.id, with: replacement)
+            }, chooseComparison: {
+                readingTabs.chooseComparison(in: book.id)
+            }, importComparison: importComparison)
         } else {
             ReaderBookView(bookID: book.id, positionWriter: positionWriter,
                            editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
@@ -678,6 +695,22 @@ struct ReaderLibraryView: View {
                        editionSwitch: editionSwitch?.bookID == book.id ? editionSwitch?.request : nil)
         #endif
     }
+
+    #if os(macOS)
+    private func importComparison(_ source: ReaderImportSource) async throws -> ReaderBook {
+        let revision = cloud.libraryRevision
+        let book = try await ReaderLibrary.shared.importBook(from: source)
+        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        defer {
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            cloud.requestSync()
+        }
+        try Task.checkCancellation()
+        try await loadSnapshot()
+        guard revision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+        return book
+    }
+    #endif
 
     private var libraryPane: some View {
         NavigationSplitView(preferredCompactColumn: $libraryCompactColumn) {

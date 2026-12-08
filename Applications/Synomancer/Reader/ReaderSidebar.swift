@@ -143,6 +143,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var usesGroupedDocumentToolbar = false
     var documentToolOptions: AnyView? = nil
     var documentSidebarActions: ((ReaderSidebarSection) -> AnyView?)? = nil
+    var publishesSplitToolbar = true
     var publicationPopoverActions: ((ReaderSidebarSection) -> AnyView?)? = nil
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
@@ -155,6 +156,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     @Environment(\.layoutDirection) private var layoutDirection
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
+    @Environment(\.readerPDFUsesSharedToolbar) private var usesSharedPDFToolbar
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     #endif
@@ -184,6 +186,14 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var controlsVisible: Bool { isActive && controls?.hidden != true }
 
+    private var showsLocalPanel: Bool {
+        #if os(macOS)
+        pane == nil
+        #else
+        true
+        #endif
+    }
+
     private var placesDocumentToolbarAboveColumns: Bool {
         #if os(macOS)
         usesGroupedDocumentToolbar
@@ -194,7 +204,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var documentPanelTopInset: CGFloat {
         #if os(macOS)
-        guard usesGroupedDocumentToolbar, controls?.hidden != true else { return 0 }
+        guard usesGroupedDocumentToolbar, controls?.hidden != true, !usesSharedPDFToolbar else { return 0 }
         let toolbarHeight = isActive ? ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44) : 0
         return documentToolbarTopInset + toolbarHeight
         #else
@@ -203,10 +213,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     #if os(macOS)
-    private var documentToolbarTopInset: CGFloat {
-        if let pane { return pane.toolbarTopInset(titlebarHeight: windowTitlebarHeight) }
-        return windowTitlebarHeight
-    }
+    private var documentToolbarTopInset: CGFloat { windowTitlebarHeight }
     #endif
 
     private var showsPublicationNavigator: Bool {
@@ -220,7 +227,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if usesLeadingDocumentPanel, let section, isVisible, width > 0 {
+                if showsLocalPanel, usesLeadingDocumentPanel, let section, isVisible, width > 0 {
                     panelColumn(section, leading: true)
                 }
                 readerColumn
@@ -235,7 +242,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                             .frame(width: min(350, width * 0.34))
                     }
                 }
-                if !usesLeadingDocumentPanel, let section, isVisible, width > 0, !showsPublicationNavigator, !showsPublicationSearch {
+                if showsLocalPanel, !usesLeadingDocumentPanel, let section, isVisible, width > 0,
+                   !showsPublicationNavigator, !showsPublicationSearch {
                     panelColumn(section, leading: false)
                 }
             }
@@ -246,10 +254,16 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .overlay(alignment: .top) {
             if placesDocumentToolbarAboveColumns && controlsVisible {
                 #if os(macOS)
-                documentToolbar(statusBarInset: 0).padding(.top, documentToolbarTopInset)
+                if !usesSharedPDFToolbar { documentToolbar(statusBarInset: 0).padding(.top, documentToolbarTopInset) }
                 #endif
             }
         }
+        #if os(macOS)
+        .preference(key: ReaderPDFSplitToolbar.self, value: publishesSplitToolbar && usesSharedPDFToolbar
+                    && placesDocumentToolbarAboveColumns && isVisible
+                    ? [(pane?.side ?? .primary): AnyView(documentToolbar(statusBarInset: 0))] : [:])
+        .preference(key: ReaderPDFSplitNavigation.self, value: splitNavigation)
+        #endif
         .overlay {
             if showsPublicationNavigator, !usesPublicationPopovers, let publicationTitle, let current = section {
                 ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
@@ -670,8 +684,17 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         return current != .ai || showsPublicationNavigationButtons
     }
 
-    private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
-        sidebar(current, close: close, showsSections: showsSections)
+    #if os(macOS)
+    private var splitNavigation: [ReaderPDFSplitFocus.Side: AnyView] {
+        guard let pane, pane.isReading, let section else { return [:] }
+        return [pane.side: AnyView(panelView(section, close: { self.section = nil },
+                                             showsSections: showsPanelSections(section), compact: false))]
+    }
+    #endif
+
+    private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void,
+                           showsSections: Bool, compact: Bool? = nil) -> some View {
+        sidebar(current, close: close, showsSections: showsSections, compact: compact ?? (sidebarWidth < 210))
             .frame(maxHeight: .infinity, alignment: .top)
             .background(.background, ignoresSafeAreaEdges: .vertical)
             .environment(\.layoutDirection, layoutDirection)
@@ -695,12 +718,12 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
             })
     }
 
-    private func sidebar(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
+    private func sidebar(_ current: ReaderSidebarSection, close: @escaping () -> Void,
+                         showsSections: Bool, compact: Bool) -> some View {
         let selected = Binding<ReaderSidebarSection?>(
             get: { section.flatMap { sections.contains($0) ? $0 : nil } },
             set: { if let value = $0 { section = value } }
         )
-        let compact = sidebarWidth < 210
         return VStack(spacing: 0) {
             if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
                 documentSidebarHeader(current, selection: selected)
@@ -1100,12 +1123,21 @@ struct ReaderBookmarkPanel {
     @ViewBuilder
     func content(afterSelection: @escaping () -> Void = {}, interactive: Bool = true,
                  editsOnClick: Bool = false,
+                 pageOrder: [String: Int]? = nil,
                  publicationDetails: ((ReaderLocation) -> (chapter: String?, page: Int?))? = nil) -> some View {
         if bookmarks.isEmpty {
             ContentUnavailableView("No Bookmarks", systemImage: "bookmark")
         } else {
             ScrollViewReader { proxy in
-                List(bookmarks.sorted { $0.createdAt > $1.createdAt }) { bookmark in
+                List(bookmarks.sorted { lhs, rhs in
+                    if let pageOrder {
+                        let left = ReaderPDFAnchor.pageID(for: lhs.location).flatMap { pageOrder[$0] } ?? Int.max
+                        let right = ReaderPDFAnchor.pageID(for: rhs.location).flatMap { pageOrder[$0] } ?? Int.max
+                        if left != right { return left < right }
+                    }
+                    if lhs.createdAt != rhs.createdAt { return lhs.createdAt > rhs.createdAt }
+                    return lhs.id < rhs.id
+                }) { bookmark in
                     Group {
                         if interactive, let editingBookmark, editingBookmark.wrappedValue == bookmark.id, let rename {
                             ReaderBookmarkTitleEditor(title: displayTitle(bookmark, chapter: publicationDetails?(bookmark.location).chapter),

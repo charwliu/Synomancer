@@ -128,6 +128,8 @@ struct ReaderTabBar: View {
     var showsLibraryTab = true
     var usesWindowTitlebar = false
     var usesCompactWindowTitlebar = false
+    var comparisonTitle: ((String) -> String?)? = nil
+    var closeComparison: ((String) -> Void)? = nil
     var openNewTab: (() -> Void)?
 
     var body: some View {
@@ -229,8 +231,14 @@ struct ReaderTabBar: View {
                     .id(ReaderTabs.Selection.library)
             }
             ForEach(visibleTabs, id: \.self) { item in
-                tab(item, title: title(for: item), icon: nil)
-                    .id(item)
+                if usesWindowTitlebar, case .book(let id) = item,
+                   let book = tabs.books.first(where: { $0.id == id }), book.comparison != .none {
+                    comparisonTab(book)
+                        .id(item)
+                } else {
+                    tab(item, title: title(for: item), icon: nil)
+                        .id(item)
+                }
             }
         }
         .padding(.horizontal, usesWindowTitlebar ? 2 : 8)
@@ -254,12 +262,69 @@ struct ReaderTabBar: View {
             }
             if visibleTabs.contains(tabs.selection) {
                 Divider()
+                if case .book(let id) = tabs.selection,
+                   tabs.books.contains(where: { $0.id == id && $0.comparison != .none }) {
+                    Button("Close Comparison Pane", systemImage: "rectangle.righthalf.inset.filled") {
+                        closeComparison?(id)
+                    }
+                }
                 Button("Close Tab", systemImage: "xmark") { close(tabs.selection) }
             }
         }
     }
 
-    private func tab(_ selection: ReaderTabs.Selection, title: String, icon: String?) -> some View {
+    private func comparisonTab(_ book: ReaderTabs.Book) -> some View {
+        let selection = ReaderTabs.Selection.book(book.id)
+        let selected = tabs.selection == selection
+        let secondTitle = book.comparisonID.flatMap { comparisonTitle?($0) } ?? String(localized: "Choose PDF")
+        return HStack(spacing: 2) {
+            tab(selection, title: book.title, icon: nil, showsSelectionOutline: false)
+            Image(systemName: "link")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Button { select(selection) } label: {
+                Text(secondTitle)
+                    .font(.subheadline.weight(selected ? .semibold : .regular))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Comparison PDF, \(secondTitle)")
+            .help(secondTitle)
+            Button { closeComparison?(book.id) } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.medium))
+                    .frame(width: 24, height: 28)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .accessibilityLabel("Close Comparison Pane")
+            .help("Close Comparison Pane")
+        }
+        .padding(.trailing, 2)
+        .frame(maxWidth: 376)
+        .overlay { titlebarOutline(selected) }
+    }
+
+    @ViewBuilder
+    private func titlebarOutline(_ selected: Bool) -> some View {
+        if usesWindowTitlebar, selected {
+            Capsule()
+                .strokeBorder(
+                    LinearGradient(colors: [.purple, .orange], startPoint: .leading, endPoint: .trailing),
+                    lineWidth: 1
+                )
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func tab(_ selection: ReaderTabs.Selection, title: String, icon: String?,
+                     showsSelectionOutline: Bool = true) -> some View {
         let selected = tabs.selection == selection
         return HStack(spacing: 2) {
             Button { select(selection) } label: {
@@ -296,16 +361,7 @@ struct ReaderTabBar: View {
                     .fill(selected ? Color.accentColor.opacity(0.17) : Color.primary.opacity(0.05))
             }
         }
-        .overlay {
-            if usesWindowTitlebar, selected {
-                Capsule()
-                    .strokeBorder(
-                        LinearGradient(colors: [.purple, .orange], startPoint: .leading, endPoint: .trailing),
-                        lineWidth: 1
-                    )
-                    .allowsHitTesting(false)
-            }
-        }
+        .overlay { titlebarOutline(selected && showsSelectionOutline) }
     }
 }
 
