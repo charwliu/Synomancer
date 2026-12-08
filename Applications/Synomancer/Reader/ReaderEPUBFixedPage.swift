@@ -4269,7 +4269,7 @@ struct ReaderEPUBFixedPage {
                     let determinant = map.a * map.d - map.b * map.c
                     if determinant.isFinite, determinant != 0 {
                         let inverse = map.inverted()
-                        let width = length(style["stroke-width"], relative: hypot(viewport.width, viewport.height) / sqrt(2)) ?? 1
+                        let width = strokeWidth(style, viewport: viewport)
                         var artwork: [Layer] = []
                         for vertex in markerPath.vertices() {
                             guard let definition = definitions.first(where: { $0.0 == vertex.property })?.1 else { continue }
@@ -6160,8 +6160,7 @@ struct ReaderEPUBFixedPage {
     private static func strokeOutline(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
                                       viewport: CGSize, em: CGFloat = 16,
                                       includeUnpainted: Bool = false) -> (path: CGPath, inHostSpace: Bool)? {
-        let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
-        let width = length(style["stroke-width"], relative: diagonal, em: em) ?? 1
+        let width = strokeWidth(style, viewport: viewport, em: em)
         guard width > 0, includeUnpainted || style["stroke"].map({ $0 != "none" }) == true else { return nil }
         let cap: CGLineCap = switch style["stroke-linecap"] {
         case "round": .round
@@ -6179,15 +6178,32 @@ struct ReaderEPUBFixedPage {
         guard !nonScaling || (determinant.isFinite && determinant != 0) else { return nil }
         // A non-scaling outline is measured in the host viewport while paint stays in user coordinates.
         let centerline = nonScaling ? ReaderEPUBSVGClips.map(path, through: transform) : path
+        let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
         let dashed = dashedSVGPath(centerline, style: style, diagonal: diagonal, em: em)
         let outline = dashed.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
         return (outline, nonScaling)
     }
 
+    private static func strokeWidth(_ style: [String: String], viewport: CGSize, em: CGFloat = 16) -> CGFloat {
+        let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
+        return strokeLength(style["stroke-width"], relative: diagonal, em: em, nonnegative: true) ?? 1
+    }
+
+    private static func strokeLength(_ value: String?, relative: CGFloat, em: CGFloat, nonnegative: Bool = false) -> CGFloat? {
+        if let scalar = length(value, relative: relative, em: em) { return scalar }
+        guard let value, let calculation = ReaderEPUBCSSMeasurement(value, nonnegative: nonnegative)
+            ?? ReaderEPUBCSSMeasurement(value, dimension: .number, nonnegative: nonnegative) else { return nil }
+        let result = calculation.resolve(relative: relative, em: em)
+        return abs(result) <= 32_768 ? result : nil
+    }
+
     private static func dashedSVGPath(_ path: CGPath, style: [String: String], diagonal: CGFloat, em: CGFloat) -> CGPath {
-        let tokens = textList(style["stroke-dasharray"])
+        guard let value = style["stroke-dasharray"], value.lowercased() != "none" else { return path }
+        let tokens = ReaderEPUBCSS.components(value[...], separatedBy: ",").flatMap(ReaderEPUBCSS.words(in:))
         guard !tokens.isEmpty else { return path }
-        var pattern = tokens.compactMap { length(String($0), relative: diagonal, em: em) }
+        var pattern = tokens.compactMap {
+            strokeLength(String($0), relative: diagonal, em: em, nonnegative: true)
+        }
         guard pattern.count == tokens.count, pattern.allSatisfy({ $0 >= 0 }),
               let metric = TextPath(path: path, startOffset: nil, authorLength: nil, em: 16, reversed: false) else {
             return path
@@ -6199,7 +6215,7 @@ struct ReaderEPUBFixedPage {
         let period = pattern.reduce(0, +)
         guard period.isFinite, period > 0,
               metric.length / period * CGFloat(pattern.count) <= 131_072 else { return path }
-        let offset = (length(style["stroke-dashoffset"], relative: diagonal, em: em) ?? 0) * scale
+        let offset = (strokeLength(style["stroke-dashoffset"], relative: diagonal, em: em) ?? 0) * scale
         let phase = offset.isFinite ? offset.truncatingRemainder(dividingBy: period) : 0
         return path.copy(dashingWithPhase: phase < 0 ? phase + period : phase, lengths: pattern)
     }

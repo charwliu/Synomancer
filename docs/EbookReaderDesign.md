@@ -414,6 +414,8 @@ Mac Release 阅读窗口从正常入口打开合成固定页，在屏幕截图�
 
 SVG 图形的 `paint-order` 可指定填充、描边和路径标记的先后顺序，省略的操作按默认次序补到末尾。图形的整体透明度、裁剪和滤镜应用于绘制完成的组合。`vector-effect="non-scaling-stroke"` 在 SVG 外层视口中计算线宽、端点、接角和虚线，因此书内的非等比缩放和错切保持线宽。使用描边宽度作为单位的标记也在该视口设置尺寸。描边的渐变继续使用原图形的坐标，点击采用实际的描边轮廓。阅读器的适页和放大仍整体缩放固定书页。 [SVG 绘制顺序](https://www.w3.org/TR/SVG2/painting.html#PaintOrder) · [SVG 矢量效果](https://www.w3.org/TR/SVG2/painting.html#VectorEffects)
 
+SVG 描边的线宽、虚线段长度和起始偏移支持 `calc()`、`min()` 等 CSS 计算。虚线列表可用空格或逗号分隔，函数内部的空格和逗号仍参与计算。百分比按 SVG 视口的归一化对角线解析，`pathLength` 继续校准虚线及偏移。图形显示、点击区域和按线宽缩放的路径标记共用计算结果。Mac 适页与原尺寸回归均核对了虚线及间隙的像素、书内链接命中、标记尺寸和字形描边。 [SVG 描边与虚线](https://www.w3.org/TR/SVG2/painting.html#StrokeProperties) · [CSS 计算](https://www.w3.org/TR/css-values-4/#calc-notation)
+
 Mac 适页和原尺寸回归核对了嵌套视口、错切后的渐变描边、`use` 引用、标记叠放和链接命中。iPad 模拟器从书库打开同一份样书，检查了线宽、虚线、标记尺寸和各层覆盖处的色值。
 
 SVG 图表的 `marker-start`、`marker-mid` 和 `marker-end` 按原路径顶点绘制起点、接点及终点标记。自动方向由相邻曲线切线确定，起点可反向，也可指定固定角度。椭圆弧转成 Core Graphics 曲线后，标记仍只落在作者声明的顶点。标记可继承自父图形，可引用同文档或书包内 SVG 定义，按线宽或用户坐标设置尺寸，并应用独立视口、参考点和默认裁剪。标记内图形的 `context-fill` 和 `context-stroke` 使用引用图形的填充或描边，渐变沿用该图形的坐标。标记作为装饰绘制，正文选区、图形书签和链接命中继续使用原图形。 [SVG 标记规范](https://www.w3.org/TR/SVG2/painting.html#Markers)

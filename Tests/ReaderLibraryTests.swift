@@ -15719,7 +15719,7 @@ struct ReaderLibraryTests {
         <svg xmlns="http://www.w3.org/2000/svg" width="560" height="320">
           <style>
             .heavy { font-family: Helvetica; font-size: 52px; font-weight: bold; letter-spacing: -4px;
-                     fill: #f2bf30; stroke: #147c42; stroke-width: 12; stroke-linejoin: round; }
+                     fill: #f2bf30; stroke: #147c42; stroke-width: calc(1em - 40px); stroke-linejoin: round; }
             .behind { paint-order: stroke; }
           </style>
           <defs><path id="curve" d="M26 258 Q120 189 230 255"/></defs>
@@ -17160,6 +17160,19 @@ struct ReaderLibraryTests {
     private static func checkNativeEPUBSVGStrokes(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" width="600" height="360">
+          <style>
+            .survey {
+              --length: calc(8px + 12px);
+              stroke-width: calc(2% + 2px);
+              stroke-dasharray: var(--length), min(15px, 22px);
+              stroke-dashoffset: calc(3 + 2);
+            }
+          </style>
+          <defs>
+            <marker id="survey-end" markerWidth="2" markerHeight="2" refY="2" viewBox="0 0 4 4">
+              <rect width="4" height="4" fill="#0000ff"/>
+            </marker>
+          </defs>
           <g fill="none" stroke="#0000ff" stroke-width="20">
             <a href="#scaled"><path id="scaled" stroke-linecap="round" transform="translate(20 10) scale(2 .5)" d="M10 100H90"/></a>
             <a href="#miter"><path id="miter" d="M300 130L340 90L380 130"/></a>
@@ -17170,6 +17183,7 @@ struct ReaderLibraryTests {
             <a href="#calibrated"><path id="calibrated" d="M20 210H220" pathLength="100" stroke-dashoffset="10" stroke-opacity="50%"/></a>
           </g>
           <a href="#translucent"><rect id="translucent" x="300" y="180" width="40" height="40" fill="blue" fill-opacity="0.5"/></a>
+          <a href="#survey"><path id="survey" class="survey" d="M40 280H240" fill="none" stroke="red" marker-end="url(#survey-end)"/></a>
         </svg>
         """
         let file = try makeEPUB(in: root, name: "Native SVG stroke geometry", chapterMarkup: svg,
@@ -17208,8 +17222,13 @@ struct ReaderLibraryTests {
             check(55, 210, id: nil, rgb: [255, 255, 255])
             check(90, 210, id: "calibrated", rgb: [255, 127, 127])
             check(320, 200, id: "translucent", rgb: [127, 127, 255])
+            check(50, 284, id: "survey", rgb: [255, 0, 0])
+            check(58, 280, id: nil, rgb: [255, 255, 255])
+            check(76, 280, id: "survey", rgb: [255, 0, 0])
+            check(51, 288, id: nil, rgb: [255, 255, 255])
+            check(250, 274, id: nil, rgb: [0, 0, 255])
         }
-        print("Native SVG strokes preserved caps, joins, calibrated dashes, opacity and exact link geometry")
+        print("Native SVG strokes preserved caps, joins, calculated and calibrated dashes, markers, opacity and link geometry")
     }
 
     private static func checkNativeEPUBSVGStrokeEffects(in root: URL) async throws {
