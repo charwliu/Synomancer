@@ -26993,10 +26993,69 @@ struct ReaderLibraryTests {
                 let page = layout.pageIndex(forLogicalOffset: offset)!
                 precondition(layout.visibleText(onPage: page).contains("The exact footnote target."))
             }
+            try await checkNativeKF8FootnoteHistory(file: url, publication: publication, origin: origin,
+                                                    reference: reference, target: note, offset: offset)
             print("Native KF8 saved both original fragment endpoints, verified full quotations and restored after Core Text reflow")
             return
         }
         preconditionFailure("Native KF8 chapter did not contain the footnote reference")
+    }
+
+    @MainActor
+    private static func checkNativeKF8FootnoteHistory(file: URL, publication: ReaderKF8ReflowPublication,
+                                                       origin: ReaderEPUBChapter, reference: ReaderEPUBChapter.Element,
+                                                       target: ReaderEPUBChapter, offset: Int) async throws {
+        let root = file.deletingLastPathComponent().appending(path: "Native KF8 History Library")
+        let library = ReaderLibrary(root: root)
+        let book = try await library.importBook(from: file)
+        let initialOffset = reference.range.lowerBound
+        let initial = ReaderEPUBAnchor.location(in: origin, range: initialOffset..<initialOffset, revision: book.id,
+            spineID: publication.spine[origin.spineIndex].resource.id, sectionCount: publication.spine.count)!
+        let session = ReaderEPUBSession(library: library, readingLease: nil, readOnly: true)
+        defer { session.stop() }
+        var writes: [ReaderLocation] = []
+        let viewport = CGSize(width: 420, height: 540)
+        session.setViewport(viewport)
+        await session.open(file: file, book: book, edition: nil, initialPosition: initial, appearance: .init(columns: .single),
+                           location: { if $2 { writes.append($0) } }, restored: nil, external: { _ in })
+        func waitFor(_ description: String, until ready: () -> Bool) async throws {
+            for _ in 0..<200 where !ready() { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(ready(), description)
+        }
+        func expose(_ presentation: UUID) {
+            session.showReadingViewport(CGRect(origin: .zero, size: viewport), for: presentation)
+        }
+
+        let start = session.layout!
+        let originOffset = session.readingOffset
+        let startingWrites = writes.count
+        precondition(start.chapter.spineIndex == origin.spineIndex && start.visibleText(onPage: session.pageIndex).contains("Note one"))
+        session.tapLink(reference.link!, on: start, point: nil)
+        try await waitFor("KF8 footnote did not mount") { session.layout?.chapter.spineIndex == target.spineIndex }
+        let firstTarget = session.presentation
+        precondition(session.readingOffset == offset && writes.count == startingWrites && !session.canGoBack)
+        expose(firstTarget)
+        try await waitFor("KF8 footnote did not confirm") { writes.count == startingWrites + 1 && session.canGoBack }
+
+        session.navigate("back")
+        try await waitFor("KF8 history did not mount the reference") { session.layout?.chapter.spineIndex == origin.spineIndex }
+        let returning = session.presentation
+        session.navigate("forward")
+        expose(firstTarget)
+        precondition(writes.count == startingWrites + 1 && session.readingOffset == originOffset)
+        expose(returning)
+        try await waitFor("Queued KF8 history did not advance") { session.layout?.chapter.spineIndex == target.spineIndex }
+        precondition(writes.count == startingWrites + 2 && writes.last?.selector == initial.selector && session.readingOffset == offset)
+        expose(session.presentation)
+        try await waitFor("Queued KF8 target did not confirm") { writes.count == startingWrites + 3 }
+        precondition(writes[startingWrites] == writes.last && session.canGoBack && !session.canGoForward)
+
+        let confirmedTarget = session.presentation
+        session.tapLink(.book(.init(path: target.reference.path, fragment: "missing-footnote")), on: session.layout!, point: nil)
+        try await waitFor("Invalid KF8 footnote did not report a missing destination") { session.positionError != nil }
+        precondition(session.presentation == confirmedTarget && session.readingOffset == offset && writes.count == startingWrites + 3)
+        precondition(session.canGoBack && !session.canGoForward)
+        print("Native KF8 footnote history confirmed queued viewports in order and preserved position for a missing fragment")
     }
 
     @MainActor
