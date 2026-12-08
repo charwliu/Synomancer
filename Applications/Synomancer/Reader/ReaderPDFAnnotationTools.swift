@@ -126,8 +126,8 @@ struct ReaderPDFEraserToolIcon: View {
 struct ReaderPDFStampToolIcon: View {
     var color: Color?
 
-    var body: some View {
-        let handle = Path { path in
+    static var handle: Path {
+        Path { path in
             path.move(to: CGPoint(x: 8, y: 14))
             path.addLine(to: CGPoint(x: 9, y: 10))
             path.addQuadCurve(to: CGPoint(x: 7, y: 5), control: CGPoint(x: 7, y: 8))
@@ -137,7 +137,13 @@ struct ReaderPDFStampToolIcon: View {
             path.addLine(to: CGPoint(x: 14, y: 14))
             path.closeSubpath()
         }
-        let base = Path(roundedRect: CGRect(x: 2, y: 14, width: 18, height: 6), cornerRadius: 2)
+    }
+
+    static var base: Path { Path(roundedRect: CGRect(x: 2, y: 14, width: 18, height: 6), cornerRadius: 2) }
+
+    var body: some View {
+        let handle = Self.handle
+        let base = Self.base
         ZStack {
             if let color {
                 handle.fill(color.opacity(0.68))
@@ -155,6 +161,13 @@ struct ReaderPDFSignaturePreset: Codable, Identifiable {
     var id = UUID()
     let paths: [[CGPoint]]
     var color = ReaderPDFAnnotationStyle.Color(red: 0.07, green: 0.07, blue: 0.08, alpha: 1)
+    var appearance: ReaderPDFSignatureAppearance?
+    var strokeWidth: CGFloat?
+    var inkWidth: CGFloat { strokeWidth ?? 1.8 }
+    var supportsInkColor: Bool {
+        if case .image? = appearance { return false }
+        return true
+    }
 
     static let maximumCount = 12
     private static let query: [String: String] = [
@@ -205,10 +218,127 @@ struct ReaderPDFSignaturePreview: View {
     var body: some View {
         Canvas { context, size in
             let bounds = CGRect(origin: .zero, size: size).insetBy(dx: lineWidth, dy: lineWidth)
-            guard let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) else { return }
-            context.stroke(ReaderPDFDrawingView.path(for: fitted), with: .color(Color(cgColor: preset.color.cgColor)),
-                           style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+            if let appearance = preset.appearance {
+                context.withCGContext { graphics in
+                    graphics.translateBy(x: 0, y: size.height)
+                    graphics.scaleBy(x: 1, y: -1)
+                    appearance.draw(in: bounds, color: preset.color.cgColor, context: graphics)
+                }
+            } else if let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: bounds) {
+                context.stroke(ReaderPDFDrawingView.path(for: fitted), with: .color(Color(cgColor: preset.color.cgColor)),
+                               style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+            }
         }
         .accessibilityHidden(true)
     }
 }
+
+#if os(macOS)
+import AppKit
+
+class ReaderPDFCursorSurface: NSView {
+    var cursor = NSCursor.arrow {
+        didSet { if cursor !== oldValue { updateCursor() } }
+    }
+    var keepsCursorDuringDrag = false
+    private var tracking: NSTrackingArea?
+    private var appliedCursor: NSCursor?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .cursorUpdate,
+                                                       .mouseEnteredAndExited, .mouseMoved], owner: self)
+        addTrackingArea(area)
+        tracking = area
+        updateCursor()
+    }
+
+    override func cursorUpdate(with event: NSEvent) { updateCursor() }
+    override func mouseEntered(with event: NSEvent) { updateCursor() }
+    override func mouseMoved(with event: NSEvent) { updateCursor() }
+    override func mouseExited(with event: NSEvent) { updateCursor() }
+
+    func updateCursor() {
+        guard let window, window.isKeyWindow,
+              keepsCursorDuringDrag || visibleRect.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)) else {
+            restoreCursor()
+            return
+        }
+        cursor.set()
+        appliedCursor = cursor
+    }
+
+    func restoreCursor() {
+        if let appliedCursor, NSCursor.current === appliedCursor { NSCursor.arrow.set() }
+        appliedCursor = nil
+    }
+}
+
+struct ReaderPDFAnnotationHandCursor: NSViewRepresentable {
+    let grabbing: Bool
+    func makeNSView(context: Context) -> Surface { Surface() }
+    func updateNSView(_ view: Surface, context: Context) {
+        view.keepsCursorDuringDrag = grabbing
+        view.cursor = grabbing ? .closedHand : .openHand
+    }
+    static func dismantleNSView(_ view: Surface, coordinator: ()) { view.restoreCursor() }
+
+    final class Surface: ReaderPDFCursorSurface {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+}
+
+struct ReaderPDFStampPlacementSurface: NSViewRepresentable {
+    let place: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> Surface {
+        let surface = Surface()
+        surface.cursor = Surface.stampCursor
+        surface.setAccessibilityLabel("Place Stamp")
+        return surface
+    }
+
+    func updateNSView(_ surface: Surface, context: Context) {
+        surface.place = place
+    }
+    static func dismantleNSView(_ surface: Surface, coordinator: ()) { surface.restoreCursor() }
+
+    final class Surface: ReaderPDFCursorSurface {
+        var place: ((CGPoint) -> Void)?
+        private var down: CGPoint?
+        override var isFlipped: Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            down = convert(event.locationInWindow, from: nil)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            defer { down = nil }
+            let point = convert(event.locationInWindow, from: nil)
+            if let down, bounds.contains(point), hypot(down.x - point.x, down.y - point.y) < 5 { place?(point) }
+        }
+
+        fileprivate static let stampCursor: NSCursor = {
+            let size = NSSize(width: 22, height: 22)
+            let image = NSImage(size: size, flipped: true) { _ in
+                guard let context = NSGraphicsContext.current?.cgContext else { return false }
+                let outline = CGMutablePath()
+                outline.addPath(ReaderPDFStampToolIcon.handle.cgPath)
+                outline.addPath(ReaderPDFStampToolIcon.base.cgPath)
+                context.setLineJoin(.round)
+                context.setLineWidth(2.7)
+                context.setStrokeColor(CGColor(gray: 0.12, alpha: 1))
+                context.addPath(outline)
+                context.strokePath()
+                context.setLineWidth(1.35)
+                context.setStrokeColor(CGColor(gray: 1, alpha: 1))
+                context.addPath(outline)
+                context.strokePath()
+                return true
+            }
+            return NSCursor(image: image, hotSpot: NSPoint(x: size.width / 2, y: size.height / 2))
+        }()
+    }
+}
+#endif

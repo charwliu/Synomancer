@@ -462,7 +462,7 @@ struct ReaderPDFView: View {
     @State private var drawColor: ReaderPDFMark.Color = .blue
     @State private var drawingSamples: [CGPoint] = []
     @State private var drawingPage: String?
-    @State private var signaturePaths: [[CGPoint]] = []
+    @State private var signatureForPlacement: ReaderPDFSignaturePreset?
     @State private var showingSignature = false
     @State private var writingMarks = false
     @State private var queuedMarkAdds: [[ReaderPDFMarkEdit]] = []
@@ -723,12 +723,12 @@ struct ReaderPDFView: View {
             }
         }
         .sheet(isPresented: $showingSignature) {
-            ReaderPDFSignatureView { paths in
+            ReaderPDFSignatureView { preset in
                 if placementPanel == .signature {
-                    addSignature(paths)
+                    addSignature(preset)
                 } else {
-                    signaturePaths = paths
                     beginDrawing(.signature)
+                    signatureForPlacement = preset
                 }
             }
         }
@@ -1107,6 +1107,7 @@ struct ReaderPDFView: View {
             .overlay { trackpadPageSlide }
             .overlay { stickyNoteDragOutline }
             .overlay { annotationSelectionOutline }
+            .overlay { selectedAnnotationCursor }
             .overlay { pageBookmarkMarkers }
             .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in refreshBookmarkCornersAfterLayout() }
             .onChange(of: overlaidToolbarHeight) { refreshBookmarkCornersAfterLayout() }
@@ -1330,7 +1331,7 @@ struct ReaderPDFView: View {
                     Button("Delete Saved Signature", role: .destructive) { removeSignature(preset) }
                 }
             }
-            if let selectedSignature {
+            if let selectedSignature, selectedSignature.supportsInkColor {
                 toolColorChoices(selection: Binding(get: { selectedSignature.color }, set: { color in
                     if let color { changeSignatureColor(color, for: selectedSignature) }
                 }))
@@ -1427,16 +1428,10 @@ struct ReaderPDFView: View {
         if updated != original { persist([updated], replacing: original) }
     }
 
-    private func addSignature(_ paths: [[CGPoint]]) {
+    private func addSignature(_ preset: ReaderPDFSignaturePreset) {
         do {
             var presets = try ReaderPDFSignaturePreset.load()
-            guard presets.count < ReaderPDFSignaturePreset.maximumCount,
-                  let normalized = ReaderPDFStrokeGeometry.fit(paths, inside: CGRect(x: 0, y: 0, width: 160, height: 60))
-            else { return }
-            let maximum = 512 / normalized.count
-            let preset = ReaderPDFSignaturePreset(paths: normalized.map {
-                ReaderPDFStrokeGeometry.sampled($0, maximum: maximum)
-            })
+            guard presets.count < ReaderPDFSignaturePreset.maximumCount else { return }
             presets.append(preset)
             try ReaderPDFSignaturePreset.store(presets)
             savedSignatures = presets
@@ -1448,8 +1443,8 @@ struct ReaderPDFView: View {
 
     private func selectSignature(_ preset: ReaderPDFSignaturePreset) {
         selectedSignatureID = preset.id.uuidString
-        guard let id = replacingPlacement?.id, let original = marks.first(where: { $0.id == id }), original.isHandwrittenSignature,
-              let fitted = fittedSignature(preset, in: original.bounds) else { return }
+        guard let id = replacingPlacement?.id, let original = marks.first(where: { $0.id == id }),
+              original.isHandwrittenSignature else { return }
         var updated = original
         updated.kind = .signature
         updated.stamp = nil
@@ -1459,8 +1454,7 @@ struct ReaderPDFView: View {
         updated.nativeStyle?.lineWidth = nil
         updated.nativeStyle?.borderStyle = nil
         updated.nativeStyle?.dashPattern = nil
-        updated.paths = fitted
-        updated.penStyle = ReaderPDFPenStyle(width: original.penStyle?.width ?? 1.8, color: preset.color)
+        guard applySignature(preset, to: &updated) else { return }
         closePlacementPanel()
         if updated != original { persist([updated], replacing: original) }
     }
@@ -1491,6 +1485,13 @@ struct ReaderPDFView: View {
         return ReaderPDFStrokeGeometry.fit(strokes, inside: bounds.insetBy(dx: inset, dy: inset))
     }
 
+    private func applySignature(_ preset: ReaderPDFSignaturePreset, to mark: inout ReaderPDFMark) -> Bool {
+        mark.signatureAppearance = preset.appearance
+        mark.paths = preset.appearance == nil ? fittedSignature(preset, in: mark.bounds) : nil
+        mark.penStyle = ReaderPDFPenStyle(width: preset.inkWidth, color: preset.color)
+        return mark.hasValidGeometry
+    }
+
     private func placeAnnotation(at point: CGPoint, in panel: PlacementPanel) {
         guard canAnnotate, !writingMarks, replacingPlacement == nil, let document,
               let page = pdfView.page(for: viewPoint(point), nearest: false) else { return }
@@ -1508,10 +1509,10 @@ struct ReaderPDFView: View {
             let stamp = selectedStamp.applied()
             persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
                                    kind: .stamp, contents: stamp.annotationContents, stamp: stamp)])
-        } else if let selectedSignature, let paths = fittedSignature(selectedSignature, in: bounds) {
-            persist([ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
-                                   kind: .signature, contents: "", color: .black, paths: paths,
-                                   penStyle: ReaderPDFPenStyle(width: 1.8, color: selectedSignature.color))])
+        } else if let selectedSignature {
+            var mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: pageIDs[index], bounds: bounds,
+                                     kind: .signature, contents: "", color: .black)
+            if applySignature(selectedSignature, to: &mark) { persist([mark]) }
         }
     }
 
@@ -2050,6 +2051,27 @@ struct ReaderPDFView: View {
             ys.indices.compactMap { y in
                 x == 1 && y == 1 ? nil : (.edge(horizontal: x - 1, vertical: y - 1), CGPoint(x: xs[x], y: ys[y]))
             }
+        }
+    }
+
+    @ViewBuilder
+    private var selectedAnnotationCursor: some View {
+        if (pane?.isVisible ?? isTabActive), !showingPages, !editsBodyText, !choosingOCRRegion,
+           textBoxDraft == nil, !placingNote, !erasingInk, drawTool == nil,
+           placementPanel == nil || replacingPlacement != nil,
+           let frame = selectedAnnotationFrame, !frame.isEmpty,
+           let mark = marks.first(where: { $0.id == styledMarkID }) {
+            let inset: CGFloat = mark.kind.hasDrawingHandles || mark.kind == .textBox || mark.isInlineNote ? 7 : 0
+            let body = frame.insetBy(dx: min(inset, frame.width / 4), dy: min(inset, frame.height / 4))
+            GeometryReader { geometry in
+                let visible = body.intersection(CGRect(origin: .zero, size: geometry.size))
+                if !visible.isEmpty {
+                    ReaderPDFAnnotationHandCursor(grabbing: textDragOffset != .zero)
+                        .frame(width: visible.width, height: visible.height)
+                        .position(x: visible.midX, y: visible.midY)
+                        .accessibilityHidden(true)
+                }
+            }.allowsHitTesting(false)
         }
     }
 
@@ -3881,7 +3903,7 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var signActions: some View {
-        Button("Add Handwritten Signature", systemImage: "signature") { showingSignature = true }
+        Button("New Signature", systemImage: "signature") { showingSignature = true }
             .disabled(!canAnnotate)
         Button("Save Form Changes", systemImage: "checkmark.square") { performEdit(nil) }
             .disabled(!canSaveForm)
@@ -4167,12 +4189,27 @@ struct ReaderPDFView: View {
     private var annotationEditingOverlay: some View {
         if isTabActive, let placementPanel, replacingPlacement == nil,
            placementPanel == .stamp || selectedSignature != nil {
-            Color.clear.contentShape(.rect)
-                .onTapGesture { point in placeAnnotation(at: point, in: placementPanel) }
-                .accessibilityLabel(placementPanel == .stamp ? "Place Stamp" : "Place Signature")
+            #if os(macOS)
+            if placementPanel == .stamp {
+                ReaderPDFStampPlacementSurface { point in
+                    placeAnnotation(at: point, in: .stamp)
+                }
+                .onExitCommand(perform: closePlacementPanel)
+            } else {
+                placementTapOverlay(placementPanel)
+            }
+            #else
+            placementTapOverlay(placementPanel)
+            #endif
         } else {
             noteAndDrawingOverlay
         }
+    }
+
+    private func placementTapOverlay(_ panel: PlacementPanel) -> some View {
+        Color.clear.contentShape(.rect)
+            .onTapGesture { point in placeAnnotation(at: point, in: panel) }
+            .accessibilityLabel(panel == .stamp ? "Place Stamp" : "Place Signature")
     }
 
     @ViewBuilder
@@ -4676,7 +4713,7 @@ struct ReaderPDFView: View {
             guard updated != current, updated.hasValidGeometry else { return }
             pendingAnnotationStyles.removeValue(forKey: mark.id)
             persist([updated], replacing: current)
-        })
+        }, movesAnnotation: handle == nil)
     }
 
     private func stickyNoteDrag(at point: CGPoint) -> ReaderPDFNoteDrag? {
@@ -5862,13 +5899,13 @@ struct ReaderPDFView: View {
         if let ends = tool.lineEnds { shapeStyle.ends = ends }
         styledMarkID = nil
         #endif
-        if tool != .signature { signaturePaths.removeAll() }
+        signatureForPlacement = nil
         pdfView.clearSelection()
     }
 
     private func endDrawing() {
         drawTool = nil
-        signaturePaths.removeAll()
+        signatureForPlacement = nil
         clearDrawingSamples()
     }
 
@@ -5922,6 +5959,16 @@ struct ReaderPDFView: View {
         }
         #endif
         let pageBounds = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
+        if drawTool == .signature, let preset = signatureForPlacement, preset.appearance != nil {
+            let bounds = pageBounds.intersection(crop)
+            guard bounds.width >= 12, bounds.height >= 8 else { return }
+            var mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: drawingPage, bounds: bounds,
+                                     kind: .signature, contents: "", color: .black)
+            guard applySignature(preset, to: &mark) else { return }
+            endDrawing()
+            persist([mark])
+            return
+        }
         let paths: [[CGPoint]]?
         let bounds: CGRect
         switch drawTool {
@@ -5934,8 +5981,8 @@ struct ReaderPDFView: View {
             case .line, .arrow, .doubleArrow:
                 rawPaths = [[pdfView.convert(viewPoint(start), to: page), pdfView.convert(viewPoint(end), to: page)]]
             case .signature:
-                guard viewBounds.width >= 12, viewBounds.height >= 8,
-                      let fitted = ReaderPDFStrokeGeometry.fit(signaturePaths, inside: viewBounds) else { return }
+                guard let preset = signatureForPlacement, viewBounds.width >= 12, viewBounds.height >= 8,
+                      let fitted = ReaderPDFStrokeGeometry.fit(preset.paths, inside: viewBounds) else { return }
                 rawPaths = fitted.map { $0.map { pdfView.convert(viewPoint($0), to: page) } }
             default: return
             }
@@ -5965,11 +6012,12 @@ struct ReaderPDFView: View {
             }
             paths = nil
         }
+        let signatureStyle = signatureForPlacement.map { ReaderPDFPenStyle(width: $0.inkWidth, color: $0.color) }
         let mark = ReaderPDFMark(bookID: book.id, pageIndex: index, pageID: drawingPage, bounds: bounds,
                                  kind: drawTool.kind, contents: "", color: drawTool == .signature ? .black : drawColor,
                                  paths: paths,
                                  shapeStyle: activeShapeStyle(for: drawTool),
-                                 penStyle: drawTool == .freehand ? activePenStyle : nil)
+                                 penStyle: drawTool == .signature ? signatureStyle : drawTool == .freehand ? activePenStyle : nil)
         guard mark.hasValidGeometry else { return }
         if drawTool == .textBox {
             endDrawing()
@@ -6944,6 +6992,7 @@ private struct ReaderPDFNoteDrag {
     let click: () -> Void
     let preview: (CGPoint?) -> Void
     let commit: (CGPoint) -> Void
+    var movesAnnotation = true
 }
 
 private struct ReaderPDFPlatformView: NSViewRepresentable {
@@ -7097,22 +7146,30 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             case .leftMouseDragged:
                 guard var drag = noteDrag else { return false }
                 let point = view.convert(event.locationInWindow, from: nil)
-                drag.moved = drag.moved || hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4
+                if !drag.moved, hypot(point.x - drag.origin.x, point.y - drag.origin.y) >= 4 {
+                    drag.moved = true
+                    if drag.interaction.movesAnnotation { NSCursor.closedHand.push() }
+                }
                 if drag.moved { drag.interaction.preview(point) }
                 noteDrag = drag
             case .leftMouseUp:
                 guard let drag = noteDrag else { return false }
-                noteDrag = nil
-                drag.interaction.preview(nil)
+                endNoteDrag()
                 if drag.moved { drag.interaction.commit(view.convert(event.locationInWindow, from: nil)) }
                 else { drag.interaction.click() }
             case .keyDown:
-                guard event.keyCode == 53, let drag = noteDrag else { return false }
-                noteDrag = nil
-                drag.interaction.preview(nil)
+                guard event.keyCode == 53, noteDrag != nil else { return false }
+                endNoteDrag()
             default: return false
             }
             return true
+        }
+
+        private func endNoteDrag() {
+            guard let drag = noteDrag else { return }
+            noteDrag = nil
+            if drag.moved, drag.interaction.movesAnnotation { NSCursor.pop() }
+            drag.interaction.preview(nil)
         }
 
         private func handlePan(_ event: NSEvent) -> Bool {
@@ -7235,8 +7292,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
 
         func stop() {
             endPan()
-            noteDrag?.interaction.preview(nil)
-            noteDrag = nil
+            endNoteDrag()
             pendingToggle?.cancel()
             pendingToggle = nil
             clickOrigin = nil

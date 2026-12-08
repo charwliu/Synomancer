@@ -3850,6 +3850,25 @@ struct ReaderLibraryTests {
                                                 width: size.width, height: size.height),
                                  kind: .stamp, contents: stamp.annotationContents, stamp: stamp)
         }
+        let signatureImage = CGContext(data: nil, width: 32, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+                                       space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        signatureImage.setFillColor(CGColor(red: 0, green: 0.25, blue: 0.6, alpha: 1))
+        signatureImage.fill(CGRect(x: 3, y: 6, width: 24, height: 4))
+        let imageBytes = NSMutableData()
+        let imageDestination = CGImageDestinationCreateWithData(imageBytes, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(imageDestination, signatureImage.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(imageDestination))
+        let imageSignature = ReaderPDFSignatureAppearance.importingImage(imageBytes as Data)!
+        precondition(imageSignature.image() != nil && ReaderPDFSignatureAppearance.importingImage(Data([0])) == nil)
+        let newSignatures: [ReaderPDFSignatureAppearance] = [.typed("River Test"), imageSignature]
+        marks += newSignatures.enumerated().map { index, appearance in
+            ReaderPDFMark(bookID: book.id, pageIndex: 0, pageID: "original-0",
+                          bounds: CGRect(x: 25 + index * 155, y: 457, width: 140, height: 35),
+                          kind: .signature, contents: "",
+                          penStyle: ReaderPDFPenStyle(width: 1.5, color: .init(red: 0, green: 0.25, blue: 0.6, alpha: 1)),
+                          signatureAppearance: appearance)
+        }
         let edits = marks.map { ReaderPDFMarkEdit(before: nil, after: $0) }
         try await library.applyPDFMarkEdits(edits, for: book.id)
         for mark in marks { try ReaderCloudMerge.decode(remote(mark, kind: .pdfMark, id: mark.id, version: "drawing").change) }
@@ -3890,7 +3909,7 @@ struct ReaderLibraryTests {
         precondition(exported.pageCount == pdf.pageCount)
         let nativeTypes: [PDFAnnotationSubtype] = [
             .ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly")
-        ] + Array(repeating: .stamp, count: stamps.count)
+        ] + Array(repeating: .stamp, count: stamps.count + newSignatures.count)
         for (mark, subtype) in zip(marks, nativeTypes) {
             guard let annotation = exportedPage.annotations.first(where: { $0.value(forAnnotationKey: .name) as? String == mark.id })
             else { preconditionFailure("Native annotation was not exported") }
@@ -3902,7 +3921,14 @@ struct ReaderLibraryTests {
                 precondition(annotation.bounds == mark.bounds,
                              "\(mark.kind) exported at \(annotation.bounds), expected \(mark.bounds)")
             }
-            if mark.kind == .signature { precondition(annotation.paths?.count == 2) }
+            if mark.kind == .signature {
+                if mark.signatureAppearance == nil {
+                    precondition(annotation.paths?.count == 2)
+                } else {
+                    let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                    precondition(name == "Signature" && annotation.hasAppearanceStream)
+                }
+            }
             if mark.kind == .textBox { precondition(annotation.contents == mark.contents) }
             if let stamp = mark.stamp {
                 let actualName = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))

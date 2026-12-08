@@ -45,6 +45,48 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
     }
 }
 
+private final class ReaderPDFImageOrTypedSignature: PDFAnnotation {
+    var appearance: ReaderPDFSignatureAppearance?
+    var ink = CGColor(gray: 0.07, alpha: 1)
+
+    override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        let inset = min(3, min(bounds.width, bounds.height) / 6)
+        appearance?.draw(in: bounds.insetBy(dx: inset, dy: inset), color: ink, context: context)
+    }
+}
+
+extension ReaderPDFSignatureAppearance {
+    func draw(in bounds: CGRect, color: CGColor, context: CGContext) {
+        guard !bounds.isEmpty else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        switch self {
+        case .typed(let name):
+            let font = CTFontCreateWithName("SnellRoundhand" as CFString, 72, nil)
+            let text = NSAttributedString(string: name, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
+            ])
+            let line = CTLineCreateWithAttributedString(text)
+            let glyphs = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+            guard !glyphs.isEmpty else { return }
+            let scale = min(bounds.width / glyphs.width, bounds.height / glyphs.height)
+            context.translateBy(x: bounds.midX, y: bounds.midY)
+            context.scaleBy(x: scale, y: scale)
+            context.textMatrix = .identity
+            context.textPosition = CGPoint(x: -glyphs.midX, y: -glyphs.midY)
+            CTLineDraw(line, context)
+        case .image:
+            guard let image = image() else { return }
+            let scale = min(bounds.width / CGFloat(image.width), bounds.height / CGFloat(image.height))
+            let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+            let frame = CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2,
+                               width: size.width, height: size.height)
+            context.draw(image, in: frame)
+        }
+    }
+}
+
 private final class ReaderPDFRubberStamp: PDFAnnotation {
     var stamp: ReaderPDFStamp?
     var authored: ReaderPDFAnnotations.AuthoredStamp?
@@ -422,7 +464,7 @@ enum ReaderPDFAnnotations {
 
     static func usesPDFReaderAppearance(_ mark: ReaderPDFMark) -> Bool {
         mark.kind == .textBox || mark.isInlineNote || mark.kind == .squiggly || mark.kind == .ink
-            || mark.kind == .stamp || mark.kind.isShape
+            || mark.kind == .stamp || mark.signatureAppearance != nil || mark.kind.isShape
     }
 
     static func isAuthoredStampRenderer(_ annotation: PDFAnnotation) -> Bool {
@@ -826,7 +868,8 @@ enum ReaderPDFAnnotations {
         case .squiggly: squigglySubtype
         case .strikeOut: .strikeOut
         case .note: inlineNote ? .freeText : .text
-        case .ink, .signature: .ink
+        case .ink: .ink
+        case .signature: mark.signatureAppearance == nil ? .ink : .stamp
         case .rectangle: .square
         case .ellipse: .circle
         case .arrow: .line
@@ -834,7 +877,13 @@ enum ReaderPDFAnnotations {
         case .stamp: .stamp
         }
         let annotation: PDFAnnotation
-        if let stamp = mark.stamp {
+        if let appearance = mark.signatureAppearance {
+            let signature = ReaderPDFImageOrTypedSignature(bounds: bounds, forType: subtype, withProperties: nil)
+            signature.appearance = appearance
+            signature.ink = mark.penStyle?.color?.cgColor ?? CGColor(gray: 0.07, alpha: 1)
+            signature.stampName = "Signature"
+            annotation = signature
+        } else if let stamp = mark.stamp {
             let rubberStamp = ReaderPDFRubberStamp(bounds: bounds, forType: subtype, withProperties: nil)
             rubberStamp.stamp = stamp
             rubberStamp.stampName = mark.nativeStampName ?? stamp.standard?.rawValue ?? "Custom"
@@ -891,7 +940,9 @@ enum ReaderPDFAnnotations {
             annotation.fontColor = strokeColor
             annotation.color = .clear
         case .ink, .signature:
-            annotation.border = border(width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2))
+            if mark.signatureAppearance == nil {
+                annotation.border = border(width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2))
+            }
             for stroke in mark.paths ?? [] {
                 let path = AnnotationPath()
                 path.move(to: local(stroke[0], in: mark.bounds))
@@ -975,6 +1026,8 @@ enum ReaderPDFAnnotations {
             return bounds.contains(point)
         case .rectangle, .ellipse, .arrow:
             return ReaderPDFShapeDrawing.contains(point, in: mark, tolerance: tolerance)
+        case .signature where mark.signatureAppearance != nil:
+            return bounds.contains(point)
         case .ink, .signature:
             let width = mark.penStyle?.width ?? mark.nativeStyle?.lineWidth ?? 2.2
             let margin = width / 2 + tolerance

@@ -533,6 +533,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var penStyle: ReaderPDFPenStyle?
     var noteStyle: ReaderPDFNoteStyle?
     var stamp: ReaderPDFStamp?
+    var signatureAppearance: ReaderPDFSignatureAppearance?
     var nativeStampName: String?
     var nativeStampSignature: Bool?
 
@@ -578,6 +579,7 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
               penStyle.map({ (kind == .ink || kind == .signature) && $0.isValid }) ?? true,
+              signatureAppearance.map({ kind == .signature && paths == nil && $0.isValid }) ?? true,
               noteStyle.map({ kind == .note && $0.isValid }) ?? true,
               kind == .stamp ? stamp?.isValid == true : stamp == nil,
               nativeStampName.map({ kind == .stamp && nativeOriginID != nil && !$0.isEmpty && $0.utf8.count <= 128 }) ?? true,
@@ -589,6 +591,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
             else { return false }
         }
         switch kind {
+        case .signature where signatureAppearance != nil:
+            return true
         case .ink, .signature, .arrow:
             guard let paths, !paths.isEmpty, paths.count <= 64 else { return false }
             if kind == .arrow, paths.count != 1 || paths[0].count != 2 { return false }
@@ -611,6 +615,70 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         return ReaderCloudMerge.isFingerprint(nativeOriginID)
             && pageID == ReaderPDFAnchor.originalID(at: pageIndex)
             && id == Self.nativeID(nativeOriginID, for: .init(bookID: bookID, number: libraryGeneration ?? 0))
+    }
+}
+
+enum ReaderPDFSignatureAppearance: Codable, Equatable, Sendable {
+    case typed(String)
+    case image(Data)
+
+    static let maximumNameLength = 80
+    static let maximumInputBytes = 16 * 1024 * 1024
+    private static let maximumImageBytes = 128 * 1024
+    private static let maximumImageSide = 640
+
+    var isValid: Bool {
+        switch self {
+        case .typed(let name):
+            return !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && name.utf8.count <= 1_024 && name.count <= Self.maximumNameLength
+                && !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        case .image(let data):
+            return Self.imageSource(for: data) != nil
+        }
+    }
+
+    func image() -> CGImage? {
+        guard case .image(let data) = self, let source = Self.imageSource(for: data) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    static func importingImage(_ data: Data) -> Self? {
+        guard data.count <= maximumInputBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...20_000).contains(width), (1...20_000).contains(height),
+              width * height <= 80_000_000 else { return nil }
+        for size in [maximumImageSide, 480, 320, 240, 160] {
+            let options = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: size
+            ] as CFDictionary
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+            let data = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+            else { return nil }
+            CGImageDestinationAddImage(destination, image, nil)
+            if CGImageDestinationFinalize(destination), data.length <= maximumImageBytes {
+                return .image(data as Data)
+            }
+        }
+        return nil
+    }
+
+    private static func imageSource(for data: Data) -> CGImageSource? {
+        guard data.count <= maximumImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.png.identifier,
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (1...maximumImageSide).contains(width), (1...maximumImageSide).contains(height) else { return nil }
+        return source
     }
 }
 
