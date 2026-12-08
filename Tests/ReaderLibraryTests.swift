@@ -7112,6 +7112,7 @@ struct ReaderLibraryTests {
         try await checkRubySearch(in: root)
         try await checkWebSearchNavigation(in: root)
         try await checkNativeRubySearch(in: root)
+        try await checkNativeRubyPairing(in: root)
         try checkNativeRubyAccessibility(in: root)
         try checkNativeParagraphAccessibility(in: root)
         try await checkNativeEPUBAccessibilityLinks(in: root)
@@ -28048,6 +28049,72 @@ struct ReaderLibraryTests {
             }
         }
         print("Native EPUB accessibility exposes source-order paragraphs, heading levels, ruby and clipped focus frames")
+    }
+
+    private static func checkNativeRubyPairing(in root: URL) async throws {
+        let expected = [
+            (reading: "きょう", id: "reading-kyoto", base: "京"),
+            (reading: "し", id: "reading-city", base: "市"),
+            (reading: "かん", id: "reading-kan", base: "漢"),
+            (reading: "じ", id: "reading-ji", base: "字"),
+            (reading: "にほん", id: "reading-japan", base: "日本"),
+            (reading: "ご", id: "reading-language", base: "語"),
+            (reading: "zhòng", id: "reading-heavy", base: "重い"),
+        ]
+        let library = ReaderLibrary(root: root.appending(path: "Grouped ruby library"))
+        for (mode, fixed) in [("horizontal-tb", false), ("vertical-rl", false), ("vertical-lr", false), ("vertical-rl", true)] {
+            let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><head>
+            <meta name="viewport" content="width=370,height=420"/>
+            <style>body { writing-mode: \(mode); font-size: 26px; }</style></head><body>
+            <p>甲<ruby>
+              <rb id="kyoto">京</rb>
+              <rb>都</rb>
+              <rb>市</rb>
+              <rp>(</rp><rt id="reading-kyoto">きょう</rt><rt></rt><rt id="reading-city">し</rt><rp>)</rp>
+            </ruby>乙<ruby>漢<rb>字</rb><rt id="reading-kan">かん</rt><rt id="reading-ji">じ</rt></ruby>丙</p>
+            <p><ruby><rbc><rb>日</rb><rb>本</rb><rb>語</rb></rbc><rtc>
+              <rt id="reading-japan" rbspan="2">にほん</rt><rt id="reading-language">ご</rt>
+            </rtc></ruby>丁<ruby><rb>重い</rb><rt id="reading-heavy">zhòng</rt></ruby>戊</p>
+            </body></html>
+            """
+            let file = try makeEPUB(in: root, name: "Grouped ruby \(mode) \(fixed)", chapterMarkup: markup, fixedLayout: fixed)
+            let package = try ReaderEPUBPackage(file: file)
+            let chapter = try package.chapter(at: 0)
+            let passages = chapter.searchPassages()
+            precondition(passages == ["甲京都市乙漢字丙", "日本語丁重い戊"] + expected.map(\.reading),
+                         "Grouped ruby must preserve the body and all nonempty readings: \(passages)")
+            let book = try await library.importBook(from: file)
+            let oldIndex = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub, textVersion: 11)
+            let index = ReaderSearchDocument(bookID: book.id, fingerprint: book.id, format: .epub,
+                                             textVersion: ReaderEPUBChapter.searchTextVersion)
+            try await library.indexSearchUnit(0, passages: [chapter.text.string, "きょう"], in: oldIndex)
+            let oldUnits = try await library.indexedSearchUnits(for: index)
+            precondition(oldUnits.isEmpty)
+            try await library.indexSearchUnit(0, passages: passages, in: index)
+            let bodyHits = try await library.searchIndexedText("京都市", in: index, unit: nil, limit: 8)
+            precondition(bodyHits.count == 1)
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 370, height: 420), appearance: .init(columns: .single)))
+            for (reading, id, base) in expected {
+                let hits = try await library.searchIndexedText(ReaderSearchText.normalize(reading), in: index, unit: nil, limit: 8)
+                guard hits.count == 1, case .ruby(let match) = chapter.searchTarget(for: hits[0]),
+                      let page = layout.pageIndex(forLogicalOffset: match.base.lowerBound),
+                      let rect = layout.rubySearchRects(for: match, onPage: page).first else {
+                    preconditionFailure("Missing grouped ruby search target \(id) in \(mode), fixed: \(fixed)")
+                }
+                precondition(match.path == chapter.element(withFragment: id)?.path)
+                precondition((chapter.text.string as NSString).substring(with: NSRange(match.base)) == base)
+                let cfi = chapter.selector(for: match.base)!
+                precondition(chapter.logicalRange(for: cfi) == match.base)
+                let hit = layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: page)
+                precondition(hit?.isRuby == true && hit?.source.path.starts(with: match.path) == true,
+                             "The drawn annotation must map back to \(id) in \(mode), fixed: \(fixed)")
+            }
+            let labels = layout.pages.indices.map { layout.accessibilityText(onPage: $0) }.joined(separator: "\n")
+            precondition(labels.contains("京 (きょう)都市 (し)") && labels.contains("日本 (にほん)語 (ご)"))
+        }
+        print("Native ruby paired grouped bases, empty readings and legacy spans with original source and search geometry")
     }
 
     private static func checkNativeRubyAccessibility(in root: URL) throws {

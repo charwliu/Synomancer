@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 11
+    static let searchTextVersion = 12
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -42,6 +42,42 @@ struct ReaderEPUBChapter: Sendable {
         let path: [Int]
         let base: Range<Int>
         let text: ReaderEPUBText
+    }
+
+    private struct RubyPairing {
+        private var start: Int
+        var explicitBases: [Range<Int>] = []
+        private var remainingBases: ArraySlice<Range<Int>> = []
+        private var annotationParent: [Int]?
+
+        init(start: Int) { self.start = start }
+
+        mutating func nextBase(endingAt end: Int, parent: [Int], span: Int, in body: NSString) -> Range<Int>? {
+            if start < end || !explicitBases.isEmpty {
+                var units: [Range<Int>] = []
+                var cursor = start
+                func appendImplicit(through boundary: Int) {
+                    if cursor < boundary, !body.substring(with: NSRange(cursor..<boundary)).allSatisfy(\.isWhitespace) {
+                        units.append(cursor..<boundary)
+                    }
+                }
+                for base in explicitBases {
+                    appendImplicit(through: base.lowerBound)
+                    units.append(base)
+                    cursor = base.upperBound
+                }
+                appendImplicit(through: end)
+                remainingBases = units[...]
+                explicitBases.removeAll(keepingCapacity: true)
+                annotationParent = parent
+                start = end
+            }
+            guard annotationParent == parent else { return nil }
+            let covered = remainingBases.prefix(min(span, remainingBases.count))
+            guard let first = covered.first, let last = covered.last else { return nil }
+            remainingBases = remainingBases.dropFirst(covered.count)
+            return first.lowerBound..<last.upperBound
+        }
     }
 
     struct RubySearchMatch: Equatable, Sendable {
@@ -112,28 +148,37 @@ struct ReaderEPUBChapter: Sendable {
         let elementsByPath = Dictionary(uniqueKeysWithValues: elements.enumerated().map { ($1.path, $0) })
         self.elementsByPath = elementsByPath
         var fragments: [String: Int] = [:]
-        var rubyCursor: [[Int]: Int] = [:]
+        let body = text.string as NSString
+        var rubyPairings: [[Int]: RubyPairing] = [:]
         var readings: [RubyReading] = []
         for (index, element) in elements.enumerated() {
             if let fragment = element.id ?? (element.name == "a" ? element.attributes["name"] : nil),
                fragments[fragment] == nil {
                 fragments[fragment] = index
             }
-            guard element.name == "rt", let reading = element.auxiliaryText, !reading.string.isEmpty else { continue }
+            guard element.name == "rb" || element.name == "rt" else { continue }
+            let parent = Array(element.path.dropLast())
             var path = element.path
             while !path.isEmpty {
                 path.removeLast()
                 if let index = elementsByPath[path], elements[index].name == "ruby" {
                     let ruby = elements[index]
-                    let start = rubyCursor[ruby.path, default: ruby.range.lowerBound]
-                    let end = min(element.range.lowerBound, ruby.range.upperBound)
-                    if start < end {
-                        let base = start..<end
-                        rubyCursor[ruby.path] = end
-                        if !formulas.contains(where: { base.overlaps($0.range) }) {
+                    var pairing = rubyPairings[path] ?? RubyPairing(start: ruby.range.lowerBound)
+                    if element.name == "rb" {
+                        if parent == path || (parent.dropLast().elementsEqual(path)
+                            && elementsByPath[parent].map({ elements[$0].name }) == "rbc") {
+                            pairing.explicitBases.append(element.range.clamped(to: ruby.range))
+                        }
+                    } else {
+                        let span = max(1, element.attributes["rbspan"].flatMap(Int.init) ?? 1)
+                        if let base = pairing.nextBase(endingAt: min(element.range.lowerBound, ruby.range.upperBound),
+                                                       parent: parent, span: span, in: body),
+                           !base.isEmpty, let reading = element.auxiliaryText, !reading.string.isEmpty,
+                           !formulas.contains(where: { base.overlaps($0.range) }) {
                             readings.append(RubyReading(path: element.path, base: base, text: reading))
                         }
                     }
+                    rubyPairings[path] = pairing
                     break
                 }
             }
@@ -728,6 +773,8 @@ struct ReaderEPUBChapterBuilder {
         } else if !isAuxiliary {
             var childIndex = 0
             var previousChunkLength = 0
+            let ignoresRubySpacing = name == "rbc" || name == "rtc"
+                || (name == "ruby" && node.children.contains { $0.name.lowercased() == "rb" || $0.name.lowercased() == "rbc" })
             for item in node.content {
                 switch item {
                 case .element(let child):
@@ -746,6 +793,7 @@ struct ReaderEPUBChapterBuilder {
                     previousChunkLength += value.utf16.count
                     // Skipped text still counts toward its authored CFI offsets.
                     guard !switchesArtwork, !context.inSVGFlowRegion, !omitsText else { continue }
+                    if ignoresRubySpacing, value.allSatisfy(\.isWhitespace) { continue }
                     if context.inSVGFlow, ["flowroot", "flowdiv"].contains(name), value.allSatisfy(\.isWhitespace) { continue }
                     let sourcePath = path + [childIndex * 2 + 1]
                     if context.inSVGText, context.fixedMarkup {
