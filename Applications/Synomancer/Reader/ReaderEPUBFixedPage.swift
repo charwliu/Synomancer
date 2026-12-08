@@ -1217,7 +1217,8 @@ struct ReaderEPUBFixedPage {
                 guard clips.supports(properties["clip-path"]) else { return false }
                 if !ReaderEPUBSVGGradients.elementNames.contains(element.name), element.name != "pattern",
                    !supportsSVGTransform(element, style: properties,
-                                         outerViewport: element.name == "svg" && svgViewports[parent] == nil) { return false }
+                                         outerViewport: element.name == "svg" && svgViewports[parent] == nil,
+                                         allowsGroupBox: !flowGeometry) { return false }
                 if element.name == "mask" || maskDefinitions.contains(parent) {
                     maskDefinitions.insert(element.path)
                 }
@@ -1913,6 +1914,20 @@ struct ReaderEPUBFixedPage {
             let sample = path.frame(at: best, in: subpath)
             let across = (point.x - sample.point.x) * sample.normal.x + (point.y - sample.point.y) * sample.normal.y
             return CGPoint(x: best, y: across).applying(stripTransform.inverted())
+        }
+    }
+
+    private final class SVGObjectGeometry {
+        let includesStroke: Bool
+        let fill = CGMutablePath()
+        let stroke = CGMutablePath()
+
+        init(includesStroke: Bool) { self.includesStroke = includesStroke }
+
+        func bounds(includingStroke: Bool) -> CGRect {
+            let fillBox = fill.boundingBoxOfPath
+            let box = includingStroke ? fillBox.union(stroke.boundingBoxOfPath) : fillBox
+            return box.isNull ? .zero : box
         }
     }
 
@@ -3964,7 +3979,8 @@ struct ReaderEPUBFixedPage {
                              parentOpacity: CGFloat = 1, resourceChain: Set<ReaderEPUBReference> = [], isMaskSource: Bool = false,
                              rootViewport: (frame: CGRect, stretchesViewBox: Bool, compositedByBox: Bool)? = nil,
                              parentViewBox: CGRect? = nil, isMarkerSource: Bool = false, markerClip: CGPath? = nil,
-                             contextPaint: ContextPaint? = nil, instance: UseInstance? = nil) throws -> [Layer] {
+                             contextPaint: ContextPaint? = nil, instance: UseInstance? = nil,
+                             measuring geometry: SVGObjectGeometry? = nil) throws -> [Layer] {
             try Task.checkCancellation()
             if !resourceChain.isEmpty { try resources.consumeResourceNode() }
             let declarations = css.svgDeclarations(for: element, instanceRoot: instance?.root,
@@ -3993,17 +4009,45 @@ struct ReaderEPUBFixedPage {
             let typography = isTextRoot ? instance.map {
                 ReaderEPUBTypography.SVGInstance.use(root: $0.root, ancestors: $0.ancestors, variables: $0.variables)
             } : nil
-            let textBox: CGRect?
-            if isTextRoot, let box = svgTextTransformBox(style) {
-                let measured = try textLayout.layers(for: element, style: style, transform: .identity, clip: .infinite,
+            let objectBox = svgObjectTransformBox(style)
+            var textGeometry: [Layer]?
+            if isTextRoot, objectBox != nil || geometry != nil {
+                textGeometry = try textLayout.layers(for: element, style: style, transform: .identity, clip: .infinite,
                     link: nil, viewport: viewBox.size, viewBox: viewBox, opacity: opacity, instance: typography,
                     instanceRoot: instance?.root, instanceVariables: instance?.variables ?? [:])
-                textBox = try textLayout.bounds(of: measured, in: viewBox.size, includingStroke: box == .stroke)
-            } else { textBox = nil }
+            }
+
+            func childLayers(transform: CGAffineTransform, clip: CGRect, view: CGRect, needsGeometry: Bool,
+                             measuring geometry: SVGObjectGeometry? = nil) throws -> [Layer] {
+                let childPaint = style.filter { svgCarriedStyles.contains($0.key) }
+                var childInstance = instance
+                childInstance?.ancestors.append((element, declarations))
+                var layers: [Layer] = []
+                for child in children[element.path, default: []] {
+                    layers += try svgNode(child, transform: transform, clip: clip, inherited: childPaint, link: link,
+                        viewport: view.size, resources: resources, needsGeometry: needsGeometry, parentOpacity: opacity,
+                        resourceChain: resourceChain, parentViewBox: view, contextPaint: contextPaint,
+                        instance: childInstance, measuring: geometry)
+                }
+                return layers
+            }
+
+            let referenceBox: CGRect?
+            var groupGeometry: SVGObjectGeometry?
+            if let objectBox, Self.isTransformGroup(element) {
+                let measured = SVGObjectGeometry(includesStroke: objectBox == .stroke || geometry?.includesStroke == true)
+                _ = try childLayers(transform: .identity, clip: .infinite, view: viewBox, needsGeometry: false, measuring: measured)
+                groupGeometry = measured
+                referenceBox = measured.bounds(includingStroke: objectBox == .stroke)
+            } else if let objectBox, let textGeometry {
+                referenceBox = try textLayout.bounds(of: textGeometry, in: viewBox.size, includingStroke: objectBox == .stroke)
+            } else {
+                referenceBox = imageFrame
+            }
             guard let local = svgTransform(element, style: style, view: viewBox, em: em,
                                            cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
                                            shape: embeddedFrame.map { CGPath(rect: $0, transform: nil) },
-                                           referenceBox: imageFrame ?? textBox, pageViewport: resources.pageViewport) else { return [] }
+                                           referenceBox: referenceBox, pageViewport: resources.pageViewport) else { return [] }
             var map = local.concatenating(transform)
             let determinant = map.a * map.d - map.b * map.c
             guard determinant.isFinite, determinant != 0 else { return [] }
@@ -4153,8 +4197,29 @@ struct ReaderEPUBFixedPage {
                                         variables: variables, pathData: style["d"])
                 let content = try composer.svgNode(target.element, transform: position, clip: clip, inherited: inherited, link: link,
                     viewport: viewport, resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
-                    resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint, instance: clone)
+                    resourceChain: resourceChain.union([target.reference]), parentViewBox: viewBox, contextPaint: contextPaint,
+                    instance: clone, measuring: geometry)
+                if geometry != nil { return [] }
                 return try finish(content, in: position)
+            }
+            if let geometry {
+                if let groupGeometry {
+                    geometry.fill.addPath(groupGeometry.fill, transform: map)
+                    geometry.stroke.addPath(groupGeometry.stroke, transform: map)
+                } else if let textGeometry {
+                    try textLayout.appendGeometry(of: textGeometry, in: viewport, transform: map, to: geometry)
+                } else if let frame = embeddedFrame ?? imageFrame {
+                    geometry.fill.addRect(frame, transform: map)
+                } else if let vector = svgShape(element, viewport: viewport, attributes: style) {
+                    geometry.fill.addPath(vector, transform: map)
+                    if geometry.includesStroke, let stroke = strokeOutline(vector, style: style, transform: map,
+                        viewport: viewport, em: em, includesDashPattern: false) {
+                        geometry.stroke.addPath(stroke.path, transform: stroke.inHostSpace ? .identity : map)
+                    }
+                } else {
+                    _ = try childLayers(transform: map, clip: clip, view: viewBox, needsGeometry: false, measuring: geometry)
+                }
+                return []
             }
             if isTextRoot {
                 var layers = try textLayout.layers(for: element, style: style, transform: map, clip: clip, link: link,
@@ -4291,15 +4356,12 @@ struct ReaderEPUBFixedPage {
                 if retainGeometry { layer.objectGeometry = (vector, map) }
                 layers.append(layer)
             }
-            let childPaint = style.filter { svgCarriedStyles.contains($0.key) }
-            var childInstance = instance
-            childInstance?.ancestors.append((element, declarations))
-            for child in children[element.path, default: []] {
-                layers += try svgNode(child, transform: map, clip: clip, inherited: childPaint, link: link, viewport: viewport,
-                                      resources: resources, needsGeometry: retainGeometry, parentOpacity: opacity,
-                                      resourceChain: resourceChain, parentViewBox: viewBox, contextPaint: contextPaint, instance: childInstance)
-            }
+            layers += try childLayers(transform: map, clip: clip, view: viewBox, needsGeometry: retainGeometry)
             return try finish(layers, in: map)
+        }
+
+        fileprivate static func isTransformGroup(_ element: ReaderEPUBChapter.Element) -> Bool {
+            element.name == "g" || element.name == "a"
         }
 
         private func marker(_ definition: ReaderEPUBSVGMarkers.Definition, at vertex: ReaderEPUBSVGMarkers.Vertex,
@@ -4548,32 +4610,37 @@ struct ReaderEPUBFixedPage {
                     cells.addPath(path, transform: transform)
                 }
             }
-            let referenceBox = try svgTextTransformBox(style).map { box in
+            let referenceBox = try svgObjectTransformBox(style).map { box in
                 try bounds(of: layers, in: viewport, includingStroke: box == .stroke)
             }
             return (outline, cells, referenceBox)
         }
 
         func bounds(of layers: [Layer], in viewport: CGSize, includingStroke: Bool) throws -> CGRect {
-            var box = CGRect.null
+            let geometry = SVGObjectGeometry(includesStroke: includingStroke)
+            try appendGeometry(of: layers, in: viewport, transform: .identity, to: geometry)
+            return geometry.bounds(includingStroke: includingStroke)
+        }
+
+        func appendGeometry(of layers: [Layer], in viewport: CGSize, transform: CGAffineTransform,
+                            to geometry: SVGObjectGeometry) throws {
             let paint = ReaderEPUBTypography.svgPaint.rawValue
             for layer in layers {
                 try Task.checkCancellation()
                 guard case .positionedText(let text) = layer.content else { continue }
                 let (cell, map) = text.cellOutline
-                box = box.union(ReaderEPUBSVGClips.map(cell, through: map).boundingBoxOfPath)
-                guard includingStroke else { continue }
+                geometry.fill.addPath(cell, transform: map.concatenating(transform))
+                guard geometry.includesStroke else { continue }
                 try text.glyphOutlines(where: { ($0[paint] as? [String: String])?["stroke"] != nil }) { path, attributes in
-                    guard var style = attributes[paint] as? [String: String],
+                    guard let style = attributes[paint] as? [String: String],
                           let value = attributes[kCTFontAttributeName] else { return }
                     let em = CTFontGetSize(value as! CTFont)
-                    style["stroke-dasharray"] = nil
-                    let outline = strokeOutline(text.warp?.outline(path) ?? path, style: style,
-                                                transform: .identity, viewport: viewport, em: em)
-                    if let outline { box = box.union(outline.path.boundingBoxOfPath) }
+                    if let outline = strokeOutline(text.warp?.outline(path) ?? path, style: style, transform: transform,
+                        viewport: viewport, em: em, includesDashPattern: false) {
+                        geometry.stroke.addPath(outline.path, transform: outline.inHostSpace ? .identity : transform)
+                    }
                 }
             }
-            return box.isNull ? .zero : box
         }
 
         func layers(for element: ReaderEPUBChapter.Element, style: [String: String], transform: CGAffineTransform,
@@ -6183,7 +6250,7 @@ struct ReaderEPUBFixedPage {
 
     private static func strokeOutline(_ path: CGPath, style: [String: String], transform: CGAffineTransform,
                                       viewport: CGSize, em: CGFloat = 16,
-                                      includeUnpainted: Bool = false) -> (path: CGPath, inHostSpace: Bool)? {
+                                      includeUnpainted: Bool = false, includesDashPattern: Bool = true) -> (path: CGPath, inHostSpace: Bool)? {
         let width = strokeWidth(style, viewport: viewport, em: em)
         guard width > 0, includeUnpainted || style["stroke"].map({ $0 != "none" }) == true else { return nil }
         let cap: CGLineCap = switch style["stroke-linecap"] {
@@ -6203,7 +6270,7 @@ struct ReaderEPUBFixedPage {
         // A non-scaling outline is measured in the host viewport while paint stays in user coordinates.
         let centerline = nonScaling ? ReaderEPUBSVGClips.map(path, through: transform) : path
         let diagonal = hypot(viewport.width, viewport.height) / sqrt(2)
-        let dashed = dashedSVGPath(centerline, style: style, diagonal: diagonal, em: em)
+        let dashed = includesDashPattern ? dashedSVGPath(centerline, style: style, diagonal: diagonal, em: em) : centerline
         let outline = dashed.copy(strokingWithWidth: width, lineCap: cap, lineJoin: join, miterLimit: limit)
         return (outline, nonScaling)
     }
@@ -6317,17 +6384,18 @@ struct ReaderEPUBFixedPage {
         }
     }
 
-    private static func svgTextTransformBox(_ style: [String: String]) -> SVGTransformBox? {
+    private static func svgObjectTransformBox(_ style: [String: String]) -> SVGTransformBox? {
         guard transformValue(style) != nil,
               let box = SVGTransformBox(style["transform-box"], hasLayoutBox: false), box != .viewport else { return nil }
         return box
     }
 
     static func supportsSVGTransform(_ element: ReaderEPUBChapter.Element, style: [String: String],
-                                     outerViewport: Bool = false) -> Bool {
+                                     outerViewport: Bool = false, allowsGroupBox: Bool = false) -> Bool {
         let viewport = CGRect(x: 0, y: 0, width: 100, height: 100)
         let frame = outerViewport ? viewport : nil
         let usesGeometry = element.name == "image" || ReaderEPUBMarkup.svgTextRoots.contains(element.name)
+            || (allowsGroupBox && Composer.isTransformGroup(element))
         return svgTransform(element, style: style, view: viewport, em: 16,
                             cssTransform: false, outerFrame: frame,
                             shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,
@@ -6394,7 +6462,8 @@ struct ReaderEPUBFixedPage {
             } else {
                 guard let outline = shape ?? svgShape(element, viewport: view.size, attributes: style) else { return nil }
                 let fill = outline.boundingBoxOfPath
-                if box == .stroke, let stroke = strokeOutline(outline, style: style, transform: .identity, viewport: view.size) {
+                if box == .stroke, let stroke = strokeOutline(outline, style: style, transform: .identity, viewport: view.size,
+                                                              em: em, includesDashPattern: false) {
                     reference = fill.union(stroke.path.boundingBoxOfPath)
                 } else { reference = fill.isNull ? .zero : fill }
             }

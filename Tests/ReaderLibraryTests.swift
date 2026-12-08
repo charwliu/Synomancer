@@ -7005,6 +7005,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBOpacityExpressions(in: root)
         try await checkNativeEPUBSVGCSSTransforms(in: root)
         try await checkNativeEPUBSVGTextTransformBoxes(in: root)
+        try await checkNativeEPUBSVGGroupTransformBoxes(in: root)
         try await checkNativeEPUBIndividualTransforms(in: root)
         try await checkNativeEPUBSVGMasks(in: root)
         try await checkNativeEPUBSVGFilters(in: root)
@@ -20661,6 +20662,86 @@ struct ReaderLibraryTests {
                          "The fill-box translation of the clip text must move the painted silhouette")
         }
         print("Native SVG text transform boxes preserved glyph-cell rotation, stroke geometry, clipping, links and CFI")
+    }
+
+    private static func checkNativeEPUBSVGGroupTransformBoxes(in root: URL) async throws {
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 400" font-family="Menlo">
+          <style>
+            .shift { transform-box: fill-box; transform: translateX(100%); }
+            .stroked { stroke: blue; stroke-width: 20; stroke-opacity: 0; stroke-dasharray: 1 400; }
+          </style>
+          <defs>
+            <rect id="badge" width="20" height="20" fill="#008000"/>
+            <clipPath id="edge"><rect x="125" y="65" width="20" height="35"/></clipPath>
+          </defs>
+          <a id="turn" href="chapter-2.xhtml#destination"
+             style="transform-box: fill-box; transform-origin: center; transform: rotate(90deg)">
+            <rect x="50" y="70" width="30" height="20" fill="red"/>
+            <g class="shift"><rect x="120" y="70" width="20" height="20" fill="blue" clip-path="url(#edge)"/></g>
+            <rect x="500" y="340" width="90" height="50" display="none"/>
+          </a>
+          <g class="shift stroked"><rect x="35" y="200" width="50" height="40" fill="magenta"/></g>
+          <g class="stroked" style="transform-box: stroke-box; transform: translateX(100%)">
+            <rect x="35" y="270" width="50" height="40" fill="magenta"/>
+          </g>
+          <g class="shift">
+            <use href="#badge" x="230" y="70"/>
+            <svg x="290" y="50" width="40" height="40" viewBox="0 0 20 20">
+              <rect x="10" y="10" width="10" height="10" fill="#008000"/>
+            </svg>
+          </g>
+          <text id="plain" x="278" y="245" font-size="36">Quay</text>
+          <g class="shift"><text id="moved" x="278" y="305" font-size="36">Quay</text></g>
+        </svg>
+        """
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=600,height=400"/></head>
+        <body><p id="destination">The rotated group link arrived.</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "SVG group transform boxes", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported, "SVG group transform boxes must open in the native reader")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 530, height: 380), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 600
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: page.minX + x * scale, y: page.minY + y * scale)
+            }
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func pixel(_ x: CGFloat, _ y: CGFloat) -> [UInt8] {
+                let p = point(x, y)
+                let i = Int(p.y) * bitmap.bytesPerRow + Int(p.x) * 4
+                return Array(UnsafeBufferPointer(start: bytes + i, count: 3))
+            }
+            precondition(pixel(105, 40) == [255, 0, 0], "The rotation must use the union of both child bounds")
+            precondition(pixel(105, 127) == [0, 0, 255] && pixel(105, 117) == [255, 255, 255],
+                         "Clipping must affect painting without changing the rotation origin")
+            precondition(layout.graphicalLink(at: point(105, 40), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(105, 117), onPage: 0) == nil)
+            precondition(pixel(88, 220) == [255, 0, 255] && pixel(88, 290) == [255, 255, 255])
+            precondition(pixel(146, 220) == [255, 255, 255] && pixel(146, 290) == [255, 0, 255],
+                         "The stroke box must account for the full transparent dashed outline")
+            precondition(pixel(340, 80) == [0, 128, 0] && pixel(420, 80) == [0, 128, 0],
+                         "The instance and nested viewport must contribute geometry in the group coordinate system")
+
+            let plainRange = chapter.element(withFragment: "plain")!.range
+            let movedRange = chapter.element(withFragment: "moved")!.range
+            let plain = layout.selectionRects(for: plainRange, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            let moved = layout.selectionRects(for: movedRange, onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            precondition(abs(moved.minX - plain.maxX) < 1 && abs(moved.midY - plain.midY - 60 * scale) < 1)
+            precondition(layout.sourceCharacter(at: CGPoint(x: moved.midX, y: moved.midY), onPage: 0).map(movedRange.overlaps) == true)
+            precondition(chapter.selector(for: movedRange).flatMap(chapter.logicalRange(for:)) == movedRange)
+        }
+        print("Native SVG groups used unclipped descendant geometry for transform boxes, links and selection")
     }
 
     private static func checkNativeEPUBSVGCSSTransforms(in root: URL) async throws {
