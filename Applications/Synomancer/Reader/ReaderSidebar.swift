@@ -44,6 +44,12 @@ enum ReaderSidebarSection: String, CaseIterable, Identifiable {
     }
 }
 
+#if os(macOS)
+extension ReaderSidebarSection {
+    var isPDFNavigation: Bool { isPublicationNavigation || self == .pages }
+}
+#endif
+
 struct ReaderSidebarToggle: View {
     @Binding var section: ReaderSidebarSection?
     var defaultSection: ReaderSidebarSection = .contents
@@ -115,6 +121,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     var usesFullReader = false
     var usesGroupedDocumentToolbar = false
     var documentToolOptions: AnyView? = nil
+    var documentSidebarActions: ((ReaderSidebarSection) -> AnyView?)? = nil
     @ViewBuilder let reader: () -> Reader
     @ViewBuilder let panel: (ReaderSidebarSection, @escaping () -> Void) -> Panel
     @ViewBuilder let tools: () -> Tools
@@ -146,13 +153,38 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
 
     private var usesLeadingDocumentPanel: Bool {
         #if os(macOS)
-        publicationTitle == nil && !usesFullReader
+        usesGroupedDocumentToolbar && (!usesFullReader || section?.isPDFNavigation == true)
         #else
         false
         #endif
     }
 
     private var controlsVisible: Bool { isActive && controls?.hidden != true }
+
+    private var placesDocumentToolbarAboveColumns: Bool {
+        #if os(macOS)
+        usesGroupedDocumentToolbar
+        #else
+        false
+        #endif
+    }
+
+    private var documentPanelTopInset: CGFloat {
+        #if os(macOS)
+        guard usesGroupedDocumentToolbar, controls?.hidden != true else { return 0 }
+        let toolbarHeight = isActive ? ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44) : 0
+        return documentToolbarTopInset + toolbarHeight
+        #else
+        return 0
+        #endif
+    }
+
+    #if os(macOS)
+    private var documentToolbarTopInset: CGFloat {
+        if let pane { return pane.toolbarTopInset(titlebarHeight: windowTitlebarHeight) }
+        return windowTitlebarHeight
+    }
+    #endif
 
     private var showsPublicationNavigator: Bool {
         usesFullReader && isVisible && publicationTitle != nil && section?.isPublicationNavigation == true
@@ -172,13 +204,15 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     .environment(\.layoutDirection, layoutDirection)
                     .accessibilityHidden(showsPublicationNavigator || showsPublicationSearch)
 
-                if usesLeadingDocumentPanel {
-                    if independentAI?.wrappedValue == true, isVisible, width > 0 {
+                if usesGroupedDocumentToolbar, !usesFullReader, let independentAI {
+                    if independentAI.wrappedValue, isVisible, width > 0 {
                         Divider()
-                        panelView(.ai, close: { independentAI?.wrappedValue = false }, showsSections: false)
+                        panelView(.ai, close: { independentAI.wrappedValue = false }, showsSections: false)
+                            .padding(.top, documentPanelTopInset)
                             .frame(width: min(350, width * 0.34))
                     }
-                } else if let section, isVisible, width > 0, !showsPublicationNavigator, !showsPublicationSearch {
+                }
+                if !usesLeadingDocumentPanel, let section, isVisible, width > 0, !showsPublicationNavigator, !showsPublicationSearch {
                     panelColumn(section, leading: false)
                 }
             }
@@ -186,6 +220,13 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.layoutDirection, .leftToRight)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .overlay(alignment: .top) {
+            if placesDocumentToolbarAboveColumns && controlsVisible {
+                #if os(macOS)
+                documentToolbar(statusBarInset: 0).padding(.top, documentToolbarTopInset)
+                #endif
+            }
+        }
         .overlay {
             if showsPublicationNavigator, let publicationTitle, let current = section {
                 ReaderPublicationNavigator(title: publicationTitle, position: publicationPosition,
@@ -207,7 +248,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         }
         #if os(macOS)
         .toolbar {
-            if !usesFullReader, isActive {
+            if !usesFullReader, !placesDocumentToolbarAboveColumns, isActive {
                 ToolbarItem(placement: .primaryAction) {
                     ReaderWindowToolbarStrip {
                         if publicationTitle != nil {
@@ -260,22 +301,8 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     reader()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlay(alignment: .top) {
-                            if controlsVisible {
-                                VStack(spacing: 0) {
-                                    toolbar
-                                    documentToolOptions
-                                    #if os(iOS)
-                                    if let tabBar { tabBar }
-                                    #endif
-                                }
-                                .padding(.top, statusBarInset)
-                                .background(alignment: .top) {
-                                    Rectangle().fill(.bar).frame(height: statusBarInset)
-                                }
-                                #if os(macOS)
-                                // The page extends under the native tabs. Keep the controls below them.
-                                .padding(.top, windowTitlebarHeight)
-                                #endif
+                            if controlsVisible && !placesDocumentToolbarAboveColumns {
+                                documentToolbar(statusBarInset: statusBarInset)
                             }
                         }
                         .overlay(alignment: .topTrailing) {
@@ -466,7 +493,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
     }
 
     private var toolbar: some View {
-        let grouped = usesGroupedDocumentToolbar && usesFullReader
+        let grouped = usesGroupedDocumentToolbar && (usesFullReader || placesDocumentToolbarAboveColumns)
         return Group {
             if grouped {
                 tools()
@@ -484,6 +511,20 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
         .accessibilityIdentifier("ReaderToolbar")
+    }
+
+    private func documentToolbar(statusBarInset: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            toolbar
+            documentToolOptions
+            #if os(iOS)
+            if let tabBar { tabBar }
+            #endif
+        }
+        .padding(.top, statusBarInset)
+        .background(alignment: .top) {
+            Rectangle().fill(.bar).frame(height: statusBarInset)
+        }
     }
 
     private var toolbarItems: some View {
@@ -516,7 +557,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         let column = HStack(spacing: 0) {
             if !leading { resizeHandle(leading: false) }
             panelView(current, close: { section = nil },
-                      showsSections: current != .ai || showsPublicationNavigationButtons)
+                      showsSections: showsPanelSections(current))
                 .frame(width: sidebarWidth)
             if leading { resizeHandle(leading: true) }
         }
@@ -526,8 +567,15 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 .backgroundStyle(Color(cgColor: ReaderEPUBTypography.background(publicationTheme)))
                 .environment(\.colorScheme, publicationTheme == .dark ? .dark : .light)
         } else {
-            column
+            column.padding(.top, documentPanelTopInset)
         }
+    }
+
+    private func showsPanelSections(_ current: ReaderSidebarSection) -> Bool {
+        #if os(macOS)
+        if usesGroupedDocumentToolbar { return current.isPDFNavigation }
+        #endif
+        return current != .ai || showsPublicationNavigationButtons
     }
 
     private func panelView(_ current: ReaderSidebarSection, close: @escaping () -> Void, showsSections: Bool) -> some View {
@@ -562,6 +610,81 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
         )
         let compact = sidebarWidth < 210
         return VStack(spacing: 0) {
+            if placesDocumentToolbarAboveColumns && (current.isPublicationNavigation || current == .pages) {
+                documentSidebarHeader(current, selection: selected)
+            } else {
+                sidebarHeader(current, compact: compact, showsSections: showsSections, close: close)
+                if !compact && showsSections {
+                    Picker("Reader Sections", selection: selected) {
+                        ForEach(sections) { item in
+                            Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(Optional(item))
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(10)
+                }
+            }
+            Divider()
+            panel(current) {}
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("ReaderSidebar")
+    }
+
+    private func documentSidebarHeader(_ current: ReaderSidebarSection, selection: Binding<ReaderSidebarSection?>) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 2) {
+                ForEach(sections) { item in
+                    Button {
+                        selection.wrappedValue = item
+                    } label: {
+                        Image(systemName: documentSectionIcon(item, selected: current == item))
+                            .frame(maxWidth: .infinity, minHeight: 27)
+                            .contentShape(.rect)
+                            .background(current == item ? Color.primary.opacity(0.11) : .clear,
+                                        in: .rect(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(documentSectionTitle(item))
+                    .accessibilityAddTraits(current == item ? .isSelected : [])
+                    .help(documentSectionTitle(item))
+                }
+            }
+            .padding(2)
+            .background(.quaternary, in: .rect(cornerRadius: 6))
+            HStack {
+                Text(documentSectionTitle(current)).font(.headline)
+                Spacer()
+                documentSidebarActions?(current)
+            }
+            .frame(minHeight: 27)
+            .padding(.horizontal, 4)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+    }
+
+    private func documentSectionTitle(_ section: ReaderSidebarSection) -> String {
+        switch section {
+        case .contents: String(localized: "Outline")
+        case .pages: String(localized: "Thumbnails")
+        default: section.title
+        }
+    }
+
+    private func documentSectionIcon(_ section: ReaderSidebarSection, selected: Bool) -> String {
+        switch section {
+        case .bookmarks: selected ? "bookmark.fill" : "bookmark"
+        case .contents: "list.bullet"
+        case .annotations: selected ? "a.square.fill" : "a.square"
+        case .pages: selected ? "doc.fill" : "doc"
+        default: section.icon
+        }
+    }
+
+    private func sidebarHeader(_ current: ReaderSidebarSection, compact: Bool, showsSections: Bool,
+                               close: @escaping () -> Void) -> some View {
             HStack {
                 if compact && showsSections {
                     Menu {
@@ -585,21 +708,6 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                 }
             }
             .padding([.horizontal, .top], 12)
-            if !compact && showsSections {
-                Picker("Reader Sections", selection: selected) {
-                    ForEach(sections) { item in
-                        Image(systemName: item.icon).accessibilityLabel(item.title).help(item.title).tag(Optional(item))
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(10)
-            }
-            Divider()
-            panel(current) {}
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("ReaderSidebar")
     }
 
     private func clamped(_ proposed: CGFloat) -> CGFloat {

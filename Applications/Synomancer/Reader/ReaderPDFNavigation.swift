@@ -1864,6 +1864,14 @@ final class ReaderPDFNavigationView: PDFView {
     #if os(macOS)
     private var scrollView: NSScrollView? { documentView?.enclosingScrollView }
 
+    func panReadingViewport(by delta: CGSize) {
+        guard let scrollView else { return }
+        let clip = scrollView.contentView
+        let target = clip.bounds.offsetBy(dx: -delta.width, dy: clip.isFlipped ? -delta.height : delta.height)
+        clip.scroll(to: clip.constrainBoundsRect(target).origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         scheduleRestoreIfLaidOut()

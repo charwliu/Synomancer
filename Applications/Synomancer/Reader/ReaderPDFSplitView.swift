@@ -16,12 +16,19 @@ final class ReaderPDFSplitFocus {
 }
 
 struct ReaderPDFPaneContext {
+    static let headerHeight: CGFloat = 32
     let side: ReaderPDFSplitFocus.Side
     let focus: ReaderPDFSplitFocus
     let isVisible: Bool
     let positionWriter: ReaderReadingPositionWriter
+    let isBelowPrimary: Bool
 
     @MainActor var isReading: Bool { isVisible && focus.side == side }
+
+    func toolbarTopInset(titlebarHeight: CGFloat) -> CGFloat {
+        // The split host and its overlaid pane header each reserve the window's top inset.
+        (isBelowPrimary ? 0 : titlebarHeight * 2) + Self.headerHeight
+    }
 
     @MainActor func activate() {
         if isVisible { focus.select(side, capturingWith: positionWriter) }
@@ -31,6 +38,34 @@ struct ReaderPDFPaneContext {
 extension EnvironmentValues {
     @Entry var readerPDFPane: ReaderPDFPaneContext? = nil
     @Entry var readerPDFComparisonMenu: AnyView? = nil
+    @Entry var readerPDFSplitOptions: ReaderPDFSplitOptions? = nil
+}
+
+enum ReaderPDFSplitLayout: String, CaseIterable, Identifiable {
+    case none, vertical, horizontal
+
+    var id: Self { self }
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .none: "No Split"
+        case .vertical: "Vertical"
+        case .horizontal: "Horizontal"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .none: "macwindow"
+        case .vertical: "rectangle.split.2x1"
+        case .horizontal: "rectangle.split.1x2"
+        }
+    }
+}
+
+struct ReaderPDFSplitOptions {
+    let layout: ReaderPDFSplitLayout
+    let select: (ReaderPDFSplitLayout) -> Void
 }
 
 struct ReaderPDFSplitView: View {
@@ -47,6 +82,7 @@ struct ReaderPDFSplitView: View {
     @State private var primaryPosition: ReaderLocation?
     @State private var comparisonPosition: ReaderLocation?
     @State private var comparisonStart: ReaderLocation?
+    @State private var splitDirection: ReaderPDFSplitLayout = .vertical
 
     private var comparison: ReaderBook? {
         books.first { $0.id == tab.comparisonID && $0.format == .pdf && $0.removedAt == nil }
@@ -63,18 +99,44 @@ struct ReaderPDFSplitView: View {
     }
 
     var body: some View {
-        HSplitView {
-            pane(.primary, bookID: tab.id, title: tab.title)
-            if let comparison {
-                pane(.comparison, bookID: comparison.id, title: comparison.title)
+        Group {
+            if splitDirection == .horizontal {
+                VSplitView { panes }
+            } else {
+                HSplitView { panes }
             }
         }
         .environment(\.readerPDFComparisonMenu, AnyView(comparisonMenu))
+        .environment(\.readerPDFSplitOptions, ReaderPDFSplitOptions(
+            layout: comparison == nil ? .none : splitDirection, select: selectSplitLayout))
         .sheet(isPresented: $choosingPDF) { chooser }
         .onChange(of: isTabActive) { _, active in if !active { choosingPDF = false } }
         .onChange(of: tab.comparisonID) { _, id in
             comparisonPosition = nil
             if id == nil { focus.select(.primary) }
+        }
+    }
+
+    @ViewBuilder
+    private var panes: some View {
+        pane(.primary, bookID: tab.id, title: tab.title)
+        if let comparison {
+            pane(.comparison, bookID: comparison.id, title: comparison.title)
+        }
+    }
+
+    private func selectSplitLayout(_ layout: ReaderPDFSplitLayout) {
+        if layout == .none {
+            guard comparison != nil else { return }
+            positionWriter.captureVisibleReadingPositions()
+            setComparison(nil)
+        } else if splitDirection != layout || comparison == nil {
+            positionWriter.captureVisibleReadingPositions()
+            splitDirection = layout
+            if comparison == nil, let book = books.first(where: { $0.id == tab.id }) {
+                comparisonStart = primaryPosition
+                setComparison(book)
+            }
         }
     }
 
@@ -84,6 +146,7 @@ struct ReaderPDFSplitView: View {
                 guard let book = books.first(where: { $0.id == tab.id }) else { return }
                 positionWriter.captureVisibleReadingPositions()
                 comparisonStart = primaryPosition
+                splitDirection = .vertical
                 setComparison(book)
             }
             .disabled(comparison?.id == tab.id)
@@ -93,23 +156,24 @@ struct ReaderPDFSplitView: View {
             }
             if comparison != nil {
                 Divider()
-                Button(focus.side == .primary ? "Focus Right Pane" : "Focus Left Pane") {
+                Button(focus.side == .primary ? "Focus Comparison Pane" : "Focus Primary Pane") {
                     focus.select(focus.side == .primary ? .comparison : .primary, capturingWith: positionWriter)
                 }
-                Button("Close Right Pane", systemImage: "rectangle.righthalf.inset.filled") {
-                    positionWriter.captureVisibleReadingPositions()
-                    setComparison(nil)
+                Button("Close Comparison Pane", systemImage: "rectangle.righthalf.inset.filled") {
+                    selectSplitLayout(.none)
                 }
             }
         }
     }
 
     private func pane(_ side: ReaderPDFSplitFocus.Side, bookID: String, title: String) -> some View {
-        let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter)
+        let context = ReaderPDFPaneContext(side: side, focus: focus, isVisible: isTabActive, positionWriter: positionWriter,
+                                           isBelowPrimary: splitDirection == .horizontal && side == .comparison)
         let split = comparison != nil
         let page = (side == .primary ? primaryPosition : comparisonPosition)?.pageIndex
+        let initialLocation = side == .primary ? primaryPosition : comparisonPosition ?? comparisonStart
         return ReaderBookView(bookID: bookID, positionWriter: positionWriter,
-                              initialLocation: side == .comparison && bookID == tab.id ? comparisonStart : nil,
+                              initialLocation: initialLocation,
                               canWritePosition: { context.isReading }, onViewportLocation: { location in
             if side == .primary && primaryPosition != location { primaryPosition = location }
             if side == .comparison && comparisonPosition != location { comparisonPosition = location }
@@ -117,13 +181,14 @@ struct ReaderPDFSplitView: View {
         .id(bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, split ? context : nil)
-        .frame(minWidth: split ? 235 : 0, maxWidth: .infinity, maxHeight: .infinity)
+        .frame(minWidth: split && splitDirection == .vertical ? 235 : 0, maxWidth: .infinity,
+               minHeight: split && splitDirection == .horizontal ? 195 : 0, maxHeight: .infinity)
         // Each split pane is hosted in its own AppKit view with its own top safe area.
         .ignoresSafeArea(.container, edges: .top)
         .overlay(alignment: .top) {
             if split, controls?.hidden != true {
                 paneHeader(title, page: page, context: context)
-                    .padding(.top, windowTitlebarHeight)
+                    .padding(.top, context.isBelowPrimary ? 0 : windowTitlebarHeight)
             }
         }
     }
@@ -139,14 +204,14 @@ struct ReaderPDFSplitView: View {
             .font(.subheadline)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .frame(height: ReaderPDFPaneContext.headerHeight)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .foregroundStyle(context.isReading ? Color.primary : Color.secondary)
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }
-        .accessibilityLabel(context.side == .primary ? "Left pane, \(title)" : "Right pane, \(title)")
+        .accessibilityLabel(context.side == .primary ? "Primary pane, \(title)" : "Comparison pane, \(title)")
         .accessibilityValue(page.map { String(localized: "Page \($0 + 1)") } ?? "")
         .accessibilityAddTraits(context.isReading ? .isSelected : [])
     }

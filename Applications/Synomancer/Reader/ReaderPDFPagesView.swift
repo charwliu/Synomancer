@@ -133,6 +133,65 @@ struct ReaderPDFPagesView: View {
     }
 }
 
+#if os(macOS)
+struct ReaderPDFSidebarThumbnails: View {
+    let document: PDFDocument
+    let pageIDs: [String]
+    let currentID: String?
+    let open: (String) -> Void
+    @Environment(\.displayScale) private var displayScale
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = max(1, geometry.size.width - 54)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 20) {
+                        ForEach(Array(pageIDs.enumerated()), id: \.element) { index, id in
+                            if let page = document.page(at: index) {
+                                tile(page, index: index, id: id, width: width).id(id)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 16)
+                }
+                .task(id: currentID) {
+                    guard let currentID else { return }
+                    await Task.yield()
+                    proxy.scrollTo(currentID, anchor: .center)
+                }
+            }
+        }
+        .accessibilityIdentifier("ReaderPDFSidebarThumbnails")
+    }
+
+    private func tile(_ page: PDFPage, index: Int, id: String, width: CGFloat) -> some View {
+        let size = page.bounds(for: .cropBox).size
+        let upright = page.rotation.isMultiple(of: 180)
+        let aspect = max(1, upright ? size.width : size.height) / max(1, upright ? size.height : size.width)
+        let height = min(width * 2, width / aspect)
+        let label = page.label ?? String(index + 1)
+        return Button { open(id) } label: {
+            VStack(spacing: 8) {
+                ReaderPDFThumbnail(page: page, size: CGSize(width: width * displayScale, height: height * displayScale))
+                    .id(ObjectIdentifier(page))
+                    .frame(width: width, height: height)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 3)
+                            .strokeBorder(id == currentID ? Color.accentColor : .clear, lineWidth: 2)
+                    }
+                Text(label).font(.caption.monospacedDigit().weight(id == currentID ? .semibold : .regular))
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open page \(label)")
+        .accessibilityAddTraits(id == currentID ? .isSelected : [])
+    }
+}
+#endif
+
 private struct ReaderPDFThumbnail: View {
     let page: PDFPage
     var size = CGSize(width: 176, height: 224)
@@ -196,9 +255,9 @@ struct ReaderPDFPageOrganizer: View {
     }
 
     private var actionPages: Set<String> {
-        let visibleIDs = Set(visiblePages.map { pageIDs[$0] })
-        if isSelecting { return selection.intersection(visibleIDs) }
-        guard let currentID, visibleIDs.contains(currentID) else { return [] }
+        if isSelecting { return selection.intersection(visiblePages.map { pageIDs[$0] }) }
+        guard let currentID, let index = pageIDs.firstIndex(of: currentID),
+              filter == .all || visiblePages.contains(index) else { return [] }
         return [currentID]
     }
 
@@ -320,6 +379,16 @@ struct ReaderPDFPageOrganizer: View {
     private func pageActions(_ pages: Set<String>, insertionPage: String?, cannotEdit: Bool,
                              cannotExport: Bool) -> some View {
         HStack(spacing: 18) {
+            #if os(macOS)
+            Button("Insert Page", systemImage: "plus.rectangle.on.rectangle") {
+                if let insertionPage { change(.blank(after: insertionPage)) }
+            }
+            .disabled(cannotEdit || insertionPage == nil)
+            Button("Append File", systemImage: "doc.badge.plus") {
+                if let lastPage = pageIDs.last { insert(lastPage) }
+            }
+            .disabled(cannotEdit || pageIDs.isEmpty)
+            #else
             Menu("Insert", systemImage: "plus.rectangle.on.rectangle") {
                 if let insertionPage {
                     Button("Blank Page", systemImage: "doc") { change(.blank(after: insertionPage)) }
@@ -327,21 +396,22 @@ struct ReaderPDFPageOrganizer: View {
                 }
             }
             .disabled(cannotEdit || insertionPage == nil)
+            #endif
+            Menu("Rotate", systemImage: "rotate.right") {
+                Button("Rotate Left", systemImage: "rotate.left") { change(.rotate(pages, -90)) }
+                Button("Rotate Right", systemImage: "rotate.right") { change(.rotate(pages, 90)) }
+            }
+            .disabled(cannotEdit || pages.isEmpty)
             Button("Copy", systemImage: "doc.on.doc") { export(pages, .clipboard) }
                 .disabled(cannotExport)
             Button("Paste", systemImage: "doc.on.clipboard") {
                 if let insertionPage { paste(insertionPage) }
             }
             .disabled(cannotEdit || insertionPage == nil || !hasClipboardPDF)
-            Menu("Rotate", systemImage: "rotate.right") {
-                Button("Rotate Left", systemImage: "rotate.left") { change(.rotate(pages, -90)) }
-                Button("Rotate Right", systemImage: "rotate.right") { change(.rotate(pages, 90)) }
-            }
-            .disabled(cannotEdit || pages.isEmpty)
-            Button("Delete", systemImage: "trash", role: .destructive) { change(.delete(pages)) }
-                .disabled(cannotEdit || pages.isEmpty || pages.count == pageIDs.count)
             Button("Extract", systemImage: "arrow.up.document") { export(pages, .file) }
                 .disabled(cannotExport)
+            Button("Delete", systemImage: "trash", role: .destructive) { change(.delete(pages)) }
+                .disabled(cannotEdit || pages.isEmpty || pages.count == pageIDs.count)
             Button("Share", systemImage: "square.and.arrow.up") { export(pages, .share) }
                 .disabled(cannotExport)
         }
@@ -376,8 +446,11 @@ struct ReaderPDFPageOrganizer: View {
                         .padding(.vertical, 8)
                         .padding(.bottom, 16)
                     }
-                    .onAppear {
-                        if filter == .all, let currentID { proxy.scrollTo(currentID, anchor: .center) }
+                    .task {
+                        if filter == .all, let currentID {
+                            await Task.yield()
+                            proxy.scrollTo(currentID, anchor: .center)
+                        }
                     }
                     .onChange(of: filter) {
                         if let first = visiblePages.first { proxy.scrollTo(pageIDs[first], anchor: .top) }

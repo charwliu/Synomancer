@@ -33,6 +33,7 @@ struct ReaderPDFView: View {
     #if os(macOS)
     @Environment(\.readerPDFPane) private var pane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    @Environment(\.readerPDFSplitOptions) private var splitOptions
     #endif
     @State private var navigationInput = ReaderPDFNavigationInput()
     @State private var reportedPageID: String?
@@ -79,6 +80,16 @@ struct ReaderPDFView: View {
     @State private var sidebarSection: ReaderSidebarSection?
     @State private var showsAI = false
     @State private var zoomPercentage: Int?
+    #if os(macOS)
+    @State private var lastNavigationSection: ReaderSidebarSection = .contents
+    @State private var showingLayoutOptions = false
+    @State private var showingZoomOptions = false
+    @State private var customZoom = ""
+    @State private var pansPDF = false
+    @State private var showingOutlineTitle = false
+    @State private var outlineTitle = ""
+    @State private var addedOutlineTitles: [String: String] = [:]
+    #endif
     @State private var tools = ToolMode.read
     @State private var showingPageJump = false
     @State private var jumpHistory = ReaderPDFJumpHistory()
@@ -234,15 +245,34 @@ struct ReaderPDFView: View {
     private var isPagesPresented: Bool { showingPages }
 
     private var presentedDocument: some View {
+        #if os(macOS)
+        ZStack {
+            pdfFilePresentations(inPages: false) { readerWithPresentations }
+                .allowsHitTesting(!showingPages)
+                .accessibilityHidden(showingPages)
+                .opacity(showingPages ? 0 : 1)
+            if showingPages {
+                pageOrganizer
+                    .padding(.top, paneHeaderInset)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if showingPages {
+                pdfLeadingTools
+                    .buttonStyle(.borderless)
+                    .labelStyle(.iconOnly)
+                    .menuIndicator(.hidden)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: ReaderPresentation.toolbarHeight, alignment: .leading)
+                    .background(.bar)
+                    .padding(.top, paneHeaderInset - ReaderPresentation.toolbarHeight)
+            }
+        }
+        #else
         pdfFilePresentations(inPages: false) {
             readerWithPresentations
         }
-        #if os(macOS)
-        .sheet(isPresented: $showingPages) {
-            pageOrganizer
-                .frame(minWidth: 520, idealWidth: 850, minHeight: 430, idealHeight: 640)
-        }
-        #else
         .fullScreenCover(isPresented: $showingPages) { pageOrganizer }
         #endif
     }
@@ -268,7 +298,7 @@ struct ReaderPDFView: View {
     private var readerWithPresentations: some View {
         ReaderSidebarLayout(section: $sidebarSection, sections: sidebarSections, independentAI: $showsAI,
                             usesFullReader: usesFullReader, usesGroupedDocumentToolbar: true,
-                            documentToolOptions: documentToolOptions) {
+                            documentToolOptions: documentToolOptions, documentSidebarActions: documentSidebarActions) {
             documentView
                 .translationPresentation(isPresented: $showingTranslation, text: selectedTranslationText,
                                          attachmentAnchor: .point(translationAnchor))
@@ -285,9 +315,20 @@ struct ReaderPDFView: View {
             && !exporting && !exportingNotes && !importingPDF && !presentingPrint))
         #endif
         .onReceive(NotificationCenter.default.publisher(for: .PDFViewScaleChanged, object: pdfView)) { _ in
-            let scale = pdfView.scaleFactor
-            zoomPercentage = scale.isFinite && scale > 0 && scale < 100 ? Int((scale * 100).rounded()) : nil
+            updateZoomPercentage()
         }
+        #if os(macOS)
+        .onChange(of: sidebarSection) { _, section in
+            if let section, section.isPDFNavigation { lastNavigationSection = section }
+        }
+        .onChange(of: isTabActive) { _, active in
+            if !active {
+                showingLayoutOptions = false
+                showingZoomOptions = false
+                showingPages = false
+            }
+        }
+        #endif
         .accessibilityAction(named: Text("Show or Hide Reading Controls")) {
             guard isTabActive else { return }
             navigationInput.reset()
@@ -311,6 +352,14 @@ struct ReaderPDFView: View {
                 beginDrawing(.signature)
             }
         }
+        #if os(macOS)
+        .alert("Add Outline Entry", isPresented: $showingOutlineTitle) {
+            TextField("Title", text: $outlineTitle)
+            Button("Cancel", role: .cancel) {}
+            Button("Add", action: addOutlineEntry)
+                .disabled(outlineTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+        #endif
         .alert(textBoxDraft != nil || noteToEdit?.kind == .textBox ? "Text Box" : "PDF Note", isPresented: $showingNote) {
             TextField("Note", text: $noteText)
             Button("Cancel", role: .cancel) { textBoxDraft = nil; noteToEdit = nil }
@@ -704,10 +753,17 @@ struct ReaderPDFView: View {
     private var usesCompactPositionFooter: Bool { usesFullReader }
 
     #if os(macOS)
+    private var paneHeaderInset: CGFloat {
+        if let pane {
+            return pane.toolbarTopInset(titlebarHeight: windowTitlebarHeight) + ReaderPresentation.toolbarHeight
+        }
+        return windowTitlebarHeight + ReaderPresentation.toolbarHeight
+    }
+
     private var overlaidToolbarHeight: CGFloat {
         guard controls?.hidden != true else { return 0 }
-        if pane != nil { return windowTitlebarHeight + 32 }
-        return windowTitlebarHeight + ReaderPresentation.toolbarHeight + (documentToolOptions == nil ? 0 : 44)
+        if !isTabActive, pane != nil { return paneHeaderInset - ReaderPresentation.toolbarHeight }
+        return paneHeaderInset + (documentToolOptions == nil ? 0 : 44)
     }
     #endif
 
@@ -799,7 +855,11 @@ struct ReaderPDFView: View {
     private func pdfFooterOptions(for document: PDFDocument) -> some View {
         Menu {
             searchToolbarButton
+            #if os(macOS)
+            pdfSidebarButton
+            #else
             ReaderSidebarToggle(section: $sidebarSection)
+            #endif
             displayOptionsMenu
             #if os(macOS)
             comparisonMenu
@@ -914,7 +974,7 @@ struct ReaderPDFView: View {
 
     private var canUsePageArrows: Bool {
         #if os(macOS)
-        guard pane?.isVisible != false else { return false }
+        guard !showingPages, pane?.isVisible != false else { return false }
         #endif
         return isTabActive && drawTool == nil && !choosingOCRRegion
     }
@@ -1028,7 +1088,7 @@ struct ReaderPDFView: View {
     }
 
     private func canTurnWithTrackpad() -> Bool {
-        guard (mode == .singlePage || mode == .twoUp), let page = pdfView.readingCurrentPage else { return false }
+        guard !pansPDF, (mode == .singlePage || mode == .twoUp), let page = pdfView.readingCurrentPage else { return false }
         return pdfView.rowSize(for: page).width <= pdfView.bounds.width + 1
     }
 
@@ -1053,7 +1113,7 @@ struct ReaderPDFView: View {
     #endif
 
     private var platformPDFView: ReaderPDFPlatformView {
-        let selectsReaderWords = isTabActive && canExtractText && drawTool == nil && !choosingOCRRegion
+        let selectsReaderWords = isTabActive && !showingPages && canExtractText && drawTool == nil && !choosingOCRRegion
         let recognizeWord: ReaderPDFNavigationView.RecognizedWordFinder = { page, point, completion in
             findRecognizedWord(page, point, completion)
         }
@@ -1066,7 +1126,7 @@ struct ReaderPDFView: View {
         let addSelection: (() -> Void)? = if isTabActive && canExtractText && document?.isEncrypted == false && saveReaderNoteExcerpt != nil {
             { saveExcerpt() }
         } else { nil }
-        let toggleControls: (() -> Void)? = if isTabActive && drawTool == nil && !choosingOCRRegion, let controls {
+        let toggleControls: (() -> Void)? = if isTabActive && !showingPages && drawTool == nil && !choosingOCRRegion, let controls {
             { [weak controls, weak navigationInput] in
                 navigationInput?.reset()
                 controls?.toggle()
@@ -1081,7 +1141,7 @@ struct ReaderPDFView: View {
                                      ocrSelectionPage: ocrSelectionPage, loadOCRSelectionPages: prepareOCRSelectionPages,
                                      selectsReaderWords: selectsReaderWords && pane?.isReading != false,
                                      toggleControls: toggleControls,
-                                     pane: pane, showsPageEdgeControls: showsPageEdgeControls,
+                                     pane: showingPages ? nil : pane, showsPageEdgeControls: showsPageEdgeControls,
                                      pageArrowsVisible: pageArrowsVisible, positionBadgeSize: positionBadgeSize,
                                      positionRailInset: positionRailInset,
                                      showsPositionRail: positionRailVisible,
@@ -1089,7 +1149,8 @@ struct ReaderPDFView: View {
                                      showsImmersiveBookmark: usesFullReader && controls?.hidden == true
                                          && bookmarkToolbar?.isBookmarked == true,
                                      showsBottomControls: usesCompactPositionFooter || controls?.hidden == true,
-                                     turnWithArrow: keyboardTurn, didNavigate: { readerDidNavigate() })
+                                     turnWithArrow: keyboardTurn, pansPDF: isTabActive && !showingPages && pansPDF && drawTool == nil,
+                                     didNavigate: { readerDidNavigate() })
         #else
         let pencilStrokeHandler: (([[CGPoint]], PDFPage) -> Void)?
         if isTabActive && drawTool == .pencil && canAnnotate {
@@ -1270,12 +1331,51 @@ struct ReaderPDFView: View {
     }
 
     private var sidebarSections: [ReaderSidebarSection] {
+        #if os(macOS)
+        return (bookmarkPanel == nil ? [] : [.bookmarks]) + [.contents, .annotations, .pages]
+        #else
         let documentSections: [ReaderSidebarSection] = bookmarkPanel == nil
             ? [.contents, .annotations] : [.contents, .bookmarks, .annotations]
-        #if os(macOS)
-        if !usesFullReader { return documentSections + [.pages] }
-        #endif
         return documentSections + [.ai]
+        #endif
+    }
+
+    private var documentSidebarActions: ((ReaderSidebarSection) -> AnyView?)? {
+        #if os(macOS)
+        return { section in
+            switch section {
+            case .bookmarks:
+                guard let bookmarkToolbar else { return nil }
+                return AnyView(Button("Add Bookmark", systemImage: "plus", action: bookmarkToolbar.addBookmark)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .buttonBorderShape(.circle)
+                    .disabled(!bookmarkToolbar.canBookmark || bookmarkToolbar.isBookmarked))
+            case .annotations:
+                return AnyView(Menu("Annotation Options", systemImage: "ellipsis") {
+                    annotationTypeOptions
+                    Divider()
+                    Button("Export Notes as Markdown", action: exportNotes).disabled(marks.isEmpty)
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle))
+            case .contents:
+                return AnyView(Button("Add Session Outline Entry", systemImage: "plus") {
+                    outlineTitle = activePageID.flatMap { addedOutlineTitles[$0] } ?? ""
+                    showingOutlineTitle = true
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .disabled(activePageID == nil))
+            default: return nil
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     private func aiBookPassages(for question: String) async throws -> [ReaderAITextPassage] {
@@ -1424,12 +1524,18 @@ struct ReaderPDFView: View {
         case .ai: aiPanel
         case .pages:
             if let document {
+                #if os(macOS)
+                ReaderPDFSidebarThumbnails(document: document, pageIDs: pageIDs, currentID: activePageID) { id in
+                    go(toID: id)
+                }
+                #else
                 ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,
                                    canEdit: canManagePages, canExport: canExportPages,
                                    isSaving: revisionIsBusy, selection: $selectedPageIDs,
                                    open: { id in go(toID: id); didNavigate() },
                                    change: { performEdit($0) }, extract: { preparePageExport(.extract($0)) })
                     .id(revision?.id)
+                #endif
             }
         case .search: searchPanel(didNavigate: didNavigate)
         }
@@ -1437,72 +1543,41 @@ struct ReaderPDFView: View {
 
     private var readerToolbar: AnyView {
         // Keep the toolbar's menu types out of ReaderSidebarLayout's nested layout types.
+        #if os(macOS)
+        AnyView(documentToolbar)
+        #else
         usesFullReader ? AnyView(documentToolbar) : AnyView(standardToolbar)
+        #endif
     }
 
+    #if os(iOS)
     @ViewBuilder
     private var standardToolbar: some View {
         if let document, !locked {
             HStack(spacing: 10) {
-                #if os(macOS)
-                ReaderSidebarToggle(section: $sidebarSection)
                 pageThumbnailsButton
-                displayOptionsMenu
-                Button("Zoom Out", systemImage: "minus") { changeZoom { pdfView.zoomOut(nil) } }
-                Button("Zoom In", systemImage: "plus") { changeZoom { pdfView.zoomIn(nil) } }
-                #else
-                pageThumbnailsButton
-                #endif
             }
             Spacer(minLength: 3)
             HStack(spacing: 8) {
-                #if os(macOS)
-                toolModeButtons
-                #else
                 toolModePicker
                     .pickerStyle(.segmented)
                     .fixedSize(horizontal: true, vertical: false)
-                #endif
                 activeToolMenu
-                #if os(macOS)
-                if canRecognize { ocrMenu }
-                #endif
             }
             Spacer(minLength: 3)
             HStack(spacing: 10) {
-                #if os(iOS)
                 searchToolbarButton
                 ReaderSidebarToggle(section: $sidebarSection)
                 displayOptionsMenu
-                #else
-                Button("Translate Selection", systemImage: "translate") { translateSelection() }
-                    .disabled(!canExtractText || !selectedText)
-                #endif
                 aiToolbarButton()
                 moreToolsMenu(document)
-                #if os(macOS)
-                HStack(spacing: 6) {
-                    Button("Show Search", systemImage: "magnifyingglass", action: showSearch)
-                    TextField("Search PDF", text: $query)
-                        .textFieldStyle(.plain)
-                        .frame(width: 111)
-                        .onSubmit {
-                            sidebarSection = .search
-                            search()
-                        }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(.quaternary, in: .rect(cornerRadius: 7))
-                #endif
             }
-            #if os(iOS)
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .background(.quaternary, in: .capsule)
-            #endif
         }
     }
+    #endif
 
     private var documentToolbar: some View {
         let navigation = AnyView(documentNavigation)
@@ -1511,7 +1586,11 @@ struct ReaderPDFView: View {
         let reading = AnyView(documentReadingTools)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
+                #if os(macOS)
+                navigation.fixedSize(horizontal: true, vertical: false)
+                #else
                 navigation.frame(width: 176, alignment: .leading)
+                #endif
                 Spacer(minLength: 0)
                 editing
                 Spacer(minLength: 0)
@@ -1582,12 +1661,13 @@ struct ReaderPDFView: View {
     }
 
     private var documentNavigation: some View {
+        #if os(macOS)
+        pdfLeadingTools
+        #else
         HStack(spacing: 8) {
-            #if os(iOS)
             if let tabBar {
                 ReaderLibraryBackButton(dark: true) { tabBar.select(.library) }
             }
-            #endif
             Menu {
                 displayOptionsActions
             } label: {
@@ -1601,7 +1681,169 @@ struct ReaderPDFView: View {
             .disabled(locked || document == nil)
         }
         .controlSize(.large)
+        #endif
     }
+
+    #if os(macOS)
+    private var pdfSidebarButton: some View {
+        let isShowing = sidebarSection?.isPDFNavigation == true
+        return Button("Reader Sidebar", systemImage: "sidebar.leading") {
+            showingPages = false
+            sidebarSection = isShowing ? nil : lastNavigationSection
+        }
+        .accessibilityIdentifier("ReaderPDFSidebarToggle")
+        .accessibilityValue(isShowing ? sidebarSection?.title ?? "" : String(localized: "Hidden"))
+        .accessibilityAddTraits(isShowing ? .isSelected : [])
+        .help(isShowing ? "Hide Reader Sidebar" : "Show Reader Sidebar")
+    }
+
+    private var pdfLeadingTools: some View {
+        HStack(spacing: 8) {
+            pdfSidebarButton
+            pageThumbnailsButton.help("Page Grid")
+            Button("Page Layout", systemImage: "book") { showingLayoutOptions.toggle() }
+                .popover(isPresented: $showingLayoutOptions, arrowEdge: .bottom) { pdfLayoutOptions }
+                .accessibilityIdentifier("ReaderPDFPageLayout")
+                .help("Page Layout")
+                .disabled(showingPages)
+            Button {
+                customZoom = zoomPercentage.map { String($0) } ?? ""
+                showingZoomOptions.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    if let zoomPercentage { Text("\(zoomPercentage)%").monospacedDigit() }
+                    else { Text("Zoom") }
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .frame(minWidth: 58)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(.quaternary, in: .rect(cornerRadius: 6))
+            }
+            .popover(isPresented: $showingZoomOptions, arrowEdge: .bottom) { pdfZoomOptions }
+            .accessibilityLabel("Zoom")
+            .accessibilityValue(zoomPercentage.map { "\($0)%" } ?? "")
+            .accessibilityIdentifier("ReaderPDFZoom")
+            .help("Zoom")
+            .disabled(showingPages)
+            HStack(spacing: 5) {
+                Button("Zoom Out", systemImage: "minus") { changeZoom { pdfView.zoomOut(nil) } }
+                    .help("Zoom Out")
+                Button("Zoom In", systemImage: "plus") { changeZoom { pdfView.zoomIn(nil) } }
+                    .help("Zoom In")
+            }
+            .padding(.horizontal, 5)
+            .padding(.vertical, 4)
+            .background(.quaternary, in: .rect(cornerRadius: 6))
+            .disabled(showingPages)
+        }
+        .disabled(locked || document == nil)
+    }
+
+    private var pdfLayoutOptions: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Layout Options").font(.headline)
+            Picker("Page Layout", selection: Binding(
+                get: { mode == .twoUp }, set: { mode = $0 ? .twoUp : .singlePage }
+            )) {
+                Label("Single Page", systemImage: "doc").tag(false)
+                Label("Two Pages", systemImage: "book").tag(true)
+            }
+            .pickerStyle(.segmented)
+            if mode != .twoUp {
+                Picker("Scroll", selection: $mode) {
+                    Text("Horizontal").tag(PDFDisplayMode.singlePage)
+                    Text("Vertical").tag(PDFDisplayMode.singlePageContinuous)
+                }
+                .pickerStyle(.segmented)
+            }
+            if let splitOptions {
+                Divider()
+                Text("Split View").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    ForEach(ReaderPDFSplitLayout.allCases) { layout in
+                        Button {
+                            showingLayoutOptions = false
+                            splitOptions.select(layout)
+                        } label: {
+                            VStack(spacing: 6) {
+                                Image(systemName: layout.icon).font(.title3)
+                                Text(layout.title).font(.caption)
+                            }
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityAddTraits(layout == splitOptions.layout ? .isSelected : [])
+                        .tint(layout == splitOptions.layout ? .accentColor : nil)
+                    }
+                }
+                comparisonMenu
+            }
+            pageTurnEffectPicker
+        }
+        .labelStyle(.titleAndIcon)
+        .padding(16)
+        .frame(width: 330)
+        .accessibilityIdentifier("ReaderPDFLayoutOptions")
+    }
+
+    private var pdfZoomOptions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            zoomOption("Fit Page") { changeZoom { pdfView.fit(.page) } }
+            zoomOption("Fit Width") { changeZoom { pdfView.fit(.width) } }
+            Divider()
+            zoomOption("Pan & Zoom") { pansPDF.toggle() }
+                .accessibilityAddTraits(pansPDF ? .isSelected : [])
+            Divider()
+            ForEach([25, 50, 75, 100, 150, 200], id: \.self) { percentage in
+                zoomOption("\(percentage)%") { setZoomPercentage(Double(percentage)) }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                TextField("Custom Zoom", text: $customZoom)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("ReaderPDFCustomZoom")
+                    .onSubmit(applyCustomZoom)
+                Button("Apply", action: applyCustomZoom).disabled(customZoomValue == nil)
+            }
+        }
+        .padding(12)
+        .frame(width: 230)
+        .accessibilityIdentifier("ReaderPDFZoomOptions")
+    }
+
+    private func zoomOption(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button {
+            showingZoomOptions = false
+            action()
+        } label: {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var customZoomValue: Double? {
+        let input = customZoom.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "%")))
+        guard let value = try? Double(input, format: .number), value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private func applyCustomZoom() {
+        guard let value = customZoomValue else { return }
+        setZoomPercentage(value)
+        showingZoomOptions = false
+    }
+
+    private func setZoomPercentage(_ percentage: Double) {
+        changeZoom {
+            pdfView.beginManualZoom()
+            pdfView.autoScales = false
+            pdfView.scaleFactor = min(pdfView.maxScaleFactor, max(pdfView.minScaleFactor, percentage / 100))
+        }
+        updateZoomPercentage()
+    }
+    #endif
 
     @ViewBuilder
     private var organizedPages: some View {
@@ -1696,7 +1938,10 @@ struct ReaderPDFView: View {
     #endif
 
     private var documentToolOptions: AnyView? {
-        guard usesFullReader, document != nil, !locked, tools != .read else { return nil }
+        guard document != nil, !locked, tools != .read else { return nil }
+        #if os(iOS)
+        guard usesFullReader else { return nil }
+        #endif
         return AnyView(documentModeToolbar)
     }
 
@@ -1803,16 +2048,32 @@ struct ReaderPDFView: View {
     }
 
     private var pageThumbnailsButton: some View {
-        Button("Pages", systemImage: "square.grid.2x2") {
+        Button {
+            #if os(macOS)
+            if showingPages { showingPages = false; return }
+            #endif
             showPageThumbnails(toggleSidebar: true)
+        } label: {
+            Label("Pages", systemImage: "square.grid.2x2")
+                #if os(macOS)
+                .padding(5)
+                .background { if showingPages { RoundedRectangle(cornerRadius: 5).fill(.quaternary) } }
+                #endif
         }
         .accessibilityIdentifier("ReaderPDFPages")
+        .accessibilityAddTraits(showingPages ? .isSelected : [])
     }
 
     private func showPageThumbnails(toggleSidebar: Bool = false) {
         guard document != nil, !locked else { return }
         if ReaderPresentation.usesFullReader {
             endDrawing()
+            #if os(macOS)
+            controls?.show()
+            if let responder = pdfView.window?.firstResponder as? NSView, responder.isDescendant(of: pdfView) {
+                pdfView.window?.makeFirstResponder(nil)
+            }
+            #endif
             showingPages = true
             return
         }
@@ -1854,6 +2115,16 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var displayOptionsActions: some View {
+        pageLayoutActions
+        zoomPresetActions
+        #if os(macOS)
+        pageTurnEffectPicker
+        #endif
+        Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
+        Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
+    }
+
+    private var pageLayoutActions: some View {
         Picker("Layout", selection: $mode) {
             if usesCompactPositionFooter {
                 Text("Horizontal Scroll").tag(PDFDisplayMode.singlePage)
@@ -1864,17 +2135,22 @@ struct ReaderPDFView: View {
             }
             Text("Two Pages").tag(PDFDisplayMode.twoUp)
         }
+    }
+
+    @ViewBuilder
+    private var zoomPresetActions: some View {
         Button("Fit Page") { changeZoom { pdfView.fit(.page) } }
         Button("Fit Width") { changeZoom { pdfView.fit(.width) } }
-        #if os(macOS)
+    }
+
+    #if os(macOS)
+    private var pageTurnEffectPicker: some View {
         Picker("Page Turn Effect", selection: $animateTrackpadTurns) {
             Text("Slide").tag(true)
             Text("Instant").tag(false)
         }
-        #endif
-        Button("Zoom In") { changeZoom { pdfView.zoomIn(nil) } }
-        Button("Zoom Out") { changeZoom { pdfView.zoomOut(nil) } }
     }
+    #endif
 
     private var annotationMenu: some View {
         Menu("Annotation Tools", systemImage: "highlighter") { annotationActions }
@@ -2005,6 +2281,20 @@ struct ReaderPDFView: View {
 
     private func outline(didNavigate: @escaping () -> Void) -> some View {
         List {
+            #if os(macOS)
+            if !addedOutlineTitles.isEmpty {
+                Section("This Session") {
+                    ForEach(pageIDs.filter { addedOutlineTitles[$0] != nil }, id: \.self) { id in
+                        if let title = addedOutlineTitles[id] {
+                            Button(title) { go(toID: id); didNavigate() }
+                                .contextMenu {
+                                    Button("Remove Outline Entry", role: .destructive) { addedOutlineTitles.removeValue(forKey: id) }
+                                }
+                        }
+                    }
+                }
+            }
+            #endif
             if let root = document?.outlineRoot {
                 ForEach(0..<root.numberOfChildren, id: \.self) { index in
                     if let child = root.child(at: index) {
@@ -2019,6 +2309,14 @@ struct ReaderPDFView: View {
             }
         }
     }
+
+    #if os(macOS)
+    private func addOutlineEntry() {
+        let title = outlineTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let activePageID, !title.isEmpty else { return }
+        addedOutlineTitles[activePageID] = title
+    }
+    #endif
 
     private func showSearch() {
         sidebarSection = .search
@@ -2236,12 +2534,9 @@ struct ReaderPDFView: View {
 
     private func marksPanel(didNavigate: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Picker("Annotation Type", selection: $markFilter) {
-                Text("All Annotations").tag(nil as ReaderPDFMark.Kind?)
-                ForEach(ReaderPDFMark.Kind.allCases.filter { kind in marks.contains { $0.kind == kind } }) { kind in
-                    Text(kind.name).tag(Optional(kind))
-                }
-            }.padding([.top, .horizontal], 10)
+            #if os(iOS)
+            annotationTypeOptions.padding([.top, .horizontal], 10)
+            #endif
             if !pendingSnapshotAnnotations.isEmpty {
                 Label("Some annotations are waiting to sync", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption)
@@ -2294,6 +2589,15 @@ struct ReaderPDFView: View {
                         commitMarkEdits([ReaderPDFMarkEdit(before: mark, after: nil)])
                     }.disabled(writingMarks)
                 }
+            }
+        }
+    }
+
+    private var annotationTypeOptions: some View {
+        Picker("Annotation Type", selection: $markFilter) {
+            Text("All Annotations").tag(nil as ReaderPDFMark.Kind?)
+            ForEach(ReaderPDFMark.Kind.allCases.filter { kind in marks.contains { $0.kind == kind } }) { kind in
+                Text(kind.name).tag(Optional(kind))
             }
         }
     }
@@ -2411,6 +2715,7 @@ struct ReaderPDFView: View {
                 pdfView.autoScales = true
             }
         }
+        updateZoomPercentage()
         let index = preferred.flatMap {
             ReaderPDFAnchor.index(in: pageIDs, id: $0.pdfPageID, legacyIndex: $0.pageIndex)
         }
@@ -2443,6 +2748,11 @@ struct ReaderPDFView: View {
         navigationInput.reset()
         pdfView.prepareNavigation(action)
         storeCurrentPage()
+    }
+
+    private func updateZoomPercentage() {
+        let scale = pdfView.scaleFactor
+        zoomPercentage = scale.isFinite && scale > 0 && scale < 100 ? Int((scale * 100).rounded()) : nil
     }
 
     private func navigate(recordingJump: Bool = false, recordsReading: Bool = true,
@@ -3863,6 +4173,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
     let showsImmersiveBookmark: Bool
     let showsBottomControls: Bool
     let turnWithArrow: ((Bool) -> Void)?
+    let pansPDF: Bool
     let didNavigate: () -> Void
 
     @MainActor
@@ -3880,6 +4191,8 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         private var overlaidToolbarHeight: CGFloat = 0
         private var showsImmersiveBookmark = false
         private var showsBottomControls = false
+        private var pansPDF = false
+        private var panPoint: CGPoint?
         private var positionMouseDown = false
         private var monitor: Any?
         private var clickOrigin: CGPoint?
@@ -3891,7 +4204,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     toggleControls: (() -> Void)?, showsPageEdgeControls: Bool,
                     pageArrowsVisible: Bool, positionBadgeSize: CGSize,
                     positionRailInset: CGFloat, showsPositionRail: Bool, overlaidToolbarHeight: CGFloat,
-                    showsImmersiveBookmark: Bool, showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?) {
+                    showsImmersiveBookmark: Bool, showsBottomControls: Bool, turnWithArrow: ((Bool) -> Void)?, pansPDF: Bool) {
             self.view = view
             self.pane = pane
             self.didNavigate = didNavigate
@@ -3905,12 +4218,15 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
             self.overlaidToolbarHeight = overlaidToolbarHeight
             self.showsImmersiveBookmark = showsImmersiveBookmark
             self.showsBottomControls = showsBottomControls
+            self.pansPDF = pansPDF
+            if !pansPDF { endPan() }
             if pane?.isVisible != true && toggleControls == nil && turnWithArrow == nil && !view.selectsReaderWords {
                 stop()
             } else if monitor == nil {
                 monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown,
                                                                       .scrollWheel, .keyDown, .magnify]) { [weak self] event in
                     guard let self else { return event }
+                    if handlePan(event) { return nil }
                     if handlePageKey(event) { return nil }
                     if event.type == .leftMouseDown {
                         receive(event)
@@ -3922,6 +4238,41 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                     return event
                 }
             }
+        }
+
+        private func handlePan(_ event: NSEvent) -> Bool {
+            guard (pansPDF || panPoint != nil), let view, let window = view.window, event.window === window else { return false }
+            switch event.type {
+            case .leftMouseDown:
+                guard event.clickCount == 1, window.contentLayoutRect.contains(event.locationInWindow),
+                      textClickPoint(event, view: view) != nil else { return false }
+                pendingToggle?.cancel()
+                panPoint = event.locationInWindow
+                NSCursor.closedHand.push()
+                pane?.activate()
+                return true
+            case .leftMouseDragged:
+                guard let origin = panPoint else { return false }
+                let point = event.locationInWindow
+                view.panReadingViewport(by: CGSize(width: point.x - origin.x, height: origin.y - point.y))
+                panPoint = point
+                return true
+            case .leftMouseUp:
+                guard panPoint != nil else { return false }
+                endPan()
+                didNavigate?()
+                return true
+            case .keyDown where event.keyCode == 53 && pansPDF:
+                endPan()
+                return false
+            default: return false
+            }
+        }
+
+        private func endPan() {
+            guard panPoint != nil else { return }
+            NSCursor.pop()
+            panPoint = nil
         }
 
         private func handleWord(_ event: NSEvent) -> Bool {
@@ -4001,6 +4352,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
         }
 
         func stop() {
+            endPan()
             pendingToggle?.cancel()
             pendingToggle = nil
             clickOrigin = nil
@@ -4123,7 +4475,7 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                                    positionRailInset: positionRailInset, showsPositionRail: showsPositionRail,
                                    overlaidToolbarHeight: overlaidToolbarHeight, showsImmersiveBookmark: showsImmersiveBookmark,
                                    showsBottomControls: showsBottomControls,
-                                   turnWithArrow: turnWithArrow)
+                                   turnWithArrow: turnWithArrow, pansPDF: pansPDF)
     }
 
     static func dismantleNSView(_ view: ReaderPDFNavigationView, coordinator: Coordinator) {
