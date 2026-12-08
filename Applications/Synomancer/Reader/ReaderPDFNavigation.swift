@@ -1296,6 +1296,24 @@ final class ReaderPDFNavigationView: PDFView {
         return .init(x: point.x, y: point.y, displayBox: displayBox.rawValue)
     }
 
+    func ocrRegion(from start: CGPoint, to end: CGPoint) -> (pageIndex: Int, bounds: CGRect)? {
+        guard let document else { return nil }
+        let selection = CGRect(x: min(start.x, end.x), y: min(start.y, end.y),
+                               width: abs(end.x - start.x), height: abs(end.y - start.y))
+        guard !selection.isEmpty else { return nil }
+        func overlap(on page: PDFPage) -> CGFloat {
+            let paper = convert(page.bounds(for: .cropBox), from: page)
+            let visible = selection.intersection(paper)
+            return visible.isEmpty ? 0 : visible.width * visible.height
+        }
+        let hit = page(for: start, nearest: false) ?? page(for: end, nearest: false)
+        guard let page = hit ?? visiblePages.max(by: { overlap(on: $0) < overlap(on: $1) }),
+              page.document === document else { return nil }
+        let bounds = convert(selection, to: page).intersection(page.bounds(for: .cropBox))
+        guard !bounds.isEmpty else { return nil }
+        return (document.index(for: page), bounds)
+    }
+
     var visibleSpeechPages: [ReaderPDFSpeech.VisiblePage] {
         guard window != nil, let document else { return [] }
         let viewport = readingViewport

@@ -2709,6 +2709,61 @@ struct ReaderLibraryTests {
         try await checkPDFLayoutPreservesReadingPoint(source: url, upper: upper, lower: lower)
         try await checkPDFFitPreservesReadingPoint()
         try await checkPDFContinuousPageSteps()
+        try await checkPDFOCRRegionPage(source: url)
+    }
+
+    @MainActor
+    private static func checkPDFOCRRegionPage(source: URL) async throws {
+        let frame = CGRect(x: 0, y: 0, width: 960, height: 680)
+        let window = NSWindow(contentRect: frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ReaderPDFNavigationView(frame: frame)
+        window.contentView = view
+        window.orderFrontRegardless()
+        defer { window.close() }
+
+        let document = PDFDocument(url: source)!
+        let first = document.page(at: 0)!
+        let facing = document.page(at: 1)!
+        let crop = CGRect(x: 35, y: 60, width: 630, height: 1_000)
+        facing.setBounds(crop, for: .cropBox)
+        facing.rotation = 90
+        view.prepareNavigation {
+            view.document = document
+            view.displayBox = .cropBox
+            view.applyReaderPageLayout(.twoUp)
+            view.displaysAsBook = false
+            view.autoScales = true
+        }
+        var restored: ReaderPDFNavigationView.ReadingRestoreResult?
+        view.restoreReadingPage(first) { restored = $0 }
+        for _ in 0..<100 where restored == nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(restored == .visible && view.readingCurrentPage === first)
+        precondition(view.isReadingPageVisible(facing))
+
+        let expected = CGRect(x: 130, y: 180, width: 210, height: 120)
+        let selection = view.convert(expected, from: facing)
+        let start = CGPoint(x: selection.minX, y: selection.minY)
+        let end = CGPoint(x: selection.maxX, y: selection.maxY)
+        for (a, b) in [(start, end), (end, start)] {
+            guard let target = view.ocrRegion(from: a, to: b) else { preconditionFailure("No OCR region on the facing page") }
+            precondition(target.pageIndex == 1)
+            precondition(target.bounds.insetBy(dx: -0.01, dy: -0.01).contains(expected)
+                && expected.insetBy(dx: -0.01, dy: -0.01).contains(target.bounds))
+        }
+
+        let firstBounds = view.convert(first.bounds(for: .cropBox), from: first)
+        let left = CGPoint(x: firstBounds.midX, y: firstBounds.midY)
+        let right = CGPoint(x: selection.midX, y: selection.midY)
+        guard let crossing = view.ocrRegion(from: left, to: right) else { preconditionFailure("No OCR region from the first page") }
+        precondition(crossing.pageIndex == 0 && first.bounds(for: .cropBox).contains(crossing.bounds))
+        let facingBounds = view.convert(crop, from: facing)
+        let above = CGPoint(x: facingBounds.minX + facingBounds.width / 3, y: facingBounds.minY - 5)
+        let below = CGPoint(x: facingBounds.maxX - facingBounds.width / 3, y: facingBounds.maxY + 5)
+        precondition(view.page(for: above, nearest: false) == nil && view.page(for: below, nearest: false) == nil)
+        precondition(view.ocrRegion(from: above, to: below)?.pageIndex == 1)
+        precondition(view.ocrRegion(from: start, to: start) == nil && view.readingCurrentPage === first)
+        print("PDF OCR region followed either drag direction on a rotated, cropped facing page and clipped a cross-page drag")
     }
 
     @MainActor

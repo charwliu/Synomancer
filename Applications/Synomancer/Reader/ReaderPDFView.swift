@@ -3323,10 +3323,10 @@ struct ReaderPDFView: View {
     private func chooseRegion(from start: CGPoint, to end: CGPoint) {
         choosingOCRRegion = false
         defer { regionStart = nil; regionEnd = nil }
-        guard let activePageID, let page = pdfView.readingCurrentPage else { return }
-        let region = pdfView.convert(rectangle(from: viewPoint(start), to: viewPoint(end)), to: page)
-            .intersection(page.bounds(for: .cropBox))
-        if !region.isNull && !region.isEmpty { recognize([activePageID], region: region) }
+        guard let document, pdfView.document === document,
+              let target = pdfView.ocrRegion(from: viewPoint(start), to: viewPoint(end)),
+              pageIDs.indices.contains(target.pageIndex) else { return }
+        recognize([pageIDs[target.pageIndex]], region: target.bounds)
     }
 
     private func viewPoint(_ point: CGPoint) -> CGPoint {
