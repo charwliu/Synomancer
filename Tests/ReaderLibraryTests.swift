@@ -7093,6 +7093,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGBaseline(in: root)
         try await checkNativeEPUBCSSVariables(in: root)
         try await checkNativeEPUBCSSAttributeSelectors(in: root)
+        try await checkNativeEPUBCSSSiblingSelectors(in: root)
         try await checkNativeEPUBCSSMediaQueries(in: root)
         try checkNativeEPUBVerseIndent(in: root)
         try await checkNativeEPUBSVGArcs(in: root)
@@ -17041,6 +17042,138 @@ struct ReaderLibraryTests {
             precondition(!layout.selectionRects(for: literal.range, onPage: 0).isEmpty)
         }
         print("Native CSS variables preserved inheritance, cycles, shorthands, resource bases, SVG instance styles and hit geometry")
+    }
+
+    private static func checkNativeEPUBCSSSiblingSelectors(in root: URL) async throws {
+        let svg = #"""
+        <svg xmlns="http://www.w3.org/2000/svg" width="360" height="220">
+          <style>
+            #direct > .lead + a > rect { fill: #247bb9; }
+            #direct > .lead+a.after-ignored rect { fill: red !important; }
+            #direct > script + a.after-ignored > rect { fill: #8653b0; }
+            #sequence > .pin + .tag ~ a rect { fill: #16844c; }
+            #sequence > .gap ~ a > rect[data-label="A+B~C"] { stroke: #d29221; stroke-width: 8px; }
+            #direct ~ #separate > rect { fill: #ad5220; }
+            #separate > .lead ~ .detached { fill: red; }
+            .missing + + .unchanged { fill: red !important; }
+            #outside + #tile > .copied { fill: red !important; }
+            .inside + .copied { fill: #16844c; }
+            .hide-next + text { visibility: hidden; }
+          </style>
+          <defs>
+            <g id="outside"/>
+            <g id="tile">
+              <rect class="inside" display="none" width="8" height="8"/>
+              <rect class="copied" width="62" height="44" fill="#8653b0"/>
+            </g>
+          </defs>
+          <g id="direct">
+            <rect class="lead" display="none" width="5" height="5"/>
+            <!-- This comment and surrounding text are not element siblings. -->
+            <a href="chapter-2.xhtml#target">
+              <rect id="adjacent" x="20" y="22" width="70" height="42" fill="#a94020"/>
+            </a>
+            <rect class="lead" display="none" width="5" height="5"/>
+            <script>omitted</script>
+            <a class="after-ignored" href="chapter-2.xhtml#target">
+              <rect x="120" y="22" width="70" height="42" fill="#a94020"/>
+            </a>
+          </g>
+          <g id="sequence">
+            <g class="pin"/><g class="tag"/><g class="gap"/><g class="tag"/>
+            <a href="chapter-2.xhtml#target">
+              <rect x="220" y="22" width="70" height="42" fill="#a94020" data-label="A+B~C"/>
+            </a>
+          </g>
+          <g id="separate">
+            <rect class="detached" x="20" y="105" width="70" height="42" fill="#a94020"/>
+          </g>
+          <use href="#tile" x="120" y="105"/>
+          <g class="missing"/>
+          <rect class="unchanged" x="220" y="105" width="70" height="42" fill="#247bb9"/>
+          <g>
+            <rect class="hide-next" display="none" width="5" height="5"/>
+            <text x="20" y="190">Hidden caption</text>
+            <text x="145" y="190">Visible caption</text>
+          </g>
+          <rect x="5" y="5" width="8" height="8" fill="magenta"/>
+          <rect x="347" y="207" width="8" height="8" fill="magenta"/>
+        </svg>
+        """#
+        let target = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=360,height=220"/></head>
+          <body style="margin:0"><p id="target" style="position:absolute;top:45px;left:22px">Sibling selector destination</p></body>
+        </html>
+        """
+        let file = try makeEPUB(in: root, name: "Native EPUB sibling selectors", chapterMarkup: svg,
+                                additionalChapters: [target], fixedLayout: true, svgChapter: true)
+        let supported = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(supported)
+        let package = try ReaderEPUBPackage(file: file)
+        let chapter = try package.chapter(at: 0)
+        precondition(chapter.searchPassages() == ["Visible caption"])
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 305, height: 189), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                .init(x: page.minX + x * page.width / 360, y: page.minY + y * page.height / 220)
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ rgb: [Int]) {
+                let pixel = point(x, y)
+                let start = Int(pixel.y) * bitmap.bytesPerRow + Int(pixel.x) * 4
+                let actual = (0..<3).map { Int(bytes[start + $0]) }
+                precondition(zip(actual, rgb).allSatisfy { abs($0 - $1) < 8 },
+                             "Sibling CSS at \(x), \(y), \(zoom): got \(actual), expected \(rgb)")
+            }
+            check(55, 42, [36, 123, 185])
+            check(155, 42, [134, 83, 176])
+            check(255, 42, [22, 132, 76])
+            check(221, 42, [210, 146, 33])
+            check(55, 125, [173, 82, 32])
+            check(151, 125, [22, 132, 76])
+            check(255, 125, [36, 123, 185])
+            for x in [55.0, 155.0, 255.0] {
+                precondition(layout.graphicalLink(at: point(x, 42), onPage: 0) ==
+                    .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+                precondition(layout.graphicalLink(at: point(x, 125), onPage: 0) == nil)
+            }
+        }
+
+        let html = #"""
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+          h2+p { text-indent: 24px; }
+          h2 ~ p > span { font-weight: bold; }
+          h2 + p + p { letter-spacing: 2px; }
+        </style></head><body>
+          <h2>Harbor log</h2>
+          <p id="first"><span>First observation</span></p>
+          <p id="second"><span>Second observation</span></p>
+        </body></html>
+        """#
+        let reflowFile = try makeEPUB(in: root, name: "Reflow EPUB sibling selectors", chapterMarkup: html)
+        let reflow = try ReaderEPUBPackage(file: reflowFile)
+        let reflowChapter = try reflow.chapter(at: 0)
+        let css = ReaderEPUBCSS(chapter: reflowChapter, publication: reflow)
+        let first = reflowChapter.element(withFragment: "first")!
+        let second = reflowChapter.element(withFragment: "second")!
+        precondition(css.declarations(for: first)["text-indent"] == "24px")
+        precondition(css.declarations(for: second)["text-indent"] == nil)
+        precondition(css.declarations(for: second)["letter-spacing"] == "2px")
+        for span in reflowChapter.elements where span.name == "span" {
+            precondition(css.declarations(for: span)["font-weight"] == "bold")
+        }
+        let layout = try ReaderEPUBLayout(package: reflow, chapter: reflowChapter,
+            configuration: .init(viewport: .init(width: 390, height: 420), appearance: .init(columns: .single)))
+        let firstLine = layout.selectionRects(for: first.range, onPage: 0).first!
+        let secondLine = layout.selectionRects(for: second.range, onPage: 0).first!
+        precondition(abs(firstLine.minX - secondLine.minX - 24) < 0.1)
+        let locator = reflowChapter.selector(for: first.range)!
+        precondition(layout.chapter.logicalRange(for: locator) == first.range)
+        print("Native EPUB sibling selectors matched authored order, scoped instances, rendered SVG links and reflow anchors")
     }
 
     private static func checkNativeEPUBCSSAttributeSelectors(in root: URL) async throws {

@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 12
+    static let searchTextVersion = 13
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -114,6 +114,7 @@ struct ReaderEPUBChapter: Sendable {
     }
     private let packageSteps: [ReaderEPUBCFI.Step]
     private let elementsByPath: [[Int]: Int]
+    private let omittedSelectorElements: [[Int]: Element]
     private let fragments: [String: Int]
     private let hiddenSVGText: [Range<Int>]
     private let searchableBody: [Range<Int>]
@@ -122,7 +123,8 @@ struct ReaderEPUBChapter: Sendable {
     private let cfiSource: ReaderEPUBCFI.SourceText.Loader?
 
     fileprivate init(spineIndex: Int, packageSteps: [ReaderEPUBCFI.Step], reference: ReaderEPUBReference,
-                     text: ReaderEPUBText, svgDefinitionText: ReaderEPUBText, elements: [Element], formulas: [ReaderEPUBFormula],
+                     text: ReaderEPUBText, svgDefinitionText: ReaderEPUBText, elements: [Element],
+                     omittedSelectorElements: [[Int]: Element], formulas: [ReaderEPUBFormula],
                      stylesheets: [Stylesheet], imagePage: ReaderEPUBReference?, viewport: String?, fixedMarkup: Bool,
                      fixedPageSize: CGSize?, hiddenSVGTextPaths: Set<[Int]>,
                      kindle: ReaderKF8Publication.Chapter?, kindleText: ReaderKF8TextSource?,
@@ -134,6 +136,7 @@ struct ReaderEPUBChapter: Sendable {
         self.svgDefinitionText = svgDefinitionText
         self.formulas = formulas
         self.elements = elements
+        self.omittedSelectorElements = omittedSelectorElements
         self.stylesheets = stylesheets
         self.imagePage = imagePage
         self.viewport = viewport
@@ -292,6 +295,10 @@ struct ReaderEPUBChapter: Sendable {
 
     func element(at path: [Int]) -> Element? {
         elementsByPath[path].map { elements[$0] }
+    }
+
+    func selectorElement(at path: [Int]) -> Element? {
+        element(at: path) ?? omittedSelectorElements[path]
     }
 
     func word(at offset: Int, in bounds: Range<Int>? = nil) -> Range<Int>? {
@@ -528,6 +535,7 @@ struct ReaderEPUBChapterBuilder {
     private var elements: [ReaderEPUBChapter.Element] = []
     private var formulas: [ReaderEPUBFormula] = []
     private var stylesheets: [ReaderEPUBChapter.Stylesheet] = []
+    private var omittedSelectorElements: [[Int]: ReaderEPUBChapter.Element] = [:]
     private var viewport: String?
     private var hasViewport = false
     private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
@@ -613,7 +621,8 @@ struct ReaderEPUBChapterBuilder {
                          sharedViewport: String? = nil,
                          cfiSource: ReaderEPUBCFI.SourceText.Loader? = nil) -> ReaderEPUBChapter {
         ReaderEPUBChapter(spineIndex: spineIndex, packageSteps: packageSteps, reference: reference, text: text.finish(),
-                          svgDefinitionText: svgDefinitionText.finish(), elements: elements, formulas: formulas,
+                          svgDefinitionText: svgDefinitionText.finish(), elements: elements,
+                          omittedSelectorElements: omittedSelectorElements, formulas: formulas,
                           stylesheets: sharedStyles + stylesheets, imagePage: imagePage, viewport: viewport ?? sharedViewport, fixedMarkup: fixedMarkup,
                           fixedPageSize: fixedPageSize, hiddenSVGTextPaths: hiddenSVGTextPaths,
                           kindle: kindle, kindleText: kindleText, cfiSource: cfiSource)
@@ -666,6 +675,22 @@ struct ReaderEPUBChapterBuilder {
         } else {
             for child in node.children { try readBypassedSVGStyles(child) }
         }
+    }
+
+    private static func selectorAttributes(of node: ReaderEPUBMarkup.Node)
+        -> (attributes: [String: String], urls: [String: String]) {
+        var attributes: [String: String] = [:]
+        var urls: [String: String] = [:]
+        for (key, value) in node.attributes {
+            let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
+            if ReaderEPUBChapter.Element.urlAttributes.contains(local) {
+                // Match authored URLs as strings without exposing them to the drawing attributes.
+                urls[key] = value
+            } else if !local.hasPrefix("on") {
+                attributes[key] = value
+            }
+        }
+        return (attributes, urls)
     }
 
     private mutating func visit(_ node: ReaderEPUBMarkup.Node, path: [Int], inherited: Context,
@@ -731,17 +756,8 @@ struct ReaderEPUBChapterBuilder {
             try appendAuxiliary(node, path: path, to: &builder)
             auxiliaryText = builder.finish()
         }
-        var attributes: [String: String] = [:]
-        var selectorURLAttributes: [String: String] = [:]
-        for (key, value) in node.attributes {
-            let local = key.split(whereSeparator: { $0 == ":" || $0 == "}" }).last?.lowercased() ?? key.lowercased()
-            if ReaderEPUBChapter.Element.urlAttributes.contains(local) {
-                // Match authored URLs as strings without exposing them to the drawing attributes.
-                selectorURLAttributes[key] = value
-            } else if !local.hasPrefix("on") {
-                attributes[key] = value
-            }
-        }
+        let selectors = Self.selectorAttributes(of: node)
+        var attributes = selectors.attributes
         if isSVG, let href = node.attributes["href"] ?? node.attributes[Self.xlinkHref] ?? node.attributes["xlink:href"] {
             let local = ReaderEPUBReference(href: href, from: reference.path)
             let textPath = name == "textpath" && local?.fragment != nil
@@ -758,7 +774,7 @@ struct ReaderEPUBChapterBuilder {
                               attributes: attributes,
                               language: context.language, direction: context.direction, link: link(for: node),
                               image: artwork, auxiliaryText: auxiliaryText, range: start..<start,
-                              selectorURLAttributes: selectorURLAttributes, childElementCount: childElementCount))
+                              selectorURLAttributes: selectors.urls, childElementCount: childElementCount))
         guard includeSVGContent else { return }
         // The children address the case where the embedded artwork cannot be displayed.
         if name == "object", artwork != nil { return }
@@ -779,13 +795,22 @@ struct ReaderEPUBChapterBuilder {
                 switch item {
                 case .element(let child):
                     childIndex += 1
+                    let step = childIndex * 2
+                    let childPath = path + [step]
+                    let elementCount = elements.count
                     if switchesArtwork, child !== selectedBranch, child.name.lowercased() != "defs" {
                         try readBypassedSVGStyles(child)
                     } else {
-                        let step = childIndex * 2
                         let before = ReaderEPUBPoint(path: path + [step - 1], offset: previousChunkLength)
                         let after = ReaderEPUBPoint(path: path + [step + 1], offset: 0)
-                        try visit(child, path: path + [step], inherited: context, surroundingText: (before, after))
+                        try visit(child, path: childPath, inherited: context, surroundingText: (before, after))
+                    }
+                    if elements.count == elementCount {
+                        // An authored sibling can influence CSS even when it contributes no layout or text.
+                        let selectors = Self.selectorAttributes(of: child)
+                        omittedSelectorElements[childPath] = .init(path: childPath, name: child.name.lowercased(),
+                            namespace: child.namespace, attributes: selectors.attributes, language: nil, direction: nil,
+                            link: nil, image: nil, auxiliaryText: nil, range: 0..<0, selectorURLAttributes: selectors.urls)
                     }
                     previousChunkLength = 0
                 case .text(let value):

@@ -264,51 +264,71 @@ struct ReaderEPUBCSS {
     }
 
     private struct Selector {
+        private enum Relation: Character {
+            case descendant = " "
+            case child = ">"
+            case adjacentSibling = "+"
+            case precedingSibling = "~"
+        }
+
         let terms: [Compound]
-        let direct: [Bool]
+        private let relations: [Relation]
 
         init?(_ source: Substring, namespaces: [String: String]) {
             var terms: [Compound] = []
-            var direct: [Bool] = []
-            var child = false
+            var relations: [Relation] = []
+            var pendingRelation: Relation?
             var start = source.startIndex
             func append(_ part: Substring) -> Bool {
                 if !part.isEmpty {
                     guard let term = Compound(part, namespaces: namespaces), terms.count < 16 else { return false }
-                    if !terms.isEmpty { direct.append(child) }
+                    if !terms.isEmpty { relations.append(pendingRelation ?? .descendant) }
                     terms.append(term)
-                    child = false
+                    pendingRelation = nil
                 }
                 return true
             }
-            for index in ReaderEPUBCSS.boundaries(in: source, for: [">", " ", "\t", "\n", "\r", "\r\n", "\u{c}"], skippingBrackets: true) {
+            for index in ReaderEPUBCSS.boundaries(in: source, for: [">", "+", "~", " ", "\t", "\n", "\r", "\r\n", "\u{c}"], skippingBrackets: true) {
                 guard append(source[start..<index]) else { return nil }
-                if source[index] == ">" {
-                    guard !terms.isEmpty, !child else { return nil }
-                    child = true
+                if let relation = Relation(rawValue: source[index]), relation != .descendant {
+                    guard !terms.isEmpty, pendingRelation == nil else { return nil }
+                    pendingRelation = relation
                 }
                 start = source.index(after: index)
             }
-            guard append(source[start...]), !terms.isEmpty, !child else { return nil }
+            guard append(source[start...]), !terms.isEmpty, pendingRelation == nil else { return nil }
             self.terms = terms
-            self.direct = direct
+            self.relations = relations
         }
 
         func matches(_ element: ReaderEPUBChapter.Element, in chapter: ReaderEPUBChapter, instanceRoot: [Int]?) -> Bool {
             guard let last = terms.last, last.matches(element, in: chapter) else { return false }
-            if direct.isEmpty { return true }
-            var path = element.path
-            var ancestors = [element]
-            while !path.isEmpty, path != instanceRoot {
-                path.removeLast()
-                guard let ancestor = chapter.element(at: path) else { break }
-                ancestors.append(ancestor)
-            }
-            var candidates = [0]
-            for termIndex in direct.indices.reversed() {
-                let eligible = direct[termIndex] ? candidates.map { $0 + 1 } : Array((candidates[0] + 1)..<ancestors.count)
-                candidates = eligible.filter { ancestors.indices.contains($0) && terms[termIndex].matches(ancestors[$0], in: chapter) }
-                if candidates.isEmpty { return false }
+            var candidates = [element.path]
+            for termIndex in relations.indices.reversed() {
+                let relation = relations[termIndex]
+                var next: [[Int]] = []
+                var examined: Set<[Int]> = []
+                for candidate in candidates {
+                    var path = candidate
+                    walk: while path != instanceRoot, let step = path.last {
+                        switch relation {
+                        case .child, .descendant:
+                            path.removeLast()
+                        case .adjacentSibling, .precedingSibling:
+                            // Even CFI steps retain authored sibling order, including omitted nodes.
+                            guard step > 2 else { break walk }
+                            path[path.count - 1] = step - 2
+                        }
+                        guard examined.insert(path).inserted else { break }
+                        if let relative = chapter.selectorElement(at: path), terms[termIndex].matches(relative, in: chapter) {
+                            if termIndex == 0 { return true }
+                            next.append(path)
+                        }
+                        if relation == .child || relation == .adjacentSibling { break }
+                    }
+                }
+                guard !next.isEmpty else { return false }
+                candidates = next
             }
             return true
         }
