@@ -13,7 +13,7 @@ struct ReaderSearchDocument: Sendable {
     // Advance the affected formats when passage boundaries or normalization change.
     var key: String {
         let languages = languagePreferences.isEmpty ? "" : "@\(languagePreferences.joined(separator: ","))"
-        return "\(textVersion ?? (format == .pdf ? 1 : 2))\(languages):\(keySuffix)"
+        return "\(textVersion ?? 2)\(languages):\(keySuffix)"
     }
     var matchingVersions: String { "*:\(keySuffix)" }
 
@@ -21,6 +21,11 @@ struct ReaderSearchDocument: Sendable {
         let source = "\(format.rawValue):\(bookID):\(fingerprint)"
         return generation == 0 ? source : "\(source):\(generation)"
     }
+}
+
+struct ReaderSearchPassage: Sendable {
+    let text: String
+    var layoutRemovals: [Range<Int>] = []
 }
 
 struct ReaderSearchHit: Identifiable, Sendable {
@@ -35,6 +40,7 @@ struct ReaderSearchHit: Identifiable, Sendable {
     let range: NSRange
     let match: String
     let excerpt: String
+    var normalizedMatch: String? = nil
 
     var id: ID { .init(unit: unit, passage: passage, offset: range.location) }
 }
@@ -43,13 +49,18 @@ enum ReaderSearchText {
     private static let foldingLocale = Locale(identifier: "en_US_POSIX")
 
     static func normalize(_ value: String) -> String {
-        transform(value, recordingOffsets: false).text
+        normalize(value, removingLayout: [])
+    }
+
+    static func normalize(_ value: String, removingLayout layout: [Range<Int>]) -> String {
+        transform(value, removingLayout: layout, recordingOffsets: false).text
     }
 
     static func hits(in original: String, normalizedQuery: String, unit: Int, passage: Int,
-                     limit: Int, including: (ReaderSearchHit) -> Bool = { _ in true }) -> [ReaderSearchHit] {
+                     limit: Int, removingLayout layout: [Range<Int>] = [],
+                     including: (ReaderSearchHit) -> Bool = { _ in true }) -> [ReaderSearchHit] {
         guard !normalizedQuery.isEmpty, limit > 0 else { return [] }
-        let index = transform(original, recordingOffsets: true)
+        let index = transform(original, removingLayout: layout, recordingOffsets: true)
         let text = index.text as NSString
         let original = original as NSString
         var cursor = 0
@@ -65,7 +76,8 @@ enum ReaderSearchText {
             if sourceRange != previous {
                 let excerpt = preview(original, around: sourceRange)
                 let hit = ReaderSearchHit(unit: unit, passage: passage, range: sourceRange,
-                                          match: original.substring(with: sourceRange), excerpt: excerpt)
+                                          match: original.substring(with: sourceRange), excerpt: excerpt,
+                                          normalizedMatch: layout.contains { $0.overlaps(start..<end) } ? normalizedQuery : nil)
                 if including(hit) { hits.append(hit) }
             }
             previous = sourceRange
@@ -86,17 +98,22 @@ enum ReaderSearchText {
         return (range.location > 0 ? "…" : "") + body + (NSMaxRange(range) < text.length ? "…" : "")
     }
 
-    private static func transform(_ value: String, recordingOffsets: Bool) -> (text: String, offsets: [NSRange]) {
+    private static func transform(_ value: String, removingLayout layout: [Range<Int>],
+                                  recordingOffsets: Bool) -> (text: String, offsets: [NSRange]) {
         var result = ""
         result.reserveCapacity(value.utf8.count)
         var offsets: [NSRange] = []
         if recordingOffsets { offsets.reserveCapacity(value.utf16.count) }
         var position = 0
         var whitespace: NSRange?
+        var removal = layout.startIndex
         for character in value {
             let length = character.utf16.count
             let source = NSRange(location: position, length: length)
             position += length
+            while removal < layout.endIndex, layout[removal].upperBound <= source.location { removal += 1 }
+            if removal < layout.endIndex, layout[removal].lowerBound <= source.location,
+               position <= layout[removal].upperBound { continue }
             if character.isWhitespace || character == "\0" {
                 if let previous = whitespace { whitespace = NSUnionRange(previous, source) }
                 else if !result.isEmpty { whitespace = source }
@@ -224,7 +241,27 @@ final class ReaderSearchSession {
         let document: ReaderSearchDocument
         let unitCount: Int
         let library: ReaderLibrary
-        let load: @MainActor (Int) async throws -> [String]
+        let load: @MainActor (Int) async throws -> [ReaderSearchPassage]
+
+        init(document: ReaderSearchDocument, unitCount: Int, library: ReaderLibrary,
+             load: @escaping @MainActor (Int) async throws -> [String]) {
+            self.init(document: document, unitCount: unitCount, library: library, mapped: { index in
+                try await load(index).map { ReaderSearchPassage(text: $0) }
+            })
+        }
+
+        private init(document: ReaderSearchDocument, unitCount: Int, library: ReaderLibrary,
+                     mapped: @escaping @MainActor (Int) async throws -> [ReaderSearchPassage]) {
+            self.document = document
+            self.unitCount = unitCount
+            self.library = library
+            load = mapped
+        }
+
+        static func mapped(document: ReaderSearchDocument, unitCount: Int, library: ReaderLibrary,
+                           load: @escaping @MainActor (Int) async throws -> [ReaderSearchPassage]) -> Self {
+            Self(document: document, unitCount: unitCount, library: library, mapped: load)
+        }
     }
 
     static let resultLimit = 500
@@ -332,12 +369,12 @@ final class ReaderSearchSession {
                 }
                 for unit in 0..<source.unitCount where !cached.contains(unit) {
                     try Task.checkCancellation()
-                    let passages: [String]
+                    let passages: [ReaderSearchPassage]
                     do { passages = try await source.load(unit) }
                     catch is CancellationError { throw CancellationError() }
                     catch { continue }
                     try Task.checkCancellation()
-                    try await library.indexSearchUnit(unit, passages: passages, in: document)
+                    try await library.indexSearchUnit(unit, mappedPassages: passages, in: document)
                     try Task.checkCancellation()
                     self?.indexedUnits += 1
                     if !query.isEmpty {

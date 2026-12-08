@@ -2331,7 +2331,7 @@ struct ReaderPDFView: View {
             searchPages = pages
             let corpus = ReaderSearchDocument(bookID: book.id, fingerprint: documentFingerprint, format: .pdf,
                                               generation: book.generation.number)
-            textIndex.open(.init(document: corpus, unitCount: document.pageCount, library: library) { index in
+            textIndex.open(.mapped(document: corpus, unitCount: document.pageCount, library: library) { index in
                 try await pages.passages(on: index)
             })
         } else {
@@ -2722,13 +2722,7 @@ struct ReaderPDFView: View {
 
     private func revealSearchHit(_ match: ReaderSearchHit) {
         guard let page = document?.page(at: match.unit) else { return }
-        let range = match.range
-        let selection = range.location >= 0 && range.length > 0 && NSMaxRange(range) <= page.numberOfCharacters
-            ? page.selection(for: range) : nil
-        let exactSelection = selection.flatMap { selection in
-            selection.string.map(ReaderSearchText.normalize) == ReaderSearchText.normalize(match.match) ? selection : nil
-        }
-        guard let exactSelection else {
+        guard let exactSelection = ReaderPDFNativeSearch.selection(for: match, on: page) else {
             cancelSearchJump()
             operationError = String(localized: "Could not locate the search result. Rebuild the search index and try again.")
             return

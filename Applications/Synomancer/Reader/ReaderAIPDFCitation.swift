@@ -201,7 +201,8 @@ enum ReaderAIPDFCitation {
               let selection = page.selection(for: NSRange(range)),
               let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
               passage.citation != nil, passage.text.count <= ReaderAIBookSearch.passageCharacters,
-              ReaderSearchText.normalize(passage.text).contains(ReaderSearchText.normalize(hit.match)) else { return nil }
+              ReaderSearchText.normalize(passage.text).contains(hit.normalizedMatch ?? ReaderSearchText.normalize(hit.match))
+        else { return nil }
         return passage
     }
 

@@ -826,7 +826,7 @@ struct ReaderLibraryTests {
         let loader = ReaderPDFSearchPages(file: scanFile)
         let recognizedPassages = try await loader.recognizedPassages(reopenedCache, pageIDs: originalIDs)
         let pdfCorpus = ReaderSearchDocument(bookID: scan.id, fingerprint: scan.id, format: .pdf)
-        try await library.indexSearchUnit(0, passages: loader.passages(on: 0), in: pdfCorpus)
+        try await library.indexSearchUnit(0, mappedPassages: loader.passages(on: 0), in: pdfCorpus)
         let withoutOCR = try await ReaderAIBookSearch.hits(for: phrase, in: pdfCorpus, library: library)
         let withOCR = try await ReaderAIBookSearch.hits(for: phrase, in: pdfCorpus, library: library,
                                                       recognizedPDFText: recognizedPassages.mapValues { $0.map(\.text) })
@@ -1202,7 +1202,7 @@ struct ReaderLibraryTests {
         canvas.closePDF()
         let pages = ReaderPDFSearchPages(file: url)
         let pdf = ReaderSearchDocument(bookID: "three", fingerprint: "original", format: .pdf)
-        try await reopened.indexSearchUnit(0, passages: pages.passages(on: 0), in: pdf)
+        try await reopened.indexSearchUnit(0, mappedPassages: pages.passages(on: 0), in: pdf)
         let pdfMatches = try await reopened.searchIndexedText("precise needle", in: pdf, unit: nil, limit: 8)
         guard let page = PDFDocument(url: url)?.page(at: 0), let match = pdfMatches.first,
               NSMaxRange(match.range) <= page.numberOfCharacters else {
@@ -1217,6 +1217,68 @@ struct ReaderLibraryTests {
         precondition(ReaderAIPDFCitation.resolve(retrieved.citation!, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) != nil)
         let stale = ReaderSearchHit(unit: 0, passage: 0, range: match.range, match: "stale", excerpt: "stale")
         precondition(ReaderAIPDFCitation.bookPassage(for: stale, in: readable, fingerprint: fingerprint, pageIDs: pagesIDs) == nil)
+
+        let wrappedURL = root.appending(path: "Wrapped text.pdf")
+        var wrappedBox = CGRect(x: 0, y: 0, width: 480, height: 340)
+        let wrapped = CGContext(wrappedURL as CFURL, mediaBox: &wrappedBox, nil)!
+        let cjk = CTFontCreateWithName("PingFangSC-Regular" as CFString, 14, nil)
+        let lines: [(String, CGFloat, CGFloat)] = [
+            ("此段写到火", 30, 303), ("车站仍可前行", 30, 283), ("这里仍是左栏", 30, 263),
+            ("另一段写到春", 30, 204), ("天到处都是", 51, 166),
+            ("English high-", 30, 115), ("quality prints", 30, 95), ("左栏最后抵归", 30, 52),
+            ("鸟只在右栏", 270, 303), ("隔栏另写赤", 270, 283), ("脚鸟仍可飞", 270, 263)
+        ]
+        wrapped.beginPDFPage(nil)
+        for (text, x, y) in lines {
+            wrapped.textPosition = CGPoint(x: x, y: y)
+            let line = NSAttributedString(string: text, attributes: [.init(kCTFontAttributeName as String): cjk])
+            CTLineDraw(CTLineCreateWithAttributedString(line), wrapped)
+        }
+        wrapped.endPDFPage()
+        wrapped.closePDF()
+
+        let wrappedPages = ReaderPDFSearchPages(file: wrappedURL)
+        let legacyPDF = ReaderSearchDocument(bookID: "wrapped", fingerprint: "raw", format: .pdf, textVersion: 1)
+        let wrappedPDF = ReaderSearchDocument(bookID: "wrapped", fingerprint: "raw", format: .pdf)
+        let wrappedDocument = PDFDocument(url: wrappedURL)!
+        let wrappedPage = wrappedDocument.page(at: 0)!
+        let raw = [wrappedPage.string!]
+        try await reopened.indexSearchUnit(0, passages: raw, in: legacyPDF)
+        let legacyHits = try await reopened.searchIndexedText("火车站", in: legacyPDF, unit: nil, limit: 8)
+        precondition(legacyHits.isEmpty)
+        try runTestSQL("ALTER TABLE reader_search_passages DROP COLUMN layout_removals", at: databaseURL)
+        let migrated = ReaderLibrary(root: root)
+        let wrappedIndex = try await wrappedPages.passages(on: 0)
+        precondition(wrappedIndex.map(\.text) == raw)
+        let pdfSearch = ReaderSearchSession()
+        pdfSearch.open(.mapped(document: wrappedPDF, unitCount: 1, library: migrated) { index in
+            try await wrappedPages.passages(on: index)
+        })
+        pdfSearch.search("火车站")
+        for _ in 0..<200 where pdfSearch.isWorking {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(!pdfSearch.isWorking && pdfSearch.matches.count == 1 && pdfSearch.error == nil)
+        pdfSearch.stop()
+        let reloaded = ReaderLibrary(root: root)
+        for query in ["火车", "火车站", "赤脚鸟", "high-quality"] {
+            let exact = try await reloaded.searchIndexedText(query, in: wrappedPDF, unit: nil, limit: 8)
+            guard exact.count == 1, let hit = exact.first, let selection = ReaderPDFNativeSearch.selection(for: hit, on: wrappedPage) else {
+                preconditionFailure("Missing selectable native PDF result for \(query): \(exact)")
+            }
+            precondition(selection.selectionsByLine().count == 2 && hit.match.contains("\n"))
+            precondition(hit.normalizedMatch == query)
+            if query == "火车站" {
+                let passage = ReaderAIPDFCitation.bookPassage(for: hit, in: wrappedDocument, fingerprint: fingerprint,
+                                                              pageIDs: ReaderPDFAnchor.originalPages(count: 1))
+                precondition(passage?.text.contains(query) == true && passage?.citation != nil)
+            }
+        }
+        for query in ["春天到", "归鸟只", "highquality"] {
+            let crossing = try await reloaded.searchIndexedText(query, in: wrappedPDF, unit: nil, limit: 8)
+            precondition(crossing.isEmpty)
+        }
+        print("Native PDF search joined wrapped Chinese words and authored hyphens at original text ranges after migrating and reopening the index")
 
         let lockedURL = root.appending(path: "Locked.pdf")
         let permissions: [CFString: Any] = [kCGPDFContextOwnerPassword: "fixture-owner",

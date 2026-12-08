@@ -263,6 +263,10 @@ enum ReaderPDFTranslation {
         columns(in: lines).flatMap { $0 }
     }
 
+    static func searchParagraphs(on page: PDFPage) -> [[Line]] {
+        columns(in: readingLines(on: page, pageIndex: 0)).flatMap(paragraphLines)
+    }
+
     static func recognitionParagraphs(_ lines: [ReaderPDFRecognizedLine], rotation: Int) -> [[ReaderPDFRecognizedLine]] {
         let rendered = recognitionLines(lines, page: 0, rotation: rotation)
         return columns(in: rendered).flatMap(paragraphLines).map { $0.compactMap(\.recognition) }

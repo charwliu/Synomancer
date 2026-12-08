@@ -157,8 +157,12 @@ actor ReaderLibrary {
     }
 
     func indexSearchUnit(_ unit: Int, passages: [String], in document: ReaderSearchDocument) throws {
+        try indexSearchUnit(unit, mappedPassages: passages.map { ReaderSearchPassage(text: $0) }, in: document)
+    }
+
+    func indexSearchUnit(_ unit: Int, mappedPassages: [ReaderSearchPassage], in document: ReaderSearchDocument) throws {
         try Task.checkCancellation()
-        try store().indexSearchUnit(unit, passages: passages, in: document)
+        try store().indexSearchUnit(unit, passages: mappedPassages, in: document)
     }
 
     func clearSearchIndex(for document: ReaderSearchDocument) throws {

@@ -89,6 +89,56 @@ struct ReaderPDFOCRSearchResult: Identifiable, Sendable {
     }
 }
 
+enum ReaderPDFNativeSearch {
+    static func passage(on page: PDFPage, text: String) throws -> ReaderSearchPassage {
+        var passage = ReaderSearchPassage(text: text)
+        let rows = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        guard zip(rows, rows.dropFirst()).contains(where: { before, after in
+            let left = before.trimmingCharacters(in: .whitespaces)
+            guard let start = after.first(where: { !$0.isWhitespace }) else { return false }
+            return removesLayout(after: left, before: start)
+        }) else { return passage }
+
+        let source = text as NSString
+        for paragraph in ReaderPDFTranslation.searchParagraphs(on: page) {
+            try Task.checkCancellation()
+            for (before, after) in zip(paragraph, paragraph.dropFirst()) {
+                guard let end = before.text.last, let start = after.text.first, removesLayout(after: before.text, before: start),
+                      let beforeRange = before.sourceRange, let afterRange = after.sourceRange else { continue }
+                let beforeText = source.range(of: before.text, options: .literal, range: NSRange(beforeRange))
+                let afterText = source.range(of: after.text, options: .literal, range: NSRange(afterRange))
+                guard beforeText.location != NSNotFound, afterText.location != NSNotFound,
+                      NSMaxRange(beforeText) < afterText.location else { continue }
+                let gap = NSMaxRange(beforeText)..<afterText.location
+                let between = source.substring(with: NSRange(gap))
+                guard between.allSatisfy(\.isWhitespace), between.filter(\.isNewline).count == 1 else { continue }
+                let lower = end == "\u{00AD}" ? gap.lowerBound - 1 : gap.lowerBound
+                passage.layoutRemovals.append(lower..<gap.upperBound)
+            }
+        }
+        passage.layoutRemovals.sort { $0.lowerBound < $1.lowerBound }
+        return passage
+    }
+
+    private static func removesLayout(after text: some StringProtocol, before start: Character) -> Bool {
+        guard let end = text.last else { return false }
+        if end == "\u{00AD}" { return start.isLetter }
+        if ["-", "\u{2010}", "\u{2011}"].contains(end), text.dropLast().last?.isLetter == true, start.isLetter {
+            return true
+        }
+        return ReaderTranslationText.isCJK(end) && ReaderTranslationText.isCJK(start)
+    }
+
+    static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
+        let range = hit.range
+        guard range.location >= 0, range.location <= page.numberOfCharacters,
+              range.length > 0, range.length <= page.numberOfCharacters - range.location,
+              let selection = page.selection(for: range), let text = selection.string,
+              ReaderSearchText.normalize(text) == ReaderSearchText.normalize(hit.match) else { return nil }
+        return selection
+    }
+}
+
 actor ReaderPDFSearchPages {
     private let file: URL
     private var document: PDFDocument?
@@ -99,11 +149,12 @@ actor ReaderPDFSearchPages {
         self.readingLease = readingLease
     }
 
-    func passages(on index: Int) throws -> [String] {
+    func passages(on index: Int) throws -> [ReaderSearchPassage] {
         defer { withExtendedLifetime(readingLease) {} }
         try Task.checkCancellation()
         guard let page = try openDocument().page(at: index) else { throw ReaderFailure.missingBook }
-        return page.string.map { [$0] } ?? []
+        guard let text = page.string, !text.isEmpty else { return [] }
+        return [try ReaderPDFNativeSearch.passage(on: page, text: text)]
     }
 
     func recognizedPassages(_ cache: [String: [ReaderPDFRecognizedLine]], pageIDs: [String])
