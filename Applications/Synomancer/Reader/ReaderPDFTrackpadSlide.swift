@@ -9,17 +9,19 @@ extension ReaderPDFNavigationView {
         guard !pages.isEmpty else { return nil }
         let rects = visible ? pages.map(visibleSlideRect) : proposedSlideRects(for: pages, viewport: viewport)
         let box = displayBox
+        let foreground = pages.map { screenAnnotations(on: $0) }
         let background = backgroundColor.cgColor
         let frame = CGRect(origin: .zero, size: viewport)
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: frame,
                                    paperColor: background, background: background) { context in
-            for (page, rect) in zip(pages, rects) where rect.intersects(frame) && !rect.isEmpty {
-                Self.drawSlidePage(page, box: box, in: rect, to: context)
+            for (index, rect) in rects.enumerated() where rect.intersects(frame) && !rect.isEmpty {
+                Self.drawSlidePage(pages[index], box: box, in: rect, to: context, foreground: foreground[index])
             }
         }
     }
 
-    static func drawSlidePage(_ page: PDFPage, box: PDFDisplayBox, in rect: CGRect, to context: CGContext) {
+    static func drawSlidePage(_ page: PDFPage, box: PDFDisplayBox, in rect: CGRect, to context: CGContext,
+                              foreground: [PDFAnnotation] = []) {
         let size = slidePageSize(page, box: box)
         guard size.width > 0, size.height > 0 else { return }
         context.saveGState()
@@ -30,6 +32,11 @@ extension ReaderPDFNavigationView {
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: rect.width / size.width, y: -rect.height / size.height)
         page.draw(with: box, to: context)
+        for annotation in foreground {
+            context.saveGState()
+            annotation.draw(with: box, in: context)
+            context.restoreGState()
+        }
     }
 
     private static func slidePageSize(_ page: PDFPage, box: PDFDisplayBox) -> CGSize {

@@ -1155,7 +1155,7 @@ actor ReaderLibrary {
         for mark in presentation.marks {
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
             guard let index = indices[pageID], let page = document.page(at: index),
-                  let annotation = ReaderPDFAnnotations.annotation(for: mark) else { continue }
+                  let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page) else { continue }
             let version = try database.versionPDFAnnotation(mark.id)
             page.addAnnotation(annotation)
             manifest.append(.init(id: mark.id, pageID: pageID, version: version, nativeOriginID: mark.nativeOriginID))

@@ -282,11 +282,122 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
     }
 }
 
+#if os(macOS)
+@MainActor
+private final class ReaderPDFAnnotationSurface: NSView {
+    struct Page {
+        let frame: CGRect
+        let scale: CGSize
+        let annotations: [PDFAnnotation]
+    }
+
+    var pages: [Page] = [] { didSet { needsDisplay = true } }
+    var displayBox: PDFDisplayBox = .cropBox
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: CGPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: CGRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.setAllowsAntialiasing(true)
+        context.setShouldAntialias(true)
+        for page in pages where page.frame.intersects(dirtyRect) {
+            context.saveGState()
+            context.clip(to: page.frame)
+            context.translateBy(x: page.frame.minX, y: page.frame.maxY)
+            context.scaleBy(x: page.scale.width, y: -page.scale.height)
+            for annotation in page.annotations {
+                context.saveGState()
+                annotation.draw(with: displayBox, in: context)
+                context.restoreGState()
+            }
+            context.restoreGState()
+        }
+    }
+
+}
+#endif
+
 @MainActor
 final class ReaderPDFNavigationView: PDFView {
     static let readingViewportDidChange = Notification.Name("ReaderPDFReadingViewportDidChange")
     #if os(macOS)
     var animatePageTurn: ((Bool) -> Bool)?
+    private let annotationSurface = ReaderPDFAnnotationSurface(frame: .zero)
+    // Keep the PDF annotations in their pages for editing, export, and print.
+    private var surfaceAnnotations: [PDFPage: [PDFAnnotation]] = [:]
+    private static let surfaceAnnotationTypes: Set<String> = [
+        "Squiggly", "Square", "Circle", "Line", "Ink", "Stamp", "FreeText"
+    ]
+
+    func updateAnnotationSurface() {
+        guard let document, documentView != nil, window != nil else {
+            annotationSurface.removeFromSuperview()
+            return
+        }
+        let visible = visiblePages.filter { $0.document === document }
+        var pages: [ReaderPDFAnnotationSurface.Page] = []
+        for page in visible {
+            let previous = Set(surfaceAnnotations[page] ?? [])
+            let annotations = page.annotations.filter {
+                Self.surfaceAnnotationTypes.contains($0.type ?? "") && ($0.shouldDisplay || previous.contains($0))
+            }
+            for annotation in annotations where annotation.shouldDisplay { annotation.shouldDisplay = false }
+            surfaceAnnotations[page] = annotations.isEmpty ? nil : annotations
+            guard !annotations.isEmpty else { continue }
+            let box = page.bounds(for: displayBox)
+            let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
+            let frame = convert(box, from: page).standardized
+            guard size.width > 0, size.height > 0, !frame.isEmpty else { continue }
+            pages.append(.init(frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
+                               annotations: annotations))
+        }
+        if pages.isEmpty {
+            annotationSurface.pages = []
+            annotationSurface.removeFromSuperview()
+            return
+        }
+        if annotationSurface.superview !== self {
+            annotationSurface.removeFromSuperview()
+            addSubview(annotationSurface, positioned: .above, relativeTo: nil)
+        }
+        annotationSurface.frame = bounds
+        annotationSurface.displayBox = displayBox
+        // The surface covers the viewport, so scrolling never retains a whole-page bitmap at high zoom.
+        annotationSurface.pages = pages.map {
+            // Recompute coordinates after moving the surface for this scroll position.
+            .init(frame: annotationSurface.convert($0.frame, from: self).standardized, scale: $0.scale, annotations: $0.annotations)
+        }
+    }
+
+    func resetAnnotationSurface() {
+        for annotations in surfaceAnnotations.values {
+            for annotation in annotations { annotation.shouldDisplay = true }
+        }
+        surfaceAnnotations.removeAll()
+        annotationSurface.pages = []
+        annotationSurface.removeFromSuperview()
+    }
+
+    var hasSurfaceAnnotations: Bool { !surfaceAnnotations.isEmpty }
+
+    func withVisiblePDFAnnotations<T>(_ operation: () throws -> T) rethrows -> T {
+        let annotations = surfaceAnnotations.values.flatMap { $0 }.filter { $0.page != nil }
+        for annotation in annotations { annotation.shouldDisplay = true }
+        defer { for annotation in annotations { annotation.shouldDisplay = false } }
+        return try operation()
+    }
+
+    func screenAnnotations(on page: PDFPage) -> [PDFAnnotation] {
+        surfaceAnnotations[page]?.filter { $0.page === page } ?? []
+    }
+
+    func forgetScreenAnnotation(_ annotation: PDFAnnotation) {
+        guard let page = annotation.page, let annotations = surfaceAnnotations[page] else { return }
+        let remaining = annotations.filter { $0 !== annotation && $0.page === page }
+        surfaceAnnotations[page] = remaining.isEmpty ? nil : remaining
+    }
+
     #endif
     typealias RecognizedWordCompletion = @MainActor (ReaderPDFOCRWordSelection?) -> Void
     typealias RecognizedWordFinder = @MainActor (PDFPage, CGPoint, @escaping RecognizedWordCompletion) -> Bool
@@ -894,6 +1005,9 @@ final class ReaderPDFNavigationView: PDFView {
     }
 
     @objc func updateOCRCitation() {
+        #if os(macOS)
+        updateAnnotationSurface()
+        #endif
         let active = selectedOCRText ?? ocrDrag?.preview
         guard let host = documentView else {
             ocrHighlightView.removeFromSuperview()
@@ -1922,6 +2036,9 @@ final class ReaderPDFNavigationView: PDFView {
             #if os(iOS)
             guard !isDraggingPageTurn else { return }
             #endif
+            #if os(macOS)
+            updateAnnotationSurface()
+            #endif
             NotificationCenter.default.post(name: Self.readingViewportDidChange, object: self)
         }
     }
@@ -2089,6 +2206,7 @@ final class ReaderPDFNavigationView: PDFView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        updateAnnotationSurface()
         scheduleRestoreIfLaidOut()
     }
 

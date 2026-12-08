@@ -118,6 +118,9 @@ struct ReaderPDFView: View {
     @State private var restoring = false
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
+    #if os(macOS)
+    @State private var annotationAppearanceSources: [String: PDFDocument] = [:]
+    #endif
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
     @State private var committedWhileWaiting: [ReaderPDFMark] = []
@@ -2816,6 +2819,10 @@ struct ReaderPDFView: View {
         jumpHistory.retainPages(pageIDs)
         selectedPageIDs.formIntersection(Set(pageIDs))
         renderedMarks.removeAll()
+        #if os(macOS)
+        pdfView.resetAnnotationSurface()
+        annotationAppearanceSources.removeAll()
+        #endif
         marks.removeAll()
         matches.removeAll()
         isSearching = false
@@ -3817,28 +3824,70 @@ struct ReaderPDFView: View {
                     if presentation.waitingFor.contains(item.id) {
                         if !visible { page.addAnnotation(annotation) }
                     } else if visible {
+                        #if os(macOS)
+                        pdfView.forgetScreenAnnotation(annotation)
+                        #endif
                         page.removeAnnotation(annotation)
                     }
                 }
                 pendingSnapshotAnnotations = presentation.waitingFor
             }
-            guard marks != presentation.marks else { return true }
-            for (_, annotation) in renderedMarks { annotation.page?.removeAnnotation(annotation) }
-            renderedMarks.removeAll()
+            guard marks != presentation.marks else {
+                #if os(macOS)
+                pdfView.updateAnnotationSurface()
+                #endif
+                return true
+            }
+            let previous = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
+            let incoming = Dictionary(uniqueKeysWithValues: presentation.marks.map { ($0.id, $0) })
+            for (id, annotation) in renderedMarks where previous[id] != incoming[id] {
+                #if os(macOS)
+                pdfView.forgetScreenAnnotation(annotation)
+                #endif
+                annotation.page?.removeAnnotation(annotation)
+                renderedMarks.removeValue(forKey: id)
+                #if os(macOS)
+                annotationAppearanceSources.removeValue(forKey: id)
+                #endif
+            }
             marks = presentation.marks
             if let markFilter, !marks.contains(where: { $0.kind == markFilter }) { self.markFilter = nil }
-            for mark in marks {
+            #if os(macOS)
+            var styledByPage: [Int: [(ReaderPDFMark, PDFAnnotation)]] = [:]
+            #endif
+            for mark in marks where renderedMarks[mark.id] == nil {
                 guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
                       let page = document.page(at: index),
-                      let annotation = ReaderPDFAnnotations.annotation(for: mark) else { continue }
-                page.addAnnotation(annotation)
-                renderedMarks[mark.id] = annotation
+                      let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { continue }
+                #if os(macOS)
+                if ReaderPDFAnnotations.usesPDFReaderAppearance(mark) {
+                    styledByPage[index, default: []].append((mark, annotation))
+                    continue
+                }
+                #endif
+                attachRenderedAnnotation(annotation, for: mark, to: page)
             }
+            #if os(macOS)
+            for (index, entries) in styledByPage {
+                guard let page = document.page(at: index) else { continue }
+                let appearances = ReaderPDFAnnotations.readerAppearances(for: entries.map(\.1), on: page)
+                for ((mark, _), appearance) in zip(entries, appearances) {
+                    annotationAppearanceSources[mark.id] = appearance.source
+                    attachRenderedAnnotation(appearance.annotation, for: mark, to: page)
+                }
+            }
+            pdfView.updateAnnotationSurface()
+            #endif
             return true
         } catch {
             operationError = error.localizedDescription
             return false
         }
+    }
+
+    private func attachRenderedAnnotation(_ annotation: PDFAnnotation, for mark: ReaderPDFMark, to page: PDFPage) {
+        page.addAnnotation(annotation)
+        renderedMarks[mark.id] = annotation
     }
 
     private func prepareExport(flattened: Bool = false) {
@@ -3862,12 +3911,34 @@ struct ReaderPDFView: View {
 
     private func committedPDFData(_ document: PDFDocument, options: [PDFDocumentWriteOption: Any] = [:]) -> Data? {
         finishFormEditing()
+        let markup = marks.compactMap { mark -> (PDFAnnotation, String)? in
+            guard mark.kind.isTextMarkup, let annotation = renderedMarks[mark.id] else { return nil }
+            return (annotation, mark.contents)
+        }
+        // Restore editable PDF metadata for serialization. The reader keeps the quote in its sidebar.
+        for (annotation, quote) in markup {
+            annotation.contents = quote.isEmpty ? nil : quote
+            ReaderPDFAnnotations.setMarkupReadOnly(false, in: annotation)
+        }
+        defer {
+            for (annotation, _) in markup {
+                annotation.contents = nil
+                ReaderPDFAnnotations.setMarkupReadOnly(true, in: annotation)
+            }
+        }
         let provisional = (revision?.embeddedAnnotations ?? []).filter { pendingSnapshotAnnotations.contains($0.id) }
         let hasAuthoredNotes = (marks + committedWhileWaiting).contains { $0.kind == .note && $0.nativeOriginID != nil }
         let originalNotes = hasAuthoredNotes ? ReaderPDFOriginalNotes(file: file, pages: pageIDs, scope: book.generation) : nil
-        return try? ReaderPDFAnnotations.committedRepresentation(of: document, pages: pageIDs, provisional: provisional,
-                                                                  replacingWith: committedWhileWaiting, options: options,
-                                                                  formSource: document.documentURL, originalNotes: originalNotes)
+        let representation = {
+            try ReaderPDFAnnotations.committedRepresentation(of: document, pages: self.pageIDs, provisional: provisional,
+                                                               replacingWith: self.committedWhileWaiting, options: options,
+                                                               formSource: document.documentURL, originalNotes: originalNotes)
+        }
+        #if os(macOS)
+        return try? pdfView.withVisiblePDFAnnotations(representation)
+        #else
+        return try? representation()
+        #endif
     }
 
     private func printPDF() {
@@ -3882,7 +3953,12 @@ struct ReaderPDFView: View {
                 try Task.checkCancellation()
                 guard self.document === document, isTabActive else { throw ReaderFailure.pdfRevisionChanged }
                 let printable: PDFDocument
-                if document.isEncrypted || pendingSnapshotAnnotations.isEmpty {
+                #if os(macOS)
+                let needsAnnotationCopy = pdfView.hasSurfaceAnnotations
+                #else
+                let needsAnnotationCopy = false
+                #endif
+                if document.isEncrypted || (pendingSnapshotAnnotations.isEmpty && !needsAnnotationCopy) {
                     printable = document
                 } else {
                     guard let data = committedPDFData(document), let committed = PDFDocument(data: data),

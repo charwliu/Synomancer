@@ -482,6 +482,15 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
         }
 
         var hasEditableText: Bool { self == .note || self == .textBox }
+
+        var isShape: Bool { self == .rectangle || self == .ellipse || self == .arrow }
+
+        var isTextMarkup: Bool {
+            switch self {
+            case .highlight, .underline, .squiggly, .strikeOut: true
+            default: false
+            }
+        }
     }
 
     enum Color: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -514,6 +523,10 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var nativeOriginID: String?
     var nativeStyle: ReaderPDFAnnotationStyle?
     var quadrilateralPoints: [CGPoint]?
+    var textStyle: ReaderPDFTextStyle?
+    var markupColor: ReaderPDFAnnotationStyle.Color?
+    var shapeStyle: ReaderPDFShapeStyle?
+    var penStyle: ReaderPDFPenStyle?
 
     static let maximumPathPoints = 2_048
     var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
@@ -549,9 +562,13 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({
                   $0.isFinite && abs($0) <= 10_000_000
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
-              nativeStyle?.isValid ?? true else { return false }
+              nativeStyle?.isValid ?? true,
+              textStyle.map({ kind == .textBox && $0.isValid }) ?? true,
+              markupColor.map({ kind.isTextMarkup && $0.isValid }) ?? true,
+              shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
+              penStyle.map({ kind == .ink && $0.isValid }) ?? true else { return false }
         if let points = quadrilateralPoints {
-            guard [.highlight, .underline, .strikeOut].contains(kind),
+            guard kind.isTextMarkup,
                   !points.isEmpty, points.count.isMultiple(of: 4), points.count <= Self.maximumPathPoints,
                   points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && abs($0.x) <= 10_000_000 && abs($0.y) <= 10_000_000 })
             else { return false }
@@ -582,6 +599,62 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
+struct ReaderPDFPenStyle: Codable, Equatable, Sendable {
+    var width: CGFloat = 3
+    var opacity: CGFloat = 1
+    var variableWidth = false
+    var color: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0, blue: 0, alpha: 1)
+
+    var isValid: Bool {
+        (0.5...24).contains(width) && (0...1).contains(opacity) && (color?.isValid ?? true)
+    }
+}
+
+struct ReaderPDFShapeStyle: Codable, Equatable, Sendable {
+    enum Ends: String, Codable, CaseIterable { case none, arrow, doubleArrow }
+    enum Line: String, Codable, CaseIterable {
+        case solid, dotted, dashed, longDash, dashDot, scalloped
+
+        var dashes: [CGFloat] {
+            switch self {
+            case .solid, .scalloped: []
+            case .dotted: [1, 3]
+            case .dashed: [4, 3]
+            case .longDash: [9, 4]
+            case .dashDot: [7, 3, 1, 3]
+            }
+        }
+    }
+    enum Pattern: String, Codable, CaseIterable { case none, grid, dots, diagonal, crosshatch, stipple }
+
+    var width: CGFloat = 3
+    var line = Line.solid
+    var ends = Ends.arrow
+    var pattern = Pattern.none
+    var opacity: CGFloat = 1
+    var stroke: ReaderPDFAnnotationStyle.Color? = .init(red: 1, green: 0, blue: 0, alpha: 1)
+    var fill: ReaderPDFAnnotationStyle.Color?
+
+    var isValid: Bool {
+        (0.5...24).contains(width) && (0...1).contains(opacity)
+            && (stroke?.isValid ?? true) && (fill?.isValid ?? true)
+    }
+}
+
+struct ReaderPDFTextStyle: Codable, Equatable, Sendable {
+    var fontName: String?
+    var size: CGFloat = 13
+    var foreground: ReaderPDFAnnotationStyle.Color?
+    var background: ReaderPDFAnnotationStyle.Color?
+    var rotation = 0
+
+    var isValid: Bool {
+        (4...144).contains(size) && (fontName?.utf8.count ?? 0) <= 128
+            && (foreground?.isValid ?? true) && (background?.isValid ?? true)
+            && [0, 90, 180, 270].contains(rotation)
+    }
+}
+
 struct ReaderPDFAnnotationStyle: Codable, Equatable, Sendable {
     struct Color: Codable, Equatable, Sendable {
         let red: CGFloat
@@ -590,6 +663,7 @@ struct ReaderPDFAnnotationStyle: Codable, Equatable, Sendable {
         let alpha: CGFloat
 
         var isValid: Bool { [red, green, blue, alpha].allSatisfy { (0...1).contains($0) } }
+        var cgColor: CGColor { CGColor(srgbRed: red, green: green, blue: blue, alpha: alpha) }
     }
 
     var color: Color?

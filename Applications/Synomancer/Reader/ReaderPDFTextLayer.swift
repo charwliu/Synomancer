@@ -383,7 +383,8 @@ enum ReaderPDFExportData {
         let labels = try ReaderPDFPageLabels.ranges(in: document)
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
-        if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore {
+        if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
+            && !hasSquigglyAnnotations(in: document) {
             guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
@@ -420,6 +421,7 @@ enum ReaderPDFExportData {
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
         guard var bytes = document.dataRepresentation(options: options) else { throw ReaderFailure.unsupportedPDFEdit }
+        bytes = try restoringMarkupGeometry(in: bytes, from: document)
         guard forms.hasWidgets || !labels.isEmpty || insertedPages.hasDestinationsToRestore else { return bytes }
         var output = try IncrementalPDF(source: bytes)
         if forms.hasWidgets {
@@ -438,6 +440,48 @@ enum ReaderPDFExportData {
         if !insertedPages.outlineLinks.isEmpty { try output.restoreMergedOutlineLinks(insertedPages.outlineLinks) }
         try output.restorePageLabels(labels)
         return output.hasChanges ? try output.finish() : bytes
+    }
+
+    private static func hasSquigglyAnnotations(in document: PDFDocument) -> Bool {
+        (0..<document.pageCount).contains { index in
+            document.page(at: index)?.annotations.contains { $0.type == "Squiggly" } == true
+        }
+    }
+
+    static func restoringMarkupGeometry(in bytes: Data, from source: PDFDocument) throws -> Data {
+        guard hasSquigglyAnnotations(in: source) else { return bytes }
+        // PDFKit can omit the required geometry and emit a PDF 1.3 header for this PDF 1.4 subtype.
+        var versionedBytes = bytes
+        let header = Data("%PDF-1.".utf8)
+        if bytes.starts(with: header), bytes.count > header.count,
+           (48...51).contains(bytes[bytes.startIndex + header.count]) {
+            versionedBytes[versionedBytes.startIndex + header.count] = 52
+        }
+        guard let written = PDFDocument(data: bytes), written.pageCount == source.pageCount else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        var changes: [Int: [Int: [CGPoint]]] = [:]
+        for index in 0..<source.pageCount {
+            let original = source.page(at: index)?.annotations.filter { $0.type == "Squiggly" } ?? []
+            guard !original.isEmpty else { continue }
+            let saved = written.page(at: index)?.annotations.enumerated().filter { $0.element.type == "Squiggly" } ?? []
+            guard original.count == saved.count else { throw ReaderFailure.unsupportedPDFEdit }
+            var unmatched = saved
+            for annotation in original {
+                guard let match = unmatched.firstIndex(where: {
+                    $0.element.bounds.matches(annotation.bounds) && $0.element.contents == annotation.contents
+                }) else { throw ReaderFailure.unsupportedPDFEdit }
+                let entry = unmatched.remove(at: match)
+                let points = ReaderPDFAnnotations.squigglyQuadrilaterals(annotation)
+                if !points.isEmpty, points != ReaderPDFAnnotations.squigglyQuadrilaterals(entry.element) {
+                    changes[index, default: [:]][entry.offset] = points
+                }
+            }
+        }
+        guard !changes.isEmpty else { return versionedBytes }
+        var output = try IncrementalPDF(source: versionedBytes)
+        try output.restoreSquigglyQuadrilaterals(changes)
+        return try output.finish()
     }
 
     private static let noteAppearanceKeys: Set<String> = [
@@ -1597,6 +1641,17 @@ private struct IncrementalPDF {
                 (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) || $0 == 45
             }) else { throw ReaderFailure.unsupportedPDFEdit }
             fields["NM"] = Data("(\(name))".utf8)
+        }
+    }
+
+    mutating func restoreSquigglyQuadrilaterals(_ changes: [Int: [Int: [CGPoint]]]) throws {
+        try rewriteAnnotations(changes, subtype: "Squiggly") { _, fields, points in
+            guard points.count.isMultiple(of: 4), points.count <= ReaderPDFMark.maximumPathPoints,
+                  points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else { throw ReaderFailure.unsupportedPDFEdit }
+            let coordinates = points.flatMap { [$0.x, $0.y] }.map {
+                String(format: "%.6f", locale: Locale(identifier: "en_US_POSIX"), Double($0))
+            }
+            fields["QuadPoints"] = Data(("[" + coordinates.joined(separator: " ") + "]").utf8)
         }
     }
 

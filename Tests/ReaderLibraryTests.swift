@@ -3621,6 +3621,7 @@ struct ReaderLibraryTests {
             (.ellipse, CGRect(x: 145, y: 100, width: 35, height: 28), nil, ""),
             (.rectangle, CGRect(x: 145, y: 151, width: 34, height: 32), nil, ""),
             (.textBox, CGRect(x: 28, y: 170, width: 110, height: 28), nil, "Research 研究笔记"),
+            (.squiggly, CGRect(x: 40, y: 142, width: 90, height: 14), nil, "Wavy underline"),
         ]
         let marks = inputs.map { kind, bounds, paths, text in
             let fontSize = kind == .textBox ? ReaderPDFAnnotations.textSize(for: text, in: bounds) : nil
@@ -3655,13 +3656,19 @@ struct ReaderLibraryTests {
             guard let annotation = ReaderPDFAnnotations.annotation(for: mark) else { preconditionFailure("Missing annotation") }
             page.addAnnotation(annotation)
         }
-        guard let representation = pdf.dataRepresentation() else { preconditionFailure("Could not export PDF") }
+        let representation = try ReaderPDFExportData.representation(of: pdf)
+        guard let provider = CGDataProvider(data: representation as CFData), let graphics = CGPDFDocument(provider)
+        else { preconditionFailure("Could not inspect annotated PDF version") }
+        var major: Int32 = 0
+        var minor: Int32 = 0
+        graphics.getVersion(majorVersion: &major, minorVersion: &minor)
+        precondition(major > 1 || (major == 1 && minor >= 4))
         let copy = ReaderPDFExportData.normalized(representation)
         precondition(copy.starts(with: representation))
         guard let exported = PDFDocument(data: copy), let exportedPage = exported.page(at: 0)
         else { preconditionFailure("Could not reopen annotated PDF copy") }
         precondition(exported.pageCount == pdf.pageCount)
-        let nativeTypes: [PDFAnnotationSubtype] = [.ink, .ink, .line, .circle, .square, .freeText]
+        let nativeTypes: [PDFAnnotationSubtype] = [.ink, .ink, .line, .circle, .square, .freeText, .init(rawValue: "/Squiggly")]
         for (mark, subtype) in zip(marks, nativeTypes) {
             guard let annotation = exportedPage.annotations.first(where: { $0.value(forAnnotationKey: .name) as? String == mark.id })
             else { preconditionFailure("Native annotation was not exported") }
@@ -3670,6 +3677,12 @@ struct ReaderLibraryTests {
             precondition(annotation.bounds == mark.bounds, "\(mark.kind) exported at \(annotation.bounds), expected \(mark.bounds)")
             if mark.kind == .signature { precondition(annotation.paths?.count == 2) }
             if mark.kind == .textBox { precondition(annotation.contents == mark.contents) }
+            if mark.kind == .squiggly {
+                precondition(annotation.contents == mark.contents)
+                let points = ReaderPDFAnnotations.squigglyQuadrilaterals(annotation)
+                precondition(points == [CGPoint(x: 40, y: 156), CGPoint(x: 130, y: 156),
+                                        CGPoint(x: 40, y: 142), CGPoint(x: 130, y: 142)])
+            }
         }
         guard let flatRepresentation = pdf.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true])
         else { preconditionFailure("Could not flatten PDF copy") }
