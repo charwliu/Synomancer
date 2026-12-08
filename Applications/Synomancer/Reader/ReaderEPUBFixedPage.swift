@@ -3987,10 +3987,12 @@ struct ReaderEPUBFixedPage {
             var viewBox = parentViewBox ?? CGRect(origin: .zero, size: parentViewport)
             let em = style["transform"] == nil && element.name != "foreignobject" ? 16 : filterStyle(for: element).em
             let embeddedFrame = element.name == "foreignobject" ? foreignViewport(style, viewport: viewBox.size, em: em) : nil
+            let naturalImageSize = element.name == "image" && !staticResource ? element.image.flatMap(resources.imageSize) : nil
+            let imageFrame = element.name == "image" ? svgImageViewport(style, viewport: viewBox.size, natural: naturalImageSize) : nil
             guard let local = svgTransform(element, style: style, view: viewBox, em: em,
                                            cssTransform: declarations["transform"] != nil, outerFrame: rootViewport?.frame,
                                            shape: embeddedFrame.map { CGPath(rect: $0, transform: nil) },
-                                           pageViewport: resources.pageViewport) else { return [] }
+                                           referenceBox: imageFrame, pageViewport: resources.pageViewport) else { return [] }
             var map = local.concatenating(transform)
             let determinant = map.a * map.d - map.b * map.c
             guard determinant.isFinite, determinant != 0 else { return [] }
@@ -4193,30 +4195,18 @@ struct ReaderEPUBFixedPage {
                 return try finish([layer], in: map)
             }
             if element.name == "image" {
-                guard !staticResource else { return [] }
-                let determinant = map.a * map.d - map.b * map.c
-                guard determinant.isFinite, determinant != 0 else { return [] }
-                let width = svgGeometryLength(style["width"], relative: viewport.width)
-                let height = svgGeometryLength(style["height"], relative: viewport.height)
-                let origin = CGPoint(x: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
-                                     y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0)
-                guard let ref = element.image, let natural = resources.imageSize(ref) else {
-                    let rect = CGRect(origin: origin, size: CGSize(width: width ?? 0, height: height ?? 0))
-                    guard rect.width > 0, rect.height > 0 else { return [] }
+                guard !staticResource, let viewport = imageFrame else { return [] }
+                guard let ref = element.image, let natural = naturalImageSize else {
                     let labels = children[element.path, default: []].filter { ["title", "desc"].contains($0.name) }
                         .map { source.substring(with: NSRange($0.range)) }.compactMap(Self.normalizedLabel)
                     let value = element.attributes["aria-label"].flatMap(Self.normalizedLabel) ?? labels.first
                     guard let value, var alternate = Self.alternativeLayer(resources.alternativeText(value, element.range.lowerBound),
-                        rect: rect, transform: map, clip: clip, link: link) else { return [] }
+                        rect: viewport, transform: map, clip: clip, link: link) else { return [] }
                     alternate.svgVisible = visible
                     alternate.pointerRegion = events.admits(visible: visible) ? .content : .excluded
-                    if retainGeometry { alternate.objectGeometry = (CGPath(rect: rect, transform: nil), map) }
+                    if retainGeometry { alternate.objectGeometry = (CGPath(rect: viewport, transform: nil), map) }
                     return try finish([alternate], in: map)
                 }
-                let size = CGSize(width: width ?? height.map { $0 * natural.width / natural.height } ?? natural.width,
-                                  height: height ?? width.map { $0 * natural.height / natural.width } ?? natural.height)
-                guard size.width > 0, size.height > 0 else { return [] }
-                let viewport = CGRect(origin: origin, size: size)
                 let fit = style["object-fit"]
                 let position = style["object-position"]
                 let drawing: CGRect
@@ -6301,6 +6291,7 @@ struct ReaderEPUBFixedPage {
         return svgTransform(element, style: style, view: viewport, em: 16,
                             cssTransform: false, outerFrame: frame,
                             shape: element.name == "foreignobject" ? CGPath(rect: viewport, transform: nil) : nil,
+                            referenceBox: element.name == "image" ? viewport : nil,
                             pageViewport: viewport.size, checking: true) != nil
     }
 
@@ -6309,6 +6300,20 @@ struct ReaderEPUBFixedPage {
                y: svgGeometryLength(style["y"], relative: viewport.height, em: em) ?? 0,
                width: max(0, svgGeometryLength(style["width"], relative: viewport.width, em: em) ?? 0),
                height: max(0, svgGeometryLength(style["height"], relative: viewport.height, em: em) ?? 0))
+    }
+
+    private static func svgImageViewport(_ style: [String: String], viewport: CGSize, natural: CGSize?) -> CGRect? {
+        let width = svgGeometryLength(style["width"], relative: viewport.width)
+        let height = svgGeometryLength(style["height"], relative: viewport.height)
+        var size = CGSize(width: width ?? 0, height: height ?? 0)
+        if let natural, natural.width > 0, natural.height > 0 {
+            size.width = width ?? height.map { $0 * natural.width / natural.height } ?? natural.width
+            size.height = height ?? width.map { $0 * natural.height / natural.width } ?? natural.height
+        }
+        guard size.width > 0, size.height > 0, size.width.isFinite, size.height.isFinite else { return nil }
+        return CGRect(x: svgGeometryLength(style["x"], relative: viewport.width) ?? 0,
+                      y: svgGeometryLength(style["y"], relative: viewport.height) ?? 0,
+                      width: size.width, height: size.height)
     }
 
     private static func transformValue(_ style: [String: String]) -> String? {
@@ -6331,7 +6336,7 @@ struct ReaderEPUBFixedPage {
 
     static func svgTransform(_ element: ReaderEPUBChapter.Element, style: [String: String], view: CGRect,
                              em: CGFloat, cssTransform: Bool, outerFrame: CGRect? = nil, shape: CGPath? = nil,
-                             pageViewport: CGSize? = nil, checking: Bool = false) -> CGAffineTransform? {
+                             referenceBox: CGRect? = nil, pageViewport: CGSize? = nil, checking: Bool = false) -> CGAffineTransform? {
         guard let value = transformValue(style) else { return .identity }
         guard let box = SVGTransformBox(style["transform-box"], hasLayoutBox: outerFrame != nil) else { return nil }
         let reference: CGRect
@@ -6339,6 +6344,10 @@ struct ReaderEPUBFixedPage {
         case .viewport:
             reference = outerFrame ?? view
         case .fill, .stroke:
+            if let referenceBox {
+                reference = referenceBox
+                break
+            }
             guard svgShapeNames.contains(element.name) || shape != nil else { return nil }
             if checking {
                 reference = view

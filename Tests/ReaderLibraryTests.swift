@@ -6940,6 +6940,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBSVGArcs(in: root)
         try await checkNativeEPUBSVGShapeRendering(in: root)
         try await checkNativeEPUBSVGImageSampling(in: root)
+        try await checkNativeEPUBSVGImageTransformBoxes(in: root)
         try await checkNativeEPUBSVGPointerEvents(in: root)
         try await checkNativeEPUBSVGShapeRadii(in: root)
         try await checkNativeEPUBSVGGeometryMath(in: root)
@@ -17125,6 +17126,78 @@ struct ReaderLibraryTests {
             precondition(!selection.isEmpty)
         }
         print("Native SVG edge hints changed fill and stroke pixels while preserving paths and selectable text")
+    }
+
+    private static func checkNativeEPUBSVGImageTransformBoxes(in root: URL) async throws {
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let pixels = FormulaBitmap.make(size: CGSize(width: 50, height: 20), colorSpace: sRGB)
+        pixels.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        pixels.fill(CGRect(x: 0, y: 0, width: 50, height: 20))
+        let raster = root.appending(path: "SVG transform box raster.png")
+        let encoder = CGImageDestinationCreateWithURL(raster as CFURL, UTType.png.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(encoder, pixels.makeImage()!, nil)
+        precondition(CGImageDestinationFinalize(encoder))
+        let vector = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20">
+          <rect width="40" height="20" fill="blue"/>
+        </svg>
+        """
+        let svg = """
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 320">
+          <a href="chapter-2.xhtml#destination">
+            <image id="raster" href="cover.png" x="28" y="50" width="100" height="70"
+              style="transform-box:fill-box;transform-origin:center;transform:rotate(90deg)"/>
+          </a>
+          <image id="vector" href="swatch.svg" x="192" y="68" width="64" stroke="green" stroke-width="40"
+            style="transform-box:stroke-box;transform-origin:right bottom;transform:scale(1.5) translateX(50%)"/>
+          <image href="missing.png" x="334" y="38" width="70" height="44"
+            style="transform-box:fill-box;transform:translateY(100%)" aria-label="Moved image alternative"/>
+          <text x="28" y="208" font-size="22">Image geometry</text>
+        </svg>
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=460,height=320"/></head>
+        <body><p id="destination">The image link arrived.</p></body></html>
+        """
+        let file = try makeEPUB(in: root, name: "SVG image transform boxes", chapterMarkup: svg,
+                                additionalChapters: [destination], fixedLayout: true, svgChapter: true,
+                                coverImage: raster, svgImages: ["swatch.svg": vector])
+        let opensNatively = await ReaderEPUBSession.canOpenNative(file: file, format: .epub)
+        precondition(opensNatively, "An SVG image transform box must not make a fixed-layout publication unsupported")
+        let book = try ReaderEPUBPackage(file: file)
+        let chapter = try book.chapter(at: 0)
+        let link = ReaderEPUBChapter.Link.book(.init(path: "chapter-2.xhtml", fragment: "destination"))
+        for zoom in [ReaderWebAppearance.FixedZoom.actualSize, .fitPage] {
+            let layout = try ReaderEPUBLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: CGSize(width: 380, height: 310), appearance: .init(fixedZoom: zoom)))
+            let page = layout.fixedPageBounds(onPage: 0)!
+            let scale = page.width / 460
+            let bitmap = FormulaBitmap.make(size: layout.pages[0].size, colorSpace: sRGB)
+            layout.draw(page: 0, in: bitmap)
+            let bytes = bitmap.data!.assumingMemoryBound(to: UInt8.self)
+            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { .init(x: page.minX + x * scale, y: page.minY + y * scale) }
+            func color(at x: CGFloat, _ y: CGFloat) -> [Int] {
+                let sample = point(x, y)
+                let offset = Int(sample.y) * bitmap.bytesPerRow + Int(sample.x) * 4
+                return (0..<3).map { Int(bytes[offset + $0]) }
+            }
+            func check(_ x: CGFloat, _ y: CGFloat, _ expected: [Int]) {
+                let rgb = color(at: x, y)
+                precondition(zip(rgb, expected).allSatisfy { abs($0 - $1) <= 8 }, "SVG image at \(x),\(y): \(rgb), expected \(expected)")
+            }
+            let red = color(at: 80, 45)
+            precondition(red[0] >= 247 && red[1] < 64 && red[2] < 16, "Expected the rotated raster at 80,45: \(red)")
+            check(102, 85, [255, 255, 255])
+            check(215, 57, [0, 0, 255])
+            check(200, 65, [255, 255, 255])
+            precondition(layout.graphicalLink(at: point(80, 45), onPage: 0) == link)
+            precondition(layout.graphicalLink(at: point(102, 85), onPage: 0) == nil)
+            precondition(layout.imagePreview(at: point(215, 57), onPage: 0)?.reference.path == "swatch.svg")
+            let anchor = layout.fixedGraphicPoint(for: chapter.element(withFragment: "vector")!)!
+            precondition(abs(anchor.x - 256.0 / 460) < 0.003 && abs(anchor.y - 76.0 / 320) < 0.003)
+            precondition(layout.accessibilityText(onPage: 0).contains("Moved image alternative"))
+        }
+        print("Native SVG bitmap and vector image transforms used positioning boxes for painting, links and anchors")
     }
 
     private static func checkNativeEPUBSVGImageSampling(in root: URL) async throws {
