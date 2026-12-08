@@ -13,9 +13,37 @@ enum ReaderPDFTaggedSelection {
         let paragraph: Int
     }
 
+    private enum TextDirection {
+        case right, up, left, down
+
+        init?(_ transform: CGAffineTransform) {
+            if abs(transform.b) < 0.01, abs(transform.c) < 0.01 {
+                if transform.a > 0, transform.d > 0 { self = .right }
+                else if transform.a < 0, transform.d < 0 { self = .left }
+                else { return nil }
+            } else if abs(transform.a) < 0.01, abs(transform.d) < 0.01 {
+                if transform.b > 0, transform.c < 0 { self = .up }
+                else if transform.b < 0, transform.c > 0 { self = .down }
+                else { return nil }
+            } else {
+                return nil
+            }
+        }
+
+        var pageToText: CGAffineTransform {
+            switch self {
+            case .right: .identity
+            case .up: CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+            case .left: CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+            case .down: CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+            }
+        }
+    }
+
     private struct Piece {
         let text: String
         let range: Range<Int>
+        let direction: TextDirection
         let baseline: CGFloat
         let order: Int
     }
@@ -71,7 +99,8 @@ enum ReaderPDFTaggedSelection {
             if first == nil { first = (current.page, offset) }
             if let previous, previous.reference.paragraph == current.reference.paragraph {
                 let adjacent = previous.reference.key.page == current.reference.key.page
-                    && previous.piece.range.upperBound == piece.range.lowerBound && abs(previous.piece.baseline - piece.baseline) < 1
+                    && previous.piece.range.upperBound == piece.range.lowerBound
+                    && previous.piece.direction == piece.direction && abs(previous.piece.baseline - piece.baseline) < 1
                 if adjacent, previous.piece.text.last?.isWhitespace == false, piece.text.first?.isWhitespace == false {
                     result[result.count - 1].append(text)
                 } else {
@@ -127,7 +156,8 @@ enum ReaderPDFTaggedSelection {
                     case .marked(let mcid, let stream):
                         let key = Key(page: pageID, stream: stream, mcid: mcid)
                         byKey[key, default: []].append(Piece(text: text, range: clipped.location..<NSMaxRange(clipped),
-                                                            baseline: current.anchor.point.y, order: current.order))
+                                                            direction: current.anchor.direction,
+                                                            baseline: current.anchor.textOrigin.y, order: current.order))
                     }
                 }
             }
@@ -144,19 +174,19 @@ enum ReaderPDFTaggedSelection {
     }
 
     private static func offset(for anchor: TextAnchors.Anchor, on page: PDFPage, source: NSString) -> Int? {
-        // Resolve the content-stream anchor against PDFKit's Unicode text ranges.
-        // The PDF font encoding never supplies the selected text itself.
-        let point = anchor.point
+        // Measure the probe and candidate glyph in the same baseline coordinates.
+        let pageToText = anchor.direction.pageToText
+        let point = anchor.textOrigin
         let em = anchor.em
         let probe = CGRect(x: point.x - em * 0.15, y: point.y - em * 0.4, width: em * 1.25, height: em * 1.4)
-        guard let selection = page.selection(for: probe) else { return nil }
+        guard let selection = page.selection(for: probe.applying(pageToText.inverted())) else { return nil }
         var nearest: (offset: Int, distance: CGFloat)?
         for i in 0..<selection.numberOfTextRanges(on: page) {
             let range = selection.range(at: i, on: page)
             guard range.location >= 0, range.location < source.length, range.length <= source.length - range.location else { return nil }
             let first = source.rangeOfComposedCharacterSequence(at: range.location)
             guard let glyph = page.selection(for: first), glyph.string == source.substring(with: first) else { continue }
-            let bounds = glyph.bounds(for: page)
+            let bounds = glyph.bounds(for: page).applying(pageToText)
             let distance = abs(bounds.minX - point.x)
             guard distance < em * 0.2, bounds.minY <= point.y + em * 0.12, bounds.maxY >= point.y else { continue }
             if distance < (nearest?.distance ?? .infinity) { nearest = (first.location, distance) }
@@ -256,7 +286,8 @@ enum ReaderPDFTaggedSelection {
 
         struct Anchor {
             let owner: Owner
-            let point: CGPoint
+            let direction: TextDirection
+            let textOrigin: CGPoint
             let em: CGFloat
         }
 
@@ -508,12 +539,12 @@ enum ReaderPDFTaggedSelection {
                 return
             }
             let transform = line.concatenating(graphics.transform)
+            guard let direction = TextDirection(transform) else { valid = false; return }
             let point = CGPoint(x: 0, y: graphics.rise).applying(transform)
-            let em = graphics.fontSize * transform.d
+            let em = graphics.fontSize * hypot(transform.c, transform.d)
             guard anchors.count < 50_000, point.x.isFinite, point.y.isFinite, (1...500).contains(em),
-                  graphics.fontSize > 0, transform.a > 0, transform.d > 0,
-                  abs(transform.b) < 0.01, abs(transform.c) < 0.01 else { valid = false; return }
-            anchors.append(Anchor(owner: owner, point: point, em: em))
+                  graphics.fontSize > 0 else { valid = false; return }
+            anchors.append(Anchor(owner: owner, direction: direction, textOrigin: point.applying(direction.pageToText), em: em))
             fresh = false
         }
     }

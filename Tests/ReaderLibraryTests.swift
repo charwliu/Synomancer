@@ -2388,6 +2388,30 @@ struct ReaderLibraryTests {
         }
         precondition(formRestored.map(ReaderPDFTranslation.text(for:)) == "author watched boats enter the harbour")
 
+        for matrix in ["0 1 -1 0 279 10", "-1 0 0 -1 220 110", "0 -1 1 0 224 150"] {
+            var rotatedObjects = formObjects
+            rotatedObjects[9] = form("/Left Do /Right Do", attributes:
+                "/Matrix [1 0 0 1 55 480] /Resources << /XObject << /Left 11 0 R /Right 12 0 R >> >>")
+            rotatedObjects[11] = form(rightStream, attributes:
+                "/StructParents 2 /Matrix [\(matrix)] /Resources << /Font << /F1 4 0 R >> /Properties << /Segment << /MCID 0 >> >> >>")
+            let rotatedDocument = PDFDocument(data: makeClassicPDF(rotatedObjects))!
+            let rotatedPage = rotatedDocument.page(at: 0)!
+            let rotatedSource = rotatedPage.string! as NSString
+            let rotatedSelection = rotatedDocument.selectionForEntireDocument!
+            precondition(ReaderPDFTranslation.text(for: rotatedSelection) == formText, matrix)
+
+            let phrase = rotatedSource.range(of: "author watched")
+            let rotatedPartial = PDFSelection(document: rotatedDocument)
+            rotatedPartial.add([phrase, rotatedSource.range(of: "boats enter")].map { rotatedPage.selection(for: $0)! })
+            precondition(ReaderPDFTranslation.text(for: rotatedPartial) == "author watched boats enter", matrix)
+            let spoken = ReaderPDFSpeech(document: rotatedDocument, recognition: [:], selection: rotatedPartial, origin: .fromSelection)!
+            let first = try spoken.segment(after: spoken.stream().position)
+            precondition(first?.text == "author watched boats enter the harbour.", matrix)
+            let second = try spoken.segment(after: first!.end)
+            precondition(second?.text == "Read the caption separately.", matrix)
+        }
+        print("Tagged PDF selection and narration preserved the author order of quarter-turned text")
+
         formObjects[6] = formOrder.replacingOccurrences(of: "/Stm 12 0 R", with: "/Stm 13 0 R")
         let unresolvedDocument = PDFDocument(data: makeClassicPDF(formObjects))!
         let unresolved = unresolvedDocument.selectionForEntireDocument!
