@@ -262,7 +262,7 @@ struct ReaderEPUBTypography {
         var initialStyle = Style()
         initialStyle.size = baseSize
         var embedded = EmbeddedFonts(faces: stylesheet.fontFaces, publication: publication)
-        var fontCache: [FontKey: CTFont] = [:]
+        var fontCache: [FontKey: FontFamily] = [:]
         var baselineHeights: [CTFont: [SVGBaseline: CGFloat]] = [:]
 
         func resolve(_ element: ReaderEPUBChapter.Element, declarations: [String: String], inherited: Style) -> Style {
@@ -270,7 +270,7 @@ struct ReaderEPUBTypography {
                                            fixed: chapter.fixedMarkup, baseSize: baseSize)
             if chapter.fixedMarkup {
                 Self.resolveSVGBaseline(for: element, declarations: declarations, inherited: inherited, style: &style,
-                    font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded) },
+                    font: { Self.styledFont(for: $0, appearance: appearance, fonts: &fontCache, embedded: &embedded).primary },
                     height: { baseline, font in
                         if let cached = baselineHeights[font]?[baseline] { return cached }
                         let height = baseline.height(in: font)
@@ -418,11 +418,13 @@ struct ReaderEPUBTypography {
             let readingSize = max(4, CTFontGetSize(baseFont) * 0.48)
             let font = CTFontCreateCopyWithAttributes(baseFont, readingSize, nil, nil)
             let vertical = output.attribute(verticalForms, at: start, effectiveRange: nil) as? Bool == true
-            let annotation = NSMutableAttributedString(string: reading.text.string, attributes: [
+            var attributes: [NSAttributedString.Key: Any] = [
                 .init(kCTFontAttributeName as String): font,
                 .init(kCTForegroundColorAttributeName as String): Self.foreground(appearance.theme),
                 verticalForms: vertical
-            ])
+            ]
+            attributes[Self.fontFamily] = output.attribute(Self.fontFamily, at: start, effectiveRange: nil)
+            let annotation = NSMutableAttributedString(string: reading.text.string, attributes: attributes)
             Self.applyFontFallbacks(to: annotation)
             return Ruby(source: reading, line: CTLineCreateWithAttributedString(annotation),
                         baseAscent: CTFontGetAscent(baseFont), readingSize: readingSize)
@@ -544,6 +546,39 @@ struct ReaderEPUBTypography {
         let features: [String: Int]
     }
 
+    private struct FontChoice {
+        let font: CTFont
+        let coverage: CharacterSet
+        let restricted: Bool
+        let providesSpaceMetrics: Bool
+        let embedded: Bool
+
+        init(_ font: CTFont, restricting range: CharacterSet? = nil, embedded: Bool = false) {
+            let provided = CTFontCopyCharacterSet(font) as CharacterSet
+            self.font = font
+            coverage = range.map(provided.intersection) ?? provided
+            restricted = range != nil
+            providesSpaceMetrics = range?.contains(" ") ?? true
+            self.embedded = embedded
+        }
+    }
+
+    private final class FontFamily {
+        let primary: CTFont
+        let choices: [FontChoice]
+        let primaryFace: CTFont
+        let systemFallback: CTFont?
+
+        init(primary: CTFont, primaryFace: CTFont? = nil, choices: [FontChoice] = [], systemFallback: CTFont? = nil) {
+            self.primary = primary
+            self.primaryFace = primaryFace ?? primary
+            self.choices = choices
+            self.systemFallback = systemFallback
+        }
+    }
+
+    private static let fontFamily = NSAttributedString.Key("SynomancerEPUBFontFamily")
+
     private struct EmbeddedFonts {
         let faces: [String: [ReaderEPUBCSS.FontFace]]
         let publication: (any ReaderReflowPublication)?
@@ -555,12 +590,17 @@ struct ReaderEPUBTypography {
             self.publication = publication
         }
 
-        mutating func font(for family: String, key: FontKey) -> CTFont? {
+        mutating func fonts(for family: String, key: FontKey) -> [FontChoice]? {
             guard let candidates = faces[family.lowercased()] else { return nil }
             func distance(_ face: ReaderEPUBCSS.FontFace) -> Int {
                 (face.italic == key.italic ? 0 : 2) + (face.bold == key.bold ? 0 : 1)
             }
+            let segmented = candidates.contains { $0.unicodeRange != nil }
+            var selectedDistance: Int?
+            var selected: [FontChoice] = []
             for face in candidates.sorted(by: { distance($0) < distance($1) }) {
+                let score = distance(face)
+                if let selectedDistance, selectedDistance != score { break }
                 for reference in face.sources {
                     let available = load(reference)
                     guard !available.isEmpty else { continue }
@@ -570,10 +610,15 @@ struct ReaderEPUBTypography {
                         return traits.contains(.boldTrait) == face.bold && traits.contains(.italicTrait) == face.italic
                     } ?? fonts[0]
                     let features = face.features.merging(key.features) { _, authored in authored }
-                    return ReaderEPUBTypography.settingFeatures(features, on: font)
+                    let styled = ReaderEPUBTypography.settingFeatures(features, on: font)
+                    let choice = FontChoice(styled, restricting: face.unicodeRange, embedded: true)
+                    if !segmented { return [choice] }
+                    selectedDistance = score
+                    if !choice.coverage.isEmpty { selected.append(choice) }
+                    break
                 }
             }
-            return nil
+            return selectedDistance == nil ? nil : selected
         }
 
         private mutating func load(_ reference: ReaderEPUBReference) -> [CTFontDescriptor] {
@@ -1071,7 +1116,7 @@ struct ReaderEPUBTypography {
     }
 
     private static func styledFont(for style: Style, appearance: ReaderWebAppearance,
-                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> CTFont {
+                                   fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> FontFamily {
         let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
         let size = style.size * scale
         let families: [String]
@@ -1092,9 +1137,10 @@ struct ReaderEPUBTypography {
     }
 
     private static func attributes(for style: Style, mode: ReaderEPUBWritingMode, appearance: ReaderWebAppearance,
-                                   fonts: inout [FontKey: CTFont], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
+                                   fonts: inout [FontKey: FontFamily], embedded: inout EmbeddedFonts) -> [NSAttributedString.Key: Any] {
         let scale = CGFloat(min(max(appearance.textSize, ReaderWebAppearance.textSizes.lowerBound), ReaderWebAppearance.textSizes.upperBound)) / 100
-        let font = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
+        let family = styledFont(for: style, appearance: appearance, fonts: &fonts, embedded: &embedded)
+        let font = family.primary
         let size = CTFontGetSize(font)
         let spacing: CGFloat? = switch appearance.letterSpacing {
         case .publication: style.letterSpacing.map { min(max($0 * scale, -size / 4), size) }
@@ -1116,6 +1162,7 @@ struct ReaderEPUBTypography {
             : textColor.copy(alpha: textColor.alpha * style.svgFillOpacity) ?? textColor
         var attributes: [NSAttributedString.Key: Any] = [
             .init(kCTFontAttributeName as String): font,
+            fontFamily: family,
             .init(kCTForegroundColorAttributeName as String): fill,
             .init(kCTVerticalFormsAttributeName as String): mode != .horizontal,
             .init(kCTParagraphStyleAttributeName as String): paragraph(style, appearance: appearance),
@@ -1156,60 +1203,50 @@ struct ReaderEPUBTypography {
         return attributes
     }
 
-    private static func makeFont(_ key: FontKey, embedded: inout EmbeddedFonts) -> CTFont {
-        var primary: CTFont?
-        var cascade: [CTFontDescriptor] = []
-        var usesEmbeddedSerif = false
+    private static func makeFont(_ key: FontKey, embedded: inout EmbeddedFonts) -> FontFamily {
+        var choices: [FontChoice] = []
         for family in key.families {
-            let authored = key.useEmbeddedFonts ? embedded.font(for: family, key: key) : nil
-            guard let font = authored ?? installedFont(for: family, key: key) else { continue }
-            if primary == nil {
-                primary = font
-                usesEmbeddedSerif = authored.map(isEmbeddedSerif) ?? false
-            } else {
-                cascade.append(CTFontCopyFontDescriptor(font))
+            if key.useEmbeddedFonts, let authored = embedded.fonts(for: family, key: key) {
+                choices.append(contentsOf: authored)
+            } else if let font = installedFont(for: family, key: key) {
+                choices.append(FontChoice(font))
             }
         }
-        let font = primary ?? installedFont(for: "serif", key: key)
-            ?? CTFontCreateWithName("Georgia" as CFString, key.size, nil)
-        if usesEmbeddedSerif, let serif = installedFont(for: "TimesNewRomanPSMT", key: key) {
-            let attributes = [kCTFontCharacterSetAttribute as String: phoneticLetters] as CFDictionary
-            cascade.append(CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(serif), attributes))
+        func systemFont() -> CTFont {
+            installedFont(for: "serif", key: key) ?? CTFontCreateWithName("Georgia" as CFString, key.size, nil)
         }
-        guard !cascade.isEmpty else { return font }
-        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontCascadeListAttribute as String: cascade] as CFDictionary)
-        return CTFontCreateCopyWithAttributes(font, 0, nil, descriptor)
+        guard !choices.isEmpty else { return FontFamily(primary: systemFont()) }
+        // Use the space face for line metrics. The cluster pass retains the full authored order.
+        let metricsIndex = choices.firstIndex(where: \.providesSpaceMetrics) ?? 0
+        let metrics = choices[metricsIndex]
+        if metrics.embedded, isEmbeddedSerif(metrics.font), let serif = installedFont(for: "TimesNewRomanPSMT", key: key) {
+            choices.append(FontChoice(serif, restricting: phoneticLetters))
+        }
+        // Enforce subset coverage in the cluster pass before Core Text can choose a system substitute.
+        let cascade = choices.enumerated().compactMap { index, face in
+            index == metricsIndex || face.restricted ? nil : CTFontCopyFontDescriptor(face.font)
+        }
+        let font: CTFont
+        if cascade.isEmpty {
+            font = metrics.font
+        } else {
+            let descriptor = CTFontDescriptorCreateWithAttributes(
+                [kCTFontCascadeListAttribute as String: cascade] as CFDictionary)
+            font = CTFontCreateCopyWithAttributes(metrics.font, 0, nil, descriptor)
+        }
+        return FontFamily(primary: font, primaryFace: metrics.font, choices: choices, systemFallback: metrics.restricted ? systemFont() : nil)
     }
 
     private static func applyFontFallbacks(to text: NSMutableAttributedString) {
-        struct Face {
-            let font: CTFont
-            let coverage: CharacterSet
-        }
-
         let fontKey = NSAttributedString.Key(kCTFontAttributeName as String)
         let source = text.string as NSString
-        var families: [CTFont: [Face]] = [:]
         var changes: [(NSRange, CTFont)] = []
-        text.enumerateAttribute(fontKey, in: NSRange(location: 0, length: source.length)) { value, range, stop in
+        text.enumerateAttribute(fontFamily, in: NSRange(location: 0, length: source.length)) { value, range, stop in
             guard !Task.isCancelled else {
                 stop.pointee = true
                 return
             }
-            guard let value else { return }
-            let font = value as! CTFont
-            if families[font] == nil {
-                let descriptors = CTFontCopyAttribute(font, kCTFontCascadeListAttribute) as? [CTFontDescriptor] ?? []
-                families[font] = descriptors.isEmpty ? [] : [
-                    Face(font: font, coverage: CTFontCopyCharacterSet(font) as CharacterSet)
-                ] + descriptors.map { descriptor in
-                    let candidate = CTFontCreateWithFontDescriptor(descriptor, CTFontGetSize(font), nil)
-                    let coverage = CTFontCopyCharacterSet(candidate) as CharacterSet
-                    let restricted = CTFontDescriptorCopyAttribute(descriptor, kCTFontCharacterSetAttribute) as? CharacterSet
-                    return Face(font: candidate, coverage: restricted.map(coverage.intersection) ?? coverage)
-                }
-            }
-            guard let faces = families[font], let primary = faces.first else { return }
+            guard let family = value as? FontFamily, family.choices.count > 1 || family.systemFallback != nil else { return }
             var offset = range.location
             while offset < NSMaxRange(range) {
                 if offset.isMultiple(of: 256), Task.isCancelled {
@@ -1221,15 +1258,17 @@ struct ReaderEPUBTypography {
                 guard cluster.location >= range.location, offset <= NSMaxRange(range) else { continue }
                 let characters = source.substring(with: cluster)
                 let original = characters.unicodeScalars
-                guard !original.allSatisfy(primary.coverage.contains) else { continue }
-                let composed = characters.precomposedStringWithCanonicalMapping.unicodeScalars
-                guard !composed.allSatisfy(primary.coverage.contains) else { continue }
-                // Resolve full graphemes against the authored order before Core Text's platform fallback.
-                if let face = faces.dropFirst().first(where: {
+                let composed = characters.utf16.count == 1 ? original : characters.precomposedStringWithCanonicalMapping.unicodeScalars
+                let choice = family.choices.first {
                     original.allSatisfy($0.coverage.contains) || composed.allSatisfy($0.coverage.contains)
-                }) {
-                    changes.append((cluster, face.font))
                 }
+                guard let selected = choice?.font ?? family.systemFallback,
+                      let value = text.attribute(fontKey, at: cluster.location, effectiveRange: nil) else { continue }
+                let current = value as! CTFont
+                let font = selected == family.primaryFace ? family.primary : selected
+                let size = CTFontGetSize(current)
+                let sized = CTFontGetSize(font) == size ? font : CTFontCreateCopyWithAttributes(font, size, nil, nil)
+                if sized != current { changes.append((cluster, sized)) }
             }
         }
         for (range, font) in changes { text.addAttribute(fontKey, value: font, range: range) }

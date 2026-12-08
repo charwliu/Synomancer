@@ -10657,7 +10657,9 @@ struct ReaderLibraryTests {
             <html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/book.css"/></head>
               <body><p id="regular">Body text.</p><p><strong id="bold">Bold text.</strong></p>
               <p><em id="italic">Italic text.</em></p>
-              <p id="cascade" class="cascade">Aα⟂</p></body></html>
+              <p id="cascade" class="cascade">Aα⟂</p>
+              <p id="subsets" class="subsets">ABαCD</p>
+              <p id="subsetSingle" style="font-family: 'One Letter'">AZ</p></body></html>
             """, to: "OPS/chapter.xhtml")
         try write("""
             <?xml version="1.0" encoding="UTF-8"?>
@@ -10667,7 +10669,7 @@ struct ReaderLibraryTests {
             <?xml-stylesheet href="styles/print.css" href="styles/print.css"?>
             <?xml-stylesheet href="styles/print.css" type="application/xslt+xml"?>
             <?xml-stylesheet href="https://example.invalid/styles.css"?>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 145" width="200" height="145">
+            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 175" width="200" height="175">
               <style>.prolog { fill: darkgreen }</style>
               <?xml-stylesheet href="styles/print.css"?>
               <a href="#caption"><text id="caption" class="prolog" x="16" y="45">Authored  caption</text></a>
@@ -10677,6 +10679,7 @@ struct ReaderLibraryTests {
               <text id="cascade" class="cascade" x="16 40 80" y="100">Aα⟂</text>
               <text id="smallCaps" x="16 40 80" y="125" font-family="Book Serif">JɴA</text>
               <text id="explicitFallback" x="100" y="125" font-family="Book Serif, Helvetica">JɴA</text>
+              <text id="subsets" class="subsets" x="16 37 58 79 100" y="157">ABαCD</text>
             </svg>
             <?xml-stylesheet href="styles/print.css"?>
             """, to: "OPS/chapter.svg")
@@ -10689,6 +10692,7 @@ struct ReaderLibraryTests {
             body { font-family: 'Novel, Body', serif; }
             .prolog { font-family: 'Novel, Body', serif; font-size: 18px; fill: maroon; white-space: pre; }
             .cascade { font-family: 'Missing Family', 'Novel, Body', 'Book Greek', 'Times New Roman', 'Apple Symbols'; }
+            .subsets { font-family: 'Book Subsets', serif; }
             @import url("print.css");
             """
         try write(stylesheet, to: "OPS/styles/book.css")
@@ -10700,6 +10704,11 @@ struct ReaderLibraryTests {
             @font-face { font-family: 'Authored Ligatures'; src: url('../../fonts/ligatures.ttc'); font-feature-settings: 'liga' off; }
             @font-face { font-family: 'Book Greek'; src: url('../../fonts/greek.otf'); }
             @font-face { font-family: 'Book Serif'; src: url('../../fonts/serif.ttf'); }
+            @font-face { font-family: 'Book Subsets'; src: url('../../fonts/regular%20face.ttf'); unicode-range: U+00??; }
+            @font-face { font-family: 'Book Subsets'; src: url('../../fonts/greek.otf'); unicode-range: u+03??, U+1D400-1D7FF; }
+            @font-face { font-family: 'Book Subsets'; src: url('../../fonts/regular%20face.ttf'); unicode-range: U+03B1; }
+            @font-face { font-family: 'Book Subsets'; src: url('../../fonts/bold.ttc'); unicode-range: U+42; unicode-range: U+?4?; }
+            @font-face { font-family: 'One Letter'; src: url('../../fonts/regular%20face.ttf'); unicode-range: U+41; }
             body { font-family: Georgia; font-size: 20px; }
             """, to: "OPS/styles/nested/font; faces.css")
         try write("body, .prolog { font-family: monospace !important; font-size: 40px !important; fill: red !important; }",
@@ -10755,7 +10764,11 @@ struct ReaderLibraryTests {
         }
         let fontAttribute = NSAttributedString.Key(kCTFontAttributeName as String)
         let css = ReaderEPUBCSS(chapter: chapter, publication: book)
-        precondition(css.fontFaces.count == 6)
+        precondition(css.fontFaces.count == 11)
+        let subsetRanges = css.fontFaces.filter { $0.family == "Book Subsets" }.map { $0.unicodeRange! }
+        precondition(subsetRanges[0].contains("A") && !subsetRanges[0].contains("α"))
+        precondition(subsetRanges[1].contains("α") && subsetRanges[1].contains("𝐀") && !subsetRanges[1].contains("A"))
+        precondition(subsetRanges[3].contains("B") && !subsetRanges[3].contains("C"))
         func shapedFonts(_ text: NSAttributedString, in chapter: ReaderEPUBChapter, id: String) -> [String] {
             let range = chapter.element(withFragment: id)!.range
             let line = CTLineCreateWithAttributedString(text.attributedSubstring(from: NSRange(range)))
@@ -10768,6 +10781,10 @@ struct ReaderLibraryTests {
         let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
         precondition(shapedFonts(typography.attributed, in: chapter, id: "cascade") == authoredCascade,
                      "A missing character must try the next authored family before the installed fallback")
+        let subsetOrder = ["Monaco", "Menlo-Regular", "CMUSerif-Roman", "Monaco"]
+        precondition(shapedFonts(typography.attributed, in: chapter, id: "subsets") == subsetOrder,
+                     "Subset ranges must intersect the font cmap and later rules must win overlapping glyphs")
+        precondition(shapedFonts(typography.attributed, in: chapter, id: "subsetSingle") == ["Monaco", "Georgia"])
         func fonts() throws -> [CTFont] {
             let typography = try ReaderEPUBTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             return ["regular", "bold", "italic"].map { id in
@@ -10806,7 +10823,7 @@ struct ReaderLibraryTests {
         let svgCSS = ReaderEPUBCSS(chapter: svg, publication: book)
         let caption = svg.element(withFragment: "caption")!
         let svgStyle = svgCSS.svgDeclarations(for: caption)
-        precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 6)
+        precondition(svg.fixedMarkup && svgCSS.fontFaces.count == 11)
         precondition(svgStyle["font-size"] == "18px" && svgStyle["fill"] == "darkgreen")
         let svgTypography = try ReaderEPUBTypography(chapter: svg, stylesheet: svgCSS, appearance: appearance, publication: book)
         let svgFont = svgTypography.attributed.attribute(fontAttribute, at: caption.range.lowerBound, effectiveRange: nil) as! CTFont
@@ -10819,6 +10836,7 @@ struct ReaderLibraryTests {
         precondition(shapedFonts(svgTypography.attributed, in: svg, id: "cascade") == authoredCascade)
         precondition(shapedFonts(svgTypography.attributed, in: svg, id: "smallCaps") == ["Georgia", "TimesNewRomanPSMT", "Georgia"])
         precondition(shapedFonts(svgTypography.attributed, in: svg, id: "explicitFallback") == ["Georgia", "Helvetica", "Georgia"])
+        precondition(shapedFonts(svgTypography.attributed, in: svg, id: "subsets") == subsetOrder)
         let svgLayout = try layout(book, svg)
         let sheet = svgLayout.fixedPageBounds(onPage: 0)!
         let scale = sheet.width / 200
@@ -10828,6 +10846,12 @@ struct ReaderLibraryTests {
             precondition(abs((selection.minX - sheet.minX) / scale - authoredX) < 0.01)
         }
         precondition(svg.selector(for: capitals).flatMap(svg.logicalRange(for:)) == capitals)
+        let subset = svg.element(withFragment: "subsets")!.range
+        for (offset, authoredX) in zip(subset, [16.0, 37, 58, 79, 100]) {
+            let selection = svgLayout.selectionRects(for: offset..<(offset + 1), onPage: 0).first!
+            precondition(abs((selection.minX - sheet.minX) / scale - authoredX) < 0.01)
+        }
+        precondition(svg.selector(for: subset).flatMap(svg.logicalRange(for:)) == subset)
         let glyph = svgLayout.selectionRects(for: caption.range.lowerBound..<(caption.range.lowerBound + 1), onPage: 0).first!
         let hit = svgLayout.hit(at: CGPoint(x: glyph.midX, y: glyph.midY), onPage: 0)!
         precondition(svg.link(at: hit.logicalOffset, affinity: hit.affinity) == .book(.init(path: svg.reference.path, fragment: "caption")))

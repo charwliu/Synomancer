@@ -332,6 +332,8 @@ SVG 和 XHTML 按书稿的 `font-family` 顺序为缺字选择可覆盖整字素
 
 Mac 离屏原生绘制对照《Sous le vent》两种 EPUB 版本的第 2、5、12 页。第 2、5 页的小型大写改用衬线字形，原生选区的横向起点均保持在 0.02 pt 容差内，第 12 页的图像像素一致。M5 iPad 模拟器的 Core Text 诊断核对了同一内嵌字体和作者显式备选字体的顺序。 [EPUB 3 社区样书](https://idpf.github.io/epub3-samples/30/samples.html)
 
+书内同一字体族的 `@font-face` 可以用 `unicode-range` 为不同文字提供分包字库。支持单个码位、闭区间、末尾通配符及逗号分隔的并集。每个字库只用于声明范围与实际字形覆盖的交集，同样式有重叠时优先用后声明且能绘制该字素的字库。缺字沿字体列表继续查找。Mac 回归用拉丁字母与希腊字母混排验证了重排 XHTML、固定 SVG，以及固定页的逐字坐标、选区和 CFI。M5 iPad 模拟器上的字体诊断核对了同一组分包字库的使用顺序。 [CSS 字符范围与复合字体](https://www.w3.org/TR/css-fonts-4/#unicode-range-desc)
+
 固定版式 SVG 的文字可按作者指定的 `inline-size` 自动折行。百分比在横排中以视口宽度为准，在竖排中以视口高度为准。SVG 层按 `white-space`、`word-break`、`overflow-wrap` 和实际字形的进宽安排换行，并逐行应用对齐及作者指定的行高。启用溢出裁剪时，字形、文字选区和命中区域共用裁剪后的几何。折行前后的书内文字定位共用原文偏移。 [SVG 自动折行](https://www.w3.org/TR/SVG2/text.html#TextLayoutAutoWrapped)
 
 书页声明 `text-overflow: ellipsis` 时，原生绘制在溢出行的阅读方向末端留出省略号的位置。横排依双向文字的实际显示顺序决定保留哪些字形，竖排使用纵向的省略号。省略号沿用文字元素的字体、填色和描边。选区仍对应绘制出的原文字，搜索和朗读使用完整原文。被省略字词的搜索结果和书内位置跳转到对应行的省略号。 [SVG 文字溢出规范](https://www.w3.org/TR/SVG2/text.html#TextOverflowProperty)

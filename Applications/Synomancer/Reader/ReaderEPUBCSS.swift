@@ -9,6 +9,7 @@ struct ReaderEPUBCSS {
         let italic: Bool
         let sources: [ReaderEPUBReference]
         let features: [String: Int]
+        let unicodeRange: CharacterSet?
     }
 
     private struct Declaration {
@@ -1040,7 +1041,8 @@ struct ReaderEPUBCSS {
     }
 
     private static func fontFace(_ source: Substring, path: String, publication: (any ReaderReflowPublication)?) -> FontFace? {
-        let declarations = parse(source, path: path, allowing: ["font-family", "font-style", "font-weight", "src", "font-feature-settings"])
+        let declarations = parse(source, path: path,
+                                 allowing: ["font-family", "font-style", "font-weight", "src", "font-feature-settings", "unicode-range"])
         guard let name = declarations["font-family"]?.value, let family = families(name).first,
               let src = declarations["src"]?.value else { return nil }
         let sources = components(src[...], separatedBy: ",").prefix(16).compactMap { component -> ReaderEPUBReference? in
@@ -1052,7 +1054,50 @@ struct ReaderEPUBCSS {
         let slant = declarations["font-style"]?.value.lowercased() ?? "normal"
         let features = declarations["font-feature-settings"].flatMap { fontFeatures($0.value, property: "font-feature-settings") } ?? [:]
         return FontFace(family: family, bold: weight == "bold" || (Int(weight) ?? 400) >= 600,
-                        italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources, features: features)
+                        italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources, features: features,
+                        unicodeRange: declarations["unicode-range"].flatMap { unicodeRange($0.value) })
+    }
+
+    private static func unicodeRange(_ value: String) -> CharacterSet? {
+        func codePoint(_ text: Substring) -> UInt32? {
+            guard (1...6).contains(text.utf8.count), text.utf8.allSatisfy({
+                (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
+            }) else { return nil }
+            return UInt32(text, radix: 16)
+        }
+        var coverage = CharacterSet()
+        for token in value.split(separator: ",", omittingEmptySubsequences: false) {
+            let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard token.hasPrefix("U+") || token.hasPrefix("u+") else { return nil }
+            let payload = token.dropFirst(2)
+            let lower: UInt32
+            let upper: UInt32
+            if let wildcard = payload.firstIndex(of: "?") {
+                let digits = payload[..<wildcard]
+                let suffix = payload[wildcard...]
+                guard payload.utf8.count <= 6, suffix.allSatisfy({ $0 == "?" }),
+                      let prefix = digits.isEmpty ? 0 : codePoint(digits) else { return nil }
+                let shift = suffix.utf8.count * 4
+                lower = prefix << shift
+                upper = lower + (1 << shift) - 1
+            } else {
+                let bounds = payload.split(separator: "-", omittingEmptySubsequences: false)
+                guard (1...2).contains(bounds.count), let first = codePoint(bounds[0]),
+                      let last = codePoint(bounds[bounds.count - 1]) else { return nil }
+                lower = first
+                upper = last
+            }
+            guard lower <= upper, upper <= 0x10ffff else { return nil }
+            // Surrogate code points have no Unicode scalar, even inside a valid authored interval.
+            for block: ClosedRange<UInt32> in [0...0xd7ff, 0xe000...0x10ffff] {
+                let start = max(lower, block.lowerBound)
+                let end = min(upper, block.upperBound)
+                if start <= end, let first = Unicode.Scalar(start), let last = Unicode.Scalar(end) {
+                    coverage.insert(charactersIn: first...last)
+                }
+            }
+        }
+        return coverage
     }
 
     private static func reference(_ url: String, from path: String, publication: (any ReaderReflowPublication)?) -> ReaderEPUBReference? {
@@ -1429,6 +1474,7 @@ struct ReaderEPUBCSS {
             if property == "shape-rendering", !usesVariables, !validShapeRendering(value) { continue }
             if property == "image-rendering", !usesVariables, !ReaderEPUBImageSampling.accepts(value) { continue }
             if property == "pointer-events", !usesVariables, !validPointerEvents(value) { continue }
+            if property == "unicode-range", unicodeRange(value) == nil { continue }
             if fontFeatureProperties.contains(property), !usesVariables, !validFontFeatures(value, property: property) { continue }
             if ["object-fit", "object-position"].contains(property), !usesVariables,
                !validObjectPlacement(value, property: property) { continue }
