@@ -54,6 +54,71 @@ struct ReaderPDFStampPreview: View {
     }
 }
 
+struct ReaderPDFPenToolIcon: View {
+    var color: Color?
+
+    var body: some View {
+        let nib = Path { path in
+            path.move(to: CGPoint(x: 14, y: 2))
+            path.addQuadCurve(to: CGPoint(x: 8, y: 11), control: CGPoint(x: 10, y: 5))
+            path.addLine(to: CGPoint(x: 7, y: 16))
+            path.addLine(to: CGPoint(x: 3, y: 20))
+            path.addLine(to: CGPoint(x: 5, y: 22))
+            path.addLine(to: CGPoint(x: 9, y: 18))
+            path.addLine(to: CGPoint(x: 14, y: 17))
+            path.addQuadCurve(to: CGPoint(x: 22, y: 11), control: CGPoint(x: 19, y: 15))
+        }
+        let ink = Path { path in
+            path.move(to: CGPoint(x: 11.5, y: 5))
+            path.addLine(to: CGPoint(x: 19.5, y: 13))
+            path.addQuadCurve(to: CGPoint(x: 15, y: 16.5), control: CGPoint(x: 17.5, y: 15))
+            path.addLine(to: CGPoint(x: 9.5, y: 11))
+            path.closeSubpath()
+        }
+        ZStack {
+            ink.fill(color ?? .secondary.opacity(0.65))
+            nib.stroke(.primary, style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+    }
+}
+
+struct ReaderPDFEraserToolIcon: View {
+    var color: Color?
+
+    var body: some View {
+        let outline = Path { path in
+            path.move(to: CGPoint(x: 2.5, y: 15.5))
+            path.addLine(to: CGPoint(x: 14.5, y: 3.5))
+            path.addQuadCurve(to: CGPoint(x: 17, y: 3.5), control: CGPoint(x: 15.7, y: 2.2))
+            path.addLine(to: CGPoint(x: 21.5, y: 8))
+            path.addQuadCurve(to: CGPoint(x: 21.5, y: 10.5), control: CGPoint(x: 22.8, y: 9.3))
+            path.addLine(to: CGPoint(x: 11.5, y: 20.5))
+            path.addLine(to: CGPoint(x: 7.5, y: 20.5))
+            path.closeSubpath()
+        }
+        let cap = Path { path in
+            path.move(to: CGPoint(x: 9, y: 9))
+            path.addLine(to: CGPoint(x: 15.8, y: 2.7))
+            path.addLine(to: CGPoint(x: 22.3, y: 9.2))
+            path.addLine(to: CGPoint(x: 15.5, y: 15.5))
+            path.closeSubpath()
+        }
+        ZStack {
+            cap.fill(color ?? .secondary.opacity(0.65)).clipShape(outline)
+            outline.stroke(.primary, style: StrokeStyle(lineWidth: 1.65, lineCap: .round, lineJoin: .round))
+            Path { path in
+                path.move(to: CGPoint(x: 9, y: 9))
+                path.addLine(to: CGPoint(x: 15.5, y: 15.5))
+            }
+            .stroke(.primary, lineWidth: 1.2)
+        }
+        .frame(width: 24, height: 24)
+        .accessibilityHidden(true)
+    }
+}
+
 struct ReaderPDFStampToolIcon: View {
     var color: Color?
 

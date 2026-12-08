@@ -3437,22 +3437,26 @@ struct ReaderPDFView: View {
             }
             HStack(spacing: 4) {
                 #if os(macOS)
-                annotationToolButton("Pen", icon: "pencil.tip.crop.circle", selected: showsPenProperties,
-                                     color: penStyle.color?.swiftUI) { toggleDrawingTool(.freehand) }
-                annotationToolButton("Eraser", icon: "eraser", selected: erasingInk, styledIcon: "eraser.fill",
-                                     color: penStyle.color?.swiftUI) {
+                ReaderPDFAnnotationToolButton(title: "Pen", selected: showsPenProperties, action: {
+                    toggleDrawingTool(.freehand)
+                }) { showsStyle in
+                    ReaderPDFPenToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
+                }.disabled(writingMarks)
+                ReaderPDFAnnotationToolButton(title: "Eraser", selected: erasingInk, action: {
                     let wasSelected = erasingInk
                     closeAnnotationProperties()
                     endDrawing()
                     erasingInk = !wasSelected
-                }
+                }) { showsStyle in
+                    ReaderPDFEraserToolIcon(color: showsStyle ? penStyle.color?.swiftUI : nil)
+                }.disabled(writingMarks)
                 #else
                 annotationToolButton(ReaderPDFDrawingTool.pencil.name, icon: "pencil.tip.crop.circle",
                                      selected: drawTool == .pencil) { toggleDrawingTool(.pencil) }
                 #endif
                 textToolButton
                 #if os(macOS)
-                annotationToolButton("Shapes", icon: shapeTool.map(shapeSymbol) ?? "square.on.circle",
+                annotationToolButton("Shapes", icon: "square.on.circle",
                                      selected: shapeTool != nil, color: shapeStyle.stroke?.swiftUI) {
                     toggleDrawingTool(.rectangle)
                 }
@@ -3544,18 +3548,7 @@ struct ReaderPDFView: View {
         if !wasSelected { beginDrawing(tool) }
     }
 
-    #if os(macOS)
-    private func shapeSymbol(_ tool: ReaderPDFDrawingTool) -> String {
-        switch tool {
-        case .rectangle: "rectangle"
-        case .ellipse: "oval"
-        case .line: "line.diagonal"
-        case .arrow: "arrow.up.right"
-        case .doubleArrow: "arrow.up.left.and.arrow.down.right"
-        default: "square.on.circle"
-        }
-    }
-    #else
+    #if os(iOS)
     private func ipadMarkupButton(_ kind: ReaderPDFMark.Kind, title: LocalizedStringKey, icon: String) -> some View {
         annotationToolButton(title, icon: icon, selected: markupTool == kind,
                              color: kind == .highlight ? .yellow : .orange) {
