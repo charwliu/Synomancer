@@ -5263,7 +5263,7 @@ struct ReaderEPUBFixedPage {
         private static func lineBreaker(for range: Range<Int>, typesetter: CTTypesetter,
                                         text: NSAttributedString, source: NSString, vertical: Bool) throws -> LineBreaker {
             guard !range.isEmpty else { return { _, _, _ in nil } }
-            typealias Space = ReaderEPUBTextBuilder.SVGWhitespace
+            typealias Space = ReaderEPUBTextBuilder.Whitespace
             typealias Policy = ReaderEPUBTypography.SVGWrapPolicy
             func whitespace(at offset: Int) -> Space {
                 let value = text.attribute(ReaderEPUBTypography.svgWhitespace, at: offset, effectiveRange: nil) as? Int

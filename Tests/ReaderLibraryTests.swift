@@ -7077,6 +7077,7 @@ struct ReaderLibraryTests {
         try await checkNativeEPUBExportedSVGGlyphPositions(in: root)
         try await checkNativeEPUBSVGVerticalText(in: root)
         try await checkNativeEPUBSVGWhitespace(in: root)
+        try await checkNativeEPUBFixedXHTMLWhitespace(in: root)
         try await checkNativeEPUBOmittedSVGText(in: root)
         try checkNativeEPUBWordSpacing(in: root)
         try checkNativeEPUBFontKerning(in: root)
@@ -15728,6 +15729,85 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkNativeEPUBFixedXHTMLWhitespace(in root: URL) async throws {
+        let markup = """
+        <html xmlns="http://www.w3.org/1999/xhtml">
+        <head>
+          <meta name="viewport" content="width=360,height=240"/>
+          <link rel="stylesheet" type="text/css" href="layout.css"/>
+          <style>.reset { white-space: normal !important; }</style>
+        </head>
+        <body>
+          <div class="verse" id="verse"><span id="a">A</span>    <span id="b">B</span>&#10;<a id="c" href="chapter-2.xhtml#target">C</a></div>
+          <div class="lines" id="lines"><span id="d">D</span>    <span id="e">E</span> &#10;  <span id="f">F</span></div>
+          <pre class="reset" id="reset"> P    Q&#10;   R </pre>
+          <div id="inline" style="white-space: pre-line !important">U  V&#10; W</div>
+          <pre id="default"> X   Y&#10; Z</pre>
+          <svg xmlns="http://www.w3.org/2000/svg" id="fiducials" width="360" height="240">
+            <rect x="5" y="5" width="8" height="8" fill="magenta"/>
+            <rect x="347" y="227" width="8" height="8" fill="magenta"/>
+          </svg>
+        </body></html>
+        """
+        let css = """
+        html, body { margin: 0; }
+        .verse, .lines, pre, #inline {
+          position: absolute; left: 34px; margin: 0; width: 270px; font-family: monospace;
+          font-size: 22px; line-height: 32px;
+        }
+        .verse { top: 10px; color: #b71928; --verse-space: pre-wrap; }
+        @media (min-width: 350px) { .verse { white-space: var(--verse-space); } }
+        .lines { top: 81px; white-space: pre-line; color: #148040; }
+        #reset { top: 150px; }
+        #inline { top: 181px; left: 33px; }
+        #default { top: 148px; left: 210px; width: 135px; }
+        #c { color: #264cb0; }
+        #fiducials { position: absolute; top: 0; left: 0; pointer-events: none; }
+        """
+        let destination = """
+        <html xmlns="http://www.w3.org/1999/xhtml"><head><meta name="viewport" content="width=360,height=240"/></head>
+        <body style="margin:0"><p id="target" style="position:absolute;top:25px;left:34px">Verse destination</p></body></html>
+        """
+        let url = try makeEPUB(in: root, name: "Fixed XHTML authored whitespace", chapterMarkup: markup,
+                               additionalChapters: [destination], stylesheet: css, fixedLayout: true)
+        try await ReaderEPUBSession.validateNative(file: url, format: .epub)
+        let package = try ReaderEPUBPackage(file: url)
+        let chapter = try package.chapter(at: 0)
+        func range(_ id: String) -> Range<Int> { chapter.element(withFragment: id)!.range }
+        let text = chapter.text.string as NSString
+        func label(_ id: String) -> String { text.substring(with: NSRange(range(id))) }
+        precondition(label("verse") == "A    B\nC", "Verse extraction collapsed authored whitespace: \(label("verse").debugDescription)")
+        precondition(label("lines") == "D E\nF")
+        precondition(label("reset") == "P Q R")
+        precondition(label("inline") == "U V\nW")
+        precondition(label("default") == " X   Y\n Z")
+        precondition(chapter.searchPassages().contains("A    B\nC"))
+        for id in ["verse", "c", "f", "inline"] {
+            let selection = range(id)
+            precondition(chapter.logicalRange(for: chapter.selector(for: selection)!) == selection)
+        }
+        let cSource = chapter.element(withFragment: "c")!.path + [1]
+        precondition(chapter.text.sourcePoint(at: range("c").lowerBound, affinity: .after) == .init(path: cSource, offset: 0))
+        for zoom in [ReaderWebAppearance.FixedZoom.fitPage, .actualSize] {
+            let layout = try ReaderEPUBLayout(package: package, chapter: chapter,
+                configuration: .init(viewport: .init(width: 300, height: 210), appearance: .init(fixedZoom: zoom)))
+            func bounds(_ id: String) -> CGRect {
+                layout.selectionRects(for: range(id), onPage: 0).reduce(CGRect.null) { $0.union($1) }
+            }
+            let a = bounds("a"), b = bounds("b"), c = bounds("c")
+            let d = bounds("d"), e = bounds("e"), f = bounds("f")
+            precondition([a, b, c, d, e, f].allSatisfy { !$0.isEmpty && !$0.isNull })
+            precondition(b.minX - a.minX > (e.minX - d.minX) * 2)
+            precondition(abs(a.minX - c.minX) < 1 && c.midY > a.midY + 15)
+            precondition(abs(d.minX - f.minX) < 1 && f.midY > d.midY + 15)
+            let target = CGPoint(x: c.midX, y: c.midY)
+            let hit = layout.hit(at: target, onPage: 0)!
+            precondition(chapter.link(at: hit.logicalOffset, affinity: hit.affinity) ==
+                .book(.init(path: "chapter-2.xhtml", fragment: "target")))
+        }
+        print("Native fixed XHTML preserved stylesheet spaces and line breaks, normal overrides, links, search and CFI")
+    }
+
     private static func checkNativeEPUBSVGWhitespace(in root: URL) async throws {
         let svg = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 360" font-family="Menlo" font-size="20">

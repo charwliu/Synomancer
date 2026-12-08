@@ -1,7 +1,7 @@
 import Foundation
 
 struct ReaderEPUBChapter: Sendable {
-    static let searchTextVersion = 16
+    static let searchTextVersion = 17
     fileprivate static let svgDescriptionElements: Set<String> = ["title", "desc", "metadata"]
 
     enum Link: Equatable, Sendable {
@@ -549,7 +549,8 @@ struct ReaderEPUBChapterBuilder {
     private var omittedSelectorElements: [[Int]: ReaderEPUBChapter.Element] = [:]
     private var viewport: String?
     private var hasViewport = false
-    private var svgWhitespace: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
+    private var whitespaceModes: [[Int]: ReaderEPUBTextBuilder.Whitespace] = [:]
+    private var usesFixedXHTMLWhitespace = false
     private var hiddenSVGTextPaths: Set<[Int]> = []
     private var omittedSVGTextPaths: Set<[Int]> = []
     private var objectImages: ReaderEPUBSVGResources?
@@ -579,33 +580,45 @@ struct ReaderEPUBChapterBuilder {
         let objectImages = fixedMarkup ? stylesheetPublication.map(ReaderEPUBSVGResources.init(publication:)) : nil
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
-        guard fixedMarkup,
-              elements.contains(where: { $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name) }),
-              !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: { element in
-                  element.attributes["xml:space"] != nil || element.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
-                      || ["white-space", "display", "visibility"].contains { property in
-                          element.attributes[property] != nil || element.attributes["style"]?.localizedCaseInsensitiveContains(property) == true
-                      }
-              }) else { return }
+        guard fixedMarkup else { return }
+        let hasSVGText = elements.contains {
+            $0.namespace == ReaderEPUBMarkup.svgNamespace && ReaderEPUBMarkup.svgTextRoots.contains($0.name)
+        }
+        let hasXHTML = elements.contains { $0.namespace != ReaderEPUBMarkup.svgNamespace }
+        guard hasSVGText || hasXHTML else { return }
+        guard !stylesheets.isEmpty || !sharedStyles.isEmpty || elements.contains(where: { element in
+            let inline = element.attributes["style"]
+            if inline?.localizedCaseInsensitiveContains("white-space") == true { return true }
+            guard hasSVGText else { return false }
+            // The containing XHTML may suppress an entire embedded SVG.
+            return element.attributes["xml:space"] != nil || element.attributes["{http://www.w3.org/XML/1998/namespace}space"] != nil
+                || element.attributes["white-space"] != nil || ["display", "visibility"].contains { property in
+                    element.attributes[property] != nil || inline?.localizedCaseInsensitiveContains(property) == true
+                }
+        }) else { return }
         // Stylesheet selectors depend on the complete tree, including sheets following the text.
-        // Rebuild source spans when SVG rules affect whitespace or omit inline text from layout.
+        // Rebuild source spans when fixed-page rules affect whitespace or omit inline SVG text.
         var preview = self
         let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true,
                                      fixedPageSize: fixedPageSize, sharedStyles: sharedStyles)
         let css = if let stylesheetPublication { ReaderEPUBCSS(chapter: chapter, publication: stylesheetPublication) }
                   else { ReaderEPUBCSS(embeddedSVG: chapter) }
         let visibility = try chapter.svgTextVisibility(using: css)
-        var modes: [[Int]: ReaderEPUBTextBuilder.SVGWhitespace] = [:]
+        let resolvesXHTML = hasXHTML && css.hasWhitespaceStyles
+        guard resolvesXHTML || hasSVGText else { return }
+        var modes: [[Int]: ReaderEPUBTextBuilder.Whitespace] = [:]
         for element in elements {
             try Task.checkCancellation()
             let svg = element.namespace == ReaderEPUBMarkup.svgNamespace
             let declarations = svg ? css.svgDeclarations(for: element) : css.declarations(for: element)
-            let xml = element.attributes["xml:space"] ?? element.attributes["{http://www.w3.org/XML/1998/namespace}space"]
+            let xml = svg ? element.attributes["xml:space"] ?? element.attributes["{http://www.w3.org/XML/1998/namespace}space"] : nil
             let inherited = modes[Array(element.path.dropLast())] ?? .normal
-            let mode = ReaderEPUBTextBuilder.SVGWhitespace.resolve(css: declarations["white-space"], xml: xml, inherited: inherited)
+            let fallback: ReaderEPUBTextBuilder.Whitespace? = !svg && element.name == "pre" ? .preformatted : nil
+            let mode = ReaderEPUBTextBuilder.Whitespace.resolve(css: declarations["white-space"], xml: xml,
+                                                               inherited: inherited, fallback: fallback)
             if mode != .normal { modes[element.path] = mode }
         }
-        guard !visibility.omitted.isEmpty || elements.contains(where: {
+        guard resolvesXHTML || !visibility.omitted.isEmpty || elements.contains(where: {
             $0.namespace == ReaderEPUBMarkup.svgNamespace
                 && (["tspan", "textpath", "a"].contains($0.name) || ReaderEPUBMarkup.svgTextRoots.contains($0.name)
                     || ReaderEPUBMarkup.svgFlowBlocks.contains($0.name) || ReaderEPUBMarkup.svgFlowSpans.contains($0.name))
@@ -619,7 +632,8 @@ struct ReaderEPUBChapterBuilder {
         stylesheets = prologStylesheets
         text.tracksInlineWhitespace = fixedMarkup
         svgDefinitionText.tracksInlineWhitespace = fixedMarkup
-        svgWhitespace = modes
+        whitespaceModes = modes
+        usesFixedXHTMLWhitespace = resolvesXHTML
         hiddenSVGTextPaths = visibility.hidden
         omittedSVGTextPaths = visibility.omitted
         self.objectImages = objectImages
@@ -843,12 +857,14 @@ struct ReaderEPUBChapterBuilder {
                     if context.inSVGFlow, ["flowroot", "flowdiv"].contains(name), value.allSatisfy(\.isWhitespace) { continue }
                     let sourcePath = path + [childIndex * 2 + 1]
                     if context.inSVGText, context.fixedMarkup {
-                        let mode = svgWhitespace[path] ?? .normal
+                        let mode = whitespaceModes[path] ?? .normal
                         if context.inSVGDefinitions {
                             try svgDefinitionText.appendSVG(value, at: sourcePath, mode: mode, onPath: context.inSVGTextPath)
                         } else {
                             try text.appendSVG(value, at: sourcePath, mode: mode, onPath: context.inSVGTextPath)
                         }
+                    } else if !context.inSVGDefinitions, !isSVG, usesFixedXHTMLWhitespace {
+                        try text.appendFixedXHTML(value, at: sourcePath, mode: whitespaceModes[path] ?? .normal)
                     } else if !context.inSVGDefinitions {
                         try text.append(value, at: sourcePath, preservingWhitespace: context.preservingWhitespace)
                     } else if context.inSVGText {

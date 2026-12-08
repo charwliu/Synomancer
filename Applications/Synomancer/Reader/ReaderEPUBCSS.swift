@@ -901,6 +901,11 @@ struct ReaderEPUBCSS {
         }
     }
 
+    var hasWhitespaceStyles: Bool {
+        indexed.values.contains { rules in rules.contains { $0.declarations["white-space"] != nil } }
+            || chapter.elements.contains { $0.attributes["style"]?.localizedCaseInsensitiveContains("white-space") == true }
+    }
+
     func svgDeclarations(for element: ReaderEPUBChapter.Element, instanceRoot: [Int]? = nil,
                          instanceVariables: Variables = [:], instancePathData: String? = nil) -> [String: String] {
         let isSVG = element.namespace == ReaderEPUBMarkup.svgNamespace

@@ -155,7 +155,7 @@ struct ReaderEPUBText: Sendable {
 }
 
 struct ReaderEPUBTextBuilder {
-    enum SVGWhitespace: Int {
+    enum Whitespace: Int {
         case normal, noWrap, preformatted, preWrap, breakSpaces, preLine, xmlDefault, xmlPreserve
 
         var wraps: Bool { self != .preformatted && self != .noWrap }
@@ -164,7 +164,7 @@ struct ReaderEPUBTextBuilder {
             self == .preformatted || self == .preWrap || self == .breakSpaces || self == .xmlPreserve
         }
 
-        static func resolve(css: String?, xml: String?, inherited: Self) -> Self {
+        static func resolve(css: String?, xml: String?, inherited: Self, fallback: Self? = nil) -> Self {
             switch css?.lowercased() {
             case "pre": return .preformatted
             case "pre-wrap": return .preWrap
@@ -177,7 +177,7 @@ struct ReaderEPUBTextBuilder {
                 switch xml {
                 case "default": return .xmlDefault
                 case "preserve": return .xmlPreserve
-                default: return inherited
+                default: return fallback ?? inherited
                 }
             }
         }
@@ -233,7 +233,15 @@ struct ReaderEPUBTextBuilder {
         }
     }
 
-    mutating func appendSVG(_ value: String, at path: [Int], mode: SVGWhitespace, onPath: Bool) throws {
+    mutating func appendFixedXHTML(_ value: String, at path: [Int], mode: Whitespace) throws {
+        if mode == .preLine {
+            try appendSegmentBreaks(value, at: path, mode: mode, onSVGPath: false)
+        } else {
+            try append(value, at: path, preservingWhitespace: mode.preservesSpaces)
+        }
+    }
+
+    mutating func appendSVG(_ value: String, at path: [Int], mode: Whitespace, onPath: Bool) throws {
         if pendingFlowLine, !value.isEmpty, mode.preservesSpaces || !value.allSatisfy(\.isWhitespace) {
             pendingFlowLine = false
             breakLine()
@@ -242,6 +250,11 @@ struct ReaderEPUBTextBuilder {
             try append(value, at: path, preservingWhitespace: false)
             return
         }
+        try appendSegmentBreaks(value, at: path, mode: mode, onSVGPath: onPath)
+    }
+
+    private mutating func appendSegmentBreaks(_ value: String, at path: [Int], mode: Whitespace,
+                                             onSVGPath: Bool) throws {
         // Preserve the original source offsets when a line feed or tab is changed or discarded.
         let input = value as NSString
         let separators = CharacterSet(charactersIn: mode == .xmlPreserve ? "\r\n\u{000C}\t" : "\r\n\u{000C}")
@@ -259,7 +272,7 @@ struct ReaderEPUBTextBuilder {
             let count = input.character(at: end) == 0x0d && end + 1 < input.length
                 && input.character(at: end + 1) == 0x0a ? 2 : 1
             if mode != .xmlDefault {
-                let space = mode == .xmlPreserve || onPath
+                let space = mode == .xmlPreserve || onSVGPath
                 if space { emitSpace() }
                 else { pendingSpace.removeAll(keepingCapacity: true) }
                 beginParagraph()

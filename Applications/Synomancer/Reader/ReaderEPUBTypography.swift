@@ -173,7 +173,7 @@ struct ReaderEPUBTypography {
         var svgVisible = true
         var svgBaseline = SVGBaselineStyle()
         var svgOrientation = SVGTextOrientation.mixed
-        var svgWhitespace = ReaderEPUBTextBuilder.SVGWhitespace.normal
+        var svgWhitespace = ReaderEPUBTextBuilder.Whitespace.normal
         var svgWrapPolicy: SVGWrapPolicy = []
 
         func suppressesKerning(in mode: ReaderEPUBWritingMode) -> Bool {
