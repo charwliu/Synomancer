@@ -781,19 +781,7 @@ actor ReaderLibrary {
                 if let linked, try database.bookFolderBookmark() != linked.bookmark {
                     throw ReaderBookFolder.Failure.unavailable
                 }
-                if let document = originalPDF, book.nativePDFAnnotationVersion == nil, document.allowsCommenting,
-                   document.pageCount <= ReaderPDFRevision.maximumPages, !ReaderPDFEditing.isProtected(document) {
-                    // Re-importing the same bytes can repair a missing local file without replacing any annotation history.
-                    for index in 0..<document.pageCount {
-                        guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
-                        for (_, mark) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation) {
-                            if try !database.hasRecordHistory(.pdfMark, id: mark.id) {
-                                try database.save(mark, kind: .pdfMark, id: mark.id)
-                            }
-                        }
-                    }
-                    book.nativePDFAnnotationVersion = ReaderPDFAnnotations.originalVersion
-                }
+                if let document = originalPDF { try adoptOriginalPDFAnnotations(from: document, in: &book, database: database) }
                 try database.save(book, kind: .book, id: book.id)
                 if let linked {
                     try database.saveBookFolderPath(linked.relativePath, for: book.generation)
@@ -807,6 +795,41 @@ actor ReaderLibrary {
             throw error
         }
         return book
+    }
+
+    func adoptOriginalPDFDrawingAnnotations(for scope: ReaderBookGeneration, source: URL) throws -> ReaderBook? {
+        let database = try store()
+        guard var book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.removedAt == nil, book.format == .pdf,
+              book.nativePDFDrawingAnnotationsAdopted != true, let document = PDFDocument(url: source) else { return nil }
+        return try database.transaction {
+            try adoptOriginalPDFAnnotations(from: document, in: &book, database: database)
+            guard book.nativePDFDrawingAnnotationsAdopted == true else { return nil }
+            try database.save(book, kind: .book, id: book.id)
+            return book
+        }
+    }
+
+    private func adoptOriginalPDFAnnotations(from document: PDFDocument, in book: inout ReaderBook,
+                                             database: ReaderDatabase) throws {
+        guard book.nativePDFDrawingAnnotationsAdopted != true, document.allowsCommenting,
+              document.pageCount <= ReaderPDFRevision.maximumPages, !ReaderPDFEditing.isProtected(document) else { return }
+        for index in 0..<document.pageCount {
+            try Task.checkCancellation()
+            guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
+            if book.nativePDFAnnotationVersion != nil,
+               !page.annotations.contains(where: { $0.type == "Stamp" || $0.type == "Ink" }) {
+                continue
+            }
+            for (_, mark) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation)
+                where book.nativePDFAnnotationVersion == nil || mark.kind == .stamp || mark.kind == .ink {
+                if try !database.hasRecordHistory(.pdfMark, id: mark.id) {
+                    try database.save(mark, kind: .pdfMark, id: mark.id)
+                }
+            }
+        }
+        book.nativePDFAnnotationVersion = ReaderPDFAnnotations.originalVersion
+        book.nativePDFDrawingAnnotationsAdopted = true
     }
 
     func file(for book: ReaderBook) throws -> URL {
@@ -1104,14 +1127,22 @@ actor ReaderLibrary {
                 let inputTarget = directory.appending(path: ReaderPendingPDFEdit.inputName)
                 let (hash, length) = try Self.copyAndHash(source: input, destination: inputTarget)
                 let document = try Self.editablePDF(at: inputTarget, pages: pages)
+                let original = book.nativePDFDrawingAnnotationsAdopted == true
+                    ? (try? file(for: book)).flatMap { PDFDocument(url: $0) } : nil
+                if let original, book.nativePDFDrawingAnnotationsAdopted == true {
+                    ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: scope,
+                                                         original: original, drawingsOnly: true)
+                }
                 let manifest = try embedPDFAnnotations(in: document, pages: pages, scope: scope,
-                                                       fallback: fallback, database: database)
+                                                       fallback: fallback, database: database, original: original)
                 var identity: ReaderFileIdentity
                 if manifest.isEmpty && fallback.isEmpty {
                     identity = .init(fingerprint: hash, bytes: length)
                 } else {
                     let annotated = directory.appending(path: "Annotated Input.pdf")
-                    try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, pages: pages, manifest: manifest)
+                    try withExtendedLifetime(original) {
+                        try ReaderPDFAnnotations.writeSnapshot(document, to: annotated, pages: pages, manifest: manifest)
+                    }
                     try Self.syncPDFEditFile(annotated)
                     try FileManager.default.removeItem(at: inputTarget)
                     try FileManager.default.moveItem(at: annotated, to: inputTarget)
@@ -1148,12 +1179,14 @@ actor ReaderLibrary {
     }
 
     private func embedPDFAnnotations(in document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
-                                     fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase)
+                                     fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
+                                     original: PDFDocument? = nil)
         throws -> [ReaderPDFEmbeddedAnnotation] {
         let embedded = ReaderPDFAnnotations.detachSnapshot(fallback, from: document, pages: pages)
         let presentation = try pdfAnnotationPresentation(for: scope, embedded: fallback.filter { embedded[$0.id] != nil },
                                                          database: database)
         let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0) })
+        let authored = original.map { ReaderPDFAnnotations.originalStamps(in: $0, scope: scope) } ?? [:]
         var manifest = fallback.filter { presentation.waitingFor.contains($0.id) }
         for item in manifest {
             if let index = indices[item.pageID], let annotation = embedded[item.id] {
@@ -1163,7 +1196,8 @@ actor ReaderLibrary {
         for mark in presentation.marks {
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
             guard let index = indices[pageID], let page = document.page(at: index),
-                  let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page) else { continue }
+                  let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, authoredStamp: authored[mark.id])
+            else { continue }
             let version = try database.versionPDFAnnotation(mark.id)
             page.addAnnotation(annotation)
             manifest.append(.init(id: mark.id, pageID: pageID, version: version, nativeOriginID: mark.nativeOriginID))
@@ -1580,15 +1614,20 @@ actor ReaderLibrary {
                 let pages = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
                 guard document.pageCount == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
 
+                let includesDrawingAnnotations = current.nativePDFDrawingAnnotationsAdopted == true
+                let original = revision != nil || includesDrawingAnnotations
+                    ? (try? file(for: current)).flatMap { PDFDocument(url: $0) } : nil
                 if current.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion, document.allowsCommenting {
                     if revision == nil {
-                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation)
-                    } else if let url = try? file(for: current), let original = PDFDocument(url: url) {
-                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation, original: original)
+                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
+                                                             includesDrawingAnnotations: includesDrawingAnnotations)
+                    } else if let original {
+                        ReaderPDFAnnotations.removeOriginals(from: document, pages: pages, scope: book.generation,
+                                                             original: original, includesDrawingAnnotations: includesDrawingAnnotations)
                     }
                 }
                 _ = try embedPDFAnnotations(in: document, pages: pages, scope: book.generation,
-                                            fallback: revision?.embeddedAnnotations ?? [], database: database)
+                                            fallback: revision?.embeddedAnnotations ?? [], database: database, original: original)
                 return (title: book.title, document: document)
             }
         }

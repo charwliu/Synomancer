@@ -52,6 +52,9 @@ enum ReaderCloudMerge {
             if let version = book.nativePDFAnnotationVersion, version < 1 || book.format != .pdf {
                 throw ReaderFailure.invalidCloudData
             }
+            if book.nativePDFDrawingAnnotationsAdopted == true, book.format != .pdf {
+                throw ReaderFailure.invalidCloudData
+            }
             if let revision = book.positionRevision, book.location == nil || !revision.isValid {
                 throw ReaderFailure.invalidCloudData
             }
@@ -557,6 +560,9 @@ enum ReaderCloudMerge {
             if let version = prior[annotationKey] as? NSNumber, fields["format"] as? String == "pdf",
                ((fields[annotationKey] as? NSNumber)?.intValue ?? 0) < version.intValue {
                 fields[annotationKey] = version
+            }
+            if fields["format"] as? String == "pdf", prior["nativePDFDrawingAnnotationsAdopted"] as? Bool == true {
+                fields["nativePDFDrawingAnnotationsAdopted"] = NSNumber(value: true)
             }
         }
         if fields["format"] as? String == "pdf",

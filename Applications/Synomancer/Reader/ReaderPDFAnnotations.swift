@@ -47,10 +47,22 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
 
 private final class ReaderPDFRubberStamp: PDFAnnotation {
     var stamp: ReaderPDFStamp?
+    var authored: ReaderPDFAnnotations.AuthoredStamp?
+    var isSignature = false
 
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
+        if let authored, !authored.annotation.bounds.isEmpty {
+            let original = authored.annotation
+            context.saveGState()
+            context.translateBy(x: bounds.minX, y: bounds.minY)
+            context.scaleBy(x: bounds.width / original.bounds.width, y: bounds.height / original.bounds.height)
+            context.translateBy(x: -original.bounds.minX, y: -original.bounds.minY)
+            original.draw(with: box, in: context)
+            context.restoreGState()
+            return
+        }
         guard let stamp else { return }
-        ReaderPDFAnnotations.drawStamp(stamp, in: bounds, context: context)
+        ReaderPDFAnnotations.drawStamp(stamp, in: bounds, context: context, showsFrame: !isSignature)
     }
 }
 
@@ -120,7 +132,7 @@ private struct ReaderPDFUnderlineWave {
         let amplitude = min(1.05, region.height / 5)
         let left = region.minX + stroke / 2
         let width = region.width - stroke
-        let gap = min(2.2, region.height * 0.12)
+        let gap = min(1.1, region.height * 0.06)
         let baseline = region.minY - gap - stroke / 2 - amplitude
         let waves = max(1, Int(min(128, width / 6).rounded()))
         let period = width / CGFloat(waves)
@@ -157,6 +169,14 @@ enum ReaderPDFPenDrawing {
             context.setLineWidth(style.width)
             context.move(to: points[0])
             if points.count == 2 {
+                if points[0] == points[1] {
+                    let radius = style.width / 2
+                    context.setFillColor(color.copy(alpha: 1) ?? color)
+                    context.fillEllipse(in: CGRect(x: points[0].x - radius, y: points[0].y - radius,
+                                                  width: style.width, height: style.width))
+                    context.beginPath()
+                    continue
+                }
                 context.addLine(to: points[1])
                 context.strokePath()
                 continue
@@ -181,6 +201,10 @@ enum ReaderPDFPenDrawing {
     static func contains(_ point: CGPoint, in strokes: [[CGPoint]], width: CGFloat) -> Bool {
         let path = CGMutablePath()
         for points in strokes where points.count >= 2 {
+            if let first = points.first, points.allSatisfy({ $0 == first }) {
+                if hypot(point.x - first.x, point.y - first.y) <= width / 2 { return true }
+                continue
+            }
             path.move(to: points[0])
             if points.count == 2 {
                 path.addLine(to: points[1])
@@ -401,6 +425,10 @@ enum ReaderPDFAnnotations {
             || mark.kind == .stamp || mark.kind.isShape
     }
 
+    static func isAuthoredStampRenderer(_ annotation: PDFAnnotation) -> Bool {
+        (annotation as? ReaderPDFRubberStamp)?.authored != nil
+    }
+
     #if os(macOS)
     struct ReaderAppearance {
         let annotation: PDFAnnotation
@@ -582,7 +610,8 @@ enum ReaderPDFAnnotations {
             for annotation in page.annotations {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
                       let id = ids[name], let type = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
-                      ["Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "Ink", "Square", "Circle", "Line", "FreeText"].contains(type)
+                      ["Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "Ink", "Square", "Circle", "Line", "FreeText",
+                       "Stamp"].contains(type)
                 else { continue }
                 if detached[id] == nil { detached[id] = annotation }
                 if let popup = annotation.popup { page.removeAnnotation(popup) }
@@ -594,7 +623,8 @@ enum ReaderPDFAnnotations {
 
     static func committedRepresentation(of document: PDFDocument, pages: [String], provisional: [ReaderPDFEmbeddedAnnotation],
                                         replacingWith marks: [ReaderPDFMark], options: [PDFDocumentWriteOption: Any] = [:],
-                                        formSource: URL? = nil, originalNotes: ReaderPDFOriginalNotes? = nil) throws -> Data {
+                                        formSource: URL? = nil, originalNotes: ReaderPDFOriginalNotes? = nil,
+                                        authoredStamps: [String: AuthoredStamp] = [:]) throws -> Data {
         guard !provisional.isEmpty else {
             return try ReaderPDFExportData.representation(of: document, options: options, formSource: formSource,
                                                           originalNotes: originalNotes)
@@ -609,19 +639,24 @@ enum ReaderPDFAnnotations {
         }
         for mark in marks {
             guard let index = ReaderPDFAnchor.index(in: pages, id: mark.pageID, legacyIndex: mark.pageIndex),
-                  let page = copy.page(at: index), let annotation = self.annotation(for: mark, on: page) else { continue }
+                  let page = copy.page(at: index),
+                  let annotation = self.annotation(for: mark, on: page, authoredStamp: authoredStamps[mark.id]) else { continue }
             page.addAnnotation(annotation)
         }
         return try ReaderPDFExportData.representation(of: copy, options: options, formSource: source,
                                                       originalNotes: originalNotes)
     }
 
-    static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration)
+    static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration, includesDrawingAnnotations: Bool = true)
         -> [(annotation: PDFAnnotation, mark: ReaderPDFMark)] {
         let annotations = page.annotations
         let names = annotations.map { $0.value(forAnnotationKey: .name) as? String }
         let counts = Dictionary(names.compactMap { $0 }.map { ($0, 1) }, uniquingKeysWith: +)
         let pageID = ReaderPDFAnchor.originalID(at: index)
+        var dictionaries: CGPDFArrayRef?
+        if includesDrawingAnnotations, let page = page.pageRef?.dictionary {
+            CGPDFDictionaryGetArray(page, "Annots", &dictionaries)
+        }
         return annotations.enumerated().compactMap { offset, annotation in
             let identity: String
             if let name = names[offset], !name.isEmpty, counts[name] == 1 {
@@ -630,21 +665,53 @@ enum ReaderPDFAnnotations {
                 identity = "index:\(offset)"
             }
             let origin = ReaderPDFMark.originalIdentity(pageID: pageID, annotation: identity)
+            var dictionary: CGPDFDictionaryRef?
+            if let dictionaries { CGPDFArrayGetDictionary(dictionaries, offset, &dictionary) }
             guard let mark = originalMark(annotation, pageID: pageID, index: index,
-                                          origin: origin, scope: scope) else { return nil }
+                                          origin: origin, scope: scope, legacyInk: !includesDrawingAnnotations,
+                                          dictionary: dictionary) else { return nil }
             return (annotation, mark)
         }
     }
 
+    struct AuthoredStamp {
+        let annotation: PDFAnnotation
+        let document: PDFDocument
+    }
+
+    static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {
+        var result: [String: AuthoredStamp] = [:]
+        let stampPages = (0..<document.pageCount).filter { index in
+            guard let page = document.page(at: index)?.pageRef?.dictionary else { return false }
+            var annotations: CGPDFArrayRef?
+            guard CGPDFDictionaryGetArray(page, "Annots", &annotations), let annotations else { return false }
+            return (0..<CGPDFArrayGetCount(annotations)).contains { index in
+                var entry: CGPDFDictionaryRef?
+                var subtype: UnsafePointer<CChar>?
+                return CGPDFArrayGetDictionary(annotations, index, &entry) && entry.map {
+                    CGPDFDictionaryGetName($0, "Subtype", &subtype) && subtype.map { String(cString: $0) == "Stamp" } == true
+                } == true
+            }
+        }
+        for index in stampPages {
+            guard let page = document.page(at: index) else { continue }
+            for (annotation, mark) in originals(on: page, index: index, scope: scope) where mark.kind == .stamp {
+                result[mark.id] = AuthoredStamp(annotation: annotation, document: document)
+            }
+        }
+        return result
+    }
+
     static func removeOriginals(from document: PDFDocument, pages: [String], scope: ReaderBookGeneration,
-                                original: PDFDocument? = nil) {
+                                original: PDFDocument? = nil, includesDrawingAnnotations: Bool = true, drawingsOnly: Bool = false) {
         for (index, pageID) in pages.enumerated() {
             guard let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
                   let page = document.page(at: index) else { continue }
-            let candidates = originals(on: page, index: originalIndex, scope: scope)
+            let candidates = originals(on: page, index: originalIndex, scope: scope, includesDrawingAnnotations: includesDrawingAnnotations)
+                .filter { !drawingsOnly || $0.mark.kind == .stamp || $0.mark.kind == .ink }
             guard !candidates.isEmpty else { continue }
             let reference = original?.page(at: originalIndex).map {
-                Dictionary(uniqueKeysWithValues: originals(on: $0, index: originalIndex, scope: scope)
+                Dictionary(uniqueKeysWithValues: originals(on: $0, index: originalIndex, scope: scope, includesDrawingAnnotations: includesDrawingAnnotations)
                     .map { ($0.mark.id, $0.mark) })
             }
             for (annotation, mark) in candidates {
@@ -659,7 +726,8 @@ enum ReaderPDFAnnotations {
     }
 
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,
-                                     origin: String, scope: ReaderBookGeneration) -> ReaderPDFMark? {
+                                     origin: String, scope: ReaderBookGeneration, legacyInk: Bool,
+                                     dictionary: CGPDFDictionaryRef?) -> ReaderPDFMark? {
         // PDF annotation flags ReadOnly, Locked and LockedContents.
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
         guard flags & 0x2C0 == 0, annotation.action == nil else { return nil }
@@ -675,6 +743,7 @@ enum ReaderPDFAnnotations {
         case "Circle": kind = .ellipse
         case "Line": kind = .arrow
         case "FreeText": kind = .textBox
+        case "Stamp" where !legacyInk: kind = .stamp
         default: return nil
         }
 
@@ -689,15 +758,37 @@ enum ReaderPDFAnnotations {
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.quadrilateralPoints = annotation.quadrilateralPoints?.map { pagePoint(point(from: $0), in: bounds) }
         case .ink:
-            guard let strokes = annotation.paths, !strokes.isEmpty, strokes.count <= 64 else { return nil }
-            var points: [[CGPoint]] = []
-            for stroke in strokes {
-                guard let path = inkPoints(stroke, in: bounds) else { return nil }
-                points.append(path)
+            if legacyInk {
+                guard let strokes = annotation.paths, !strokes.isEmpty, strokes.count <= 64 else { return nil }
+                var points: [[CGPoint]] = []
+                for stroke in strokes {
+                    guard let path = inkPoints(stroke, in: bounds) else { return nil }
+                    points.append(path)
+                }
+                mark.paths = points
+            } else {
+                mark.paths = nativeInkPaths(annotation, in: bounds, dictionary: dictionary)
             }
-            mark.paths = points
         case .arrow:
             mark.paths = [[pagePoint(annotation.startPoint, in: bounds), pagePoint(annotation.endPoint, in: bounds)]]
+        case .stamp:
+            let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "Draft"
+            let standardName = name.hasPrefix("SB") ? String(name.dropFirst(2)) : name
+            let standard = ReaderPDFStamp.Standard(rawValue: standardName) ?? (name == "SHAccepted" ? .check : nil)
+            let authoredText = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText")) as? String
+            let signType = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType")) as? NSNumber
+            let signature = signType?.intValue == 1
+            let candidate = authoredText ?? standard?.label ?? (contents.isEmpty ? name : contents)
+            let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter {
+                !CharacterSet.controlCharacters.contains($0)
+            }.prefix(64))).trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = cleaned.isEmpty ? (signature ? String(localized: "Handwritten Signature") : String(localized: "Stamp")) : cleaned
+            let color = components(annotation.color).flatMap { $0.alpha > 0 ? $0 : nil }
+                ?? standard?.color ?? ReaderPDFStamp.Standard.draft.color
+            mark.contents = title
+            mark.stamp = ReaderPDFStamp(text: title, standard: standard, color: color)
+            mark.nativeStampName = name.isEmpty || name.utf8.count > 128 ? "Draft" : name
+            mark.nativeStampSignature = signature ? true : nil
         default:
             break
         }
@@ -718,7 +809,7 @@ enum ReaderPDFAnnotations {
     }
 
     static func annotation(for mark: ReaderPDFMark, on page: PDFPage? = nil,
-                           forReading: Bool = false) -> PDFAnnotation? {
+                           forReading: Bool = false, authoredStamp: AuthoredStamp? = nil) -> PDFAnnotation? {
         guard mark.hasValidGeometry else { return nil }
         let inlineNote = mark.isInlineNote && page != nil
         let textStyle = mark.textStyle ?? (inlineNote ? ReaderPDFTextStyle() : nil)
@@ -746,7 +837,15 @@ enum ReaderPDFAnnotations {
         if let stamp = mark.stamp {
             let rubberStamp = ReaderPDFRubberStamp(bounds: bounds, forType: subtype, withProperties: nil)
             rubberStamp.stamp = stamp
-            rubberStamp.stampName = stamp.standard?.rawValue ?? "Custom"
+            rubberStamp.stampName = mark.nativeStampName ?? stamp.standard?.rawValue ?? "Custom"
+            rubberStamp.isSignature = mark.isHandwrittenSignature
+            if mark.nativeStampName != nil, authoredStamp?.annotation.hasAppearanceStream == true {
+                rubberStamp.authored = authoredStamp
+            }
+            if mark.nativeStampSignature == true {
+                _ = rubberStamp.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType"))
+                _ = rubberStamp.setValue(stamp.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
+            }
             annotation = rubberStamp
         } else if mark.isStickyNote, mark.nativeOriginID == nil || mark.noteStyle != nil {
             annotation = ReaderPDFStickyNote(bounds: bounds, forType: subtype, withProperties: nil)
@@ -821,7 +920,10 @@ enum ReaderPDFAnnotations {
         case .stamp:
             annotation.color = mark.stamp.map { platformColor($0.color) } ?? .clear
         }
-        if let style = mark.nativeStyle { apply(style, to: annotation, mark: mark, strokeColor: strokeColor) }
+        if var style = mark.nativeStyle {
+            if let pen = mark.penStyle { style.lineWidth = pen.width }
+            apply(style, to: annotation, mark: mark, strokeColor: strokeColor)
+        }
         if mark.markupColor != nil { annotation.color = strokeColor }
         if let textStyle, subtype == .freeText {
             annotation.font = textStyle.fontName.flatMap { AnnotationFont(name: $0, size: textStyle.size) }
@@ -1184,6 +1286,57 @@ enum ReaderPDFAnnotations {
             points.append(pagePoint(element.pointee.points[0], in: bounds))
         }
         return valid && points.count >= 2 ? points : nil
+    }
+
+    private static func nativeInkPaths(_ annotation: PDFAnnotation, in bounds: CGRect,
+                                       dictionary: CGPDFDictionaryRef?) -> [[CGPoint]]? {
+        // PDFKit converts /InkList to annotation-relative Beziers and can omit single-point strokes.
+        // Use the raw page-space coordinates when the dictionary matches this annotation.
+        var raw: CGPDFArrayRef?
+        var rect: CGPDFArrayRef?
+        var subtype: UnsafePointer<CChar>?
+        if let dictionary, CGPDFDictionaryGetName(dictionary, "Subtype", &subtype),
+           let subtype, String(cString: subtype) == "Ink",
+           CGPDFDictionaryGetArray(dictionary, "Rect", &rect), let rect, CGPDFArrayGetCount(rect) == 4,
+           CGPDFDictionaryGetArray(dictionary, "InkList", &raw), let raw, (1...64).contains(CGPDFArrayGetCount(raw)) {
+            let edges = [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]
+            guard edges.indices.allSatisfy({ index in
+                var value: CGPDFReal = 0
+                return CGPDFArrayGetNumber(rect, index, &value) && abs(value - edges[index]) <= 0.002
+            }) else { return nil }
+            let count = CGPDFArrayGetCount(raw)
+            var remaining = ReaderPDFMark.maximumPathPoints
+            var strokes: [[CGPoint]] = []
+            for index in 0..<count {
+                var stroke: CGPDFArrayRef?
+                guard CGPDFArrayGetArray(raw, index, &stroke), let stroke else { return nil }
+                let coordinates = CGPDFArrayGetCount(stroke)
+                guard coordinates >= 2, coordinates.isMultiple(of: 2) else { return nil }
+                let total = coordinates / 2
+                let maximum = min(max(2, remaining / (count - index)), max(2, total))
+                var samples: [CGPoint] = []
+                for position in 0..<maximum {
+                    let offset = 2 * (position * (total - 1) / (maximum - 1))
+                    var x: CGPDFReal = 0
+                    var y: CGPDFReal = 0
+                    guard CGPDFArrayGetNumber(stroke, offset, &x), CGPDFArrayGetNumber(stroke, offset + 1, &y)
+                    else { return nil }
+                    samples.append(CGPoint(x: x, y: y))
+                }
+                let margin = max(1, (annotation.border?.lineWidth ?? 1) / 2)
+                let limit = bounds.insetBy(dx: -margin, dy: -margin)
+                guard samples.allSatisfy({ $0.x.isFinite && $0.y.isFinite
+                    && $0.x >= limit.minX && $0.x <= limit.maxX && $0.y >= limit.minY && $0.y <= limit.maxY })
+                else { return nil }
+                strokes.append(samples.map { CGPoint(x: min(bounds.maxX, max(bounds.minX, $0.x)),
+                                                     y: min(bounds.maxY, max(bounds.minY, $0.y))) })
+                remaining -= maximum
+            }
+            return strokes
+        }
+        guard let paths = annotation.paths, !paths.isEmpty, paths.count <= 64 else { return nil }
+        let strokes = paths.compactMap { inkPoints($0, in: bounds) }
+        return strokes.count == paths.count ? strokes : nil
     }
 
     private static func pagePoint(_ point: CGPoint, in bounds: CGRect) -> CGPoint {

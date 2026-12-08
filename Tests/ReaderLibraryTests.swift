@@ -94,6 +94,16 @@ struct ReaderLibraryTests {
             try await checkPDFBodyText(in: root)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-original-drawings" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let arguments = Array(CommandLine.arguments.dropFirst(2))
+            try await checkOriginalPDFDrawings(in: root,
+                sample: arguments.first.map { URL(fileURLWithPath: $0) },
+                exportedTo: arguments.dropFirst().first.map { URL(fileURLWithPath: $0) })
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--github-notes" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -202,6 +212,7 @@ struct ReaderLibraryTests {
         try await checkPDFEditRecovery(root: temporary.appending(path: "PDF Edit Recovery"), first: first, second: second)
         try await checkPDFBodyText(in: temporary.appending(path: "PDF Body Text"))
         try await checkNativeAnnotationImport(in: temporary)
+        try await checkOriginalPDFDrawings(in: temporary)
         try await checkPDFAnnotationSnapshots(in: temporary, original: first)
         try await checkPersonalNotes(in: temporary)
         try await checkMarkdownWorkspace(in: temporary)
@@ -3916,6 +3927,120 @@ struct ReaderLibraryTests {
         precondition(hasRedStroke(near: CGPoint(x: 75, y: 100), on: graphicsPage), "Flattened freehand stroke was missing")
         let unchanged = try Data(contentsOf: original) == originalBytes
         precondition(unchanged)
+    }
+
+    @MainActor
+    private static func checkOriginalPDFDrawings(in directory: URL, sample: URL? = nil, exportedTo: URL? = nil) async throws {
+        let url = sample ?? directory.appending(path: "Original drawings.pdf")
+        if sample == nil {
+            try makePDF(url, pages: 1)
+            let document = PDFDocument(url: url)!
+            let page = document.page(at: 0)!
+            let standard = ReaderPDFStamp.standardStamps[0]
+            var mark = ReaderPDFMark(bookID: "fixture", pageIndex: 0, bounds: CGRect(x: 15, y: 185, width: 120, height: 35),
+                                     kind: .stamp, contents: standard.text, stamp: standard)
+            page.addAnnotation(ReaderPDFAnnotations.annotation(for: mark)!)
+            let signature = ReaderPDFStamp(text: "Fixture Signature", standard: nil, color: standard.color)
+            mark.id = UUID().uuidString
+            mark.bounds = CGRect(x: 25, y: 128, width: 115, height: 32)
+            mark.stamp = signature
+            mark.contents = signature.text
+            let authored = ReaderPDFAnnotations.annotation(for: mark)!
+            authored.stampName = "RDCustomTextStamp"
+            _ = authored.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType"))
+            _ = authored.setValue(signature.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
+            page.addAnnotation(authored)
+            let ink = PDFAnnotation(bounds: CGRect(x: 21, y: 70, width: 100, height: 33), forType: .ink, withProperties: nil)
+            let line = NSBezierPath()
+            line.move(to: CGPoint(x: 3, y: 3))
+            line.line(to: CGPoint(x: 52, y: 30))
+            line.line(to: CGPoint(x: 96, y: 6))
+            ink.add(line)
+            let dot = NSBezierPath()
+            dot.move(to: CGPoint(x: 64, y: 12))
+            dot.line(to: CGPoint(x: 64, y: 12))
+            ink.add(dot)
+            ink.color = .red
+            ink.border = PDFBorder()
+            ink.border?.lineWidth = 3
+            page.addAnnotation(ink)
+            try ReaderPDFExportData.representation(of: document).write(to: url)
+        }
+        let source = PDFDocument(url: url)!
+        let root = directory.appending(path: "Drawing Library")
+        let library = ReaderLibrary(root: root)
+        var legacy = try await library.importBook(from: url)
+        let initiallyAdopted = try await library.pdfMarks(for: legacy.id)
+        let drawings = initiallyAdopted.filter { $0.kind == .stamp || $0.kind == .ink }
+        precondition(drawings.contains { $0.kind == .stamp && !$0.isHandwrittenSignature })
+        precondition(drawings.contains(where: \.isHandwrittenSignature))
+        precondition(drawings.contains { $0.kind == .ink })
+        let databaseURL = root.appending(path: "Library.sqlite")
+        let database = try ReaderDatabase(url: databaseURL)
+        let ids = drawings.map { "'\($0.id)'" }.joined(separator: ", ")
+        for table in ["reader_records", "reader_outbox", "reader_cloud_base"] {
+            try runTestSQL("DELETE FROM \(table) WHERE kind = 'pdfMark' AND id IN (\(ids))", at: databaseURL)
+        }
+        legacy.nativePDFDrawingAnnotationsAdopted = nil
+        try database.save(legacy, kind: .book, id: legacy.id)
+        let updated = try await library.adoptOriginalPDFDrawingAnnotations(for: legacy.generation, source: url)
+        precondition(updated?.nativePDFDrawingAnnotationsAdopted == true)
+        let reopened = try await library.pdfMarks(for: legacy.id)
+        precondition(Set(reopened.map(\.id)) == Set(initiallyAdopted.map(\.id)))
+        let adopted = try await library.adoptOriginalPDFDrawingAnnotations(for: legacy.generation, source: url)
+        precondition(adopted == nil)
+
+        let target = PDFDocument(url: url)!
+        let pages = ReaderPDFAnchor.originalPages(count: target.pageCount)
+        ReaderPDFAnnotations.removeOriginals(from: target, pages: pages, scope: legacy.generation, drawingsOnly: true)
+        let originals = ReaderPDFAnnotations.originalStamps(in: source, scope: legacy.generation)
+        var movedMarks: [ReaderPDFMark] = []
+        for mark in reopened where mark.kind == .stamp || mark.kind == .ink {
+            let resized = CGRect(x: mark.bounds.minX + 4, y: mark.bounds.minY - 8,
+                                 width: mark.bounds.width * 0.85, height: mark.bounds.height * 0.85)
+            var moved = ReaderPDFAnnotations.transformingDrawing(mark, to: resized)!
+            if mark.kind == .ink { moved.penStyle = ReaderPDFPenStyle(width: 5, color: .init(red: 0, green: 0, blue: 1, alpha: 1)) }
+            let page = target.page(at: moved.pageIndex)!
+            let annotation = ReaderPDFAnnotations.annotation(for: moved, on: page, authoredStamp: originals[mark.id])!
+            let hit = moved.paths?.first?.first ?? CGPoint(x: resized.midX, y: resized.midY)
+            precondition(ReaderPDFAnnotations.contains(hit, in: moved, bounds: annotation.bounds, tolerance: 3))
+            if mark.kind == .ink { precondition(annotation.border?.lineWidth == 5, "Pen width was not applied") }
+            page.addAnnotation(annotation)
+            try await library.applyPDFMarkEdits([.init(before: mark, after: moved)], for: legacy.id)
+            movedMarks.append(moved)
+        }
+        let bytes = try ReaderPDFExportData.representation(of: target)
+        if let exportedTo { try bytes.write(to: exportedTo) }
+        let exported = PDFDocument(data: bytes)!
+        for mark in movedMarks {
+            let page = exported.page(at: mark.pageIndex)!
+            let matching = page.annotations.filter { $0.value(forAnnotationKey: .name) as? String == mark.id }
+            precondition(matching.count == 1)
+            let annotation = matching[0]
+            precondition(abs(annotation.bounds.minX - mark.bounds.minX) < 0.001
+                && abs(annotation.bounds.minY - mark.bounds.minY) < 0.001
+                && abs(annotation.bounds.width - mark.bounds.width) < 0.001)
+            if mark.kind == .stamp {
+                precondition(annotation.hasAppearanceStream && annotation.type == "Stamp")
+            } else {
+                precondition(annotation.type == "Ink" && annotation.paths?.count == mark.paths?.count)
+                precondition(annotation.border?.lineWidth == 5, "Export lost the edited ink width")
+            }
+        }
+        let snapshot = directory.appending(path: "Drawings revision input.pdf")
+        try ReaderPDFExportData.representation(of: source).write(to: snapshot)
+        let queued = try await library.queuePDFEdit(.saveForm, input: snapshot, inserted: nil,
+            scope: legacy.generation, expectedParent: nil, pages: pages)
+        let revision = try await library.commitPDFEdit(queued).revision
+        let embedded = Set((revision.embeddedAnnotations ?? []).map(\.id))
+        precondition(Set(movedMarks.map(\.id)).isSubset(of: embedded))
+        let revisionFile = try await library.file(for: revision)
+        let published = PDFDocument(url: revisionFile)!
+        let stamps = published.page(at: 0)!.annotations.filter { $0.type == "Stamp" }
+        let inks = published.page(at: 0)!.annotations.filter { $0.type == "Ink" }
+        precondition(stamps.count == movedMarks.filter { $0.kind == .stamp }.count)
+        precondition(inks.count == movedMarks.filter { $0.kind == .ink }.count)
+        print("Existing PDF libraries adopted original stamps, signatures and InkList, then saved resized vector annotations")
     }
 
     private static func checkNativeAnnotationImport(in directory: URL) async throws {

@@ -356,6 +356,7 @@ struct ReaderBook: Codable, Identifiable, Equatable, Sendable {
     var libraryGeneration: Int?
     var restoredCitationSources: [ReaderRestoredBookSource]?
     var nativePDFAnnotationVersion: Int?
+    var nativePDFDrawingAnnotationsAdopted: Bool?
 
     mutating func markStatus(_ status: ReaderStatus, after previous: ReaderManualStatusRevision? = nil) throws {
         let latest = max(manualStatusRevision?.sequence ?? 0, previous?.sequence ?? 0)
@@ -532,9 +533,12 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var penStyle: ReaderPDFPenStyle?
     var noteStyle: ReaderPDFNoteStyle?
     var stamp: ReaderPDFStamp?
+    var nativeStampName: String?
+    var nativeStampSignature: Bool?
 
     static let maximumPathPoints = 2_048
-    var hasEditableText: Bool { kind.hasEditableText || nativeStyle != nil }
+    var hasEditableText: Bool { kind.hasEditableText || (nativeStyle != nil && kind != .stamp && kind != .signature) }
+    var isHandwrittenSignature: Bool { kind == .signature || nativeStampSignature == true }
     var isInlineNote: Bool { kind == .note && nativeOriginID == nil && textStyle != nil && noteStyle == nil }
     var isStickyNote: Bool { kind == .note && !isInlineNote }
 
@@ -575,7 +579,9 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               shapeStyle.map({ kind.isShape && $0.isValid }) ?? true,
               penStyle.map({ (kind == .ink || kind == .signature) && $0.isValid }) ?? true,
               noteStyle.map({ kind == .note && $0.isValid }) ?? true,
-              kind == .stamp ? stamp?.isValid == true : stamp == nil else { return false }
+              kind == .stamp ? stamp?.isValid == true : stamp == nil,
+              nativeStampName.map({ kind == .stamp && nativeOriginID != nil && !$0.isEmpty && $0.utf8.count <= 128 }) ?? true,
+              nativeStampSignature != true || nativeStampName != nil else { return false }
         if let points = quadrilateralPoints {
             guard kind.isTextMarkup,
                   !points.isEmpty, points.count.isMultiple(of: 4), points.count <= Self.maximumPathPoints,

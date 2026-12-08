@@ -327,6 +327,7 @@ struct ReaderPDFView: View {
     @State private var revisionLoad: UUID?
     @State private var revisionRetry = UUID()
     @State private var displayedAnnotationVersion: Int?
+    @State private var displayedOriginalDrawingAdoption = false
     @State private var handledNoteCitation: UUID?
     @State private var pdfView = ReaderPDFNavigationView(frame: .zero)
     #if os(iOS)
@@ -398,6 +399,7 @@ struct ReaderPDFView: View {
     @State private var restoring = false
     @State private var marks: [ReaderPDFMark] = []
     @State private var renderedMarks: [String: PDFAnnotation] = [:]
+    @State private var authoredStamps: [String: ReaderPDFAnnotations.AuthoredStamp] = [:]
     @State private var snapshotAnnotations: [String: PDFAnnotation] = [:]
     @State private var pendingSnapshotAnnotations: Set<String> = []
     @State private var committedWhileWaiting: [ReaderPDFMark] = []
@@ -824,7 +826,23 @@ struct ReaderPDFView: View {
         .environment(\.readerBookToolbar, bookmarkToolbar)
         .task {
             let opening = document == nil
-            if opening { load() }
+            if opening {
+                var upgraded: ReaderBook?
+                if book.nativePDFDrawingAnnotationsAdopted != true {
+                    do {
+                        upgraded = try await library.adoptOriginalPDFDrawingAnnotations(for: book.generation, source: file)
+                        if upgraded != nil {
+                            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                            ReaderCloudController.shared.requestSync()
+                        }
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        operationError = error.localizedDescription
+                    }
+                }
+                load(selectedBook: upgraded)
+            }
             await refreshRevisions()
             if opening, let pendingEdit { retryPendingEdit(pendingEdit) }
             await loadMarks()
@@ -1404,6 +1422,7 @@ struct ReaderPDFView: View {
         var updated = original
         updated.stamp = applied
         updated.contents = applied.annotationContents
+        updated.nativeStampName = nil
         closePlacementPanel()
         if updated != original { persist([updated], replacing: original) }
     }
@@ -1429,9 +1448,17 @@ struct ReaderPDFView: View {
 
     private func selectSignature(_ preset: ReaderPDFSignaturePreset) {
         selectedSignatureID = preset.id.uuidString
-        guard let id = replacingPlacement?.id, let original = marks.first(where: { $0.id == id }), original.kind == .signature,
+        guard let id = replacingPlacement?.id, let original = marks.first(where: { $0.id == id }), original.isHandwrittenSignature,
               let fitted = fittedSignature(preset, in: original.bounds) else { return }
         var updated = original
+        updated.kind = .signature
+        updated.stamp = nil
+        updated.nativeStampName = nil
+        updated.nativeStampSignature = nil
+        updated.contents = ""
+        updated.nativeStyle?.lineWidth = nil
+        updated.nativeStyle?.borderStyle = nil
+        updated.nativeStyle?.dashPattern = nil
         updated.paths = fitted
         updated.penStyle = ReaderPDFPenStyle(width: original.penStyle?.width ?? 1.8, color: preset.color)
         closePlacementPanel()
@@ -4636,7 +4663,7 @@ struct ReaderPDFView: View {
             if location != nil { annotationStyleWrite?.cancel() }
             drawingPreview = location.flatMap(transformed)
             pdfView.previewDrawing(original, as: drawingPreview.flatMap {
-                ReaderPDFAnnotations.annotation(for: $0, on: page, forReading: true)
+                authoredAnnotation(for: $0, on: page)
             })
             refreshSelectedAnnotationFrame()
             if location == nil { Task { @MainActor in flushAnnotationStyles() } }
@@ -4732,7 +4759,7 @@ struct ReaderPDFView: View {
 
     private func editAnnotationProperties(_ mark: ReaderPDFMark, noteAnchor: CGPoint? = nil) {
         if mark.kind == .stamp || mark.kind == .signature {
-            openPlacementPanel(mark.kind == .stamp ? .stamp : .signature, replacing: mark)
+            openPlacementPanel(mark.isHandwrittenSignature ? .signature : .stamp, replacing: mark)
             return
         }
         closeAnnotationProperties()
@@ -4945,7 +4972,7 @@ struct ReaderPDFView: View {
                     if mark.kind == .stamp || mark.kind == .signature {
                         Button(mark.kind == .stamp ? "Change Stamp" : "Replace Signature", systemImage: "slider.horizontal.3") {
                             if revealAnnotation(mark) {
-                                openPlacementPanel(mark.kind == .stamp ? .stamp : .signature, replacing: mark)
+                                openPlacementPanel(mark.isHandwrittenSignature ? .signature : .stamp, replacing: mark)
                             }
                         }.disabled(writingMarks || !canAnnotate)
                     } else {
@@ -4997,12 +5024,14 @@ struct ReaderPDFView: View {
         return true
     }
 
-    private func load() {
+    private func load(selectedBook: ReaderBook? = nil) {
         guard let value = PDFDocument(url: file) else { return }
         document = value
         locked = value.isLocked
         preferredPageLocation = initialLocation ?? book.location
-        if !locked { showDocument(value, source: file, revision: nil, preferred: preferredPageLocation) }
+        if !locked {
+            showDocument(value, source: file, revision: nil, preferred: preferredPageLocation, selectedBook: selectedBook)
+        }
     }
 
     private func unlock() {
@@ -5036,6 +5065,7 @@ struct ReaderPDFView: View {
         self.document?.cancelFindString()
         self.revision = revision
         displayedAnnotationVersion = sourceBook.nativePDFAnnotationVersion
+        displayedOriginalDrawingAdoption = sourceBook.nativePDFDrawingAnnotationsAdopted == true
         self.document = document
         chapterTitles = ReaderPDFChapterTitles(document: document)
         pageIDs = revision?.pages ?? ReaderPDFAnchor.originalPages(count: document.pageCount)
@@ -5081,12 +5111,20 @@ struct ReaderPDFView: View {
         clearOCRSearchResults()
         latestRecognition.removeAll()
         protection = ReaderPDFEditing.protection(for: document)
+        authoredStamps.removeAll()
         if sourceBook.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion,
            document.allowsCommenting, protection == nil {
+            let includesDrawingAnnotations = sourceBook.nativePDFDrawingAnnotationsAdopted == true
+            let original = revision != nil || includesDrawingAnnotations ? PDFDocument(url: file) : nil
+            if includesDrawingAnnotations, let original {
+                authoredStamps = ReaderPDFAnnotations.originalStamps(in: original, scope: book.generation)
+            }
             if revision == nil {
-                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation)
-            } else if let original = PDFDocument(url: file) {
-                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation, original: original)
+                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
+                                                     includesDrawingAnnotations: includesDrawingAnnotations)
+            } else if let original {
+                ReaderPDFAnnotations.removeOriginals(from: document, pages: pageIDs, scope: book.generation,
+                                                     original: original, includesDrawingAnnotations: includesDrawingAnnotations)
             }
         }
         hasForms = ReaderPDFEditing.configureFormWidgets(in: document,
@@ -6132,12 +6170,12 @@ struct ReaderPDFView: View {
     private func refreshRenderedAnnotation(_ id: String) {
         guard let stored = marks.first(where: { $0.id == id }), let page = annotationPage(for: stored) else { return }
         let mark = previewingAnnotationStyle(stored)
-        guard let replacement = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { return }
+        guard let replacement = authoredAnnotation(for: mark, on: page) else { return }
         if let current = renderedMarks[id] {
             pdfView.forgetScreenAnnotation(current)
             current.page?.removeAnnotation(current)
         }
-        if ReaderPDFAnnotations.usesPDFReaderAppearance(mark) {
+        if ReaderPDFAnnotations.usesPDFReaderAppearance(mark), !ReaderPDFAnnotations.isAuthoredStampRenderer(replacement) {
             let appearance = ReaderPDFAnnotations.readerAppearances(for: [replacement], on: page).first
             annotationAppearanceSources[id] = appearance?.source
             attachRenderedAnnotation(appearance?.annotation ?? replacement, for: mark, to: page)
@@ -6316,9 +6354,10 @@ struct ReaderPDFView: View {
                 #endif
                 guard let index = ReaderPDFAnchor.index(in: pageIDs, id: mark.pageID, legacyIndex: mark.pageIndex),
                       let page = document.page(at: index),
-                      let annotation = ReaderPDFAnnotations.annotation(for: presentationMark, on: page, forReading: true) else { continue }
+                      let annotation = authoredAnnotation(for: presentationMark, on: page) else { continue }
                 #if os(macOS)
-                if ReaderPDFAnnotations.usesPDFReaderAppearance(presentationMark) {
+                if ReaderPDFAnnotations.usesPDFReaderAppearance(presentationMark),
+                   !ReaderPDFAnnotations.isAuthoredStampRenderer(annotation) {
                     styledByPage[index, default: []].append((presentationMark, annotation))
                     continue
                 }
@@ -6356,6 +6395,10 @@ struct ReaderPDFView: View {
         page.addAnnotation(annotation)
         #endif
         renderedMarks[mark.id] = annotation
+    }
+
+    private func authoredAnnotation(for mark: ReaderPDFMark, on page: PDFPage) -> PDFAnnotation? {
+        ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true, authoredStamp: authoredStamps[mark.id])
     }
 
     private func prepareExport(flattened: Bool = false) {
@@ -6416,7 +6459,8 @@ struct ReaderPDFView: View {
         let representation = {
             try ReaderPDFAnnotations.committedRepresentation(of: document, pages: self.pageIDs, provisional: provisional,
                                                                replacingWith: self.committedWhileWaiting, options: options,
-                                                               formSource: document.documentURL, originalNotes: originalNotes)
+                                                               formSource: document.documentURL, originalNotes: originalNotes,
+                                                               authoredStamps: self.authoredStamps)
         }
         #if os(macOS)
         return try? pdfView.withVisiblePDFAnnotations(representation)
@@ -6537,18 +6581,21 @@ struct ReaderPDFView: View {
     private struct AutomaticReload: Equatable {
         let revisionID: String?
         let annotationVersion: Int?
+        let drawingsAdopted: Bool
         let retry: UUID
     }
 
     private var automaticReload: AutomaticReload? {
         guard document != nil, !locked, !savingRevision else { return nil }
-        return .init(revisionID: book.pdfRevisionID, annotationVersion: book.nativePDFAnnotationVersion, retry: revisionRetry)
+        return .init(revisionID: book.pdfRevisionID, annotationVersion: book.nativePDFAnnotationVersion,
+                     drawingsAdopted: book.nativePDFDrawingAnnotationsAdopted == true, retry: revisionRetry)
     }
 
     private var needsRevisionReload: Bool {
         revision?.id != book.pdfRevisionID
             || (book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion
                 && displayedAnnotationVersion != book.nativePDFAnnotationVersion)
+            || (book.nativePDFDrawingAnnotationsAdopted == true && !displayedOriginalDrawingAdoption)
     }
 
     private func reloadRevision(_ id: String?, keeping location: ReaderLocation? = nil) async {
